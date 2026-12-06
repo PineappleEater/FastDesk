@@ -1,171 +1,147 @@
-import { Fragment, useEffect, useState } from "react";
-import {
-  ArrowLeftRight,
-  Check,
-  ChevronRight,
-  Copy,
-  Cpu,
-  Laptop,
-  Layers,
-  Monitor,
-  RefreshCw,
-  Server,
-  ShieldCheck,
-  Zap,
-} from "lucide-react";
+import { useState } from "react";
+import { ArrowLeftRight, ArrowRight, Cpu, Lock, ShieldCheck, Zap } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
 
 type HopKind = "lan" | "campus" | "quic" | "selfhost";
 
-async function sha256Hex(input: string): Promise<string> {
-  if (!window.crypto?.subtle) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < input.length; i++) {
-      h ^= input.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    return (h >>> 0).toString(16).padStart(8, "0").repeat(4);
-  }
-  const bytes = new TextEncoder().encode(input);
-  const digest = await window.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+const HIGHLIGHT_ICONS = [Zap, Cpu, ArrowLeftRight, ShieldCheck];
+
+const FLOW_DURATION: Record<HopKind, string> = {
+  lan: "1.35s",
+  campus: "1.75s",
+  quic: "2.2s",
+  selfhost: "2.6s",
+};
+
+interface HardwareDevice {
+  name: string;
+  role: string;
+  os: "mac" | "win";
+  isHost: boolean;
 }
 
-function generatePassphrase(): string {
-  const raw = new Uint8Array(16);
-  if (window.crypto?.getRandomValues) {
-    window.crypto.getRandomValues(raw);
-  } else {
-    for (let i = 0; i < 16; i++) raw[i] = Math.floor(Math.random() * 256);
-  }
-  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  const parts: string[] = [];
-  for (let g = 0; g < 5; g++) {
-    let chunk = "";
-    for (let c = 0; c < 4; c++) {
-      chunk += alphabet[(raw[(g * 4 + c) % 16] + g * 19 + c * 7) % alphabet.length];
-    }
-    parts.push(chunk);
-  }
-  return `fd-${parts.join("-")}`;
+function HardwareMini({
+  device,
+  streamingBadge,
+  controllingBadge,
+}: {
+  device: HardwareDevice;
+  streamingBadge: string;
+  controllingBadge: string;
+}) {
+  const hostWallpaper = device.os === "mac" ? "/wallpapers/mac-alpine.jpg" : "/wallpapers/win-studio.jpg";
+  const remoteWallpaper = device.os === "mac" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
+
+  const screenContent = (
+    <div
+      className="topo-hw-screen"
+      style={{ backgroundImage: `url(${hostWallpaper})` }}
+    >
+      {!device.isHost ? (
+        <div className="topo-screen-remote-win">
+          <div className="topo-remote-chrome">
+            <span className="topo-dot" style={{ background: "#ff5f57" }} />
+            <span className="topo-dot" style={{ background: "#febc2e" }} />
+            <span className="topo-dot" style={{ background: "#28c840" }} />
+            <span className="topo-remote-hz mono">120Hz</span>
+          </div>
+          <div
+            className="topo-remote-feed"
+            style={{ backgroundImage: `url(${remoteWallpaper})` }}
+          />
+        </div>
+      ) : null}
+
+      <div className={`topo-screen-badge ${device.isHost ? "is-host" : "is-ctrl"}`}>
+        <span className="topo-badge-dot" />
+        <span>{device.isHost ? streamingBadge : controllingBadge}</span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="topo-hw-col">
+      {device.os === "mac" ? (
+        <div className="topo-mac-shell" aria-hidden="true">
+          <div className="topo-mac-lid">
+            <div className="topo-mac-notch" />
+            {screenContent}
+          </div>
+          <div className="topo-mac-base">
+            <div className="topo-mac-lip" />
+          </div>
+        </div>
+      ) : (
+        <div className="topo-mon-shell" aria-hidden="true">
+          <div className="topo-mon-frame">{screenContent}</div>
+          <div className="topo-mon-neck" />
+          <div className="topo-mon-foot" />
+        </div>
+      )}
+
+      <div className="topo-hw-meta">
+        <strong className="topo-node-name">{device.name}</strong>
+        <span className={`topo-role-pill ${device.isHost ? "is-host" : "is-ctrl"}`}>
+          {device.isHost ? <span className="status-dot-green" /> : null}
+          <span>{device.role}</span>
+        </span>
+      </div>
+    </div>
+  );
 }
 
-export function AdvantagesSection({ lang }: { lang: Lang }) {
+export function AdvantagesSection({
+  lang,
+  onOpenDocs,
+}: {
+  lang: Lang;
+  onOpenDocs: (hash?: string) => void;
+}) {
   const c = COPY[lang].adv;
   const [hopId, setHopId] = useState<HopKind>("lan");
   const [reversed, setReversed] = useState(false);
 
-  const [secretKey, setSecretKey] = useState(() => generatePassphrase());
-  const [roomHash, setRoomHash] = useState("...");
-  const [copiedCmd, setCopiedCmd] = useState(false);
-
   const activeHop = c.hops.find((s) => s.id === hopId) ?? c.hops[0];
   const usesRelay = activeHop.id === "selfhost";
+  const flowDur = FLOW_DURATION[activeHop.id];
 
-  const leftNode = reversed
-    ? { name: "RTX-5090 Workstation", role: c.roleController, os: "win" as const }
-    : { name: "MacBook Pro M4", role: c.roleController, os: "mac" as const };
-  const rightNode = reversed
-    ? { name: "MacBook Pro M4", role: c.roleHost, os: "mac" as const }
-    : { name: "RTX-5090 Workstation", role: c.roleHost, os: "win" as const };
-
-  useEffect(() => {
-    let alive = true;
-    sha256Hex(`fastdesk:room:v1:${secretKey}`).then((hex) => {
-      if (alive) setRoomHash(hex);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [secretKey]);
-
-  const skillCmd = "bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --domain relay.example.com";
-
-  async function copySkillCmd() {
-    try {
-      await navigator.clipboard.writeText(skillCmd);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
-      setCopiedCmd(true);
-    }
-  }
+  const leftDevice: HardwareDevice = reversed
+    ? { name: "RTX-5090 Workstation", role: c.roleController, os: "win", isHost: false }
+    : { name: "MacBook Pro M4", role: c.roleController, os: "mac", isHost: false };
+  const rightDevice: HardwareDevice = reversed
+    ? { name: "MacBook Pro M4", role: c.roleHost, os: "mac", isHost: true }
+    : { name: "RTX-5090 Workstation", role: c.roleHost, os: "win", isHost: true };
 
   return (
-    <section id="advantages" className="section-main">
+    <section id="advantages" className="section-subtle">
       <div className="site-container adv-stack">
-        <div className="bento-pipeline-card">
-          <div className="adv-split-head">
-            <div>
-              <h2 className="section-heading">{c.pipelineHeading}</h2>
-              <p className="section-lead">{c.pipelineLead}</p>
-            </div>
-          </div>
+        <div className="adv-center-head">
+          <h2 className="section-heading">{c.sectionTitle}</h2>
+          <p className="section-lead">{c.sectionLead}</p>
+        </div>
 
-          <div className="pipeline-compare">
-            <div className="pipeline-row is-ours">
-              <div className="pipeline-row-head">
-                <strong>{c.pipelineFastLabel}</strong>
-                <span className="pipeline-badge mono">{c.pipelineFastBadge}</span>
-              </div>
-              <div className="pipeline-steps">
-                {c.pipelineFastSteps.map((step, idx) => (
-                  <Fragment key={step}>
-                    <div className="pipeline-step-chip">
-                      <span className="pipeline-step-num mono">0{idx + 1}</span>
-                      <span>{step}</span>
-                    </div>
-                    {idx < c.pipelineFastSteps.length - 1 ? (
-                      <ChevronRight size={14} className="pipeline-arrow" aria-hidden="true" />
-                    ) : null}
-                  </Fragment>
-                ))}
-              </div>
-            </div>
-
-            <div className="pipeline-row is-legacy">
-              <div className="pipeline-row-head">
-                <strong>{c.pipelineLegacyLabel}</strong>
-                <span className="pipeline-badge mono">{c.pipelineLegacyBadge}</span>
-              </div>
-              <div className="pipeline-steps">
-                {c.pipelineLegacySteps.map((step, idx) => (
-                  <Fragment key={step}>
-                    <div className="pipeline-step-chip">
-                      <span className="pipeline-step-num mono">0{idx + 1}</span>
-                      <span>{step}</span>
-                    </div>
-                    {idx < c.pipelineLegacySteps.length - 1 ? (
-                      <ChevronRight size={14} className="pipeline-arrow" aria-hidden="true" />
-                    ) : null}
-                  </Fragment>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="pipeline-pillars">
-            {c.pillars.map((pillar, idx) => (
-              <div key={pillar.title} className="pipeline-pillar">
-                <div className="pipeline-pillar-icon" aria-hidden="true">
-                  {idx === 0 ? <Zap size={16} /> : idx === 1 ? <Layers size={16} /> : <Cpu size={16} />}
+        <div className="adv-highlights-grid">
+          {c.highlights.map((item, idx) => {
+            const Icon = HIGHLIGHT_ICONS[idx % HIGHLIGHT_ICONS.length];
+            return (
+              <div key={item.title} className="adv-highlight-card">
+                <div className="adv-highlight-icon" aria-hidden="true">
+                  <Icon size={16} />
                 </div>
-                <div className="pipeline-pillar-body">
-                  <h3>{pillar.title}</h3>
-                  <p>{pillar.desc}</p>
+                <div className="adv-highlight-body">
+                  <h3>{item.title}</h3>
+                  <p>{item.desc}</p>
                 </div>
               </div>
-            ))}
-          </div>
+            );
+          })}
         </div>
 
         <div className="bento-topo-card">
           <div className="adv-split-head">
             <div>
-              <h2 className="section-heading">{c.heading}</h2>
-              <p className="section-lead">{c.lead}</p>
+              <h3 className="adv-topo-title">{c.heading}</h3>
+              <p className="adv-topo-lead">{c.lead}</p>
             </div>
             <button
               type="button"
@@ -193,146 +169,129 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
             ))}
           </div>
 
-          <div className="topology-stage">
-            <div className="topo-node">
-              <div className="topo-node-top">
-                <span className="topo-role-badge">{leftNode.role}</span>
-                {leftNode.os === "mac" ? <Laptop size={15} /> : <Monitor size={15} />}
-              </div>
-              <strong className="topo-node-name">{leftNode.name}</strong>
-              <span className="mono topo-node-meta">Controller + Sidecar</span>
-            </div>
+          <div
+            className="topo-canvas"
+            style={{ ["--flow-dur" as string]: flowDur }}
+          >
+            <div className="topo-grid">
+              <HardwareMini
+                device={leftDevice}
+                streamingBadge={c.streamingBadge}
+                controllingBadge={c.controllingBadge}
+              />
 
-            <div className="topo-wire-wrap">
-              <div className="topo-wire-label mono">
-                {usesRelay ? c.wireRelayLabel : c.wireDirectLabel(activeHop.rtt)}
-              </div>
-              <svg viewBox="0 0 360 54" className="topo-svg" aria-hidden="true">
+              <div className="topo-bridge">
+                <svg viewBox="0 0 380 124" className="topo-svg" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="topoVidGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#0071e3" />
+                      <stop offset="100%" stopColor="#38bdf8" />
+                    </linearGradient>
+                    <linearGradient id="topoInGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#16a34a" />
+                      <stop offset="100%" stopColor="#34d399" />
+                    </linearGradient>
+                    <linearGradient id="topoRelayGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#d97706" />
+                      <stop offset="100%" stopColor="#f59e0b" />
+                    </linearGradient>
+                  </defs>
+
+                  {!usesRelay ? (
+                    <>
+                      <path
+                        className="topo-track-base is-video"
+                        d="M 10 42 C 110 14, 270 14, 370 42"
+                      />
+                      <path
+                        className="topo-pulse-path is-video"
+                        d="M 10 42 C 110 14, 270 14, 370 42"
+                      />
+                      <circle cx="10" cy="42" r="3" fill="#0071e3" />
+                      <circle cx="370" cy="42" r="3" fill="#38bdf8" />
+
+                      <path
+                        className="topo-track-base is-input"
+                        d="M 10 82 C 110 110, 270 110, 370 82"
+                      />
+                      <path
+                        className="topo-pulse-path is-input"
+                        d="M 10 82 C 110 110, 270 110, 370 82"
+                      />
+                      <circle cx="10" cy="82" r="3" fill="#16a34a" />
+                      <circle cx="370" cy="82" r="3" fill="#34d399" />
+                    </>
+                  ) : (
+                    <>
+                      <path
+                        className="topo-track-base is-relay"
+                        d="M 10 44 Q 100 22, 190 62 T 370 44"
+                      />
+                      <path
+                        className="topo-pulse-path is-relay is-rev"
+                        d="M 10 44 Q 100 22, 190 62 T 370 44"
+                      />
+                      <path
+                        className="topo-track-base is-relay"
+                        d="M 10 80 Q 100 102, 190 62 T 370 80"
+                      />
+                      <path
+                        className="topo-pulse-path is-relay is-fwd"
+                        d="M 10 80 Q 100 102, 190 62 T 370 80"
+                      />
+                      <circle cx="10" cy="44" r="2.8" fill="#d97706" />
+                      <circle cx="370" cy="44" r="2.8" fill="#f59e0b" />
+                      <circle cx="10" cy="80" r="2.8" fill="#d97706" />
+                      <circle cx="370" cy="80" r="2.8" fill="#f59e0b" />
+                    </>
+                  )}
+                </svg>
+
+                <div className="topo-lane-tag is-top mono">
+                  ← {c.laneVideo}
+                </div>
+
                 {!usesRelay ? (
-                  <>
-                    <line
-                      x1="8"
-                      y1="27"
-                      x2="352"
-                      y2="27"
-                      stroke="var(--accent)"
-                      strokeWidth="1.75"
-                      strokeDasharray="5 5"
-                    />
-                    <circle r="4.5" fill="var(--green)" cy="27">
-                      <animate attributeName="cx" values="14;346;14" dur="2.1s" repeatCount="indefinite" />
-                    </circle>
-                  </>
+                  <div className="topo-center-pill mono">
+                    <span className="status-dot-green" />
+                    <span>{c.wireDirectLabel(activeHop.rtt)}</span>
+                  </div>
                 ) : (
-                  <>
-                    <path
-                      d="M 8 38 Q 180 6 352 38"
-                      fill="none"
-                      stroke="var(--amber)"
-                      strokeWidth="1.75"
-                      strokeDasharray="5 5"
-                    />
-                    <rect x="136" y="8" width="88" height="22" rx="4" fill="var(--bg-surface)" stroke="var(--amber)" />
-                    <text x="180" y="23" textAnchor="middle" fill="var(--text-1)" fontSize="9.5" fontFamily="monospace">
-                      {c.blindRelayBox}
-                    </text>
-                  </>
+                  <div className="topo-relay-node">
+                    <Lock size={13} className="topo-relay-lock" />
+                    <div className="topo-relay-text">
+                      <strong>{c.blindRelayBox}</strong>
+                      <span className="mono">{c.relayCipher}</span>
+                    </div>
+                  </div>
                 )}
-              </svg>
-              <p className="topo-wire-desc">{activeHop.desc}</p>
+
+                <div className="topo-lane-tag is-bottom mono">
+                  {c.laneInput} →
+                </div>
+              </div>
+
+              <HardwareMini
+                device={rightDevice}
+                streamingBadge={c.streamingBadge}
+                controllingBadge={c.controllingBadge}
+              />
             </div>
 
-            <div className="topo-node">
-              <div className="topo-node-top">
-                <span className="topo-role-badge">{rightNode.role}</span>
-                {rightNode.os === "mac" ? <Laptop size={15} /> : <Monitor size={15} />}
-              </div>
-              <strong className="topo-node-name">{rightNode.name}</strong>
-              <span className="mono topo-node-meta">Controller + Sidecar</span>
-            </div>
+            <p className="topo-wire-desc">{activeHop.desc}</p>
           </div>
         </div>
 
-        <div className="adv-block">
-          <div className="adv-two-col">
-            <div className="adv-col-panel">
-              <div className="panel-title-row">
-                <ShieldCheck size={16} color="var(--text-1)" />
-                <h3>{c.secHeading}</h3>
-              </div>
-              <p className="panel-copy">{c.secCopy}</p>
-
-              <div className="crypto-lab">
-                <div className="crypto-row">
-                  <span className="mono crypto-key">{secretKey}</span>
-                  <button
-                    type="button"
-                    className="crypto-regen-btn"
-                    onClick={() => setSecretKey(generatePassphrase())}
-                  >
-                    <RefreshCw size={12} />
-                    <span>{c.regenKey}</span>
-                  </button>
-                </div>
-                <div className="crypto-hash mono">
-                  <span>{c.roomHashLabel}</span>
-                  <strong>{roomHash.slice(0, 28)}…</strong>
-                </div>
-              </div>
-            </div>
-
-            <div className="adv-col-panel">
-              <div className="panel-title-row">
-                <Server size={16} color="var(--text-1)" />
-                <h3>{c.relayHeading}</h3>
-              </div>
-              <p className="panel-copy">
-                {c.relayCopyBefore}
-                <code className="mono">fastdesk-relay-setup</code>
-                {c.relayCopyMid}
-                <code className="mono">fastdesk://relay?data=...</code>
-                {c.relayCopyAfter}
-              </p>
-
-              <div className="skill-cmd-box">
-                <pre className="mono skill-cmd-pre">{skillCmd}</pre>
-                <button type="button" className="crypto-regen-btn" onClick={copySkillCmd}>
-                  {copiedCmd ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedCmd ? c.copiedCmd : c.copyCmd}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="adv-block">
-          <div className="adv-subhead">
-            <h3 className="adv-title">{c.compareHeading}</h3>
-            <span className="mono adv-kicker">{c.compareKicker}</span>
-          </div>
-
-          <div className="compare-table-wrap">
-            <table className="compare-table">
-              <thead>
-                <tr>
-                  <th>{c.compareColMetric}</th>
-                  <th className="col-ours-head">{c.compareColOurs}</th>
-                  <th>{c.compareColOss}</th>
-                  <th>{c.compareColTheirs}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {c.compareRows.map((row) => (
-                  <tr key={row.metric}>
-                    <td className="col-metric">{row.metric}</td>
-                    <td className="col-ours">{row.fastdesk}</td>
-                    <td className="col-oss">{row.oss}</td>
-                    <td className="col-theirs">{row.commercial}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <div className="adv-docs-bar">
+          <span>{c.docsBarText}</span>
+          <button
+            type="button"
+            className="btn-secondary-flat"
+            onClick={() => onOpenDocs("architecture")}
+          >
+            <span>{c.docsBarCta}</span>
+            <ArrowRight size={13.5} />
+          </button>
         </div>
       </div>
     </section>

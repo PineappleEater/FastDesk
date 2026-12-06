@@ -98,9 +98,27 @@ export function ChromaShowcase({ lang }: { lang: Lang }) {
             <p className="chroma-lead">{c.lead}</p>
           </div>
           <div className="chroma-quick-presets">
-            <button type="button" onClick={() => setSplitPct(82)}>{c.preset444}</button>
-            <button type="button" onClick={() => setSplitPct(54)}>{c.preset5050}</button>
-            <button type="button" onClick={() => setSplitPct(18)}>{c.preset420}</button>
+            <button
+              type="button"
+              className={splitPct >= 70 ? "active" : ""}
+              onClick={() => setSplitPct(82)}
+            >
+              {c.preset444}
+            </button>
+            <button
+              type="button"
+              className={splitPct > 30 && splitPct < 70 ? "active" : ""}
+              onClick={() => setSplitPct(54)}
+            >
+              {c.preset5050}
+            </button>
+            <button
+              type="button"
+              className={splitPct <= 30 ? "active" : ""}
+              onClick={() => setSplitPct(18)}
+            >
+              {c.preset420}
+            </button>
           </div>
         </div>
 

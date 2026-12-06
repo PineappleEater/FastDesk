@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AdvantagesSection } from "./components/AdvantagesSection";
 import { ChromaShowcase } from "./components/ChromaShowcase";
+import { DocsPage } from "./components/DocsPage";
 import { DOWNLOAD_ITEMS, DownloadSection } from "./components/DownloadSection";
 import { HeroDesktopDemo } from "./components/HeroDesktopDemo";
 import { MobileDeviceShowcase } from "./components/MobileDeviceShowcase";
@@ -15,10 +16,15 @@ function detectInitialLang(): Lang {
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
+function readPageFromLocation(): "home" | "docs" {
+  return window.location.pathname.startsWith("/docs") ? "docs" : "home";
+}
+
 export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [lang, setLang] = useState<Lang>(() => detectInitialLang());
   const [detectedOs] = useState<PlatformKind>(() => detectVisitorOs());
+  const [page, setPage] = useState<"home" | "docs">(() => readPageFromLocation());
 
   const copy = COPY[lang];
 
@@ -34,6 +40,28 @@ export default function App() {
     } catch {}
   }, [lang, copy.pageTitle]);
 
+  useEffect(() => {
+    const onPopState = () => {
+      setPage(readPageFromLocation());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const navigateTo = useCallback((targetPage: "home" | "docs", hash?: string) => {
+    const cleanHash = hash ? hash.replace(/^#/, "") : "";
+    const nextUrl = targetPage === "docs" ? `/docs${cleanHash ? `#${cleanHash}` : ""}` : `/${cleanHash ? `#${cleanHash}` : ""}`;
+    window.history.pushState(null, "", nextUrl);
+    setPage(targetPage);
+    window.setTimeout(() => {
+      if (cleanHash) {
+        document.getElementById(cleanHash)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    }, 30);
+  }, []);
+
   const primaryItem =
     DOWNLOAD_ITEMS.find((d) => d.id === detectedOs) ?? DOWNLOAD_ITEMS[0];
 
@@ -46,18 +74,38 @@ export default function App() {
         onToggleLang={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
         detectedOs={detectedOs}
         downloadHref={primaryItem.url}
+        activePage={page}
+        onNavigate={navigateTo}
       />
       <main>
-        <HeroDesktopDemo lang={lang} detectedOs={detectedOs} downloadHref={primaryItem.url} />
-        <MobileDeviceShowcase lang={lang} />
-        <ChromaShowcase lang={lang} />
-        <AdvantagesSection lang={lang} />
-        <DownloadSection lang={lang} detectedOs={detectedOs} />
+        {page === "docs" ? (
+          <DocsPage lang={lang} onBackHome={() => navigateTo("home")} />
+        ) : (
+          <>
+            <HeroDesktopDemo lang={lang} detectedOs={detectedOs} downloadHref={primaryItem.url} />
+            <MobileDeviceShowcase lang={lang} />
+            <ChromaShowcase lang={lang} />
+            <AdvantagesSection lang={lang} onOpenDocs={(hash) => navigateTo("docs", hash)} />
+            <DownloadSection lang={lang} detectedOs={detectedOs} onOpenDocs={(hash) => navigateTo("docs", hash)} />
+          </>
+        )}
       </main>
       <footer className="site-footer">
         <div className="site-container site-footer-inner">
           <span className="mono">{copy.footer.left}</span>
-          <span>{copy.footer.right}</span>
+          <div className="site-footer-links">
+            <a
+              href="/docs"
+              className="footer-docs-link"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo("docs");
+              }}
+            >
+              {copy.footer.docsLink}
+            </a>
+            <span>{copy.footer.right}</span>
+          </div>
         </div>
       </footer>
     </>

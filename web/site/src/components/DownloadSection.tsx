@@ -42,16 +42,18 @@ function iconFor(id: PlatformKind) {
 export function DownloadSection({
   lang,
   detectedOs,
+  onOpenDocs,
 }: {
   lang: Lang;
   detectedOs: PlatformKind;
+  onOpenDocs?: (hash?: string) => void;
 }) {
   const c = COPY[lang].dl;
   const primary = DOWNLOAD_ITEMS.find((d) => d.id === detectedOs) ?? DOWNLOAD_ITEMS[0];
   const primaryCopy = c.items[primary.id];
 
   return (
-    <section id="downloads" className="section-subtle">
+    <section id="downloads" className="section-main">
       <div className="site-container">
         <div className="dl-hero-center">
           <div className="dl-icon-tile">
@@ -93,15 +95,29 @@ export function DownloadSection({
 
         <div className="dl-bottom-note">
           <span>{c.bottomNote}</span>
-          <a
-            href="https://github.com/PineappleEater/FastDesk/releases"
-            target="_blank"
-            rel="noreferrer"
-            className="dl-releases-link"
-          >
-            <span>{c.allReleases}</span>
-            <ExternalLink size={11.5} />
-          </a>
+          <div className="dl-bottom-links">
+            {onOpenDocs ? (
+              <a
+                href="/docs#quickstart"
+                className="dl-releases-link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenDocs("quickstart");
+                }}
+              >
+                <span>{c.docsLink}</span>
+              </a>
+            ) : null}
+            <a
+              href="https://github.com/PineappleEater/FastDesk/releases"
+              target="_blank"
+              rel="noreferrer"
+              className="dl-releases-link"
+            >
+              <span>{c.allReleases}</span>
+              <ExternalLink size={11.5} />
+            </a>
+          </div>
         </div>
       </div>
     </section>

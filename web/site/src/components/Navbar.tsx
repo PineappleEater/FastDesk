@@ -10,6 +10,8 @@ interface NavbarProps {
   onToggleLang: () => void;
   detectedOs: PlatformKind;
   downloadHref: string;
+  activePage: "home" | "docs";
+  onNavigate: (page: "home" | "docs", hash?: string) => void;
 }
 
 export function detectVisitorOs(): PlatformKind {
@@ -85,23 +87,49 @@ export function Navbar({
   onToggleLang,
   detectedOs,
   downloadHref,
+  activePage,
+  onNavigate,
 }: NavbarProps) {
   const nav = COPY[lang].nav;
+
+  function goSection(e: React.MouseEvent<HTMLAnchorElement>, hash?: string) {
+    e.preventDefault();
+    onNavigate("home", hash);
+  }
 
   return (
     <header className="site-nav">
       <div className="site-nav-pill">
-        <a href="#top" className="brand-link">
+        <a
+          href="/#top"
+          className="brand-link"
+          onClick={(e) => {
+            if (activePage === "docs") {
+              e.preventDefault();
+              onNavigate("home");
+            }
+          }}
+        >
           <FastDeskMark size={21} />
           <span>FastDesk</span>
         </a>
 
         <nav className="nav-links" aria-label={lang === "zh" ? "主导航" : "Primary Navigation"}>
-          <a href="#demo">{nav.demo}</a>
-          <a href="#mobile">{nav.mobile}</a>
-          <a href="#chroma">{nav.chroma}</a>
-          <a href="#advantages">{nav.advantages}</a>
-          <a href="#downloads">{nav.downloads}</a>
+          <a href="/#demo" onClick={(e) => goSection(e, "demo")}>{nav.demo}</a>
+          <a href="/#mobile" onClick={(e) => goSection(e, "mobile")}>{nav.mobile}</a>
+          <a href="/#chroma" onClick={(e) => goSection(e, "chroma")}>{nav.chroma}</a>
+          <a href="/#advantages" onClick={(e) => goSection(e, "advantages")}>{nav.advantages}</a>
+          <a href="/#downloads" onClick={(e) => goSection(e, "downloads")}>{nav.downloads}</a>
+          <a
+            href="/docs"
+            className={activePage === "docs" ? "active" : ""}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate("docs");
+            }}
+          >
+            {nav.docs}
+          </a>
         </nav>
 
         <div className="nav-actions">

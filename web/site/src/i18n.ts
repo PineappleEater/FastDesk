@@ -8,6 +8,7 @@ export interface SiteCopy {
     chroma: string;
     advantages: string;
     downloads: string;
+    docs: string;
     toggleToEnTitle: string;
     toggleToZhTitle: string;
     themeToDark: string;
@@ -212,6 +213,19 @@ export interface SiteCopy {
     stat3Label: string;
   };
   adv: {
+    sectionTitle: string;
+    sectionLead: string;
+    laneVideo: string;
+    laneInput: string;
+    relayCipher: string;
+    streamingBadge: string;
+    controllingBadge: string;
+    highlights: {
+      title: string;
+      desc: string;
+    }[];
+    docsBarText: string;
+    docsBarCta: string;
     pipelineHeading: string;
     pipelineLead: string;
     pipelineFastLabel: string;
@@ -266,6 +280,7 @@ export interface SiteCopy {
     lead: string;
     recommendedTag: string;
     bottomNote: string;
+    docsLink: string;
     allReleases: string;
     downloadExtPrefix: string;
     items: Record<
@@ -278,8 +293,41 @@ export interface SiteCopy {
       }
     >;
   };
+  docs: {
+    backHome: string;
+    eyebrow: string;
+    title: string;
+    lead: string;
+    toc: {
+      id: "quickstart" | "architecture" | "compare" | "relay" | "faq";
+      label: string;
+    }[];
+    quickstart: {
+      heading: string;
+      lead: string;
+      steps: {
+        num: string;
+        title: string;
+        desc: string;
+      }[];
+      tipsHeading: string;
+      tips: {
+        platform: string;
+        note: string;
+      }[];
+    };
+    faq: {
+      heading: string;
+      lead: string;
+      items: {
+        q: string;
+        a: string;
+      }[];
+    };
+  };
   footer: {
     left: string;
+    docsLink: string;
     right: string;
   };
 }
@@ -293,6 +341,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       chroma: "画质对比",
       advantages: "核心优势",
       downloads: "下载",
+      docs: "文档",
       toggleToEnTitle: "Switch to English",
       toggleToZhTitle: "切换为中文",
       themeToDark: "切换到深色模式",
@@ -304,11 +353,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "下载 iOS",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.2.1 · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.2.5 · macOS · Windows · iOS · Android",
       title: "120Hz 真彩，点对点直连",
-      sub: "完全免费开源，不限帧率与画质。采用显存零拷贝硬件管线与 HEVC 10-bit 4:4:4，跨网默认 P2P 直连，装完即可双向互控。",
+      sub: "免费开源，不限帧率与画质。装完即可双向互控。",
       ctaDemo: "试玩交互桌面",
-      specs: ["v0.2.1", "macOS · Windows · iOS · Android", "默认零中继 P2P", "开源构建"],
+      specs: ["v0.2.5", "macOS · Windows · iOS · Android", "默认零中继 P2P", "开源构建"],
       tabConsole: "控制台",
       tabRemote: "16:10 实景远控",
       windowTitle: "FastDesk · 本机同时作为控制端与被控端",
@@ -410,7 +459,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "手机和平板，一样好用",
-      lead: "iOS（SwiftUI + VideoToolbox）与 Android（Kotlin + MediaCodec）默认支持轻触屏幕直达点击，点击底部按钮可调出键盘输入文字与组合键，也可按需切换为触控板鼠标模式。",
+      lead: "默认触摸直控，键盘与触控板按需展开。",
       formIphonePortrait: "iPhone 竖屏",
       formIphoneLandscape: "iPhone 横屏",
       formIpad: "iPad Pro",
@@ -429,12 +478,12 @@ export const COPY: Record<Lang, SiteCopy> = {
       clearKey: "退格",
       touchTip: "直接轻触屏幕任意位置完成点击，不占画面",
       trackpadTip: "单指滑动光标，双键点击与拖拽锁定",
-      spec1Title: "所触即所得的默认触摸控制",
-      spec1Desc: "画面铺满视口，直接点击屏幕上的图标、标签或代码行就能触发点击；需要精确小目标选中时再按需展开触控板鼠标。",
-      spec2Title: "随时点击唤出键盘与组合键",
-      spec2Desc: "点按右侧手机底部「键盘」试打几个字或按下 Win、任务管理器，键盘上方同时提供 Ctrl / Alt / Win / Esc 快捷条。",
-      spec3Title: "Apple 液态玻璃浮层与真比例适配",
-      spec3Desc: "控制胶囊、键盘与面板采用半透明液态玻璃高光边界，可在 9:19.5、19.5:9 横屏与 iPad 4:3 间实时切换。",
+      spec1Title: "触摸直达，不遮挡画面",
+      spec1Desc: "画面铺满视口，点按即可触发远端点击。",
+      spec2Title: "随时调出键盘与组合键",
+      spec2Desc: "支持常用修饰键，可一键触发任务管理器。",
+      spec3Title: "触控板模式按需切换",
+      spec3Desc: "适合小按钮点选，自适应手机竖横屏与 iPad。",
       myDesktops: "我的桌面",
       roomReady: "P2P 房间就绪",
       lanBadge: "局域网 1ms",
@@ -476,7 +525,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     chroma: {
       heading: "红字、小字和代码，不再发虚",
-      lead: "普通远控常用的 4:2:0 会丢掉 75% 的色度像素，黑底红字和细笔画中文很容易发糊；FastDesk 默认走 HEVC 10-bit 4:4:4，不设会员解锁。",
+      lead: "默认开启 HEVC 10-bit 4:4:4，保留完整色彩分辨率。",
       preset444: "看 4:4:4 清晰度",
       preset5050: "50 / 50 对比",
       preset420: "看 4:2:0 模糊",
@@ -495,13 +544,40 @@ export const COPY: Record<Lang, SiteCopy> = {
       loupeSample444: "红字 · fn encode_hevc_444()",
       loupeSample420: "红字 · fn encode_hevc_420()",
       stat1Num: "120 Hz",
-      stat1Label: "高刷显示器帧率直出，滚动代码与拖动窗口跟手不拖影。",
+      stat1Label: "高刷直出，滚动跟手",
       stat2Num: "10-bit 4:4:4",
-      stat2Label: "完整色度采样，深色主题编辑器里的红蓝语法高亮清楚好辨认。",
-      stat3Num: "无会员分级",
-      stat3Label: "真彩和 120Hz 是远程桌面的基础体验，安装就能直接打开。",
+      stat2Label: "完整色度，红字锐利",
+      stat3Num: "免费开源",
+      stat3Label: "无会员墙，不限画质",
     },
     adv: {
+      sectionTitle: "快、清、直接连",
+      sectionLead: "免费开源，显存零拷贝渲染，默认点对点直连。",
+      laneVideo: "120Hz 4:4:4 视频流",
+      laneInput: "键鼠与 Sidecar",
+      relayCipher: "仅转发密文",
+      streamingBadge: "推流中",
+      controllingBadge: "实时操控",
+      highlights: [
+        {
+          title: "完全免费开源",
+          desc: "默认点对点直连，不经官方付费中继，不限帧率与画质。",
+        },
+        {
+          title: "显存零拷贝直出",
+          desc: "视频帧不进 WebView，原生 Metal 与 D3D11 渲染，120Hz 同样轻快。",
+        },
+        {
+          title: "每台电脑双向互控",
+          desc: "macOS 与 Windows 同包自带控制与被控，装完就能互连。",
+        },
+        {
+          title: "无账号、本地密钥",
+          desc: "125-bit 口令配 Ed25519 公钥校验，无需注册云账号。",
+        },
+      ],
+      docsBarText: "想了解零拷贝管线原理、与 RustDesk / 商业远控对比、或自建中继脚本？",
+      docsBarCta: "查看文档与帮助",
       pipelineHeading: "为什么更快、更流畅，而且完全免费",
       pipelineLead:
         "把游戏串流级的 120Hz 零拷贝硬件管线装进现代远程桌面，默认两台设备点对点直连——不烧官方中继带宽，自然没有会员墙与限速。",
@@ -536,7 +612,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
       ],
       heading: "不经过第三方服务器，两台电脑直接连",
-      lead: "安装时已经同时带上控制端与 Sidecar 被控服务，不用另下“被控端”；默认从最近的网络路径点对点直连。",
+      lead: "默认按最近路径点对点直连，装好即可互为主被控端。",
       flipDirection: "调换主控与被控方向",
       roleController: "主控发起",
       roleHost: "Sidecar 被控",
@@ -548,25 +624,25 @@ export const COPY: Record<Lang, SiteCopy> = {
           id: "lan",
           label: "同局域网直连",
           rtt: "1.2 ms",
-          desc: "同一 Wi-Fi 或有线内网下通过 UDP Beacon 自动发现对端，视频流和文件传满内网带宽。",
+          desc: "同一内网下自动发现对端，视频流和文件传满局域网带宽。",
         },
         {
           id: "campus",
           label: "校园网跨子网",
           rtt: "3.4 ms",
-          desc: "自动探测校内多网卡与直通路由，实验室到宿舍不必先绕公网兜一圈。",
+          desc: "直探测多网卡路由，校内直通不绕公网。",
         },
         {
           id: "quic",
           label: "跨网 QUIC 打洞",
           rtt: "16 ms",
-          desc: "不同城市与运营商网络优先双向打洞直连，不卡在商业中继带宽上。",
+          desc: "跨运营商优先 QUIC 双向打洞，不经过商业中继。",
         },
         {
           id: "selfhost",
           label: "可选个人盲中继",
           rtt: "按个人 VPS",
-          desc: "遇到严格企业防火墙无法直连时，才经过你自己的 Linux 云主机转发密文，中继看不到画面与密码。",
+          desc: "严格防火墙无法直连时走自建 VPS 转发密文。",
         },
       ],
       compareHeading: "和 RustDesk 及商业远控的架构差异",
@@ -613,54 +689,131 @@ export const COPY: Record<Lang, SiteCopy> = {
           commercial: "设备目录与登录态托管在厂商云端，私有化部署通常面向高价企业方案",
         },
       ],
-      secHeading: "125-bit 随机口令，不怕扫号撞车",
+      secHeading: "125-bit 随机密钥与设备公钥校验",
       secCopy:
-        "短数字 ID 在公开中继上容易被扫描或碰撞。FastDesk 在首次打开时生成 125-bit 高熵口令，并在本地哈希出房间标识后，再校验对方设备的 Ed25519 公钥。只有你允许的设备才能进入桌面。",
+        "短数字 ID 在公开节点上容易被枚举扫描。FastDesk 在首次启动时生成 125-bit 随机密钥，并在本地派生房间标识后校验对方设备的 Ed25519 公钥，仅已授权设备可建立连接。",
       regenKey: "重新生成",
-      roomHashLabel: "盲化房间哈希：",
-      relayHeading: "想帮朋友兜底？一条命令自建盲中继",
-      relayCopyBefore: "平时点对点直连不需要任何服务器。如果双方都在校园严格 NAT 后无法打洞，在自己的 Linux VPS 跑一遍内置的 ",
-      relayCopyMid: " 脚本，就会生成一个 ",
-      relayCopyAfter: " 导入链接；朋友用同一台机器中继时，也看不到你的任何电脑。",
+      roomHashLabel: "房间标识哈希：",
+      relayHeading: "支持自建私有加密中继",
+      relayCopyBefore: "日常点对点直连无需部署服务器。若双方均处于严格对称 NAT 或企业防火墙后无法直连，可在自有 Linux 服务器上运行内置的 ",
+      relayCopyMid: " 脚本生成 ",
+      relayCopyAfter: " 配置链接；中继节点仅转发加密流量，无法读取设备信息与画面内容。",
       copyCmd: "复制命令",
       copiedCmd: "已复制",
     },
     dl: {
       heading: "下载 FastDesk",
-      lead: "两台设备安装后扫码配对即可默认点对点直连，无广告与会员墙。",
+      lead: "免费开源，安装后扫码或输口令直接相连。",
       recommendedTag: "当前设备推荐",
-      bottomNote: "开源构建 · 桌面端同时包含控制端与 Sidecar 被控端",
-      allReleases: "查看全部版本与 SHA256",
+      bottomNote: "桌面端同时包含控制端与 Sidecar 被控端",
+      docsLink: "安装与使用帮助",
+      allReleases: "全部版本与 SHA256",
       downloadExtPrefix: "下载",
       items: {
         mac: {
           name: "macOS (Apple Silicon)",
           role: "控制 + 被控一体",
           spec: "macOS 13+ · .dmg",
-          note: "内置 VideoToolbox 120Hz 渲染与 Sidecar 服务；首次运行如提示未签名，请在「系统设置 - 隐私与安全性」点击一次「仍要打开」。",
+          note: "内置 VideoToolbox 120Hz 渲染与 Sidecar 被控服务。",
         },
         windows: {
           name: "Windows (x64)",
           role: "控制 + 被控一体",
           spec: "Windows 10/11 · .exe",
-          note: "整合 D3D11 客户端、Sidecar 后台服务与 Apollo 虚拟屏引导，安装即支持互控与物理防窥黑屏。",
+          note: "整合 D3D11 客户端、Sidecar 与 Apollo 虚拟屏。",
         },
         android: {
           name: "Android",
           role: "移动端控制端",
           spec: "Android 9+ · .apk",
-          note: "内置 Rust 零知识 P2P 内核、MediaCodec 低延迟解码、扫码加房与虚拟触控板。",
+          note: "内置 P2P 内核、MediaCodec 硬解与触摸直控。",
         },
         ios: {
           name: "iOS / iPadOS",
           role: "移动端控制端",
           spec: "iOS 16+ · .ipa",
-          note: "SwiftUI + AVSampleBufferDisplayLayer 硬解，支持竖屏、横屏与 iPad 外接键鼠操作。",
+          note: "SwiftUI + VideoToolbox 硬解，适配竖横屏与 iPad。",
         },
       },
     },
+    docs: {
+      backHome: "返回首页",
+      eyebrow: "文档与帮助",
+      title: "使用指南与技术架构",
+      lead: "安装配置、零拷贝管线原理、与其他远控对比，以及自建盲中继方式都在这里。",
+      toc: [
+        { id: "quickstart", label: "安装与上手" },
+        { id: "architecture", label: "零拷贝与 P2P 原理" },
+        { id: "compare", label: "与 RustDesk 等对比" },
+        { id: "relay", label: "125-bit 密钥与自建中继" },
+        { id: "faq", label: "常见问题" },
+      ],
+      quickstart: {
+        heading: "三步安装与连接",
+        lead: "macOS 和 Windows 安装同一个客户端即可互相控制；手机端用于控制桌面设备。",
+        steps: [
+          {
+            num: "01",
+            title: "在两台设备安装 FastDesk",
+            desc: "桌面端安装后同时启动界面与 Sidecar 后台服务，不需要再单独找“被控端”。",
+          },
+          {
+            num: "02",
+            title: "扫码或复制 125-bit 口令配对",
+            desc: "首次打开会在本地生成 125-bit 随机口令与 Ed25519 公钥指纹，无需注册账号。",
+          },
+          {
+            num: "03",
+            title: "按最近路径直接连接",
+            desc: "同局域网或跨网环境优先自动打洞点对点直连，进入桌面即可开启 120Hz 与 4:4:4。",
+          },
+        ],
+        tipsHeading: "各平台首次使用提示",
+        tips: [
+          {
+            platform: "macOS",
+            note: "当前测试包如提示来自未识别开发者，请在「系统设置 → 隐私与安全性」底部点击一次「仍要打开」，并在提示时授予屏幕录制与辅助功能权限。",
+          },
+          {
+            platform: "Windows",
+            note: "安装向导集成 Apollo 虚拟屏驱动（SudoVDA），无外接显示器或合盖主机也可按本机比例输出 120Hz 画面并支持物理防窥黑屏。",
+          },
+          {
+            platform: "iOS / Android",
+            note: "默认点按屏幕直达点击；点击底部工具条可随时展开虚拟键盘、快捷组合键或切换为触控板鼠标。",
+          },
+        ],
+      },
+      faq: {
+        heading: "常见问题",
+        lead: "平时用得最多的几个设置与排障说明。",
+        items: [
+          {
+            q: "为什么不收费也能不限 120Hz 和 4:4:4 真彩？",
+            a: "FastDesk 默认通过局域网 mDNS 和跨网 QUIC 打洞让两台设备直接通信，不经官方中心机房转发视频流。没有商业中继带宽账单，就不需要用低帧率或会员墙来回本。",
+          },
+          {
+            q: "125-bit 密钥是否会与其他设备冲突？",
+            a: "不会。短数字 ID 在公共节点上容易被枚举碰撞；FastDesk 在本机生成 125-bit 随机密钥并派生房间标识哈希，同时校验双方 Ed25519 设备公钥。即使共用同一台自建中继，不同工作区之间也完全隔离。",
+          },
+          {
+            q: "什么情况下需要配置自建中继？",
+            a: "绝大多数家庭宽带、手机热点与同校子网均可直接建立点对点连接。仅当双方均处于严格企业防火墙或对称 NAT 环境无法直连时，才需在自有 Linux 服务器运行 setup-relay.sh 部署加密中继。",
+          },
+          {
+            q: "在 Mac 上控制 Windows，终端 Ctrl+C 会不会被拦截？",
+            a: "不会。内置 2×2 智能快捷键矩阵在 Mac→Win 下将 Cmd+C/V 映射为 Ctrl+C/V，同时把物理 Ctrl 键原样透传给远端终端；也可以在控制中心一键切换物理透传模式。",
+          },
+          {
+            q: "完全开源吗，哪里看源码和构建脚本？",
+            a: "核心桌面端、Sidecar、P2P 隧道与各平台构建脚本全部开源在 GitHub（PineappleEater/FastDesk），下载页所有安装包也直接对应 GitHub Releases 构建产物。",
+          },
+        ],
+      },
+    },
     footer: {
-      left: "FastDesk v0.2.1 · HEVC 10-bit 4:4:4 · 端到端 QUIC P2P",
+      left: "FastDesk v0.2.5 · HEVC 10-bit 4:4:4 · 端到端 QUIC P2P",
+      docsLink: "文档与帮助",
       right: "macOS · Windows · iOS · Android",
     },
   },
@@ -672,6 +825,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       chroma: "4:4:4 Clarity",
       advantages: "Why FastDesk",
       downloads: "Download",
+      docs: "Docs",
       toggleToEnTitle: "Switch to English",
       toggleToZhTitle: "切换为中文",
       themeToDark: "Switch to Dark Theme",
@@ -683,11 +837,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "Download IPA",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.2.1 · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.2.5 · macOS · Windows · iOS · Android",
       title: "120Hz True Color, Direct P2P",
-      sub: "Free and open source with no FPS or chroma paywalls. Built on a zero-copy GPU pipeline, HEVC 10-bit 4:4:4, and direct P2P networking—every desktop works as both controller and host.",
+      sub: "Free, open source, and direct P2P. Zero paywalls on 120Hz or 4:4:4.",
       ctaDemo: "Try Interactive Desktop",
-      specs: ["v0.2.1", "macOS · Windows · iOS · Android", "Zero-Relay P2P Default", "Open Source"],
+      specs: ["v0.2.5", "macOS · Windows · iOS · Android", "Zero-Relay P2P Default", "Open Source"],
       tabConsole: "Console",
       tabRemote: "16:10 Remote Session",
       windowTitle: "FastDesk · Symmetric Controller & Host",
@@ -789,7 +943,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "Built for Phone and iPad Too",
-      lead: "iOS (SwiftUI + VideoToolbox) and Android (Kotlin + MediaCodec) default to direct tap-to-click anywhere on screen. Tap Keyboard to type or send shortcuts, or switch to Trackpad Mouse anytime.",
+      lead: "Direct tap-to-click by default. Keyboard and trackpad on demand.",
       formIphonePortrait: "iPhone Portrait",
       formIphoneLandscape: "iPhone Landscape",
       formIpad: "iPad Pro",
@@ -808,12 +962,12 @@ export const COPY: Record<Lang, SiteCopy> = {
       clearKey: "⌫",
       touchTip: "Tap anywhere on the remote desktop directly",
       trackpadTip: "Drag to aim cursor, click or lock drag below",
-      spec1Title: "Direct touch first, unobstructed view",
-      spec1Desc: "Tap any window, button, or terminal directly on screen. Need pixel-level dragging? Toggle Trackpad Mouse on demand.",
-      spec2Title: "Clickable on-screen keyboard & shortcuts",
-      spec2Desc: "Tap Keyboard inside the phone mockup to type live commands into the remote terminal or trigger Win / Task Manager.",
-      spec3Title: "Liquid Glass overlays across portrait, landscape & iPad",
-      spec3Desc: "Switch hardware form factors above to inspect mobile 9:19.5, 19.5:9, and tablet 4:3 ergonomics.",
+      spec1Title: "Direct touch first",
+      spec1Desc: "Tap any window, button, or code line right on screen.",
+      spec2Title: "Keyboard and shortcut strip",
+      spec2Desc: "Type live or trigger Win, Ctrl, and Task Manager anytime.",
+      spec3Title: "Trackpad mode when needed",
+      spec3Desc: "Switch to a precision pointer across phone or iPad layouts.",
       myDesktops: "My Desktops",
       roomReady: "P2P Room Ready",
       lanBadge: "LAN 1ms",
@@ -855,7 +1009,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     chroma: {
       heading: "Sharp Code and Fine Text",
-      lead: "Standard 4:2:0 streaming discards 75% of chroma resolution, smearing red keywords and thin glyphs on dark themes. FastDesk streams full HEVC 10-bit 4:4:4 with zero paywalls.",
+      lead: "Full HEVC 10-bit 4:4:4 by default with zero chroma subsampling.",
       preset444: "Inspect 4:4:4",
       preset5050: "50 / 50 Split",
       preset420: "Inspect 4:2:0",
@@ -874,13 +1028,40 @@ export const COPY: Record<Lang, SiteCopy> = {
       loupeSample444: "red · fn encode_hevc_444()",
       loupeSample420: "red · fn encode_hevc_420()",
       stat1Num: "120 Hz",
-      stat1Label: "Full high-refresh capture and Metal / D3D11 zero-copy presentation.",
+      stat1Label: "High-refresh output from GPU memory",
       stat2Num: "10-bit 4:4:4",
-      stat2Label: "Zero chroma downsampling so syntax highlighting stays native sharp.",
-      stat3Num: "No Paywalls",
-      stat3Label: "120Hz and true color are built-in defaults rather than subscription tiers.",
+      stat2Label: "Zero chroma blur on dark themes",
+      stat3Num: "Free & Open",
+      stat3Label: "No subscription gates on quality",
     },
     adv: {
+      sectionTitle: "Fast, Crisp, Direct",
+      sectionLead: "Free and open source, with zero-copy GPU presentation over direct P2P.",
+      laneVideo: "120Hz 4:4:4 Video",
+      laneInput: "Input & Sidecar",
+      relayCipher: "Encrypted Only",
+      streamingBadge: "Streaming",
+      controllingBadge: "Controlling",
+      highlights: [
+        {
+          title: "Free & Open Source",
+          desc: "Direct P2P skips central relay fees, so 120Hz and 4:4:4 stay unlocked.",
+        },
+        {
+          title: "Zero-Copy GPU Pipeline",
+          desc: "Video stays on GPU memory via Metal / D3D11 and never enters WebView.",
+        },
+        {
+          title: "Symmetric Host & Client",
+          desc: "Every Mac and Windows install can both send and receive sessions.",
+        },
+        {
+          title: "Local Keys, Zero Accounts",
+          desc: "125-bit local passphrases paired with Ed25519 peer allowlists.",
+        },
+      ],
+      docsBarText: "Want details on the zero-copy pipeline, RustDesk comparison, or self-hosted relay setup?",
+      docsBarCta: "Read Docs & Help",
       pipelineHeading: "Why It Is Faster, Smoother, and Completely Free",
       pipelineLead:
         "FastDesk puts a game-streaming 120Hz zero-copy GPU pipeline inside a cross-platform remote desktop with peer-to-peer QUIC by default—zero vendor relay bills means zero paywalls or FPS caps.",
@@ -915,7 +1096,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
       ],
       heading: "Direct Between Devices, Both Ways",
-      lead: "No separate host-only installer and no mandatory relay servers. Every Mac and Windows machine you set up can both control and accept incoming sessions over the shortest P2P path.",
+      lead: "Connects over the shortest direct path; every install acts as both controller and host.",
       flipDirection: "Reverse Control Direction",
       roleController: "Controller",
       roleHost: "Sidecar Host",
@@ -927,25 +1108,25 @@ export const COPY: Record<Lang, SiteCopy> = {
           id: "lan",
           label: "LAN mDNS",
           rtt: "1.2 ms",
-          desc: "Local UDP beacons discover nearby machines instantly and stream at full gigabit/Wi-Fi LAN throughput.",
+          desc: "Instant UDP discovery on the same Wi-Fi or wired network.",
         },
         {
           id: "campus",
           label: "Campus Subnet",
           rtt: "3.4 ms",
-          desc: "Multi-interface probing connects lab workstations directly across campus subnets without detours.",
+          desc: "Direct multi-interface routing across campus subnets.",
         },
         {
           id: "quic",
           label: "QUIC Hole-Punch",
           rtt: "16 ms",
-          desc: "Cross-carrier sessions exchange endpoint candidates and punch a direct bidirectional QUIC tunnel.",
+          desc: "Punches a direct encrypted QUIC tunnel across ISPs.",
         },
         {
           id: "selfhost",
           label: "Optional Private Relay",
           rtt: "Own VPS",
-          desc: "Only strict symmetric NATs fall back to your own Linux VPS blind relay—which only sees encrypted QUIC packets.",
+          desc: "Falls back to your own Linux VPS blind relay only behind strict firewalls.",
         },
       ],
       compareHeading: "Architecture vs. RustDesk & Commercial Tools",
@@ -1006,40 +1187,117 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     dl: {
       heading: "Download FastDesk",
-      lead: "Install on two machines, scan or paste your workspace pairing secret, and connect peer-to-peer.",
+      lead: "Free and open source. Install and pair peer-to-peer.",
       recommendedTag: "Recommended",
-      bottomNote: "Open source builds · Desktop installers bundle Controller + Sidecar Host",
-      allReleases: "All Releases & SHA256 Checksums",
+      bottomNote: "Desktop installers bundle both Controller and Sidecar Host",
+      docsLink: "Install & Setup Guide",
+      allReleases: "All Releases & SHA256",
       downloadExtPrefix: "Download",
       items: {
         mac: {
           name: "macOS (Apple Silicon)",
           role: "Controller + Host",
           spec: "macOS 13+ · .dmg",
-          note: "Bundles VideoToolbox 120Hz renderer & Sidecar. On first launch, allow once in Privacy & Security if prompted.",
+          note: "VideoToolbox 120Hz renderer with bundled Sidecar service.",
         },
         windows: {
           name: "Windows (x64)",
           role: "Controller + Host",
           spec: "Windows 10/11 · .exe",
-          note: "Includes D3D11 MediaFoundation client, Sidecar background host, and Apollo virtual display guidance.",
+          note: "D3D11 client, Sidecar background host, and Apollo virtual display.",
         },
         android: {
           name: "Android",
           role: "Mobile Controller",
           spec: "Android 9+ · .apk",
-          note: "Ships the Rust zero-knowledge P2P engine, hardware MediaCodec decoder, QR pairing, and virtual trackpad.",
+          note: "Rust P2P engine, MediaCodec decoding, and direct touch control.",
         },
         ios: {
           name: "iOS / iPadOS",
           role: "Mobile Controller",
           spec: "iOS 16+ · .ipa",
-          note: "SwiftUI + AVSampleBufferDisplayLayer hardware decoding across portrait, landscape, and iPad Pro layouts.",
+          note: "SwiftUI + VideoToolbox across portrait, landscape, and iPad.",
         },
       },
     },
+    docs: {
+      backHome: "Back to Home",
+      eyebrow: "Docs & Help",
+      title: "Setup Guide & Architecture",
+      lead: "Installation tips, zero-copy streaming pipeline details, tool comparisons, and blind relay setup.",
+      toc: [
+        { id: "quickstart", label: "Install & Setup" },
+        { id: "architecture", label: "Zero-Copy & P2P" },
+        { id: "compare", label: "vs. RustDesk & Others" },
+        { id: "relay", label: "Keys & Private Relay" },
+        { id: "faq", label: "FAQ" },
+      ],
+      quickstart: {
+        heading: "Get Started in Three Steps",
+        lead: "Install the same desktop package on both Mac and Windows to control either direction; use iOS/Android apps to control from mobile.",
+        steps: [
+          {
+            num: "01",
+            title: "Install FastDesk",
+            desc: "Desktop installers register both the controller UI and Sidecar background host service together.",
+          },
+          {
+            num: "02",
+            title: "Pair with 125-bit Secret",
+            desc: "Scan the QR code or paste the locally generated passphrase—no cloud account signup needed.",
+          },
+          {
+            num: "03",
+            title: "Connect Direct P2P",
+            desc: "Sessions pick LAN mDNS or QUIC hole-punching automatically with full 120Hz and 4:4:4 enabled.",
+          },
+        ],
+        tipsHeading: "Platform Setup Notes",
+        tips: [
+          {
+            platform: "macOS",
+            note: "If macOS prompts about an unsigned preview build, click Open Anyway once under System Settings -> Privacy & Security and grant Screen Recording + Accessibility.",
+          },
+          {
+            platform: "Windows",
+            note: "Includes Apollo virtual display (SudoVDA) setup for headless hosts, adaptive resolution matching, and physical privacy blackout.",
+          },
+          {
+            platform: "iOS / Android",
+            note: "Direct touch clicks immediately at any coordinate; expand the bottom glass bar anytime for the keyboard or trackpad mouse.",
+          },
+        ],
+      },
+      faq: {
+        heading: "Frequently Asked Questions",
+        lead: "Practical answers for daily setup and troubleshooting.",
+        items: [
+          {
+            q: "Why are 120Hz and 4:4:4 free with no tier limits?",
+            a: "FastDesk connects peers directly via LAN mDNS and QUIC hole-punching rather than paying for central video relay clusters, so we do not need FPS caps or chroma paywalls.",
+          },
+          {
+            q: "Can 125-bit pairing secrets collide with someone else?",
+            a: "No. Unlike short numeric IDs on shared servers, FastDesk generates a 125-bit random secret locally, derives a blinded room hash, and verifies Ed25519 peer keys—even if sharing a private relay.",
+          },
+          {
+            q: "When do I need a private relay server?",
+            a: "Only when both machines sit behind strict corporate firewalls or symmetric NATs that block UDP hole-punching. Otherwise P2P connects directly with zero servers.",
+          },
+          {
+            q: "How do Mac shortcuts work when controlling Windows?",
+            a: "The built-in 2×2 keymap maps Cmd+C/V to Ctrl+C/V while leaving physical Ctrl untouched for remote terminals, with a one-click passthrough toggle.",
+          },
+          {
+            q: "Where are the source code and release binaries?",
+            a: "Everything—desktop clients, Sidecar host, P2P tunnel, and build scripts—lives open source under PineappleEater/FastDesk on GitHub.",
+          },
+        ],
+      },
+    },
     footer: {
-      left: "FastDesk v0.2.1 · HEVC 10-bit 4:4:4 · End-to-End QUIC P2P",
+      left: "FastDesk v0.2.5 · HEVC 10-bit 4:4:4 · End-to-End QUIC P2P",
+      docsLink: "Docs & Help",
       right: "macOS · Windows · iOS · Android",
     },
   },
