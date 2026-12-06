@@ -225,6 +225,8 @@ typedef struct {
     BOOL _topbarHovered;
     BOOL _alwaysOnTop;
     BOOL _miniMode;
+    BOOL _morphingFrame;
+    BOOL _closingAnimated;
     NSRect _savedNormalFrame;
     NSRect _savedWindowedFrame;
     NSTimer *_fsHideTimer;
@@ -237,6 +239,7 @@ typedef struct {
 - (void)onPointerDistFromTop:(CGFloat)dist;
 - (void)setTopbarHovered:(BOOL)hovered;
 - (void)toggleCustomFullScreen:(id)sender;
+- (void)beginAnimatedCloseWithRelease:(void (*)(void *))releaseCb ctx:(void *)releaseCtx;
 @end
 
 static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
@@ -325,8 +328,17 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     atomic_store(&_videoW, w);
     atomic_store(&_videoH, h);
     fd_run_on_main(^{
+        BOOL wasHidden = self->_videoView.hidden;
         self->_videoView.hidden = !active;
         [self applyVideoScaleLayout];
+        if (active && wasHidden && self->_videoView.layer) {
+            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            fade.fromValue = @(0.0);
+            fade.toValue = @(1.0);
+            fade.duration = 0.11;
+            fade.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+            [self->_videoView.layer addAnimation:fade forKey:@"fdFirstFrameFade"];
+        }
     });
 }
 
@@ -791,55 +803,96 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 
 - (void)toggleCustomFullScreen:(id)sender {
     (void)sender;
-    if (!_streamWindow) return;
+    if (!_streamWindow || _morphingFrame || _closingAnimated) return;
     [self cancelFsHideTimer];
+    NSWindow *win = _streamWindow;
+
     if (!_isFullScreen) {
-        _savedWindowedFrame = _streamWindow.frame;
-        NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
-        NSRect fsRect = scr.frame;
+        _savedWindowedFrame = win.frame;
+        NSScreen *scr = win.screen ?: [NSScreen mainScreen];
+        NSRect fsRect = scr ? scr.frame : win.frame;
         _isFullScreen = YES;
+        _morphingFrame = YES;
         _fsTopBarVisible = NO;
         _topbarHovered = NO;
         _menuExpanded = NO;
         _overlayHeight = kTopBarHeight;
-        _streamWindow.styleMask = NSWindowStyleMaskBorderless;
-        _streamWindow.backgroundColor = [NSColor blackColor];
-        if (_streamWindow.contentView.layer) {
-            _streamWindow.contentView.layer.backgroundColor = [NSColor blackColor].CGColor;
+
+        if (_orbWindow) {
+            _orbWindow.alphaValue = 0.0;
+            _orbWindow.ignoresMouseEvents = YES;
         }
-        [_streamWindow setFrame:fsRect display:YES animate:NO];
+
+        win.styleMask = NSWindowStyleMaskBorderless;
+        win.backgroundColor = [NSColor blackColor];
+        if (win.contentView.layer) {
+            win.contentView.layer.backgroundColor = [NSColor blackColor].CGColor;
+        }
+        [win setFrame:_savedWindowedFrame display:YES animate:NO];
         [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar];
-        [_streamWindow makeKeyAndOrderFront:nil];
-        if (_metalView) [_streamWindow makeFirstResponder:_metalView];
-        [self layoutViews];
+        [win makeKeyAndOrderFront:nil];
+
+        __weak FastDeskWindowController *weakSelf = self;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.16;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+            [win.animator setFrame:fsRect display:YES];
+        } completionHandler:^{
+            FastDeskWindowController *s = weakSelf;
+            if (!s || !s->_streamWindow || s->_closingAnimated) return;
+            s->_morphingFrame = NO;
+            [s->_streamWindow setFrame:fsRect display:YES animate:NO];
+            [s layoutViews];
+            if (s->_metalView) [s->_streamWindow makeFirstResponder:s->_metalView];
+        }];
     } else {
         _isFullScreen = NO;
+        _morphingFrame = YES;
         _fsTopBarVisible = NO;
         _topbarHovered = NO;
         _menuExpanded = NO;
         _overlayHeight = kTopBarHeight;
+
+        if (_orbWindow) {
+            _orbWindow.alphaValue = 0.0;
+            _orbWindow.ignoresMouseEvents = YES;
+        }
         [NSApp setPresentationOptions:NSApplicationPresentationDefault];
-        _streamWindow.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
-                                  NSWindowStyleMaskFullSizeContentView;
-        _streamWindow.titleVisibility = NSWindowTitleHidden;
-        _streamWindow.titlebarAppearsTransparent = YES;
-        _streamWindow.acceptsMouseMovedEvents = YES;
-        NSButton *zoomBtn = [_streamWindow standardWindowButton:NSWindowZoomButton];
-        if (zoomBtn) {
-            zoomBtn.target = self;
-            zoomBtn.action = @selector(toggleCustomFullScreen:);
-        }
-        if (_savedWindowedFrame.size.width > 100.0) {
-            [_streamWindow setFrame:_savedWindowedFrame display:YES animate:NO];
-        }
-        _streamWindow.level = (_alwaysOnTop || _miniMode)
-            ? NSFloatingWindowLevel
-            : NSNormalWindowLevel;
-        fd_apply_window_appearance(_streamWindow, _themeMode, YES);
-        [_streamWindow makeKeyAndOrderFront:nil];
-        if (_metalView) [_streamWindow makeFirstResponder:_metalView];
-        [self layoutViews];
+
+        NSRect targetRect = (_savedWindowedFrame.size.width > 100.0)
+            ? _savedWindowedFrame
+            : NSMakeRect(120, 100, 1280, 820);
+
+        __weak FastDeskWindowController *weakSelf = self;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.15;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+            [win.animator setFrame:targetRect display:YES];
+        } completionHandler:^{
+            FastDeskWindowController *s = weakSelf;
+            if (!s || !s->_streamWindow || s->_closingAnimated) return;
+            NSWindow *w = s->_streamWindow;
+            w.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                          NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                          NSWindowStyleMaskFullSizeContentView;
+            w.titleVisibility = NSWindowTitleHidden;
+            w.titlebarAppearsTransparent = YES;
+            w.acceptsMouseMovedEvents = YES;
+            NSButton *zoomBtn = [w standardWindowButton:NSWindowZoomButton];
+            if (zoomBtn) {
+                zoomBtn.target = s;
+                zoomBtn.action = @selector(toggleCustomFullScreen:);
+            }
+            w.level = (s->_alwaysOnTop || s->_miniMode)
+                ? NSFloatingWindowLevel
+                : NSNormalWindowLevel;
+            fd_apply_window_appearance(w, s->_themeMode, YES);
+            [w setFrame:targetRect display:YES animate:NO];
+            s->_morphingFrame = NO;
+            [w makeKeyAndOrderFront:nil];
+            if (s->_metalView) [w makeFirstResponder:s->_metalView];
+            [s layoutViews];
+        }];
     }
 }
 
@@ -892,12 +945,13 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
     }
 
-    BOOL showBar = !_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered;
+    BOOL showBar = !_morphingFrame && (!_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered);
     orb.ignoresMouseEvents = !showBar;
     CGFloat targetAlpha = showBar ? 1.0 : 0.0;
     if (fabs(orb.alphaValue - targetAlpha) > 0.01) {
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-            ctx.duration = showBar ? 0.14 : 0.18;
+            ctx.duration = showBar ? 0.12 : 0.15;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
             orb.animator.alphaValue = targetAlpha;
         }];
     }
@@ -923,8 +977,78 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     }
 }
 
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    if (_closingAnimated) return YES;
+    [self beginAnimatedCloseWithRelease:NULL ctx:NULL];
+    return NO;
+}
+
+- (void)beginAnimatedCloseWithRelease:(void (*)(void *))releaseCb ctx:(void *)releaseCtx {
+    if (_closingAnimated) {
+        if (releaseCb) releaseCb(releaseCtx);
+        return;
+    }
+    _closingAnimated = YES;
+    atomic_store(&_active, false);
+
+    if (_isFullScreen) {
+        [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+    }
+    [self cancelFsHideTimer];
+    if (_metalView) {
+        _metalView->_keyCb = NULL;
+        [_metalView stopDisplayLink];
+    }
+    fd_ml_stop_async();
+
+    // Immediately detach shared orb window at 0ms so rapid reconnects never conflict
+    NSWindow *orb = _orbWindow;
+    _orbWindow = nil;
+    if (orb && _streamWindow) {
+        orb.alphaValue = 1.0;
+        orb.ignoresMouseEvents = NO;
+        [_streamWindow removeChildWindow:orb];
+        [orb orderOut:nil];
+    }
+
+    FastDeskClosedCallback closedCb = _closedCb;
+    _closedCb = NULL;
+    if (closedCb) {
+        closedCb(_cbCtx);
+    }
+
+    NSWindow *win = _streamWindow;
+    if (!win) {
+        _metalView = nil;
+        if (releaseCb) releaseCb(releaseCtx);
+        return;
+    }
+
+    win.ignoresMouseEvents = YES;
+    NSRect cur = win.frame;
+    CGFloat dx = round(cur.size.width * 0.012);
+    CGFloat dy = round(cur.size.height * 0.012);
+    NSRect endRect = NSInsetRect(cur, dx, dy);
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.12;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.32 :0.0 :0.67 :0.0];
+        win.animator.alphaValue = 0.0;
+        [win.animator setFrame:endRect display:YES];
+    } completionHandler:^{
+        win.delegate = nil;
+        [win orderOut:nil];
+        [win close];
+        self->_streamWindow = nil;
+        self->_metalView = nil;
+        if (releaseCb) releaseCb(releaseCtx);
+    }];
+}
+
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
+    if (_closingAnimated) return;
     atomic_store(&_active, false);
     if (_isFullScreen) {
         [NSApp setPresentationOptions:NSApplicationPresentationDefault];
@@ -1014,22 +1138,44 @@ void *fastdesk_mac_open_stream(const char *title,
 
         ctrl->_streamWindow = win;
         ctrl->_metalView = mv;
-        ctrl->_savedNormalFrame = win.frame;
+        NSRect finalFrame = win.frame;
+        ctrl->_savedNormalFrame = finalFrame;
+        ctrl->_morphingFrame = YES;
 
-        [win makeKeyAndOrderFront:nil];
-        [win makeFirstResponder:mv];
+        NSRect startFrame = NSInsetRect(
+            finalFrame,
+            round(finalFrame.size.width * 0.014),
+            round(finalFrame.size.height * 0.014)
+        );
+        [win setFrame:startFrame display:NO animate:NO];
+        win.alphaValue = 0.0;
 
         if (orbWin) {
             ctrl->_orbWindow = orbWin;
             orbWin.opaque = NO;
             orbWin.backgroundColor = [NSColor clearColor];
             orbWin.hasShadow = NO;
-            orbWin.ignoresMouseEvents = NO;
-            orbWin.alphaValue = 1.0;
-            [ctrl layoutViews];
+            orbWin.ignoresMouseEvents = YES;
+            orbWin.alphaValue = 0.0;
             [win addChildWindow:orbWin ordered:NSWindowAbove];
-            [orbWin orderFront:nil];
         }
+
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:mv];
+
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.14;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+            win.animator.alphaValue = 1.0;
+            [win.animator setFrame:finalFrame display:YES];
+        } completionHandler:^{
+            if (!ctrl->_closingAnimated && ctrl->_streamWindow) {
+                ctrl->_morphingFrame = NO;
+                [ctrl->_streamWindow setFrame:finalFrame display:YES animate:NO];
+                [ctrl layoutViews];
+                if (orbWin) [orbWin orderFront:nil];
+            }
+        }];
 
         if (hasML) {
             FastDeskMoonlightParams p = mlCopy;
@@ -1144,19 +1290,42 @@ void fastdesk_mac_set_window_options(void *handle,
             atomic_store(&ctrl->_metalView->_readOnly, read_only);
             [ctrl->_metalView applyVideoScaleLayout];
         }
-        if (ctrl->_streamWindow && !ctrl->_isFullScreen) {
+        if (ctrl->_streamWindow && !ctrl->_isFullScreen && !ctrl->_closingAnimated) {
+            ctrl->_streamWindow.level = (ctrl->_alwaysOnTop || ctrl->_miniMode)
+                ? NSFloatingWindowLevel
+                : NSNormalWindowLevel;
+            NSRect targetFrame = NSZeroRect;
+            BOOL animateResize = NO;
             if (ctrl->_miniMode && !oldMini) {
                 ctrl->_savedNormalFrame = ctrl->_streamWindow.frame;
                 NSRect cur = ctrl->_streamWindow.frame;
                 CGFloat topY = NSMaxY(cur);
-                NSRect miniRect = NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0);
-                [ctrl->_streamWindow setFrame:miniRect display:YES animate:YES];
+                targetFrame = NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0);
+                animateResize = YES;
             } else if (!ctrl->_miniMode && oldMini && ctrl->_savedNormalFrame.size.width > 100.0) {
-                [ctrl->_streamWindow setFrame:ctrl->_savedNormalFrame display:YES animate:YES];
+                targetFrame = ctrl->_savedNormalFrame;
+                animateResize = YES;
             }
-            ctrl->_streamWindow.level = (ctrl->_alwaysOnTop || ctrl->_miniMode)
-                ? NSFloatingWindowLevel
-                : NSNormalWindowLevel;
+            if (animateResize) {
+                ctrl->_morphingFrame = YES;
+                if (ctrl->_orbWindow) {
+                    ctrl->_orbWindow.alphaValue = 0.0;
+                    ctrl->_orbWindow.ignoresMouseEvents = YES;
+                }
+                NSWindow *w = ctrl->_streamWindow;
+                [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                    ctx.duration = 0.15;
+                    ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+                    [w.animator setFrame:targetFrame display:YES];
+                } completionHandler:^{
+                    if (!ctrl->_closingAnimated && ctrl->_streamWindow) {
+                        ctrl->_morphingFrame = NO;
+                        [ctrl->_streamWindow setFrame:targetFrame display:YES animate:NO];
+                        [ctrl layoutViews];
+                    }
+                }];
+                return;
+            }
         }
         if (ctrl->_fsPinTopBar && ctrl->_isFullScreen) {
             [ctrl cancelFsHideTimer];
@@ -1266,27 +1435,7 @@ void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *c
     FastDeskWindowController *ctrl = (__bridge_transfer FastDeskWindowController *)handle;
     fd_ml_stop_async();
     fd_run_on_main(^{
-        atomic_store(&ctrl->_active, false);
-        if (ctrl->_isFullScreen) {
-            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
-        }
-        [ctrl cancelFsHideTimer];
-        if (ctrl->_metalView) {
-            ctrl->_metalView->_keyCb = NULL;
-            [ctrl->_metalView stopDisplayLink];
-        }
-        ctrl->_closedCb = NULL;
-        NSWindow *orb = ctrl->_orbWindow;
-        if (orb && ctrl->_streamWindow) {
-            orb.alphaValue = 1.0;
-            orb.ignoresMouseEvents = NO;
-            [ctrl->_streamWindow removeChildWindow:orb];
-            [orb orderOut:nil];
-        }
-        ctrl->_streamWindow.delegate = nil;
-        [ctrl->_streamWindow close];
-        ctrl->_streamWindow = nil;
-        ctrl->_metalView = nil;
-        if (release_cb) release_cb(cb_ctx);
+        // Retain ctrl across the 120ms close animation block until completionHandler finishes
+        [ctrl beginAnimatedCloseWithRelease:release_cb ctx:cb_ctx];
     });
 }

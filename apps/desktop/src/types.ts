@@ -196,3 +196,32 @@ export interface UpdateProgressEvent {
   percent: number;
   message: string;
 }
+
+export interface ConnectStepItem {
+  idx: number;
+  label: string;
+  state: "pending" | "active" | "done" | "error";
+  ms: number | null;
+  meta: string;
+}
+
+export interface ConnectStageEvent {
+  session_seq: number;
+  stage: number;
+  status: "running" | "done" | "error";
+  percent: number;
+  elapsed_ms: number;
+  host_name: string;
+  local_name: string;
+  link_mode: string;
+  rtt_ms: number | null;
+  protocol_line: string;
+  steps: ConnectStepItem[];
+}
+
+export interface ScanProgressEvent {
+  phase: "start" | "p2p" | "tailscale" | "done";
+  percent: number;
+  message: string;
+  count: number;
+}

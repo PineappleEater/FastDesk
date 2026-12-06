@@ -54,6 +54,8 @@ import type {
   AppVersionInfo,
   AppUpdateInfo,
   UpdateProgressEvent,
+  ConnectStageEvent,
+  ScanProgressEvent,
 } from "./types";
 
 interface ConsoleViewProps {
@@ -224,6 +226,12 @@ export default function ConsoleView({
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
 
+  // Hardcore Connection Probe & Scan Telemetry state
+  const [connectProbe, setConnectProbe] = useState<ConnectStageEvent | null>(null);
+  const [probeVisible, setProbeVisible] = useState(false);
+  const [scanState, setScanState] = useState<ScanProgressEvent | null>(null);
+  const probeHideTimer = useRef<number | null>(null);
+
   async function checkAppUpdate(manual = false) {
     if (updateChecking || updateInstalling) return;
     setUpdateChecking(true);
@@ -334,6 +342,43 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    let unlistenConnect: (() => void) | null = null;
+    listen<ConnectStageEvent>("fastdesk-connect-stage", (ev) => {
+      if (probeHideTimer.current) {
+        window.clearTimeout(probeHideTimer.current);
+        probeHideTimer.current = null;
+      }
+      setConnectProbe(ev.payload);
+      setProbeVisible(true);
+      if (ev.payload.status === "done") {
+        probeHideTimer.current = window.setTimeout(() => {
+          setProbeVisible(false);
+        }, 520);
+      } else if (ev.payload.status === "error") {
+        probeHideTimer.current = window.setTimeout(() => {
+          setProbeVisible(false);
+        }, 1800);
+      }
+    })
+      .then((fn) => {
+        unlistenConnect = fn;
+      })
+      .catch(() => {});
+
+    let unlistenScan: (() => void) | null = null;
+    listen<ScanProgressEvent>("fastdesk-scan-progress", (ev) => {
+      setScanState(ev.payload);
+      if (ev.payload.phase === "done") {
+        window.setTimeout(() => {
+          setScanState((cur) => (cur?.phase === "done" ? null : cur));
+        }, 900);
+      }
+    })
+      .then((fn) => {
+        unlistenScan = fn;
+      })
+      .catch(() => {});
+
     const bgCheckTimer = setTimeout(() => {
       checkAppUpdate(false);
     }, 2200);
@@ -349,7 +394,10 @@ export default function ConsoleView({
     return () => {
       clearInterval(t);
       clearTimeout(bgCheckTimer);
+      if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
       if (unlistenUpdate) unlistenUpdate();
+      if (unlistenConnect) unlistenConnect();
+      if (unlistenScan) unlistenScan();
     };
   }, []);
 
@@ -468,6 +516,27 @@ export default function ConsoleView({
     }
     if (connecting) return;
     setConnecting(true);
+    setProbeVisible(true);
+    setConnectProbe({
+      session_seq: 0,
+      stage: 1,
+      status: "running",
+      percent: 6,
+      elapsed_ms: 0,
+      host_name: dev.name,
+      local_name: wsConfig.device_name || "FastDesk",
+      link_mode: "probing",
+      rtt_ms: dev.rtt_ms,
+      protocol_line: `ICE/QUIC :: Probing routes -> ${dev.ip}:${dev.media_port}`,
+      steps: [
+        { idx: 1, label: "四路并发寻径与加密隧道", state: "active", ms: null, meta: "探测中" },
+        { idx: 2, label: "被控端硬件编码器握手", state: "pending", ms: null, meta: "" },
+        { idx: 3, label: "零知识双向鉴权与防窥下发", state: "pending", ms: null, meta: "" },
+        { idx: 4, label: "虚拟超级屏与色彩管线挂载", state: "pending", ms: null, meta: "" },
+        { idx: 5, label: "RTSP / ENet 低延迟流通道", state: "pending", ms: null, meta: "" },
+        { idx: 6, label: "首帧 IDR 硬件零拷贝上屏", state: "pending", ms: null, meta: "" },
+      ],
+    });
     setTerminalPopover(false);
     const [rw, rh] = parseSelectedDims();
     const usePreset: QualityPreset = preset;
@@ -1070,6 +1139,17 @@ export default function ConsoleView({
           </div>
         </header>
 
+        {/* Precision Device Discovery Scan Bar */}
+        <div className={`fd-scan-bar-wrap ${scanState || refreshingNodes ? "active" : ""}`}>
+          <div
+            className="fd-scan-bar-fill"
+            style={{ width: `${scanState ? scanState.percent : refreshingNodes ? 45 : 0}%` }}
+          />
+          {scanState && (
+            <span className="fd-scan-caption fd-mono">{scanState.message}</span>
+          )}
+        </div>
+
         <div className="fd-content">
           {navSection === "device" && currentDevice ? (
             <div className="fd-stage" key={currentDevice.id}>
@@ -1321,7 +1401,9 @@ export default function ConsoleView({
                   {/* Real Live Screenshot / Wallpaper Hero Card (Remote Peers Only) */}
                   <section className="fd-hero-card">
                     <div
-                      className="fd-hero-banner"
+                      className={`fd-hero-banner ${
+                        connecting || probeVisible ? "probing" : ""
+                      }`}
                       onClick={() => launchDesktop(currentDevice)}
                     >
                       {activePreview ? (
@@ -1337,43 +1419,191 @@ export default function ConsoleView({
                       )}
                       <div className="fd-hero-vignette" />
 
-                      <div
-                        className={`fd-hero-topmeta ${
-                          previewLoading ? "loading" : ""
-                        }`}
-                      >
-                        <span className="fd-preview-tag">
-                          {!currentDevice.online
-                            ? "离线缓存"
-                            : activePreview?.source === "live"
-                            ? "实时桌面"
-                            : activePreview?.source === "wallpaper"
-                            ? "系统壁纸"
-                            : `${currentDevice.ip}:${currentDevice.media_port}`}
-                        </span>
-                        {currentDevice.online && (
-                          <button
-                            className="fd-preview-refresh"
-                            title="立即刷新远端预览图"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              loadDevicePreview(currentDevice, true);
-                            }}
-                          >
-                            <RefreshCw
-                              size={13}
-                              className={previewLoading ? "fd-spin" : ""}
-                            />
-                          </button>
-                        )}
-                      </div>
+                      {!(connecting || probeVisible) && (
+                        <div
+                          className={`fd-hero-topmeta ${
+                            previewLoading ? "loading" : ""
+                          }`}
+                        >
+                          <span className="fd-preview-tag">
+                            {!currentDevice.online
+                              ? "离线缓存"
+                              : activePreview?.source === "live"
+                              ? "实时桌面"
+                              : activePreview?.source === "wallpaper"
+                              ? "系统壁纸"
+                              : `${currentDevice.ip}:${currentDevice.media_port}`}
+                          </span>
+                          {currentDevice.online && (
+                            <button
+                              className="fd-preview-refresh"
+                              title="立即刷新远端预览图"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                loadDevicePreview(currentDevice, true);
+                              }}
+                            >
+                              <RefreshCw
+                                size={13}
+                                className={previewLoading ? "fd-spin" : ""}
+                              />
+                            </button>
+                          )}
+                        </div>
+                      )}
 
-                      <div className="fd-enter-cta">
-                        <span>{connecting ? "正在连接..." : "进入桌面"}</span>
-                        <span className="fd-enter-arrow">
-                          <ArrowRight size={19} strokeWidth={1.6} />
-                        </span>
-                      </div>
+                      {(connecting || probeVisible) && connectProbe ? (
+                        <div
+                          className="fd-probe-hud"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {/* 1. Four-Lane Live Path Probe Topology SVG */}
+                          <div className="fd-probe-topo">
+                            <svg
+                              viewBox="0 0 520 68"
+                              className="fd-probe-svg"
+                              aria-hidden="true"
+                            >
+                              {/* Left Local Node */}
+                              <rect
+                                x="2"
+                                y="19"
+                                width="96"
+                                height="30"
+                                rx="4"
+                                className="fd-topo-node"
+                              />
+                              <text x="50" y="32" textAnchor="middle" className="fd-topo-role">
+                                LOCAL
+                              </text>
+                              <text x="50" y="43" textAnchor="middle" className="fd-topo-name">
+                                {(connectProbe.local_name || "THIS-MAC").slice(0, 12)}
+                              </text>
+
+                              {/* Right Host Node */}
+                              <rect
+                                x="422"
+                                y="19"
+                                width="96"
+                                height="30"
+                                rx="4"
+                                className="fd-topo-node"
+                              />
+                              <text x="470" y="32" textAnchor="middle" className="fd-topo-role">
+                                TARGET
+                              </text>
+                              <text x="470" y="43" textAnchor="middle" className="fd-topo-name">
+                                {(connectProbe.host_name || currentDevice.name).slice(0, 12)}
+                              </text>
+
+                              {/* 4 Candidate Probe Lanes */}
+                              {[
+                                { id: "lan", label: "LAN mDNS", y: 11, match: ["lan"] },
+                                { id: "campus", label: "CAMPUS L3", y: 26, match: ["campus"] },
+                                { id: "direct", label: "QUIC PUNCH", y: 42, match: ["direct", "p2p"] },
+                                {
+                                  id: "tailscale",
+                                  label: "TAILSCALE / RELAY",
+                                  y: 57,
+                                  match: ["tailscale", "relay"],
+                                },
+                              ].map((lane) => {
+                                const isProbing = connectProbe.link_mode === "probing";
+                                const isWinner = lane.match.includes(connectProbe.link_mode);
+                                const pathD = `M 98 34 C 142 34, 146 ${lane.y}, 190 ${lane.y} L 330 ${lane.y} C 374 ${lane.y}, 378 34, 422 34`;
+                                return (
+                                  <g key={lane.id}>
+                                    <path
+                                      d={pathD}
+                                      fill="none"
+                                      className={`fd-topo-wire ${
+                                        isProbing
+                                          ? "probing"
+                                          : isWinner
+                                          ? "winner"
+                                          : "muted"
+                                      }`}
+                                    />
+                                    <text
+                                      x="260"
+                                      y={lane.y - 2.5}
+                                      textAnchor="middle"
+                                      className={`fd-topo-lane-txt ${
+                                        isWinner ? "winner" : isProbing ? "" : "muted"
+                                      }`}
+                                    >
+                                      {isWinner && connectProbe.rtt_ms != null
+                                        ? `${lane.label} · ${connectProbe.rtt_ms}ms`
+                                        : lane.label}
+                                    </text>
+                                    {isWinner && (
+                                      <circle r="2.6" className="fd-topo-packet">
+                                        <animateMotion
+                                          dur="0.65s"
+                                          repeatCount="indefinite"
+                                          path={pathD}
+                                        />
+                                      </circle>
+                                    )}
+                                  </g>
+                                );
+                              })}
+                            </svg>
+                          </div>
+
+                          {/* 2. 6-Stage Real-Time Handshake Matrix */}
+                          <div className="fd-probe-steps">
+                            {connectProbe.steps.map((st) => (
+                              <div
+                                key={st.idx}
+                                className={`fd-probe-step ${st.state}`}
+                              >
+                                <div className="fd-probe-step-left">
+                                  <span className="fd-probe-idx fd-mono">
+                                    0{st.idx}
+                                  </span>
+                                  <span className="fd-probe-dot" />
+                                  <span className="fd-probe-label">{st.label}</span>
+                                </div>
+                                <span className="fd-probe-meta fd-mono">
+                                  {st.ms != null
+                                    ? `${st.ms}ms`
+                                    : st.state === "active"
+                                    ? st.meta || "..."
+                                    : "--"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* 3. Live Protocol Line + Segmented 2px Progress Bar */}
+                          <div className="fd-probe-footer">
+                            <div className="fd-probe-proto-row fd-mono">
+                              <span className="fd-probe-proto-txt">
+                                {connectProbe.protocol_line}
+                              </span>
+                              <span className="fd-probe-pct">
+                                {connectProbe.percent}% · {connectProbe.elapsed_ms}ms
+                              </span>
+                            </div>
+                            <div className="fd-probe-bar-track">
+                              <div
+                                className={`fd-probe-bar-fill ${
+                                  connectProbe.status === "error" ? "error" : ""
+                                }`}
+                                style={{ width: `${connectProbe.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="fd-enter-cta">
+                          <span>进入桌面</span>
+                          <span className="fd-enter-arrow">
+                            <ArrowRight size={19} strokeWidth={1.6} />
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* FastDesk 4 Practical Tools Strip */}

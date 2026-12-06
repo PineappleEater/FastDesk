@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,14 +19,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement,
     GetWindowRect, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOW, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    ShowWindow, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, GWL_EXSTYLE,
+    GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WINDOWPLACEMENT,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_NCCREATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_FD_LAYOUT: u32 = WM_APP + 10;
@@ -509,6 +509,46 @@ fn read_modifiers() -> Modifiers {
     }
 }
 
+unsafe fn smooth_animate_rect(hwnd: HWND, from: RECT, to: RECT, topmost: bool) {
+    let steps = 9;
+    let z = Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST });
+    for i in 1..=steps {
+        let t = (i as f64) / (steps as f64);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let x = (from.left as f64 + (to.left - from.left) as f64 * ease).round() as i32;
+        let y = (from.top as f64 + (to.top - from.top) as f64 * ease).round() as i32;
+        let w = ((from.right - from.left) as f64
+            + ((to.right - to.left) - (from.right - from.left)) as f64 * ease)
+            .round() as i32;
+        let h = ((from.bottom - from.top) as f64
+            + ((to.bottom - to.top) - (from.bottom - from.top)) as f64 * ease)
+            .round() as i32;
+        let _ = SetWindowPos(hwnd, z, x, y, w.max(200), h.max(150), SWP_NOACTIVATE);
+        std::thread::sleep(std::time::Duration::from_millis(14));
+    }
+}
+
+unsafe fn smooth_fade_and_destroy(hwnd: HWND) {
+    let mut r = RECT::default();
+    let has_rect = GetWindowRect(hwnd, &mut r).is_ok();
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED.0 as isize));
+    for step in 1..=7 {
+        let t = (step as f64) / 7.0;
+        let alpha = ((1.0 - t) * 255.0).round().clamp(0.0, 255.0) as u8;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        if has_rect && step == 4 {
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            let dx = (w as f64 * 0.01) as i32;
+            let dy = (h as f64 * 0.01) as i32;
+            let _ = MoveWindow(hwnd, r.left + dx, r.top + dy, w - dx * 2, h - dy * 2, false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(14));
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
 unsafe fn layout_orb(hwnd: HWND, ctx: &mut WindowCtx) {
     let (fs, top, scale_mode) = {
         let Ok(g) = ctx.shared.lock() else { return };
@@ -521,14 +561,26 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &mut WindowCtx) {
 
     if fs != ctx.was_fullscreen {
         ctx.was_fullscreen = fs;
+        if !ctx.orb_hwnd.0.is_null() {
+            let _ = ShowWindow(ctx.orb_hwnd, SW_HIDE);
+        }
         if fs {
             let _ = GetWindowPlacement(hwnd, &mut ctx.saved_placement);
+            let mut from_r = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut from_r);
             let (sw, sh) = primary_screen_pixels();
+            let to_r = RECT {
+                left: 0,
+                top: 0,
+                right: sw as i32,
+                bottom: sh as i32,
+            };
             let _ = SetWindowLongPtrW(
                 hwnd,
                 GWL_STYLE,
                 WS_POPUP.0 as isize | WS_VISIBLE.0 as isize,
             );
+            smooth_animate_rect(hwnd, from_r, to_r, true);
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
@@ -539,6 +591,12 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &mut WindowCtx) {
                 SWP_FRAMECHANGED,
             );
         } else {
+            let mut from_r = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut from_r);
+            let to_r = ctx.saved_placement.rcNormalPosition;
+            if to_r.right - to_r.left > 100 {
+                smooth_animate_rect(hwnd, from_r, to_r, top);
+            }
             let _ = SetWindowLongPtrW(
                 hwnd,
                 GWL_STYLE,
@@ -604,7 +662,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_FD_CLOSE => {
-            let _ = DestroyWindow(hwnd);
+            if !ctx.orb_hwnd.0.is_null() {
+                let _ = ShowWindow(ctx.orb_hwnd, SW_HIDE);
+            }
+            smooth_fade_and_destroy(hwnd);
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -615,7 +676,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !ctx.orb_hwnd.0.is_null() {
                 let _ = ShowWindow(ctx.orb_hwnd, SW_HIDE);
             }
-            let _ = DestroyWindow(hwnd);
+            smooth_fade_and_destroy(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {

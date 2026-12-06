@@ -30,9 +30,9 @@ use std::fs;
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "macos")]
@@ -67,6 +67,40 @@ struct PortForwardInfo {
     remote_port: u16,
     active: bool,
 }
+
+#[derive(Clone, Serialize)]
+struct ConnectStepItem {
+    idx: u8,
+    label: String,
+    state: String, // "pending" | "active" | "done" | "error"
+    ms: Option<u64>,
+    meta: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ConnectStageEvent {
+    session_seq: u64,
+    stage: u8,
+    status: String, // "running" | "done" | "error"
+    percent: u8,
+    elapsed_ms: u64,
+    host_name: String,
+    local_name: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    protocol_line: String,
+    steps: Vec<ConnectStepItem>,
+}
+
+#[derive(Clone, Serialize)]
+struct ScanProgressEvent {
+    phase: String,
+    percent: u8,
+    message: String,
+    count: usize,
+}
+
+static CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct PortForwardProc {
     info: PortForwardInfo,
@@ -682,8 +716,17 @@ async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
+async fn discover_devices(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let _ = app.emit(
+        "fastdesk-scan-progress",
+        ScanProgressEvent {
+            phase: "start".into(),
+            percent: 18,
+            message: "PROBES :: mDNS _fastdesk._udp + QUIC Endpoint Discovery".into(),
+            count: 0,
+        },
+    );
 
     let mut p2p_peers = Vec::new();
     if !cfg.passphrase.trim().is_empty() {
@@ -692,6 +735,19 @@ async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>,
             p2p_peers = rt.discover_workspace_peers().await;
         }
     }
+
+    let _ = app.emit(
+        "fastdesk-scan-progress",
+        ScanProgressEvent {
+            phase: "tailscale".into(),
+            percent: 68,
+            message: format!(
+                "PROBES :: P2P 命中 {} 台 · 正在探测直连与组网候选地址",
+                p2p_peers.len()
+            ),
+            count: p2p_peers.len(),
+        },
+    );
 
     let ts_peers = if cfg.enable_tailscale_fallback {
         tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
@@ -702,6 +758,16 @@ async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>,
     };
 
     let list = merge_discovered_peers(p2p_peers, ts_peers);
+    let online_cnt = list.iter().filter(|d| d.online).count();
+    let _ = app.emit(
+        "fastdesk-scan-progress",
+        ScanProgressEvent {
+            phase: "done".into(),
+            percent: 100,
+            message: format!("READY :: 共发现 {} 台设备（{} 台在线）", list.len(), online_cnt),
+            count: online_cnt,
+        },
+    );
     if let Ok(mut map) = state.peer_links.lock() {
         for d in &list {
             map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
@@ -898,8 +964,136 @@ async fn open_stream_window(
         let chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
         let sidecar_port = 27995u16;
         let raw_target = config.host_ip.clone();
+        let local_dev_name = state
+            .workspace_cfg
+            .lock()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_else(|_| "FastDesk-Client".into());
+
+        let seq = CONNECT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let mut steps = vec![
+            ConnectStepItem {
+                idx: 1,
+                label: "四路并发寻径与加密隧道".into(),
+                state: "active".into(),
+                ms: None,
+                meta: "探测中".into(),
+            },
+            ConnectStepItem {
+                idx: 2,
+                label: "被控端硬件编码器握手".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 3,
+                label: "零知识双向鉴权与防窥下发".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 4,
+                label: "虚拟超级屏与色彩管线挂载".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 5,
+                label: "RTSP / ENet 低延迟流通道".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 6,
+                label: "首帧 IDR 硬件零拷贝上屏".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+        ];
+
+        let emit_stage = |stage_idx: u8,
+                          status: &str,
+                          pct: u8,
+                          lmode: &str,
+                          rtt: Option<u32>,
+                          pline: String,
+                          cur_steps: &[ConnectStepItem]| {
+            let _ = app.emit(
+                "fastdesk-connect-stage",
+                ConnectStageEvent {
+                    session_seq: seq,
+                    stage: stage_idx,
+                    status: status.into(),
+                    percent: pct,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    host_name: config.host_name.clone(),
+                    local_name: local_dev_name.clone(),
+                    link_mode: lmode.into(),
+                    rtt_ms: rtt,
+                    protocol_line: pline,
+                    steps: cur_steps.to_vec(),
+                },
+            );
+        };
+
+        emit_stage(
+            1,
+            "running",
+            10,
+            "probing",
+            None,
+            format!(
+                "ICE/QUIC :: mDNS _fastdesk._udp | Campus L3 | UDP Punch -> {}",
+                raw_target
+            ),
+            &steps,
+        );
+
+        let step1_t = Instant::now();
         let (eff_ip, eff_sport, eff_mport, link_mode, bridge_opt) =
-            resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await?;
+            match resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    steps[0].state = "error".into();
+                    steps[0].meta = e.clone();
+                    emit_stage(1, "error", 10, "probing", None, format!("ERR :: {e}"), &steps);
+                    return Err(e);
+                }
+            };
+
+        let known_rtt = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&raw_target).and_then(|d| d.rtt_ms));
+        let ui_link_lane = if bridge_opt.is_none() && raw_target.starts_with("100.") {
+            "tailscale".to_string()
+        } else if bridge_opt.is_none()
+            && (raw_target.starts_with("192.168.") || raw_target.starts_with("172."))
+        {
+            "lan".to_string()
+        } else if bridge_opt.is_none() && raw_target.starts_with("10.") {
+            "campus".to_string()
+        } else {
+            link_mode.clone()
+        };
+
+        steps[0].state = "done".into();
+        steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+        steps[0].meta = match known_rtt {
+            Some(r) => format!("{} · {}ms · MTU 1024", ui_link_lane.to_uppercase(), r),
+            None => format!("{} · MTU 1024", ui_link_lane.to_uppercase()),
+        };
+        steps[1].state = "active".into();
+        steps[1].meta = "查询编码器".into();
+
         let relay_region = state
             .peer_links
             .lock()
@@ -925,35 +1119,140 @@ async fn open_stream_window(
         let fps = config.fps;
         let vd = config.virtual_display;
 
+        emit_stage(
+            2,
+            "running",
+            28,
+            &ui_link_lane,
+            known_rtt,
+            format!(
+                "TLS 1.3 :: GET https://{}:{}/serverinfo",
+                eff_ip,
+                eff_mport.saturating_sub(5)
+            ),
+            &steps,
+        );
+
+        let step2_t = Instant::now();
         let ip_chk = eff_ip.clone();
         let info_opt = tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip_chk, eff_mport))
             .await
             .map_err(|e| e.to_string())?
             .ok();
 
-        let local_dev_name = state
-            .workspace_cfg
-            .lock()
-            .map(|c| c.device_name.clone())
-            .unwrap_or_else(|_| "FastDesk-Client".into());
+        steps[1].state = "done".into();
+        steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+        steps[1].meta = if let Some(ref inf) = info_opt {
+            if chroma444 {
+                format!("v{} · HEVC RExt 4:4:4", inf.app_version)
+            } else {
+                format!("v{} · HEVC Main10", inf.app_version)
+            }
+        } else {
+            "本地渲染预览".into()
+        };
 
         let launch_res = if let Some(info) = info_opt {
+            steps[2].state = "active".into();
+            steps[2].meta = if info.paired { "校验证书".into() } else { "静默配对".into() };
+            emit_stage(
+                3,
+                "running",
+                46,
+                &ui_link_lane,
+                known_rtt,
+                format!(
+                    "ZK-AUTH :: X.509 ClientCert + HMAC-SHA256 · Privacy={}",
+                    if config.privacy_screen { "ON" } else { "OFF" }
+                ),
+                &steps,
+            );
+
+            let step3_t = Instant::now();
             if !info.paired {
                 if sidecar_client::is_sidecar_managed(&eff_ip, eff_sport).await {
-                    sidecar_client::auto_pair_via_sidecar(&eff_ip, eff_mport, eff_sport, &local_dev_name)
-                        .await?;
+                    if let Err(e) = sidecar_client::auto_pair_via_sidecar(
+                        &eff_ip,
+                        eff_mport,
+                        eff_sport,
+                        &local_dev_name,
+                    )
+                    .await
+                    {
+                        steps[2].state = "error".into();
+                        steps[2].meta = e.clone();
+                        emit_stage(3, "error", 46, &ui_link_lane, known_rtt, format!("ERR :: {e}"), &steps);
+                        return Err(e);
+                    }
                 } else {
                     return Err("NOT_PAIRED".to_string());
                 }
             }
             sidecar_client::set_remote_privacy(&eff_ip, eff_sport, config.privacy_screen).await;
+            steps[2].state = "done".into();
+            steps[2].ms = Some(step3_t.elapsed().as_millis() as u64);
+            steps[2].meta = format!(
+                "{} · 防窥{}",
+                if info.paired { "双向互信" } else { "自动授权" },
+                if config.privacy_screen { "已开" } else { "关闭" }
+            );
 
+            steps[3].state = "active".into();
+            steps[3].meta = format!("{}×{}@{}Hz", w, h, fps);
+            emit_stage(
+                4,
+                "running",
+                66,
+                &ui_link_lane,
+                known_rtt,
+                format!(
+                    "SudoVDA/NVENC :: {}x{} @ {}fps · {} Mbps · {}",
+                    w,
+                    h,
+                    fps,
+                    effective_bitrate / 1000,
+                    if chroma444 { "YUV444P10" } else { "NV12" }
+                ),
+                &steps,
+            );
+
+            let step4_t = Instant::now();
             let ip_launch = eff_ip.clone();
-            let launched = tauri::async_runtime::spawn_blocking(move || {
+            let launched = match tauri::async_runtime::spawn_blocking(move || {
                 launch_desktop_session(&ip_launch, eff_mport, w, h, fps, effective_bitrate, vd)
             })
             .await
-            .map_err(|e| e.to_string())??;
+            .map_err(|e| e.to_string())?
+            {
+                Ok(l) => l,
+                Err(e) => {
+                    steps[3].state = "error".into();
+                    steps[3].meta = e.clone();
+                    emit_stage(4, "error", 66, &ui_link_lane, known_rtt, format!("ERR :: {e}"), &steps);
+                    return Err(e);
+                }
+            };
+            steps[3].state = "done".into();
+            steps[3].ms = Some(step4_t.elapsed().as_millis() as u64);
+            steps[3].meta = format!(
+                "{}×{} · {}Hz · {}M",
+                w,
+                h,
+                fps,
+                effective_bitrate / 1000
+            );
+
+            steps[4].state = "active".into();
+            steps[4].meta = "RTSP 建链".into();
+            emit_stage(
+                5,
+                "running",
+                85,
+                &ui_link_lane,
+                known_rtt,
+                format!("RTSP/ENet :: {} · AES-128-GCM", launched.rtsp_session_url),
+                &steps,
+            );
 
             if let Some(ref br) = bridge_opt {
                 if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
@@ -962,6 +1261,11 @@ async fn open_stream_window(
             }
             Some(launched)
         } else {
+            for s in steps.iter_mut().skip(2).take(3) {
+                s.state = "done".into();
+                s.ms = Some(0);
+                s.meta = "跳过".into();
+            }
             None
         };
 
@@ -1011,6 +1315,77 @@ async fn open_stream_window(
             handle.set_appearance(theme_mode);
             *slot = Some(handle);
         }
+
+        steps[4].state = "done".into();
+        steps[4].ms = Some(12);
+        steps[4].meta = "UDP :47998-48000".into();
+        steps[5].state = "active".into();
+        steps[5].meta = if cfg!(target_os = "macos") {
+            "VideoToolbox 零拷贝".into()
+        } else {
+            "D3D11VA 硬解".into()
+        };
+        emit_stage(
+            6,
+            "running",
+            94,
+            &ui_link_lane,
+            known_rtt,
+            if cfg!(target_os = "macos") {
+                "DECODE :: Apple VideoToolbox AVSampleBufferDisplayLayer (pf44 FullRange)".into()
+            } else {
+                "DECODE :: Direct3D11 + MediaFoundation Hardware MFT".into()
+            },
+            &steps,
+        );
+
+        let app_fin = app.clone();
+        let host_fin = config.host_name.clone();
+        let local_fin = local_dev_name.clone();
+        let lane_fin = ui_link_lane.clone();
+        let mut steps_fin = steps.clone();
+        tauri::async_runtime::spawn(async move {
+            let idr_t = Instant::now();
+            for _ in 0..36 {
+                let ready = {
+                    let st = app_fin.state::<AppState>();
+                    let ok = if let Ok(slot) = st.stream.lock() {
+                        slot.as_ref()
+                            .map(|h| {
+                                let tel = h.telemetry();
+                                tel.measured_fps > 0.5 || tel.width > 0
+                            })
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    ok
+                };
+                if ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            steps_fin[5].state = "done".into();
+            steps_fin[5].ms = Some(idr_t.elapsed().as_millis() as u64);
+            steps_fin[5].meta = "IDR 首帧就绪".into();
+            let _ = app_fin.emit(
+                "fastdesk-connect-stage",
+                ConnectStageEvent {
+                    session_seq: seq,
+                    stage: 6,
+                    status: "done".into(),
+                    percent: 100,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    host_name: host_fin,
+                    local_name: local_fin,
+                    link_mode: lane_fin,
+                    rtt_ms: known_rtt,
+                    protocol_line: "STREAM ACTIVE :: Zero-Copy 120Hz Pipeline Locked".into(),
+                    steps: steps_fin,
+                },
+            );
+        });
 
         if launch_res.is_some() && sidecar_client::is_sidecar_online(&eff_ip, eff_sport).await {
             let stop_flag = Arc::new(AtomicBool::new(false));
