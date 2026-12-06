@@ -40,6 +40,12 @@ typedef struct {
     double mouse_norm_x;
     double mouse_norm_y;
     uint64_t elapsed_secs;
+    bool is_fullscreen;
+    bool always_on_top;
+    bool mini_mode;
+    bool read_only;
+    bool fs_pin_topbar;
+    int scale_mode;
     char status_text[128];
     char codec_label[64];
 } FastDeskMacStats;
@@ -74,6 +80,7 @@ void fd_ml_send_mouse_rel(short dx, short dy);
 void fd_ml_send_mouse_btn(bool pressed, int button);
 void fd_ml_send_scroll(short v_amount, short h_amount);
 void fd_ml_send_key(short vk, bool down, char mods);
+void fd_ml_send_special_combo(int combo_id);
 void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, double *mbps,
                             uint32_t *vid_w, uint32_t *vid_h,
                             char *status_buf, size_t status_sz,

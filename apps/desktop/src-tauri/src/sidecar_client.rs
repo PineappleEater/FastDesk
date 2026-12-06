@@ -1,12 +1,12 @@
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
 use fastdesk_moonlight_client::{generate_pin, pair_with_host};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn load_trust_token() -> Option<String> {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -135,14 +135,245 @@ pub async fn set_remote_privacy(ip: &str, sidecar_port: u16, enabled: bool) {
         .await;
 }
 
+#[derive(Clone, Serialize)]
+pub struct ClipHistoryEntry {
+    pub id: String,
+    pub direction: String,
+    pub kind: String,
+    pub preview: String,
+    pub sha256: String,
+    pub timestamp: String,
+    #[serde(skip)]
+    pub full_payload: Option<ClipboardPayload>,
+}
+
+fn record_clip_history(
+    history: &Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    direction: &str,
+    payload: &ClipboardPayload,
+) {
+    let preview = match payload.kind.as_str() {
+        "text" => {
+            let txt = payload.text.as_deref().unwrap_or("").trim();
+            let mut s: String = txt.chars().take(110).collect();
+            if txt.chars().count() > 110 {
+                s.push('…');
+            }
+            s.replace('\n', " ")
+        }
+        "image" => {
+            let kb = payload.png_base64.as_ref().map(|b| (b.len() * 3) / 4 / 1024).unwrap_or(0);
+            format!("[截图 / 图片 · ~{kb} KB]")
+        }
+        _ => "[剪贴板内容]".into(),
+    };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Ok(mut g) = history.lock() {
+        if g.first().map(|e| e.sha256.as_str()) == Some(payload.sha256.as_str()) {
+            return;
+        }
+        g.insert(
+            0,
+            ClipHistoryEntry {
+                id: format!("{}-{}", ts_ms, &payload.sha256[..8.min(payload.sha256.len())]),
+                direction: direction.into(),
+                kind: payload.kind.clone(),
+                preview,
+                sha256: payload.sha256.clone(),
+                timestamp: ts_ms.to_string(),
+                full_payload: Some(payload.clone()),
+            },
+        );
+        g.truncate(12);
+    }
+}
+
 #[derive(Deserialize)]
 struct ClipGetResp {
     changed: bool,
     payload: Option<ClipboardPayload>,
 }
 
+pub async fn push_clipboard_payload(
+    ip: &str,
+    sidecar_port: u16,
+    payload: &ClipboardPayload,
+) -> Result<(), String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(8)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/clipboard");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("同步剪贴板失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Sidecar 返回 {}", resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn fetch_preview(
+    ip: &str,
+    sidecar_port: u16,
+    refresh: bool,
+    max_width: u32,
+) -> Result<Value, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(10)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/preview");
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[
+            ("refresh", if refresh { "true" } else { "false" }),
+            ("max_width", &max_width.to_string()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("获取画面预览失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析预览数据失败: {e}"))?;
+    if !ok {
+        let msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Sidecar /v1/preview 失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn send_system_action(
+    ip: &str,
+    sidecar_port: u16,
+    action: &str,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(5)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/system-action");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "action": action, "enabled": enabled }))
+        .send()
+        .await
+        .map_err(|e| format!("执行远端操作失败: {e}"))?;
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("远端操作失败: {body}"));
+    }
+    Ok(())
+}
+
+pub async fn list_remote_files(
+    ip: &str,
+    sidecar_port: u16,
+    path: Option<String>,
+) -> Result<Value, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(8)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/files/list");
+    let mut req = client.get(&url).bearer_auth(&token);
+    if let Some(p) = path.as_deref().filter(|s| !s.trim().is_empty()) {
+        req = req.query(&[("path", p)]);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("读取远端目录失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析目录失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("列目录失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn upload_remote_file(
+    ip: &str,
+    sidecar_port: u16,
+    remote_dir: &str,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(120)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/files/upload");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .query(&[("dir", remote_dir), ("name", filename)])
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| format!("上传文件失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析上传响应失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("上传失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn download_remote_file(
+    ip: &str,
+    sidecar_port: u16,
+    remote_path: &str,
+    local_save_path: &Path,
+) -> Result<u64, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(120)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/files/download");
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[("path", remote_path)])
+        .send()
+        .await
+        .map_err(|e| format!("下载文件失败: {e}"))?;
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("下载失败: {body}"));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取下载数据失败: {e}"))?;
+    let len = bytes.len() as u64;
+    let dest = local_save_path.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || fs::write(&dest, &bytes))
+        .await
+        .map_err(|e| format!("写入本地文件任务失败: {e}"))?
+        .map_err(|e| format!("写入本地文件失败: {e}"))?;
+    Ok(len)
+}
+
 /// Spawn bidirectional text + image (PNG) clipboard sync while stream session is active.
-pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>) {
+pub fn spawn_clipboard_sync(
+    ip: String,
+    sidecar_port: u16,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+) {
     let Some(token) = load_trust_token() else {
         return;
     };
@@ -164,6 +395,9 @@ pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            if paused.load(Ordering::Relaxed) {
+                continue;
+            }
 
             // 1. Push local Mac clipboard changes -> Windows Sidecar
             if let Ok(Some(local)) = tauri::async_runtime::spawn_blocking(read_clipboard).await {
@@ -178,7 +412,8 @@ pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>
                     {
                         if resp.status().is_success() {
                             last_local_sha = local.sha256.clone();
-                            last_remote_sha = local.sha256;
+                            last_remote_sha = local.sha256.clone();
+                            record_clip_history(&history, "local->remote", &local);
                         }
                     }
                 }
@@ -186,6 +421,9 @@ pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>
 
             if stop.load(Ordering::Relaxed) {
                 break;
+            }
+            if paused.load(Ordering::Relaxed) {
+                continue;
             }
 
             // 2. Pull remote Windows clipboard changes -> Mac clipboard
@@ -200,6 +438,7 @@ pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>
                         if let Some(payload) = data.payload {
                             if payload.sha256 != last_local_sha && payload.sha256 != last_remote_sha {
                                 let sha = payload.sha256.clone();
+                                let hist_copy = payload.clone();
                                 let ok = tauri::async_runtime::spawn_blocking(move || {
                                     write_clipboard(&payload)
                                 })
@@ -209,6 +448,7 @@ pub fn spawn_clipboard_sync(ip: String, sidecar_port: u16, stop: Arc<AtomicBool>
                                 if ok {
                                     last_local_sha = sha.clone();
                                     last_remote_sha = sha;
+                                    record_clip_history(&history, "remote->local", &hist_copy);
                                 }
                             }
                         }

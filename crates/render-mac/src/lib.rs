@@ -29,6 +29,12 @@ struct FastDeskMacStats {
     mouse_norm_x: f64,
     mouse_norm_y: f64,
     elapsed_secs: u64,
+    is_fullscreen: bool,
+    always_on_top: bool,
+    mini_mode: bool,
+    read_only: bool,
+    fs_pin_topbar: bool,
+    scale_mode: i32,
     status_text: [c_char; 128],
     codec_label: [c_char; 64],
 }
@@ -47,6 +53,12 @@ impl Default for FastDeskMacStats {
             mouse_norm_x: 0.0,
             mouse_norm_y: 0.0,
             elapsed_secs: 0,
+            is_fullscreen: false,
+            always_on_top: false,
+            mini_mode: false,
+            read_only: false,
+            fs_pin_topbar: false,
+            scale_mode: 0,
             status_text: [0; 128],
             codec_label: [0; 64],
         }
@@ -91,6 +103,20 @@ extern "C" {
         show_hud: bool,
         audio_muted: bool,
     );
+    fn fastdesk_mac_set_appearance(handle: *mut c_void, theme_mode: i32);
+    fn fastdesk_mac_set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32);
+    fn fastdesk_mac_set_window_options(
+        handle: *mut c_void,
+        scale_mode: i32,
+        always_on_top: bool,
+        mini_mode: bool,
+        read_only: bool,
+        fs_pin_topbar: bool,
+    );
+    fn fastdesk_mac_set_topbar_hover(handle: *mut c_void, hovered: bool);
+    fn fastdesk_mac_send_special_combo(combo_id: i32);
+    fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
+    fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -112,6 +138,10 @@ struct SharedCallbackState {
     show_hud: bool,
     audio_muted: bool,
     last_shortcut: String,
+    link_mode: String,
+    relay_region: String,
+    target_fps: u32,
+    target_bitrate_kbps: u32,
     closed: bool,
 }
 
@@ -241,6 +271,10 @@ impl MacStreamHandle {
         privacy_screen: bool,
         virtual_display: bool,
         chroma444: bool,
+        link_mode: String,
+        relay_region: String,
+        target_fps: u32,
+        target_bitrate_kbps: u32,
         launch: Option<&LaunchSessionInfo>,
     ) -> Self {
         let (host_ip, https_port) = launch
@@ -260,6 +294,10 @@ impl MacStreamHandle {
             show_hud: true,
             audio_muted: false,
             last_shortcut: String::new(),
+            link_mode,
+            relay_region,
+            target_fps,
+            target_bitrate_kbps,
             closed: false,
         }));
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_state));
@@ -365,6 +403,83 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn set_appearance(&self, theme_mode: i32) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_set_appearance(self.raw, theme_mode);
+        }
+    }
+
+    pub fn set_window_options(
+        &self,
+        scale_mode: i32,
+        always_on_top: bool,
+        mini_mode: bool,
+        read_only: bool,
+        fs_pin_topbar: bool,
+    ) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_set_window_options(
+                self.raw,
+                scale_mode,
+                always_on_top,
+                mini_mode,
+                read_only,
+                fs_pin_topbar,
+            );
+        }
+    }
+
+    pub fn set_topbar_hover(&self, hovered: bool) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_set_topbar_hover(self.raw, hovered);
+        }
+    }
+
+    pub fn restart_stream(
+        &self,
+        virtual_display: bool,
+        chroma444: bool,
+        target_fps: u32,
+        target_bitrate_kbps: u32,
+        l: &LaunchSessionInfo,
+    ) {
+        if let Ok(mut g) = self.cb_state.lock() {
+            g.host_ip = l.ip.clone();
+            g.https_port = l.https_port;
+            g.virtual_display = virtual_display;
+            g.chroma444 = chroma444;
+            g.target_fps = target_fps;
+            g.target_bitrate_kbps = target_bitrate_kbps;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let c_addr = CString::new(l.ip.as_str()).unwrap();
+            let c_app = CString::new(l.app_version.as_str()).unwrap();
+            let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
+            let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+            let ml_params = FastDeskMoonlightParams {
+                address: c_addr.as_ptr(),
+                app_version: c_app.as_ptr(),
+                gfe_version: c_gfe.as_ptr(),
+                rtsp_session_url: c_rtsp.as_ptr(),
+                codec_mask: l.codec_mask as i32,
+                width: l.width as i32,
+                height: l.height as i32,
+                fps: l.fps as i32,
+                bitrate_kbps: l.bitrate_kbps as i32,
+                chroma444,
+                rikey: l.rikey,
+                rikey_id: l.rikey_id,
+            };
+            unsafe {
+                fastdesk_mac_restart_stream(self.raw, &ml_params);
+            }
+        }
+    }
+
     pub fn telemetry(&self) -> StreamTelemetry {
         let mut stats = FastDeskMacStats::default();
         #[cfg(target_os = "macos")]
@@ -375,11 +490,18 @@ impl MacStreamHandle {
             .to_string_lossy()
             .into_owned();
         let g = self.cb_state.lock().unwrap();
+        let scale_mode = match stats.scale_mode {
+            1 => "actual",
+            2 => "fill",
+            _ => "fit",
+        }
+        .to_string();
         StreamTelemetry {
             active: stats.active && !g.closed,
             host_name: g.host_name.clone(),
             measured_fps: (stats.measured_fps * 10.0).round() / 10.0,
             frame_time_ms: (stats.frame_time_ms * 100.0).round() / 100.0,
+            bitrate_mbps: (stats.bitrate_mbps * 10.0).round() / 10.0,
             width: stats.width,
             height: stats.height,
             chroma: if !codec_str.is_empty() {
@@ -399,7 +521,47 @@ impl MacStreamHandle {
             keymap_mode: format!("{:?}", g.keymap_mode),
             privacy_screen: g.privacy_screen,
             virtual_display: g.virtual_display,
+            is_fullscreen: stats.is_fullscreen,
+            always_on_top: stats.always_on_top,
+            mini_mode: stats.mini_mode,
+            read_only: stats.read_only,
+            scale_mode,
+            fs_pin_topbar: stats.fs_pin_topbar,
+            link_mode: g.link_mode.clone(),
+            relay_region: g.relay_region.clone(),
+            target_fps: g.target_fps,
+            target_bitrate_kbps: g.target_bitrate_kbps,
         }
+    }
+}
+
+pub fn set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        fastdesk_mac_set_nswindow_appearance(ns_window, theme_mode);
+    }
+}
+
+pub fn send_special_combo(combo_id: i32) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        fastdesk_mac_send_special_combo(combo_id);
+    }
+}
+
+pub fn get_main_screen_pixels() -> (u32, u32) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut w: i32 = 2560;
+        let mut h: i32 = 1600;
+        unsafe {
+            fastdesk_mac_get_main_screen_pixels(&mut w, &mut h);
+        }
+        (w.max(640) as u32, h.max(480) as u32)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (2560, 1600)
     }
 }
 

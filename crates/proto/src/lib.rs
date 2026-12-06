@@ -72,6 +72,12 @@ pub struct PeerDevice {
     pub apollo_ready: bool,
     pub codec_summary: String,
     pub transport_kind: String,
+    #[serde(default)]
+    pub link_mode: String,
+    #[serde(default)]
+    pub relay_region: String,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +103,8 @@ pub struct StreamTelemetry {
     pub host_name: String,
     pub measured_fps: f64,
     pub frame_time_ms: f64,
+    #[serde(default)]
+    pub bitrate_mbps: f64,
     pub width: u32,
     pub height: u32,
     pub chroma: String,
@@ -110,6 +118,26 @@ pub struct StreamTelemetry {
     pub keymap_mode: String,
     pub privacy_screen: bool,
     pub virtual_display: bool,
+    #[serde(default)]
+    pub is_fullscreen: bool,
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub mini_mode: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub scale_mode: String,
+    #[serde(default)]
+    pub fs_pin_topbar: bool,
+    #[serde(default)]
+    pub link_mode: String,
+    #[serde(default)]
+    pub relay_region: String,
+    #[serde(default)]
+    pub target_fps: u32,
+    #[serde(default)]
+    pub target_bitrate_kbps: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

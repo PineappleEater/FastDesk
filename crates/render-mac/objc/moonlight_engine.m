@@ -482,26 +482,60 @@ static void ml_cl_log(const char *fmt, ...) {
 
 // ================= PUBLIC ENGINE API =================
 
+static dispatch_queue_t ml_lifecycle_queue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.fastdesk.ml.lifecycle", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+
+static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_session_gen = 0;
+
+static void fd_ml_stop_locked_impl(void) {
+    pthread_mutex_lock(&g_lifecycle_lock);
+    bool was = atomic_exchange(&g_running, false);
+    atomic_store(&g_connected, false);
+    if (was) {
+        LiInterruptConnection();
+        LiStopConnection();
+    }
+    set_status("已断开");
+    pthread_mutex_unlock(&g_lifecycle_lock);
+}
+
 void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params) {
     if (!params) return;
-    fd_ml_stop();
 
-    g_view = view;
-    atomic_store(&g_running, true);
-    atomic_store(&g_connected, false);
-    atomic_store(&g_dec_fps, 0.0);
-    atomic_store(&g_dec_frame_ms, 0.0);
-    atomic_store(&g_dec_mbps, 0.0);
-    set_status("正在建立 RTSP 会话...");
-
-    // Deep-copy strings for background thread
+    uint64_t myGen = atomic_fetch_add(&g_session_gen, 1) + 1;
     NSString *addr = [NSString stringWithUTF8String:params->address ?: ""];
     NSString *appVer = [NSString stringWithUTF8String:params->app_version ?: "7.1.431.-1"];
     NSString *gfeVer = [NSString stringWithUTF8String:params->gfe_version ?: "3.23.0.74"];
     NSString *rtsp = [NSString stringWithUTF8String:params->rtsp_session_url ?: ""];
     FastDeskMoonlightParams copy = *params;
 
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    if (atomic_load(&g_running)) {
+        atomic_store(&g_running, false);
+        atomic_store(&g_connected, false);
+        LiInterruptConnection();
+    }
+
+    dispatch_async(ml_lifecycle_queue(), ^{
+        fd_ml_stop_locked_impl();
+        if (atomic_load(&g_session_gen) != myGen) {
+            return;
+        }
+
+        g_view = view;
+        atomic_store(&g_running, true);
+        atomic_store(&g_connected, false);
+        atomic_store(&g_dec_fps, 0.0);
+        atomic_store(&g_dec_frame_ms, 0.0);
+        atomic_store(&g_dec_mbps, 0.0);
+        set_status("正在建立 RTSP 会话...");
+
         SERVER_INFORMATION sinfo;
         LiInitializeServerInformation(&sinfo);
         sinfo.address = addr.UTF8String;
@@ -573,18 +607,9 @@ void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightPara
     });
 }
 
-static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
-
 void fd_ml_stop(void) {
-    pthread_mutex_lock(&g_lifecycle_lock);
-    bool was = atomic_exchange(&g_running, false);
-    atomic_store(&g_connected, false);
-    if (was) {
-        LiInterruptConnection();
-        LiStopConnection();
-    }
-    set_status("已断开");
-    pthread_mutex_unlock(&g_lifecycle_lock);
+    atomic_fetch_add(&g_session_gen, 1);
+    fd_ml_stop_locked_impl();
 }
 
 void fd_ml_set_audio_muted(bool muted) {
@@ -619,6 +644,48 @@ void fd_ml_send_key(short vk, bool down, char mods) {
     if (atomic_load(&g_connected) && vk != 0) {
         LiSendKeyboardEvent(vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, mods);
     }
+}
+
+void fd_ml_send_special_combo(int combo_id) {
+    if (!atomic_load(&g_connected)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (!atomic_load(&g_connected)) return;
+        if (combo_id == 0) {
+            // Ctrl + Alt + Delete
+            char mods = MODIFIER_CTRL | MODIFIER_ALT;
+            LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, MODIFIER_CTRL);
+            LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, mods);
+            LiSendKeyboardEvent(0x2E, KEY_ACTION_DOWN, mods);
+            usleep(25000);
+            LiSendKeyboardEvent(0x2E, KEY_ACTION_UP, mods);
+            LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, MODIFIER_CTRL);
+            LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        } else if (combo_id == 1) {
+            // Ctrl + Shift + Esc (Task Manager)
+            char mods = MODIFIER_CTRL | MODIFIER_SHIFT;
+            LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, MODIFIER_CTRL);
+            LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, mods);
+            LiSendKeyboardEvent(0x1B, KEY_ACTION_DOWN, mods);
+            usleep(25000);
+            LiSendKeyboardEvent(0x1B, KEY_ACTION_UP, mods);
+            LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, MODIFIER_CTRL);
+            LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        } else if (combo_id == 2) {
+            // Win + D (Show Desktop)
+            LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
+            LiSendKeyboardEvent(0x44, KEY_ACTION_DOWN, MODIFIER_META);
+            usleep(25000);
+            LiSendKeyboardEvent(0x44, KEY_ACTION_UP, MODIFIER_META);
+            LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
+        } else if (combo_id == 3) {
+            // Win + L (Lock Screen)
+            LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
+            LiSendKeyboardEvent(0x4C, KEY_ACTION_DOWN, MODIFIER_META);
+            usleep(25000);
+            LiSendKeyboardEvent(0x4C, KEY_ACTION_UP, MODIFIER_META);
+            LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
+        }
+    });
 }
 
 void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, double *mbps,

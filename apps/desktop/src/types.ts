@@ -2,6 +2,8 @@ export type OsKind = "macos" | "windows" | "linux" | "unknown";
 export type QualityPreset = "true_color_office" | "smooth_low_bandwidth" | "low_latency_gaming";
 export type MouseMode = "free_absolute" | "locked_relative";
 export type KeymapMode = "office_smart" | "passthrough";
+export type ThemeMode = "system" | "light" | "dark";
+export type ScaleMode = "fit" | "actual" | "fill";
 
 export interface PeerDevice {
   id: string;
@@ -15,6 +17,9 @@ export interface PeerDevice {
   apollo_ready: boolean;
   codec_summary: string;
   transport_kind: string;
+  link_mode: string; // "lan" | "direct" | "relay" | "local" | "offline"
+  relay_region: string;
+  rtt_ms: number | null;
 }
 
 export interface StreamConfig {
@@ -38,6 +43,7 @@ export interface StreamTelemetry {
   host_name: string;
   measured_fps: number;
   frame_time_ms: number;
+  bitrate_mbps: number;
   width: number;
   height: number;
   chroma: string;
@@ -51,4 +57,61 @@ export interface StreamTelemetry {
   keymap_mode: string;
   privacy_screen: boolean;
   virtual_display: boolean;
+  is_fullscreen: boolean;
+  always_on_top: boolean;
+  mini_mode: boolean;
+  read_only: boolean;
+  scale_mode: string;
+  fs_pin_topbar: boolean;
+  link_mode: string;
+  relay_region: string;
+  target_fps: number;
+  target_bitrate_kbps: number;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified_ts: number;
+}
+
+export interface RemoteDirListing {
+  ok: boolean;
+  current_dir: string;
+  parent_dir: string | null;
+  entries: RemoteFileEntry[];
+}
+
+export interface PreviewResponse {
+  ok: boolean;
+  source: "live" | "wallpaper";
+  mime: string;
+  data_base64: string;
+  sha256: string;
+}
+
+export interface ClipHistoryItem {
+  id: string;
+  direction: "local->remote" | "remote->local";
+  kind: "text" | "image";
+  preview: string;
+  sha256: string;
+  timestamp: string;
+}
+
+export interface PortForwardInfo {
+  id: string;
+  host_ip: string;
+  local_port: number;
+  remote_port: number;
+  active: boolean;
+}
+
+export interface NetworkStatus {
+  relay_region: string;
+  relay_label: string;
+  relay_ip: string;
+  active: boolean;
 }

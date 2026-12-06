@@ -1,19 +1,26 @@
 use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    body::Bytes,
+    extract::{DefaultBodyLimit, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
+#[cfg(target_os = "windows")]
+use base64::Engine;
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(target_os = "windows")]
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const APOLLO_FULL_PERM: u32 = 119_480_064;
+const MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 struct SidecarConfig {
@@ -38,11 +45,21 @@ fn default_apollo_user() -> String {
     "fastdesk".into()
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct PreviewResp {
+    ok: bool,
+    source: String,
+    mime: String,
+    data_base64: String,
+    sha256: String,
+}
+
 struct SharedState {
     cfg: SidecarConfig,
     http: reqwest::Client,
     last_remote_clip_sha: Mutex<String>,
     apollo_cookie: tokio::sync::Mutex<Option<String>>,
+    preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
 }
 
 async fn apollo_login(st: &SharedState) -> Result<String, String> {
@@ -421,6 +438,765 @@ async fn set_privacy(
     Ok(Json(json!({ "ok": true, "dd_configuration_option": mode })))
 }
 
+#[cfg(target_os = "windows")]
+mod win_native {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::ptr::null_mut;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Guid {
+        pub data1: u32,
+        pub data2: u16,
+        pub data3: u16,
+        pub data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct GdiplusStartupInput {
+        gdiplus_version: u32,
+        debug_event_callback: *const c_void,
+        suppress_background_thread: i32,
+        suppress_external_codecs: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDPIAware() -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+        fn LockWorkStation() -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetDeviceCaps(hdc: *mut c_void, index: i32) -> i32;
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+        fn SetStretchBltMode(hdc: *mut c_void, mode: i32) -> i32;
+        fn StretchBlt(
+            hdc_dest: *mut c_void,
+            x_dest: i32,
+            y_dest: i32,
+            w_dest: i32,
+            h_dest: i32,
+            hdc_src: *mut c_void,
+            x_src: i32,
+            y_src: i32,
+            w_src: i32,
+            h_src: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfoHeader,
+            usage: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "gdiplus")]
+    extern "system" {
+        fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
+        fn GdiplusShutdown(token: usize);
+        fn GdipCreateBitmapFromHBITMAP(hbm: *mut c_void, hpal: *mut c_void, bitmap: *mut *mut c_void) -> i32;
+        fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut c_void) -> i32;
+        fn GdipCreateBitmapFromScan0(
+            width: i32,
+            height: i32,
+            stride: i32,
+            format: i32,
+            scan0: *const u8,
+            bitmap: *mut *mut c_void,
+        ) -> i32;
+        fn GdipGetImageWidth(image: *mut c_void, width: *mut u32) -> i32;
+        fn GdipGetImageHeight(image: *mut c_void, height: *mut u32) -> i32;
+        fn GdipGetImageGraphicsContext(image: *mut c_void, graphics: *mut *mut c_void) -> i32;
+        fn GdipSetInterpolationMode(graphics: *mut c_void, mode: i32) -> i32;
+        fn GdipDrawImageRectI(
+            graphics: *mut c_void,
+            image: *mut c_void,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+        ) -> i32;
+        fn GdipDeleteGraphics(graphics: *mut c_void) -> i32;
+        fn GdipDisposeImage(image: *mut c_void) -> i32;
+        fn GdipSaveImageToStream(
+            image: *mut c_void,
+            stream: *mut c_void,
+            clsid_encoder: *const Guid,
+            encoder_params: *const c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, coinit: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+        fn CreateStreamOnHGlobal(h_global: *mut c_void, f_delete_on_release: i32, ppstm: *mut *mut c_void) -> i32;
+        fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut *mut c_void) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hmem: *mut c_void) -> *const u8;
+        fn GlobalUnlock(hmem: *mut c_void) -> i32;
+        fn GlobalSize(hmem: *mut c_void) -> usize;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, ppsz_path: *mut *const u16) -> i32;
+    }
+
+    unsafe fn com_release(obj: *mut c_void) {
+        if obj.is_null() {
+            return;
+        }
+        let vtbl = *(obj as *const *const *const c_void);
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+        release(obj);
+    }
+
+    pub fn known_desktop_dir() -> Option<PathBuf> {
+        const FOLDERID_DESKTOP: Guid = Guid {
+            data1: 0xB4BFCC3A,
+            data2: 0xDB2C,
+            data3: 0x424C,
+            data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+        };
+        unsafe {
+            let mut ptr: *const u16 = std::ptr::null();
+            if SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, null_mut(), &mut ptr) == 0 && !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let s = String::from_utf16_lossy(slice);
+                if !s.is_empty() {
+                    let p = PathBuf::from(s);
+                    if p.is_dir() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn lock_workstation() -> Result<(), String> {
+        let ok = unsafe { LockWorkStation() };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err("LockWorkStation returned 0".into())
+        }
+    }
+
+    pub fn set_host_mute(mute: bool) -> Result<(), String> {
+        const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid {
+            data1: 0xBCDE0395,
+            data2: 0xE52F,
+            data3: 0x467C,
+            data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+        };
+        const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid {
+            data1: 0xA95664D2,
+            data2: 0x9614,
+            data3: 0x4F35,
+            data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+        };
+        const IID_IAUDIO_ENDPOINT_VOLUME: Guid = Guid {
+            data1: 0x5CDF2C82,
+            data2: 0x841E,
+            data3: 0x4546,
+            data4: [0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A],
+        };
+        const GUID_NULL: Guid = Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+
+        unsafe {
+            let co_hr = CoInitializeEx(null_mut(), 0);
+            let mut enum_ptr: *mut c_void = null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_MM_DEVICE_ENUMERATOR,
+                null_mut(),
+                23,
+                &IID_IMM_DEVICE_ENUMERATOR,
+                &mut enum_ptr,
+            );
+            if hr < 0 || enum_ptr.is_null() {
+                if co_hr >= 0 { CoUninitialize(); }
+                return Err(format!("CoCreateInstance MMDeviceEnumerator hr=0x{hr:08x}"));
+            }
+
+            let vtbl_enum = *(enum_ptr as *const *const *const c_void);
+            let get_default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*vtbl_enum.add(4));
+            let mut dev_ptr: *mut c_void = null_mut();
+            let hr2 = get_default(enum_ptr, 0, 1, &mut dev_ptr);
+            com_release(enum_ptr);
+            if hr2 < 0 || dev_ptr.is_null() {
+                if co_hr >= 0 { CoUninitialize(); }
+                return Err(format!("GetDefaultAudioEndpoint hr=0x{hr2:08x}"));
+            }
+
+            let vtbl_dev = *(dev_ptr as *const *const *const c_void);
+            let activate: unsafe extern "system" fn(*mut c_void, *const Guid, u32, *const c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*vtbl_dev.add(3));
+            let mut vol_ptr: *mut c_void = null_mut();
+            let hr3 = activate(dev_ptr, &IID_IAUDIO_ENDPOINT_VOLUME, 23, std::ptr::null(), &mut vol_ptr);
+            com_release(dev_ptr);
+            if hr3 < 0 || vol_ptr.is_null() {
+                if co_hr >= 0 { CoUninitialize(); }
+                return Err(format!("IMMDevice::Activate hr=0x{hr3:08x}"));
+            }
+
+            let vtbl_vol = *(vol_ptr as *const *const *const c_void);
+            let set_mute_fn: unsafe extern "system" fn(*mut c_void, i32, *const Guid) -> i32 =
+                std::mem::transmute(*vtbl_vol.add(14));
+            let hr4 = set_mute_fn(vol_ptr, if mute { 1 } else { 0 }, &GUID_NULL);
+            com_release(vol_ptr);
+            if co_hr >= 0 { CoUninitialize(); }
+            if hr4 < 0 {
+                return Err(format!("IAudioEndpointVolume::SetMute hr=0x{hr4:08x}"));
+            }
+            Ok(())
+        }
+    }
+
+    unsafe fn gdip_save_jpeg(bmp: *mut c_void) -> Result<Vec<u8>, String> {
+        const CLSID_JPEG: Guid = Guid {
+            data1: 0x557CF401,
+            data2: 0x1A04,
+            data3: 0x11D3,
+            data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+        };
+        let mut stream: *mut c_void = null_mut();
+        if CreateStreamOnHGlobal(null_mut(), 1, &mut stream) < 0 || stream.is_null() {
+            return Err("CreateStreamOnHGlobal failed".into());
+        }
+        let st = GdipSaveImageToStream(bmp, stream, &CLSID_JPEG, std::ptr::null());
+        if st != 0 {
+            com_release(stream);
+            return Err(format!("GdipSaveImageToStream status={st}"));
+        }
+        let mut hglob: *mut c_void = null_mut();
+        if GetHGlobalFromStream(stream, &mut hglob) < 0 || hglob.is_null() {
+            com_release(stream);
+            return Err("GetHGlobalFromStream failed".into());
+        }
+        let sz = GlobalSize(hglob);
+        let ptr = GlobalLock(hglob);
+        let out = if !ptr.is_null() && sz > 0 {
+            std::slice::from_raw_parts(ptr, sz).to_vec()
+        } else {
+            Vec::new()
+        };
+        if !ptr.is_null() {
+            GlobalUnlock(hglob);
+        }
+        com_release(stream);
+        if out.is_empty() {
+            return Err("empty jpeg buffer".into());
+        }
+        Ok(out)
+    }
+
+    pub fn capture_preview_jpeg(max_width: u32) -> Result<(String, Vec<u8>), String> {
+        let clamped_w = max_width.clamp(320, 2560) as i32;
+        unsafe {
+            SetProcessDPIAware();
+            let si = GdiplusStartupInput {
+                gdiplus_version: 1,
+                debug_event_callback: std::ptr::null(),
+                suppress_background_thread: 0,
+                suppress_external_codecs: 0,
+            };
+            let mut token: usize = 0;
+            if GdiplusStartup(&mut token, &si, null_mut()) != 0 {
+                return Err("GdiplusStartup failed".into());
+            }
+
+            let mut out_pair: Option<(String, Vec<u8>)> = None;
+
+            // 1. Try fast native BitBlt/StretchBlt live screen capture
+            let hdc_screen = GetDC(null_mut());
+            if !hdc_screen.is_null() {
+                let mut sw = GetDeviceCaps(hdc_screen, 118); // DESKTOPHORZRES
+                let mut sh = GetDeviceCaps(hdc_screen, 117); // DESKTOPVERTRES
+                if sw <= 0 || sh <= 0 {
+                    sw = GetDeviceCaps(hdc_screen, 8);
+                    sh = GetDeviceCaps(hdc_screen, 10);
+                }
+                if sw > 0 && sh > 0 {
+                    let tw = clamped_w.min(sw);
+                    let th = ((sh as f64 * (tw as f64 / sw as f64)).round() as i32).max(1);
+                    let hdc_mem = CreateCompatibleDC(hdc_screen);
+                    let hbm = CreateCompatibleBitmap(hdc_screen, tw, th);
+                    if !hdc_mem.is_null() && !hbm.is_null() {
+                        let old = SelectObject(hdc_mem, hbm);
+                        SetStretchBltMode(hdc_mem, 4); // HALFTONE
+                        let blt_ok = StretchBlt(hdc_mem, 0, 0, tw, th, hdc_screen, 0, 0, sw, sh, 0x00CC0020);
+                        SelectObject(hdc_mem, old);
+                        if blt_ok != 0 {
+                            let mut bmi = BitmapInfoHeader {
+                                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                                bi_width: tw,
+                                bi_height: -th,
+                                bi_planes: 1,
+                                bi_bit_count: 32,
+                                bi_compression: 0,
+                                bi_size_image: 0,
+                                bi_x_pels_per_meter: 0,
+                                bi_y_pels_per_meter: 0,
+                                bi_clr_used: 0,
+                                bi_clr_important: 0,
+                            };
+                            let mut px = vec![0u8; (tw * th * 4) as usize];
+                            let got = GetDIBits(hdc_mem, hbm, 0, th as u32, px.as_mut_ptr() as *mut c_void, &mut bmi, 0);
+                            if got > 0 {
+                                let step = (px.len() / 64).max(4);
+                                let mut sum = 0.0f64;
+                                let mut cnt = 0usize;
+                                let mut i = 0usize;
+                                while i + 3 < px.len() {
+                                    sum += (px[i] as f64 + px[i + 1] as f64 + px[i + 2] as f64) / 3.0;
+                                    cnt += 1;
+                                    i += step;
+                                }
+                                if cnt > 0 && (sum / cnt as f64) > 4.0 {
+                                    let mut gp_bmp: *mut c_void = null_mut();
+                                    if GdipCreateBitmapFromHBITMAP(hbm, null_mut(), &mut gp_bmp) == 0 && !gp_bmp.is_null() {
+                                        if let Ok(jpeg) = gdip_save_jpeg(gp_bmp) {
+                                            out_pair = Some(("live".into(), jpeg));
+                                        }
+                                        GdipDisposeImage(gp_bmp);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !hbm.is_null() { DeleteObject(hbm); }
+                    if !hdc_mem.is_null() { DeleteDC(hdc_mem); }
+                }
+                ReleaseDC(null_mut(), hdc_screen);
+            }
+
+            // 2. Fallback to Windows TranscodedWallpaper / default Windows wallpaper
+            if out_pair.is_none() {
+                let mut candidates: Vec<PathBuf> = Vec::new();
+                if let Ok(appdata) = std::env::var("APPDATA") {
+                    candidates.push(PathBuf::from(appdata).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"));
+                }
+                candidates.push(PathBuf::from("C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg"));
+                for path in candidates {
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let mut wpath: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+                    wpath.push(0);
+                    let mut src_img: *mut c_void = null_mut();
+                    if GdipCreateBitmapFromFile(wpath.as_ptr(), &mut src_img) == 0 && !src_img.is_null() {
+                        let mut orig_w = 0u32;
+                        let mut orig_h = 0u32;
+                        GdipGetImageWidth(src_img, &mut orig_w);
+                        GdipGetImageHeight(src_img, &mut orig_h);
+                        if orig_w > 0 && orig_h > 0 {
+                            let tw = clamped_w.min(orig_w as i32);
+                            let th = ((orig_h as f64 * (tw as f64 / orig_w as f64)).round() as i32).max(1);
+                            let mut dst_bmp: *mut c_void = null_mut();
+                            if GdipCreateBitmapFromScan0(tw, th, 0, 0x26200A, std::ptr::null(), &mut dst_bmp) == 0 && !dst_bmp.is_null() {
+                                let mut gfx: *mut c_void = null_mut();
+                                if GdipGetImageGraphicsContext(dst_bmp, &mut gfx) == 0 && !gfx.is_null() {
+                                    GdipSetInterpolationMode(gfx, 7);
+                                    GdipDrawImageRectI(gfx, src_img, 0, 0, tw, th);
+                                    GdipDeleteGraphics(gfx);
+                                }
+                                if let Ok(jpeg) = gdip_save_jpeg(dst_bmp) {
+                                    out_pair = Some(("wallpaper".into(), jpeg));
+                                }
+                                GdipDisposeImage(dst_bmp);
+                            }
+                        }
+                        GdipDisposeImage(src_img);
+                    }
+                    if out_pair.is_some() {
+                        break;
+                    }
+                }
+            }
+
+            GdiplusShutdown(token);
+            out_pair.ok_or_else(|| "no live desktop or wallpaper frame available".to_string())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    refresh: Option<String>,
+    max_width: Option<u32>,
+}
+
+fn capture_windows_preview(max_width: u32) -> Result<PreviewResp, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let (source, jpeg) = win_native::capture_preview_jpeg(max_width)?;
+        let mut h = Sha256::new();
+        h.update(&jpeg);
+        let sha256 = hex::encode(h.finalize());
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+        Ok(PreviewResp {
+            ok: true,
+            source,
+            mime: "image/jpeg".into(),
+            data_base64,
+            sha256,
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = max_width;
+        Err("Windows-only helper".into())
+    }
+}
+
+async fn get_preview(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<PreviewQuery>,
+) -> Result<Json<PreviewResp>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let max_width = q.max_width.unwrap_or(960).clamp(320, 2560);
+    let refresh = matches!(
+        q.refresh.as_deref().map(str::trim),
+        Some("1") | Some("true") | Some("yes")
+    );
+    if !refresh {
+        let guard = st.preview_cache.lock().await;
+        if let Some((ts, cached_w, ref resp)) = *guard {
+            if ts.elapsed() < Duration::from_secs(8) && cached_w == max_width {
+                return Ok(Json(resp.clone()));
+            }
+        }
+    }
+
+    let resp = tokio::task::spawn_blocking(move || capture_windows_preview(max_width))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
+
+    if max_width <= 960 {
+        *st.preview_cache.lock().await = Some((Instant::now(), max_width, resp.clone()));
+    }
+    Ok(Json(resp))
+}
+
+#[derive(Deserialize)]
+struct SystemActionReq {
+    action: String,
+    enabled: Option<bool>,
+}
+
+fn execute_windows_system_action(action: &str, enabled: Option<bool>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        match action {
+            "lock" => win_native::lock_workstation(),
+            "taskmgr" => {
+                std::process::Command::new("cmd.exe")
+                    .args(["/c", "start", "", "taskmgr.exe"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("taskmgr failed: {e}"))?;
+                Ok(())
+            }
+            "mute_host" => win_native::set_host_mute(enabled.unwrap_or(true)),
+            other => Err(format!("unknown system action: {other}")),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (action, enabled);
+        Err("Windows-only action".into())
+    }
+}
+
+async fn system_action(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<SystemActionReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let act = req.action.clone();
+    let en = req.enabled;
+    tokio::task::spawn_blocking(move || execute_windows_system_action(&act, en))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "ok": true, "action": req.action })))
+}
+
+fn default_home_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users".into()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+    }
+}
+
+fn resolve_dir_shortcut(raw: Option<&str>) -> PathBuf {
+    let home = default_home_dir();
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("::desktop") => {
+            #[cfg(target_os = "windows")]
+            if let Some(d) = win_native::known_desktop_dir() {
+                return d;
+            }
+            let od = home.join("OneDrive").join("Desktop");
+            let d = home.join("Desktop");
+            if od.is_dir() { od } else if d.is_dir() { d } else { home }
+        }
+        Some("::home") => home,
+        Some("::downloads") => {
+            let d = home.join("Downloads");
+            if d.is_dir() { d } else { home }
+        }
+        Some("::documents") => {
+            let od = home.join("OneDrive").join("Documents");
+            let d = home.join("Documents");
+            if od.is_dir() { od } else if d.is_dir() { d } else { home }
+        }
+        Some(other) => PathBuf::from(other),
+    }
+}
+
+#[derive(Deserialize)]
+struct ListFilesQuery {
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+struct FileEntryItem {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: u64,
+    modified_ts: u64,
+}
+
+async fn list_files(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<ListFilesQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let target = resolve_dir_shortcut(q.path.as_deref());
+    let listing = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        if !target.is_dir() {
+            return Err(format!("not a directory: {}", target.display()));
+        }
+        let rd = fs::read_dir(&target).map_err(|e| format!("read_dir failed: {e}"))?;
+        let mut items: Vec<FileEntryItem> = Vec::new();
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let p = ent.path();
+            let meta = fs::metadata(&p).ok();
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or_else(|| p.is_dir());
+            let size = meta.as_ref().map(|m| if is_dir { 0 } else { m.len() }).unwrap_or(0);
+            let modified_ts = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            items.push(FileEntryItem {
+                name,
+                path: p.to_string_lossy().to_string(),
+                is_dir,
+                size,
+                modified_ts,
+            });
+        }
+        items.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        items.truncate(300);
+        let current_dir = target.to_string_lossy().to_string();
+        let parent_dir = target.parent().map(|p| p.to_string_lossy().to_string());
+        Ok(json!({
+            "ok": true,
+            "current_dir": current_dir,
+            "parent_dir": parent_dir,
+            "entries": items,
+        }))
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(listing))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    dir: Option<String>,
+    name: String,
+}
+
+async fn upload_file(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let safe_name = Path::new(&q.name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid filename" })),
+            )
+        })?;
+    if body.len() > MAX_TRANSFER_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "file exceeds 256 MB limit" })),
+        ));
+    }
+    let dir = resolve_dir_shortcut(q.dir.as_deref());
+    let dest = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
+        if !dir.is_dir() {
+            return Err(format!("target dir missing: {}", dir.display()));
+        }
+        let target = dir.join(&safe_name);
+        fs::write(&target, &body).map_err(|e| format!("write failed: {e}"))?;
+        Ok((target.to_string_lossy().to_string(), body.len()))
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "saved_path": dest.0,
+        "bytes": dest.1,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DownloadQuery {
+    path: String,
+}
+
+async fn download_file(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<DownloadQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let p = PathBuf::from(&q.path);
+    let data = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+        let meta = fs::metadata(&p).map_err(|e| format!("stat failed: {e}"))?;
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        if meta.len() as usize > MAX_TRANSFER_BYTES {
+            return Err("file exceeds 256 MB limit".into());
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file.bin")
+            .replace('"', "");
+        let bytes = fs::read(&p).map_err(|e| format!("read failed: {e}"))?;
+        Ok((name, bytes))
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    let disp = format!("attachment; filename=\"{}\"", data.0);
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        data.1,
+    ))
+}
+
 #[tokio::main]
 async fn main() {
     let path = config_path();
@@ -446,6 +1222,7 @@ async fn main() {
         http,
         last_remote_clip_sha: Mutex::new(String::new()),
         apollo_cookie: tokio::sync::Mutex::new(None),
+        preview_cache: tokio::sync::Mutex::new(None),
     });
 
     let app = Router::new()
@@ -454,6 +1231,14 @@ async fn main() {
         .route("/v1/grant-full-perm", post(grant_full_perm))
         .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
         .route("/v1/privacy", post(set_privacy))
+        .route("/v1/preview", get(get_preview))
+        .route("/v1/system-action", post(system_action))
+        .route("/v1/files/list", get(list_files))
+        .route(
+            "/v1/files/upload",
+            post(upload_file).layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)),
+        )
+        .route("/v1/files/download", get(download_file))
         .with_state(state);
 
     println!("FastDesk Sidecar listening on http://{listen_addr}");

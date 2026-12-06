@@ -156,6 +156,8 @@ typedef struct {
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
+@class FastDeskWindowController;
+
 @interface FastDeskMetalView : NSView <FastDeskVideoTarget> {
 @public
     id<MTLDevice> _device;
@@ -177,6 +179,8 @@ typedef struct {
     _Atomic bool _chroma444;
     _Atomic bool _showHud;
     _Atomic bool _liveVideo;
+    _Atomic bool _readOnly;
+    _Atomic int _scaleMode; // 0=fit, 1=actual, 2=fill
     _Atomic uint32_t _videoW;
     _Atomic uint32_t _videoH;
     _Atomic uint32_t _drawableW;
@@ -184,6 +188,7 @@ typedef struct {
     NSEventModifierFlags _lastModFlags;
     FastDeskKeyCallback _keyCb;
     void *_cbCtx;
+    __weak FastDeskWindowController *_controller;
     NSTrackingArea *_trackingArea;
     FastDeskPassThroughView *_hudBox;
     NSTextField *_hudLabel;
@@ -191,6 +196,32 @@ typedef struct {
 }
 - (void)renderFrame;
 - (void)stopDisplayLink;
+- (void)applyVideoScaleLayout;
+@end
+
+@interface FastDeskWindowController : NSObject <NSWindowDelegate> {
+@public
+    NSWindow *_streamWindow;
+    FastDeskMetalView *_metalView;
+    __weak NSWindow *_orbWindow;
+    CGFloat _overlayHeight;
+    BOOL _menuExpanded;
+    BOOL _isFullScreen;
+    BOOL _fsPinTopBar;
+    BOOL _fsTopBarVisible;
+    BOOL _topbarHovered;
+    BOOL _alwaysOnTop;
+    BOOL _miniMode;
+    NSRect _savedNormalFrame;
+    NSTimer *_fsHideTimer;
+    int _themeMode; // 0=system, 1=light, 2=dark
+    _Atomic bool _active;
+    FastDeskClosedCallback _closedCb;
+    void *_cbCtx;
+}
+- (void)layoutViews;
+- (void)onPointerDistFromTop:(CGFloat)dist;
+- (void)setTopbarHovered:(BOOL)hovered;
 @end
 
 static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
@@ -231,6 +262,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         layer.zPosition = 10.0;
         self->_videoLayer = layer;
         self->_videoView.layer = layer;
+        [self applyVideoScaleLayout];
         newLayer = layer;
     };
     if ([NSThread isMainThread]) {
@@ -241,17 +273,45 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     return newLayer;
 }
 
+- (void)applyVideoScaleLayout {
+    if (!_videoLayer || !_videoView) return;
+    _videoView.frame = self.bounds;
+    int mode = atomic_load(&_scaleMode);
+    uint32_t vw = atomic_load(&_videoW);
+    uint32_t vh = atomic_load(&_videoH);
+    NSRect b = _videoView.bounds;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _videoView.layer.masksToBounds = YES;
+    if (mode == 2) {
+        _videoLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+        _videoLayer.frame = b;
+    } else if (mode == 1 && vw > 0 && vh > 0) {
+        CGFloat scale = self.window.backingScaleFactor ?: [NSScreen mainScreen].backingScaleFactor ?: 2.0;
+        CGFloat lw = (CGFloat)vw / scale;
+        CGFloat lh = (CGFloat)vh / scale;
+        _videoLayer.videoGravity = AVLayerVideoGravityResize;
+        _videoLayer.frame = NSMakeRect(
+            round((b.size.width - lw) * 0.5),
+            round((b.size.height - lh) * 0.5),
+            lw,
+            lh
+        );
+    } else {
+        _videoLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _videoLayer.frame = b;
+    }
+    [CATransaction commit];
+}
+
 - (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h {
     atomic_store(&_liveVideo, active ? true : false);
     atomic_store(&_videoW, w);
     atomic_store(&_videoH, h);
     fd_run_on_main(^{
         self->_videoView.hidden = !active;
-        self->_videoView.frame = self.bounds;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self->_videoLayer.frame = self->_videoView.bounds;
-        [CATransaction commit];
+        [self applyVideoScaleLayout];
     });
 }
 
@@ -368,14 +428,8 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     ml.drawableSize = sz;
     atomic_store(&_drawableW, (uint32_t)sz.width);
     atomic_store(&_drawableH, (uint32_t)sz.height);
-    if (_videoView) {
-        _videoView.frame = self.bounds;
-    }
-    if (_videoLayer && _videoView) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _videoLayer.frame = _videoView.bounds;
-        [CATransaction commit];
+    if (_videoView && _videoLayer) {
+        [self applyVideoScaleLayout];
     }
 }
 
@@ -398,14 +452,30 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     [self addTrackingArea:_trackingArea];
 }
 
-// Compute exact aspect-fit video rect inside view bounds so mouse clicks are 1:1 pixel accurate
+// Compute exact video rect inside view bounds for Fit (0), Actual 1:1 (1), and Fill (2)
 - (NSRect)videoContentRect {
     NSRect b = self.bounds;
     uint32_t vw = atomic_load(&_videoW);
     uint32_t vh = atomic_load(&_videoH);
     if (vw == 0 || vh == 0 || b.size.width <= 0 || b.size.height <= 0) return b;
+    int mode = atomic_load(&_scaleMode);
+    if (mode == 1) {
+        CGFloat scale = self.window.backingScaleFactor ?: [NSScreen mainScreen].backingScaleFactor ?: 2.0;
+        CGFloat lw = (CGFloat)vw / scale;
+        CGFloat lh = (CGFloat)vh / scale;
+        return NSMakeRect((b.size.width - lw) * 0.5, (b.size.height - lh) * 0.5, lw, lh);
+    }
     double viewAspect = b.size.width / b.size.height;
     double vidAspect = (double)vw / (double)vh;
+    if (mode == 2) {
+        if (viewAspect > vidAspect) {
+            CGFloat h = b.size.width / vidAspect;
+            return NSMakeRect(0, (b.size.height - h) * 0.5, b.size.width, h);
+        } else {
+            CGFloat w = b.size.height * vidAspect;
+            return NSMakeRect((b.size.width - w) * 0.5, 0, w, b.size.height);
+        }
+    }
     if (viewAspect > vidAspect) {
         CGFloat w = b.size.height * vidAspect;
         return NSMakeRect((b.size.width - w) * 0.5, 0, w, b.size.height);
@@ -417,6 +487,10 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 
 - (void)sendAbsolutePointer:(NSEvent *)event inside:(BOOL)inside {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (_controller) {
+        CGFloat distFromTop = MAX(0.0, self.bounds.size.height - p.y);
+        [_controller onPointerDistFromTop:distFromTop];
+    }
     NSRect vr = [self videoContentRect];
     CGFloat w = MAX(1.0, vr.size.width);
     CGFloat h = MAX(1.0, vr.size.height);
@@ -426,7 +500,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     atomic_store(&_mouseY, ny);
     atomic_store(&_mouseInside, inside);
 
-    if (inside) {
+    if (inside && !atomic_load(&_readOnly)) {
         uint32_t vw = atomic_load(&_videoW);
         uint32_t vh = atomic_load(&_videoH);
         short refW = (short)(vw > 0 ? vw : 1920);
@@ -448,34 +522,38 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
     [self sendAbsolutePointer:event inside:YES];
-    fd_ml_send_mouse_btn(true, 1); // BUTTON_LEFT
+    if (!atomic_load(&_readOnly)) fd_ml_send_mouse_btn(true, 1);
 }
 - (void)mouseUp:(NSEvent *)event {
     [self sendAbsolutePointer:event inside:YES];
-    fd_ml_send_mouse_btn(false, 1);
+    if (!atomic_load(&_readOnly)) fd_ml_send_mouse_btn(false, 1);
 }
 - (void)rightMouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
     [self sendAbsolutePointer:event inside:YES];
-    fd_ml_send_mouse_btn(true, 3); // BUTTON_RIGHT
+    if (!atomic_load(&_readOnly)) fd_ml_send_mouse_btn(true, 3);
 }
 - (void)rightMouseUp:(NSEvent *)event {
     [self sendAbsolutePointer:event inside:YES];
-    fd_ml_send_mouse_btn(false, 3);
+    if (!atomic_load(&_readOnly)) fd_ml_send_mouse_btn(false, 3);
 }
 - (void)otherMouseDown:(NSEvent *)event {
     [self sendAbsolutePointer:event inside:YES];
-    int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
-    fd_ml_send_mouse_btn(true, btn);
+    if (!atomic_load(&_readOnly)) {
+        int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
+        fd_ml_send_mouse_btn(true, btn);
+    }
 }
 - (void)otherMouseUp:(NSEvent *)event {
     [self sendAbsolutePointer:event inside:YES];
-    int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
-    fd_ml_send_mouse_btn(false, btn);
+    if (!atomic_load(&_readOnly)) {
+        int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
+        fd_ml_send_mouse_btn(false, btn);
+    }
 }
 
 - (void)scrollWheel:(NSEvent *)event {
-    // High-res scroll: 120 units = 1 standard mouse wheel detent
+    if (atomic_load(&_readOnly)) return;
     double mult = event.hasPreciseScrollingDeltas ? 3.5 : 40.0;
     short dy = (short)fmax(-1200.0, fmin(1200.0, event.scrollingDeltaY * mult));
     short dx = (short)fmax(-1200.0, fmin(1200.0, -event.scrollingDeltaX * mult));
@@ -484,6 +562,15 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.window.isKeyWindow && event.type == NSEventTypeKeyDown) {
+        NSEventModifierFlags f = event.modifierFlags;
+        bool ctrl = (f & NSEventModifierFlagControl) != 0;
+        bool cmd  = (f & NSEventModifierFlagCommand) != 0;
+        bool opt  = (f & NSEventModifierFlagOption) != 0;
+        bool shift = (f & NSEventModifierFlagShift) != 0;
+        if (event.keyCode == 3 && ctrl && cmd && !opt && !shift) { // Ctrl+Cmd+F
+            [self.window toggleFullScreen:nil];
+            return YES;
+        }
         return [self handleKeyEvent:event isDown:YES];
     }
     return [super performKeyEquivalent:event];
@@ -493,22 +580,29 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 - (void)keyUp:(NSEvent *)event   { [self handleKeyEvent:event isDown:NO]; }
 
 - (void)flagsChanged:(NSEvent *)event {
+    if (atomic_load(&_readOnly)) return;
     NSEventModifierFlags cur = event.modifierFlags;
     NSEventModifierFlags diff = cur ^ _lastModFlags;
     _lastModFlags = cur;
 
     if (diff & NSEventModifierFlagShift) {
-        fd_ml_send_key(0xA0, (cur & NSEventModifierFlagShift) != 0, 0); // VK_LSHIFT
+        fd_ml_send_key(0xA0, (cur & NSEventModifierFlagShift) != 0, 0);
     }
     if (diff & NSEventModifierFlagControl) {
-        fd_ml_send_key(0xA2, (cur & NSEventModifierFlagControl) != 0, 0); // VK_LCONTROL
+        fd_ml_send_key(0xA2, (cur & NSEventModifierFlagControl) != 0, 0);
     }
     if (diff & NSEventModifierFlagOption) {
-        fd_ml_send_key(0xA4, (cur & NSEventModifierFlagOption) != 0, 0); // VK_LMENU (Alt)
+        fd_ml_send_key(0xA4, (cur & NSEventModifierFlagOption) != 0, 0);
     }
 }
 
 - (BOOL)handleKeyEvent:(NSEvent *)event isDown:(BOOL)isDown {
+    if (atomic_load(&_readOnly)) {
+        if (event.keyCode == 53 && isDown && _controller && _controller->_isFullScreen) {
+            return NO;
+        }
+        return YES;
+    }
     if (!_keyCb) return NO;
     NSEventModifierFlags f = event.modifierFlags;
     bool shift = (f & NSEventModifierFlagShift) != 0;
@@ -594,52 +688,167 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 - (void)dealloc { [self stopDisplayLink]; }
 @end
 
-@interface FastDeskWindowController : NSObject <NSWindowDelegate> {
-@public
-    NSWindow *_streamWindow;
-    FastDeskMetalView *_metalView;
-    __weak NSWindow *_orbWindow;
-    CGFloat _overlayHeight;
-    BOOL _menuExpanded;
-    _Atomic bool _active;
-    FastDeskClosedCallback _closedCb;
-    void *_cbCtx;
+static BOOL fd_is_dark_resolved(NSWindow *win, int mode) {
+    if (mode == 2) return YES;
+    if (mode == 1) return NO;
+    NSAppearance *eff = win ? win.effectiveAppearance : [NSApp effectiveAppearance];
+    NSAppearanceName best = [eff bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    return [best isEqualToString:NSAppearanceNameDarkAqua];
 }
-- (void)layoutViews;
-@end
+
+static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWindow) {
+    if (!win) return;
+    if (mode == 1) {
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    } else if (mode == 2) {
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    } else {
+        win.appearance = nil;
+    }
+    BOOL isDark = fd_is_dark_resolved(win, mode);
+    NSColor *bg = isStreamWindow
+        ? (isDark
+            ? [NSColor colorWithRed:0.102 green:0.110 blue:0.125 alpha:1.0]
+            : [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0])
+        : (isDark
+            ? [NSColor colorWithRed:0.110 green:0.114 blue:0.129 alpha:1.0]
+            : [NSColor whiteColor]);
+    win.backgroundColor = bg;
+    if (isStreamWindow && win.contentView.layer) {
+        win.contentView.layer.backgroundColor = bg.CGColor;
+    }
+}
 
 @implementation FastDeskWindowController
+
+- (void)cancelFsHideTimer {
+    if (_fsHideTimer) {
+        [_fsHideTimer invalidate];
+        _fsHideTimer = nil;
+    }
+}
+
+- (void)scheduleFsHideTimer {
+    [self cancelFsHideTimer];
+    if (!_isFullScreen || _fsPinTopBar || _menuExpanded || _topbarHovered) return;
+    __weak FastDeskWindowController *weakSelf = self;
+    _fsHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer *t) {
+        (void)t;
+        FastDeskWindowController *s = weakSelf;
+        if (!s) return;
+        if (s->_isFullScreen && !s->_fsPinTopBar && !s->_menuExpanded && !s->_topbarHovered) {
+            s->_fsTopBarVisible = NO;
+            [s layoutViews];
+        }
+    }];
+}
+
+- (void)onPointerDistFromTop:(CGFloat)dist {
+    if (!_isFullScreen || _fsPinTopBar) return;
+    if (dist <= 8.0) {
+        [self cancelFsHideTimer];
+        if (!_fsTopBarVisible) {
+            _fsTopBarVisible = YES;
+            [self layoutViews];
+        }
+    } else if (dist > kTopBarHeight + 16.0 && _fsTopBarVisible && !_menuExpanded && !_topbarHovered) {
+        if (!_fsHideTimer) {
+            [self scheduleFsHideTimer];
+        }
+    }
+}
+
+- (void)setTopbarHovered:(BOOL)hovered {
+    _topbarHovered = hovered;
+    if (hovered) {
+        [self cancelFsHideTimer];
+        if (_isFullScreen && !_fsTopBarVisible) {
+            _fsTopBarVisible = YES;
+            [self layoutViews];
+        }
+    } else {
+        [self scheduleFsHideTimer];
+    }
+}
 
 - (void)layoutViews {
     if (!_streamWindow) return;
     NSRect contentBounds = _streamWindow.contentView.bounds;
-    CGFloat metalH = MAX(100.0, contentBounds.size.height - kTopBarHeight);
+    CGFloat metalH = _isFullScreen
+        ? contentBounds.size.height
+        : MAX(100.0, contentBounds.size.height - kTopBarHeight);
     if (_metalView) {
         _metalView.frame = NSMakeRect(0, 0, contentBounds.size.width, metalH);
     }
     NSWindow *orb = _orbWindow;
     if (!orb) return;
-    CGFloat trafficLeft = 74.0;
+
+    CGFloat leftInset = _isFullScreen ? 0.0 : 74.0;
     NSRect screenFrame = _streamWindow.frame;
     CGFloat h = _menuExpanded ? MIN(_overlayHeight, screenFrame.size.height) : kTopBarHeight;
-    CGFloat x = screenFrame.origin.x + trafficLeft;
-    CGFloat w = MAX(320.0, screenFrame.size.width - trafficLeft);
+    CGFloat x = screenFrame.origin.x + leftInset;
+    CGFloat w = MAX(320.0, screenFrame.size.width - leftInset);
     CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
     [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
+
+    BOOL showBar = !_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered;
+    orb.ignoresMouseEvents = !showBar;
+    CGFloat targetAlpha = showBar ? 1.0 : 0.0;
+    if (fabs(orb.alphaValue - targetAlpha) > 0.01) {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = showBar ? 0.14 : 0.18;
+            orb.animator.alphaValue = targetAlpha;
+        }];
+    }
 }
 
 - (void)windowDidResize:(NSNotification *)n { (void)n; [self layoutViews]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n { (void)n; [self layoutViews]; }
 
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+    (void)n;
+    _isFullScreen = YES;
+    _fsTopBarVisible = NO;
+    [self cancelFsHideTimer];
+    [self layoutViews];
+}
+
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+    (void)n;
+    _isFullScreen = YES;
+    [self layoutViews];
+}
+
+- (void)windowWillExitFullScreen:(NSNotification *)n {
+    (void)n;
+    _isFullScreen = NO;
+    _fsTopBarVisible = NO;
+    _topbarHovered = NO;
+    [self cancelFsHideTimer];
+    [self layoutViews];
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+    (void)n;
+    _isFullScreen = NO;
+    _fsTopBarVisible = NO;
+    _topbarHovered = NO;
+    [self cancelFsHideTimer];
+    [self layoutViews];
+}
+
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
     atomic_store(&_active, false);
+    [self cancelFsHideTimer];
     [_metalView stopDisplayLink];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         fd_ml_stop();
     });
     NSWindow *orb = _orbWindow;
     if (orb) {
+        orb.alphaValue = 1.0;
+        orb.ignoresMouseEvents = NO;
         [_streamWindow removeChildWindow:orb];
         [orb orderOut:nil];
     }
@@ -706,11 +915,13 @@ void *fastdesk_mac_open_stream(const char *title,
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         mv->_keyCb = key_cb;
         mv->_cbCtx = cb_ctx;
+        mv->_controller = ctrl;
         [root addSubview:mv];
         win.contentView = root;
 
         ctrl->_streamWindow = win;
         ctrl->_metalView = mv;
+        ctrl->_savedNormalFrame = win.frame;
 
         [win makeKeyAndOrderFront:nil];
         [win makeFirstResponder:mv];
@@ -721,6 +932,7 @@ void *fastdesk_mac_open_stream(const char *title,
             orbWin.backgroundColor = [NSColor clearColor];
             orbWin.hasShadow = NO;
             orbWin.ignoresMouseEvents = NO;
+            orbWin.alphaValue = 1.0;
             [ctrl layoutViews];
             [win addChildWindow:orbWin ordered:NSWindowAbove];
             [orbWin orderFront:nil];
@@ -744,11 +956,16 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         ctrl->_menuExpanded = expanded ? YES : NO;
-        ctrl->_overlayHeight = expanded ? MAX(460.0, height) : kTopBarHeight;
+        ctrl->_overlayHeight = expanded ? MAX(560.0, height) : kTopBarHeight;
+        if (expanded) {
+            [ctrl cancelFsHideTimer];
+            ctrl->_fsTopBarVisible = YES;
+        }
         [ctrl layoutViews];
         if (!expanded && ctrl->_streamWindow && ctrl->_metalView) {
             [ctrl->_streamWindow makeKeyWindow];
             [ctrl->_streamWindow makeFirstResponder:ctrl->_metalView];
+            [ctrl scheduleFsHideTimer];
         }
     });
 }
@@ -765,7 +982,7 @@ void fastdesk_mac_move_stream_by(void *handle, double dx, double dy) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
-        if (ctrl->_streamWindow) {
+        if (ctrl->_streamWindow && !ctrl->_isFullScreen) {
             NSRect f = ctrl->_streamWindow.frame;
             f.origin.x += dx;
             f.origin.y -= dy;
@@ -787,13 +1004,128 @@ void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444, b
     });
 }
 
+void fastdesk_mac_set_appearance(void *handle, int theme_mode) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    fd_run_on_main(^{
+        ctrl->_themeMode = theme_mode;
+        fd_apply_window_appearance(ctrl->_streamWindow, theme_mode, YES);
+    });
+}
+
+void fastdesk_mac_set_nswindow_appearance(void *ns_window, int theme_mode) {
+    if (!ns_window) return;
+    NSWindow *win = (__bridge NSWindow *)ns_window;
+    fd_run_on_main(^{
+        fd_apply_window_appearance(win, theme_mode, NO);
+    });
+}
+
+void fastdesk_mac_set_window_options(void *handle,
+                                     int scale_mode,
+                                     bool always_on_top,
+                                     bool mini_mode,
+                                     bool read_only,
+                                     bool fs_pin_topbar) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    fd_run_on_main(^{
+        BOOL oldMini = ctrl->_miniMode;
+        ctrl->_alwaysOnTop = always_on_top ? YES : NO;
+        ctrl->_miniMode = mini_mode ? YES : NO;
+        ctrl->_fsPinTopBar = fs_pin_topbar ? YES : NO;
+        if (ctrl->_metalView) {
+            atomic_store(&ctrl->_metalView->_scaleMode, scale_mode);
+            atomic_store(&ctrl->_metalView->_readOnly, read_only);
+            [ctrl->_metalView applyVideoScaleLayout];
+        }
+        if (ctrl->_streamWindow && !ctrl->_isFullScreen) {
+            if (ctrl->_miniMode && !oldMini) {
+                ctrl->_savedNormalFrame = ctrl->_streamWindow.frame;
+                NSRect cur = ctrl->_streamWindow.frame;
+                CGFloat topY = NSMaxY(cur);
+                NSRect miniRect = NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0);
+                [ctrl->_streamWindow setFrame:miniRect display:YES animate:YES];
+            } else if (!ctrl->_miniMode && oldMini && ctrl->_savedNormalFrame.size.width > 100.0) {
+                [ctrl->_streamWindow setFrame:ctrl->_savedNormalFrame display:YES animate:YES];
+            }
+            ctrl->_streamWindow.level = (ctrl->_alwaysOnTop || ctrl->_miniMode)
+                ? NSFloatingWindowLevel
+                : NSNormalWindowLevel;
+        }
+        if (ctrl->_fsPinTopBar && ctrl->_isFullScreen) {
+            [ctrl cancelFsHideTimer];
+        }
+        [ctrl layoutViews];
+    });
+}
+
+void fastdesk_mac_set_topbar_hover(void *handle, bool hovered) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    fd_run_on_main(^{
+        [ctrl setTopbarHovered:hovered ? YES : NO];
+    });
+}
+
+void fastdesk_mac_send_special_combo(int combo_id) {
+    fd_ml_send_special_combo(combo_id);
+}
+
+void fastdesk_mac_restart_stream(void *handle, const FastDeskMoonlightParams *ml_params) {
+    if (!handle || !ml_params) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    FastDeskMoonlightParams mlCopy = *ml_params;
+    NSString *sAddr = [NSString stringWithUTF8String:ml_params->address ?: ""];
+    NSString *sAppVer = [NSString stringWithUTF8String:ml_params->app_version ?: ""];
+    NSString *sGfeVer = [NSString stringWithUTF8String:ml_params->gfe_version ?: ""];
+    NSString *sRtsp = [NSString stringWithUTF8String:ml_params->rtsp_session_url ?: ""];
+    fd_run_on_main(^{
+        if (ctrl->_metalView) {
+            atomic_store(&ctrl->_metalView->_chroma444, mlCopy.chroma444);
+            FastDeskMoonlightParams p = mlCopy;
+            p.address = sAddr.UTF8String;
+            p.app_version = sAppVer.UTF8String;
+            p.gfe_version = sGfeVer.UTF8String;
+            p.rtsp_session_url = sRtsp.UTF8String;
+            fd_ml_start_async(ctrl->_metalView, &p);
+        }
+    });
+}
+
+void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {
+    __block int pw = 2560;
+    __block int ph = 1600;
+    void (^work)(void) = ^{
+        NSScreen *scr = [NSScreen mainScreen];
+        if (scr) {
+            CGFloat s = scr.backingScaleFactor ?: 2.0;
+            pw = (((int)llround(scr.frame.size.width * s)) / 2) * 2;
+            ph = (((int)llround(scr.frame.size.height * s)) / 2) * 2;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    if (out_w) *out_w = pw;
+    if (out_h) *out_h = ph;
+}
+
 void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     out->active = atomic_load(&ctrl->_active);
+    out->is_fullscreen = ctrl->_isFullScreen;
+    out->always_on_top = ctrl->_alwaysOnTop;
+    out->mini_mode = ctrl->_miniMode;
+    out->fs_pin_topbar = ctrl->_fsPinTopBar;
     if (ctrl->_metalView) {
+        out->read_only = atomic_load(&ctrl->_metalView->_readOnly);
+        out->scale_mode = atomic_load(&ctrl->_metalView->_scaleMode);
         bool mlConn = false;
         double mlFps = 0, mlFrm = 0, mlMbps = 0;
         uint32_t vw = 0, vh = 0;
@@ -824,6 +1156,7 @@ void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *c
     });
     fd_run_on_main(^{
         atomic_store(&ctrl->_active, false);
+        [ctrl cancelFsHideTimer];
         if (ctrl->_metalView) {
             ctrl->_metalView->_keyCb = NULL;
             [ctrl->_metalView stopDisplayLink];
@@ -831,6 +1164,8 @@ void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *c
         ctrl->_closedCb = NULL;
         NSWindow *orb = ctrl->_orbWindow;
         if (orb && ctrl->_streamWindow) {
+            orb.alphaValue = 1.0;
+            orb.ignoresMouseEvents = NO;
             [ctrl->_streamWindow removeChildWindow:orb];
             [orb orderOut:nil];
         }

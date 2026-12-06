@@ -1,68 +1,54 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Monitor,
   Laptop,
-  ChevronUp,
-  MoreVertical,
-  Copy,
-  Bell,
-  User,
-  Menu,
   ArrowRight,
-  FolderSync,
-  PlaySquare,
+  RefreshCw,
+  SlidersHorizontal,
+  Sun,
+  Moon,
+  SunMoon,
+  FolderUp,
   Terminal,
-  Cable,
-  LayoutGrid,
-  Plus,
-  Bookmark,
-  Headphones,
+  ClipboardList,
+  Network,
+  ChevronUp,
   Grid,
   X,
+  Folder,
+  FileText,
+  Upload,
+  Download,
+  CornerUpLeft,
+  ExternalLink,
+  Pause,
+  Play,
+  Send,
+  Trash2,
 } from "lucide-react";
 import type {
+  ClipHistoryItem,
   KeymapMode,
   MouseMode,
+  NetworkStatus,
   PeerDevice,
+  PortForwardInfo,
+  PreviewResponse,
   QualityPreset,
+  RemoteDirListing,
   StreamConfig,
   StreamTelemetry,
+  ThemeMode,
 } from "./types";
 
-interface QuickPreset {
-  id: string;
-  title: string;
-  subtitle: string;
-  preset: QualityPreset;
-  fps: number;
-  bitrate: number;
-  virtualDisplay: boolean;
-  privacy: boolean;
+interface ConsoleViewProps {
+  themeMode: ThemeMode;
+  resolvedTheme: "light" | "dark";
+  onChangeTheme: (next: ThemeMode) => void;
 }
 
-const DEFAULT_QUICK_ITEMS: QuickPreset[] = [
-  {
-    id: "office444",
-    title: "真彩办公 4:4:4",
-    subtitle: "HEVC 10-bit · 120Hz",
-    preset: "true_color_office",
-    fps: 120,
-    bitrate: 80000,
-    virtualDisplay: true,
-    privacy: false,
-  },
-  {
-    id: "privacy-office",
-    title: "隐私超级屏",
-    subtitle: "熄灭物理屏 · 4:4:4",
-    preset: "true_color_office",
-    fps: 120,
-    bitrate: 80000,
-    virtualDisplay: true,
-    privacy: true,
-  },
-];
+type DrawerKind = null | "settings" | "files" | "clipboard" | "ports";
 
 function WindowsFourPaneIcon() {
   return (
@@ -75,84 +61,93 @@ function WindowsFourPaneIcon() {
   );
 }
 
-/** Restrained monochrome architectural nightscape SVG — zero neon AI glow */
-function HeroPreviewArtwork() {
+/** Minimal fallback backdrop shown only before first real screenshot/wallpaper loads */
+function HeroFallbackBackdrop() {
   return (
     <svg
-      className="uu-hero-art"
+      className="fd-hero-photo"
       viewBox="0 0 800 320"
       preserveAspectRatio="xMidYMid slice"
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#12141a" />
-          <stop offset="58%" stopColor="#181b22" />
-          <stop offset="100%" stopColor="#0c0d11" />
-        </linearGradient>
-        <radialGradient id="haze" cx="50%" cy="54%" r="48%">
-          <stop offset="0%" stopColor="#2c313c" stopOpacity="0.55" />
-          <stop offset="100%" stopColor="#12141a" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="bldg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#22262f" />
+        <linearGradient id="fdSky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#14171d" />
           <stop offset="100%" stopColor="#0d0f14" />
         </linearGradient>
       </defs>
-      <rect width="800" height="320" fill="url(#sky)" />
-      <rect width="800" height="320" fill="url(#haze)" />
-      {/* Subtle architectural perspective lines */}
+      <rect width="800" height="320" fill="url(#fdSky)" />
       <g stroke="rgba(255,255,255,0.045)" strokeWidth="1" fill="none">
         <line x1="0" y1="210" x2="800" y2="210" />
-        <line x1="120" y1="0" x2="340" y2="320" />
-        <line x1="680" y1="0" x2="460" y2="320" />
-      </g>
-      {/* Clean dark skyline silhouettes */}
-      <g fill="url(#bldg)" opacity="0.88">
-        <rect x="42" y="138" width="58" height="182" />
-        <rect x="112" y="96" width="44" height="224" />
-        <rect x="168" y="152" width="76" height="168" />
-        <rect x="266" y="74" width="52" height="246" />
-        <rect x="330" y="120" width="66" height="200" />
-        <rect x="414" y="62" width="58" height="258" />
-        <rect x="486" y="110" width="72" height="210" />
-        <rect x="574" y="88" width="48" height="232" />
-        <rect x="636" y="136" width="64" height="184" />
-        <rect x="712" y="114" width="54" height="206" />
-      </g>
-      {/* Subtle architectural window flecks (warm ivory, low opacity) */}
-      <g fill="rgba(232,236,244,0.16)">
-        <rect x="122" y="112" width="10" height="2" />
-        <rect x="122" y="122" width="16" height="2" />
-        <rect x="278" y="92" width="14" height="2" />
-        <rect x="278" y="108" width="22" height="2" />
-        <rect x="278" y="132" width="12" height="2" />
-        <rect x="428" y="80" width="18" height="2" />
-        <rect x="428" y="96" width="26" height="2" />
-        <rect x="428" y="118" width="14" height="2" />
-        <rect x="502" y="130" width="22" height="2" />
-        <rect x="586" y="106" width="16" height="2" />
-        <rect x="586" y="126" width="12" height="2" />
-        <rect x="652" y="154" width="18" height="2" />
+        <line x1="160" y1="0" x2="360" y2="320" />
+        <line x1="640" y1="0" x2="440" y2="320" />
       </g>
     </svg>
   );
 }
 
-export default function ConsoleView() {
+function linkLabel(dev: PeerDevice): string {
+  if (!dev.online) return "离线";
+  if (dev.is_self) return "本机";
+  if (dev.link_mode === "relay") return "SG 中继";
+  if (dev.link_mode === "lan") return dev.rtt_ms ? `LAN ${dev.rtt_ms}ms` : "LAN 直连";
+  return dev.rtt_ms ? `直连 ${dev.rtt_ms}ms` : "P2P 直连";
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatClipTime(ts: string): string {
+  const num = Number(ts);
+  if (!Number.isNaN(num) && num > 1_000_000_000) {
+    return new Date(num).toLocaleTimeString([], { hour12: false });
+  }
+  return ts;
+}
+
+function cachePreviewKey(deviceId: string): string {
+  return `fastdesk_preview_${deviceId}`;
+}
+
+export default function ConsoleView({
+  themeMode,
+  resolvedTheme,
+  onChangeTheme,
+}: ConsoleViewProps) {
   const [devices, setDevices] = useState<PeerDevice[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
-  const [navSection, setNavSection] = useState<"device" | "all" | "assist" | "fav">("device");
+  const [navSection, setNavSection] = useState<"device" | "all">("device");
   const [myDevOpen, setMyDevOpen] = useState(true);
-  const [assistOpen, setAssistOpen] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(true);
+
+  const [drawer, setDrawer] = useState<DrawerKind>(null);
+  const [terminalPopover, setTerminalPopover] = useState(false);
 
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
+  const [resOption, setResOption] = useState<string>("2560x1600");
+  const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (80M direct / 20M relay)
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(true);
-  const [quickItems, setQuickItems] = useState<QuickPreset[]>([]);
+  const [screenPx, setScreenPx] = useState<[number, number]>([3024, 1964]);
+
+  const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
+    relay_region: "sg-own",
+    relay_label: "Singapore (sg-own)",
+    relay_ip: "52.220.1.233",
+    active: true,
+  });
+
+  const [previewMap, setPreviewMap] = useState<
+    Record<string, { url: string; source: "live" | "wallpaper" | "cached" }>
+  >({});
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [refreshingNodes, setRefreshingNodes] = useState(false);
+
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const [toast, setToast] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -163,20 +158,45 @@ export default function ConsoleView() {
     status: string;
   } | null>(null);
 
+  // File transfer drawer state
+  const [dirListing, setDirListing] = useState<RemoteDirListing | null>(null);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Clipboard drawer state
+  const [clipPaused, setClipPaused] = useState(false);
+  const [clipItems, setClipItems] = useState<ClipHistoryItem[]>([]);
+
+  // Port forward drawer state
+  const [forwards, setForwards] = useState<PortForwardInfo[]>([]);
+  const [pfRemotePort, setPfRemotePort] = useState("8888");
+  const [pfLocalPort, setPfLocalPort] = useState("18888");
+  const [pfStarting, setPfStarting] = useState(false);
+
   function showToast(msg: string) {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2000);
+    setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2400);
   }
 
   async function refreshDevices() {
+    setRefreshingNodes(true);
     try {
-      const list = await invoke<PeerDevice[]>("discover_devices");
+      const [list, net, scr] = await Promise.all([
+        invoke<PeerDevice[]>("discover_devices"),
+        invoke<NetworkStatus>("get_network_status").catch(() => null),
+        invoke<[number, number]>("get_screen_resolution").catch(() => null),
+      ]);
       setDevices(list);
+      if (net) setNetworkStatus(net);
+      if (scr) setScreenPx(scr);
       if (!selectedId && list.length > 0) {
         setSelectedId(list[0].id);
       }
     } catch (e) {
       showToast(`设备扫描失败: ${String(e)}`);
+    } finally {
+      setRefreshingNodes(false);
     }
   }
 
@@ -189,36 +209,126 @@ export default function ConsoleView() {
       } catch {
         // ignore outside tauri
       }
-    }, 500);
+    }, 600);
     return () => clearInterval(t);
   }, []);
 
   const currentDevice =
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
 
-  async function launchDesktop(dev: PeerDevice, override?: Partial<QuickPreset>) {
+  async function loadDevicePreview(dev: PeerDevice, forceRefresh: boolean) {
+    if (!dev || dev.is_self) return;
+    // Populate cached thumbnail immediately if not in memory yet
+    if (!previewMap[dev.id]) {
+      try {
+        const raw = localStorage.getItem(cachePreviewKey(dev.id));
+        if (raw) {
+          const parsed = JSON.parse(raw) as { url: string };
+          if (parsed.url) {
+            setPreviewMap((m) => ({
+              ...m,
+              [dev.id]: { url: parsed.url, source: "cached" },
+            }));
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (!dev.online) return;
+
+    setPreviewLoading(true);
+    try {
+      const res = await invoke<PreviewResponse>("fetch_host_preview", {
+        ip: dev.ip,
+        sidecarPort: dev.sidecar_port,
+        refresh: forceRefresh,
+      });
+      if (res?.ok && res.data_base64) {
+        const dataUrl = `data:${res.mime || "image/jpeg"};base64,${res.data_base64}`;
+        setPreviewMap((m) => ({
+          ...m,
+          [dev.id]: { url: dataUrl, source: res.source },
+        }));
+        try {
+          localStorage.setItem(
+            cachePreviewKey(dev.id),
+            JSON.stringify({ url: dataUrl })
+          );
+        } catch {
+          // ignore quota overflow
+        }
+      }
+    } catch {
+      // Sidecar offline or host locked without wallpaper fallback; keep cache or SVG
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (currentDevice && !currentDevice.is_self) {
+      loadDevicePreview(currentDevice, false);
+    }
+  }, [currentDevice?.id, currentDevice?.online]);
+
+  function parseSelectedDims(): [number, number] {
+    if (resOption === "match") return [0, 0];
+    const [w, h] = resOption.split("x").map(Number);
+    return [w || 2560, h || 1600];
+  }
+
+  async function launchDesktop(
+    dev: PeerDevice,
+    scene?: "true_color" | "low_bw" | "readonly_mini"
+  ) {
     if (connecting) return;
     setConnecting(true);
-    const usePreset = override?.preset ?? preset;
+    setTerminalPopover(false);
+    const [rw, rh] = parseSelectedDims();
+    const usePreset: QualityPreset =
+      scene === "low_bw"
+        ? "smooth_low_bandwidth"
+        : scene === "true_color"
+        ? "true_color_office"
+        : preset;
+    const useFps = usePreset === "smooth_low_bandwidth" ? 60 : 120;
+    const useBitrate = scene === "low_bw" ? 20000 : bitrateOption;
+
     const cfg: StreamConfig = {
       host_name: dev.name,
       host_ip: dev.ip,
       host_os: dev.os,
       media_port: dev.media_port,
-      width: 2560,
-      height: 1600,
-      fps: override?.fps ?? (usePreset === "smooth_low_bandwidth" ? 60 : 120),
-      bitrate_kbps: override?.bitrate ?? (usePreset === "smooth_low_bandwidth" ? 20000 : 80000),
+      width: scene ? screenPx[0] : rw,
+      height: scene ? screenPx[1] : rh,
+      fps: useFps,
+      bitrate_kbps: useBitrate,
       preset: usePreset,
       mouse_mode: mouseMode,
       keymap_mode: keymapMode,
-      virtual_display: override?.virtualDisplay ?? virtualDisplay,
-      privacy_screen: override?.privacy ?? privacyScreen,
+      virtual_display: virtualDisplay,
+      privacy_screen: privacyScreen,
     };
+
     try {
       const mode = await invoke<string>("open_stream_window", { config: cfg });
       if (mode === "live_stream") {
-        showToast(`已连接 ${dev.name} · 120Hz 4:4:4`);
+        if (scene === "readonly_mini") {
+          await invoke("update_window_options", {
+            scaleMode: "fit",
+            alwaysOnTop: true,
+            miniMode: true,
+            readOnly: true,
+            fsPinTopbar: false,
+            hostMuted: null,
+            autoLockOnDisconnect: null,
+          });
+          showToast(`已启动只读小窗监控 · ${dev.name}`);
+        } else {
+          const modeLabel = dev.link_mode === "relay" ? "SG 中继" : "直连";
+          showToast(`已连接 ${dev.name} · ${useFps}Hz (${modeLabel})`);
+        }
       }
     } catch (e) {
       const err = String(e);
@@ -229,7 +339,7 @@ export default function ConsoleView() {
           dev,
           pin,
           webUrl,
-          status: "等待在被控端 Apollo 网页输入下方 4 位 PIN...",
+          status: "等待被控端完成配对...",
         });
         invoke<string>("pair_host", {
           ip: dev.ip,
@@ -254,59 +364,242 @@ export default function ConsoleView() {
     }
   }
 
-  function addQuickPresets() {
-    if (quickItems.length === 0) {
-      setQuickItems(DEFAULT_QUICK_ITEMS);
-    } else {
-      setDrawerOpen(true);
+  function cycleTheme() {
+    const order: ThemeMode[] = ["system", "light", "dark"];
+    const next = order[(order.indexOf(themeMode) + 1) % order.length];
+    onChangeTheme(next);
+    const labels: Record<ThemeMode, string> = {
+      system: "主题：跟随系统",
+      light: "主题：浅色",
+      dark: "主题：深色",
+    };
+    showToast(labels[next]);
+  }
+
+  // ---- File Transfer Actions ----
+  async function loadRemoteDir(path?: string) {
+    if (!currentDevice || currentDevice.is_self) return;
+    setFilesLoading(true);
+    try {
+      const res = await invoke<RemoteDirListing>("list_remote_files", {
+        ip: currentDevice.ip,
+        sidecarPort: currentDevice.sidecar_port,
+        path: path ?? "::desktop",
+      });
+      setDirListing(res);
+    } catch (e) {
+      showToast(`读取远端目录失败: ${String(e)}`);
+    } finally {
+      setFilesLoading(false);
     }
   }
 
+  async function uploadBrowserFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0 || !currentDevice) return;
+    const targetDir = dirListing?.current_dir || "::desktop";
+    for (const file of Array.from(fileList)) {
+      if (file.size > 100 * 1024 * 1024) {
+        showToast(`${file.name} 超过 100MB 浏览器缓冲限制`);
+        continue;
+      }
+      try {
+        showToast(`正在上传 ${file.name}...`);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        await invoke("upload_file_bytes", {
+          ip: currentDevice.ip,
+          sidecarPort: currentDevice.sidecar_port,
+          remoteDir: targetDir,
+          filename: file.name,
+          bytes: Array.from(buf),
+        });
+        showToast(`已上传至远端: ${file.name}`);
+      } catch (e) {
+        showToast(`上传失败: ${String(e)}`);
+      }
+    }
+    loadRemoteDir(targetDir);
+  }
+
+  async function handleDownloadFile(remotePath: string) {
+    if (!currentDevice) return;
+    try {
+      showToast("正在拉取文件...");
+      const saved = await invoke<string>("download_remote_file", {
+        ip: currentDevice.ip,
+        sidecarPort: currentDevice.sidecar_port,
+        remotePath,
+      });
+      showToast(`已保存到 ${saved}`);
+    } catch (e) {
+      showToast(`下载失败: ${String(e)}`);
+    }
+  }
+
+  // ---- Clipboard History Actions ----
+  async function loadClipboardDrawer() {
+    try {
+      const res = await invoke<{ paused: boolean; items: ClipHistoryItem[] }>(
+        "get_clipboard_history"
+      );
+      setClipPaused(res.paused);
+      setClipItems(res.items);
+    } catch (e) {
+      showToast(`读取剪贴板历史失败: ${String(e)}`);
+    }
+  }
+
+  async function toggleClipPaused() {
+    const next = !clipPaused;
+    setClipPaused(next);
+    await invoke("set_clipboard_paused", { paused: next });
+    showToast(next ? "已暂停跨机剪贴板同步" : "已恢复跨机剪贴板同步");
+  }
+
+  async function resendClipItem(sha256: string) {
+    if (!currentDevice) return;
+    try {
+      await invoke("push_clipboard_item", {
+        ip: currentDevice.ip,
+        sidecarPort: currentDevice.sidecar_port,
+        sha256,
+      });
+      showToast("已重新推送到远端剪贴板");
+    } catch (e) {
+      showToast(`推送失败: ${String(e)}`);
+    }
+  }
+
+  // ---- Port Forward Actions ----
+  async function loadPortForwards() {
+    try {
+      const list = await invoke<PortForwardInfo[]>("list_port_forwards");
+      setForwards(list);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleStartForward(remoteP?: number, localP?: number) {
+    if (!currentDevice || pfStarting) return;
+    const rPort = remoteP ?? Number(pfRemotePort);
+    const lPort = localP ?? Number(pfLocalPort);
+    if (!rPort || !lPort) {
+      showToast("请输入有效的端口号 (1-65535)");
+      return;
+    }
+    setPfStarting(true);
+    try {
+      await invoke("start_port_forward", {
+        ip: currentDevice.ip,
+        remotePort: rPort,
+        localPort: lPort,
+      });
+      showToast(`已映射 127.0.0.1:${lPort} → 远端:${rPort}`);
+      loadPortForwards();
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setPfStarting(false);
+    }
+  }
+
+  async function handleStopForward(localPort: number) {
+    await invoke("stop_port_forward", { localPort });
+    loadPortForwards();
+    showToast(`已关闭本地端口 ${localPort}`);
+  }
+
+  async function openTerminalShell(shell: "powershell" | "wsl2" | "ssh") {
+    if (!currentDevice) return;
+    setTerminalPopover(false);
+    try {
+      await invoke("open_remote_terminal", {
+        ip: currentDevice.ip,
+        hostOs: currentDevice.os,
+        shell,
+      });
+      showToast(`已在 Terminal 打开 ${currentDevice.name}`);
+    } catch (e) {
+      showToast(String(e));
+    }
+  }
+
+  const activePreview = currentDevice ? previewMap[currentDevice.id] : undefined;
+
   return (
-    <div className="uu-shell">
-      {/* Left macOS Sidebar */}
-      <aside className="uu-sidebar">
-        <div className="uu-drag-spacer" data-tauri-drag-region />
-        <div className="uu-sidebar-scroll">
+    <div className="fd-shell" onClick={() => setTerminalPopover(false)}>
+      {/* Left Sidebar */}
+      <aside className="fd-sidebar">
+        <div className="fd-drag-spacer" data-tauri-drag-region />
+        <div className="fd-sidebar-scroll">
           <div>
-            <button className="uu-group-header" onClick={() => setMyDevOpen((v) => !v)}>
-              <span className="uu-group-left">
-                <Monitor size={15} strokeWidth={1.65} />
+            <button
+              className="fd-group-header"
+              onClick={() => setMyDevOpen((v) => !v)}
+            >
+              <span className="fd-group-left">
+                <Monitor size={14} strokeWidth={1.7} />
                 <span>我的设备</span>
               </span>
-              <span className={`uu-chevron ${myDevOpen ? "" : "collapsed"}`}>
+              <span className={`fd-chevron ${myDevOpen ? "" : "collapsed"}`}>
                 <ChevronUp size={13.5} />
               </span>
             </button>
 
-            <div className={`uu-collapse ${myDevOpen ? "" : "closed"}`}>
-              <div className="uu-collapse-inner">
-                <div className="uu-nav-items">
+            <div className={`fd-collapse ${myDevOpen ? "" : "closed"}`}>
+              <div className="fd-collapse-inner">
+                <div className="fd-nav-items">
                   {devices.map((dev) => (
                     <button
                       key={dev.id}
-                      className={`uu-nav-row ${navSection === "device" && selectedId === dev.id ? "active" : ""}`}
+                      className={`fd-nav-row ${
+                        navSection === "device" && selectedId === dev.id
+                          ? "active"
+                          : ""
+                      }`}
                       onClick={() => {
                         setSelectedId(dev.id);
                         setNavSection("device");
                       }}
                     >
-                      <span className={`uu-status-dot ${dev.online ? "online" : "offline"}`} />
-                      <span className={`uu-os-badge ${dev.os === "macos" ? "mac" : ""}`}>
-                        {dev.os === "macos" ? <Laptop size={11} /> : <WindowsFourPaneIcon />}
+                      <span
+                        className={`fd-status-dot ${
+                          dev.online ? "online" : "offline"
+                        }`}
+                      />
+                      <span
+                        className={`fd-os-badge ${
+                          dev.os === "macos" ? "mac" : ""
+                        }`}
+                      >
+                        {dev.os === "macos" ? (
+                          <Laptop size={11} />
+                        ) : (
+                          <WindowsFourPaneIcon />
+                        )}
                       </span>
-                      <span className="uu-device-label">{dev.name}</span>
+                      <span className="fd-device-label">{dev.name}</span>
+                      <span
+                        className={`fd-rtt-chip ${
+                          dev.link_mode === "relay" ? "relay" : ""
+                        }`}
+                      >
+                        {linkLabel(dev)}
+                      </span>
                     </button>
                   ))}
 
                   <button
-                    className={`uu-nav-row ${navSection === "all" ? "active" : ""}`}
+                    className={`fd-nav-row ${
+                      navSection === "all" ? "active" : ""
+                    }`}
                     onClick={() => setNavSection("all")}
                   >
-                    <span className="uu-blue-icon">
-                      <Grid size={15} />
+                    <span className="fd-icon-slot">
+                      <Grid size={14} />
                     </span>
-                    <span>全部设备</span>
+                    <span className="fd-device-label">全部设备</span>
+                    <span className="fd-rtt-chip">{devices.length}</span>
                   </button>
                 </div>
               </div>
@@ -314,359 +607,894 @@ export default function ConsoleView() {
           </div>
 
           <div>
-            <button className="uu-group-header" onClick={() => setAssistOpen((v) => !v)}>
-              <span className="uu-group-left">
-                <Headphones size={15} strokeWidth={1.65} />
-                <span>远程协助</span>
+            <button
+              className="fd-group-header"
+              onClick={() => setQuickOpen((v) => !v)}
+            >
+              <span className="fd-group-left">
+                <SlidersHorizontal size={14} strokeWidth={1.7} />
+                <span>快捷场景</span>
               </span>
-              <span className={`uu-chevron ${assistOpen ? "" : "collapsed"}`}>
+              <span className={`fd-chevron ${quickOpen ? "" : "collapsed"}`}>
                 <ChevronUp size={13.5} />
               </span>
             </button>
 
-            <div className={`uu-collapse ${assistOpen ? "" : "closed"}`}>
-              <div className="uu-collapse-inner">
-                <div className="uu-nav-items">
+            <div className={`fd-collapse ${quickOpen ? "" : "closed"}`}>
+              <div className="fd-collapse-inner">
+                <div className="fd-nav-items">
                   <button
-                    className={`uu-nav-row ${navSection === "assist" ? "active" : ""}`}
-                    onClick={() => setNavSection("assist")}
+                    className="fd-nav-row"
+                    onClick={() =>
+                      currentDevice && launchDesktop(currentDevice, "true_color")
+                    }
                   >
-                    <span className="uu-blue-icon">
-                      <Monitor size={15} />
+                    <span className="fd-icon-slot">
+                      <Monitor size={13.5} />
                     </span>
-                    <span>开始协助</span>
+                    <span className="fd-device-label">真彩文字 120Hz</span>
                   </button>
                   <button
-                    className={`uu-nav-row ${navSection === "fav" ? "active" : ""}`}
-                    onClick={() => setNavSection("fav")}
+                    className="fd-nav-row"
+                    onClick={() =>
+                      currentDevice && launchDesktop(currentDevice, "low_bw")
+                    }
                   >
-                    <span className="uu-blue-icon">
-                      <Bookmark size={15} />
+                    <span className="fd-icon-slot">
+                      <Network size={13.5} />
                     </span>
-                    <span>收藏设备</span>
+                    <span className="fd-device-label">省流中继 60Hz</span>
+                  </button>
+                  <button
+                    className="fd-nav-row"
+                    onClick={() =>
+                      currentDevice &&
+                      launchDesktop(currentDevice, "readonly_mini")
+                    }
+                  >
+                    <span className="fd-icon-slot">
+                      <Laptop size={13.5} />
+                    </span>
+                    <span className="fd-device-label">只读置顶小窗</span>
                   </button>
                 </div>
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Singapore Fallback Relay Footer */}
+        <div
+          className="fd-sidebar-footer"
+          onClick={() =>
+            showToast(
+              `默认备用中继: ${networkStatus.relay_label} (${networkStatus.relay_ip}) · P2P 优先，打洞失败自动回退`
+            )
+          }
+          style={{ cursor: "pointer" }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <span
+              className={`fd-relay-dot ${
+                networkStatus.active ? "" : "down"
+              }`}
+            />
+            <span>备用中继</span>
+          </span>
+          <span className="fd-mono" style={{ color: "var(--text-3)" }}>
+            SG · {networkStatus.relay_region}
+          </span>
         </div>
       </aside>
 
       {/* Right Main Pane */}
-      <main className="uu-main">
-        <header className="uu-header" data-tauri-drag-region>
-          <div className="uu-header-left">
+      <main className="fd-main">
+        <header className="fd-header" data-tauri-drag-region>
+          <div className="fd-header-left">
             {navSection === "device" && currentDevice ? (
               <>
-                <span className={`uu-online-pill ${currentDevice.online ? "" : "offline"}`}>
+                <span
+                  className={`fd-online-pill ${
+                    currentDevice.online ? "" : "offline"
+                  }`}
+                >
                   <span
-                    className={`uu-status-dot ${currentDevice.online ? "online" : "offline"}`}
+                    className={`fd-status-dot ${
+                      currentDevice.online ? "online" : "offline"
+                    }`}
                   />
                   {currentDevice.online ? "在线" : "离线"}
                 </span>
-                <span className="uu-header-title">{currentDevice.name}</span>
-                <button
-                  className="uu-dots-btn"
-                  title="节点信息"
-                  onClick={() =>
-                    showToast(
-                      `${currentDevice.ip}:${currentDevice.media_port} · ${currentDevice.codec_summary}`
-                    )
-                  }
-                >
-                  <MoreVertical size={15} />
-                </button>
+                <span className="fd-header-title">{currentDevice.name}</span>
+                {currentDevice.online && !currentDevice.is_self && (
+                  <span
+                    className={`fd-link-badge ${
+                      currentDevice.link_mode === "relay" ? "relay" : ""
+                    }`}
+                  >
+                    {linkLabel(currentDevice)}
+                  </span>
+                )}
+                {telemetry?.active && telemetry.host_name === currentDevice.name && (
+                  <span className="fd-link-badge">
+                    串流中 · {telemetry.measured_fps.toFixed(0)} fps
+                  </span>
+                )}
               </>
             ) : (
-              <span className="uu-header-title">
-                {navSection === "all"
-                  ? "全部设备"
-                  : navSection === "assist"
-                  ? "远程协助"
-                  : "收藏设备"}
-              </span>
+              <span className="fd-header-title">全部设备</span>
             )}
           </div>
 
-          {/* Exact 4 circular icon buttons matching Screenshot 1 */}
-          <div className="uu-header-actions">
+          {/* FastDesk Clean 3-Button Header: Theme / Refresh / Settings */}
+          <div className="fd-header-actions">
             <button
-              className="uu-circle-btn"
-              title="刷新并复制设备地址"
-              onClick={() => {
-                refreshDevices();
-                if (currentDevice) {
-                  navigator.clipboard?.writeText(`${currentDevice.ip}:${currentDevice.media_port}`);
-                  showToast(`已刷新 · ${currentDevice.ip}:${currentDevice.media_port}`);
+              className="fd-circle-btn"
+              title={`切换外观（当前：${
+                themeMode === "system"
+                  ? "跟随系统"
+                  : themeMode === "light"
+                  ? "浅色"
+                  : "深色"
+              }）`}
+              onClick={cycleTheme}
+            >
+              {themeMode === "system" ? (
+                <SunMoon size={15} strokeWidth={1.7} />
+              ) : resolvedTheme === "dark" ? (
+                <Moon size={14.5} strokeWidth={1.7} />
+              ) : (
+                <Sun size={15} strokeWidth={1.7} />
+              )}
+            </button>
+
+            <button
+              className="fd-circle-btn"
+              title="刷新节点状态与桌面预览"
+              onClick={async () => {
+                await refreshDevices();
+                if (currentDevice && currentDevice.online && !currentDevice.is_self) {
+                  await loadDevicePreview(currentDevice, true);
                 }
+                showToast("已更新设备链路与封面");
               }}
             >
-              <Copy size={14.5} strokeWidth={1.65} />
+              <RefreshCw
+                size={14}
+                strokeWidth={1.7}
+                className={refreshingNodes || previewLoading ? "fd-spin" : ""}
+              />
             </button>
+
             <button
-              className="uu-circle-btn"
-              title="连接状态"
+              className={`fd-circle-btn ${
+                drawer === "settings" ? "active" : ""
+              }`}
+              title="默认串流与连接偏好"
               onClick={() =>
-                showToast(
-                  telemetry?.active
-                    ? `会话运行中 · ${telemetry.measured_fps.toFixed(0)} fps`
-                    : currentDevice
-                    ? `${currentDevice.codec_summary}`
-                    : "就绪"
-                )
+                setDrawer((cur) => (cur === "settings" ? null : "settings"))
               }
             >
-              <Bell size={14.5} strokeWidth={1.65} />
-            </button>
-            <button
-              className="uu-circle-btn"
-              title="本机设备"
-              onClick={() => showToast("FastDesk · 本地节点就绪")}
-            >
-              <User size={14.5} strokeWidth={1.65} />
-            </button>
-            <button
-              className={`uu-circle-btn ${drawerOpen ? "active" : ""}`}
-              title="设置"
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              <Menu size={15} strokeWidth={1.65} />
+              <SlidersHorizontal size={14.5} strokeWidth={1.7} />
             </button>
           </div>
         </header>
 
-        <div className="uu-content">
+        <div className="fd-content">
           {navSection === "device" && currentDevice ? (
-            <div className="uu-content-stage" key={currentDevice.id}>
-              {/* Hero Preview Card — clean 8px corners, zero badges/clutter */}
-              <section className="uu-hero-card">
-                <div className="uu-hero-banner" onClick={() => launchDesktop(currentDevice)}>
-                  <HeroPreviewArtwork />
-                  <div className="uu-hero-vignette" />
-                  <div className="uu-enter-cta">
-                    <span>进入桌面</span>
-                    <span className="uu-enter-arrow">
-                      <ArrowRight size={16} strokeWidth={1.75} />
+            <div className="fd-stage" key={currentDevice.id}>
+              {/* Real Live Screenshot / Wallpaper Hero Card */}
+              <section className="fd-hero-card">
+                <div
+                  className="fd-hero-banner"
+                  onClick={() => launchDesktop(currentDevice)}
+                >
+                  {activePreview ? (
+                    <img
+                      src={activePreview.url}
+                      alt={currentDevice.name}
+                      className={`fd-hero-photo ${
+                        currentDevice.online ? "" : "dimmed"
+                      }`}
+                    />
+                  ) : (
+                    <HeroFallbackBackdrop />
+                  )}
+                  <div className="fd-hero-vignette" />
+
+                  <div className="fd-hero-topmeta">
+                    <span className="fd-preview-tag">
+                      {!currentDevice.online
+                        ? "离线缓存"
+                        : activePreview?.source === "live"
+                        ? "实时桌面"
+                        : activePreview?.source === "wallpaper"
+                        ? "系统壁纸"
+                        : `${currentDevice.ip}:${currentDevice.media_port}`}
+                    </span>
+                    {currentDevice.online && !currentDevice.is_self && (
+                      <button
+                        className="fd-preview-refresh"
+                        title="立即刷新远端预览图"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          loadDevicePreview(currentDevice, true);
+                        }}
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={previewLoading ? "fd-spin" : ""}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="fd-enter-cta">
+                    <span>{connecting ? "正在连接..." : "进入桌面"}</span>
+                    <span className="fd-enter-arrow">
+                      <ArrowRight size={15} strokeWidth={1.8} />
                     </span>
                   </div>
                 </div>
 
-                <div className="uu-action-strip">
+                {/* FastDesk 4 Practical Tools Strip */}
+                <div
+                  className="fd-action-strip"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <button
-                    className="uu-action-btn"
-                    onClick={() => showToast("文件传输将在 Stage 1 Sidecar 接入")}
-                  >
-                    <FolderSync size={14.5} strokeWidth={1.65} />
-                    <span>文件传输</span>
-                  </button>
-                  <button
-                    className={`uu-action-btn ${preset === "true_color_office" ? "active" : ""}`}
+                    className={`fd-action-btn ${
+                      drawer === "files" ? "active" : ""
+                    }`}
                     onClick={() => {
-                      const next =
-                        preset === "true_color_office"
-                          ? "smooth_low_bandwidth"
-                          : "true_color_office";
-                      setPreset(next);
-                      showToast(
-                        next === "true_color_office" ? "已切换真彩 4:4:4" : "已切换流畅 4:2:0"
-                      );
+                      if (currentDevice.is_self) {
+                        showToast("请先选择一台远端主机");
+                        return;
+                      }
+                      setTerminalPopover(false);
+                      setDrawer("files");
+                      loadRemoteDir("::desktop");
                     }}
                   >
-                    <PlaySquare size={14.5} strokeWidth={1.65} />
-                    <span>真彩模式</span>
-                    <span className="uu-mini-tag">4:4:4</span>
+                    <FolderUp size={14.5} strokeWidth={1.7} />
+                    <span>文件快传</span>
                   </button>
+
                   <button
-                    className={`uu-action-btn ${virtualDisplay ? "active" : ""}`}
+                    className={`fd-action-btn ${
+                      terminalPopover ? "active" : ""
+                    }`}
                     onClick={() => {
-                      setVirtualDisplay((v) => !v);
-                      showToast(!virtualDisplay ? "已开启超级屏" : "已关闭超级屏");
+                      if (currentDevice.is_self) {
+                        showToast("请先选择一台远端主机");
+                        return;
+                      }
+                      if (currentDevice.os === "windows") {
+                        setTerminalPopover((v) => !v);
+                      } else {
+                        openTerminalShell("ssh");
+                      }
                     }}
                   >
-                    <Terminal size={14.5} strokeWidth={1.65} />
-                    <span>超级屏</span>
-                    <span className="uu-action-dot" />
+                    <Terminal size={14.5} strokeWidth={1.7} />
+                    <span>一键终端</span>
                   </button>
+
                   <button
-                    className={`uu-action-btn ${privacyScreen ? "active" : ""}`}
+                    className={`fd-action-btn ${
+                      drawer === "clipboard" ? "active" : ""
+                    }`}
                     onClick={() => {
-                      setPrivacyScreen((v) => !v);
-                      showToast(!privacyScreen ? "已开启隐私屏" : "已关闭隐私屏");
+                      setTerminalPopover(false);
+                      setDrawer("clipboard");
+                      loadClipboardDrawer();
                     }}
                   >
-                    <Cable size={14.5} strokeWidth={1.65} />
-                    <span>隐私屏</span>
-                    <span className="uu-action-dot" />
+                    <ClipboardList size={14.5} strokeWidth={1.7} />
+                    <span>剪贴板历史</span>
                   </button>
+
                   <button
-                    className="uu-action-btn"
-                    title="偏好设置"
-                    onClick={() => setDrawerOpen(true)}
+                    className={`fd-action-btn ${
+                      drawer === "ports" ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      if (currentDevice.is_self) {
+                        showToast("请先选择一台远端主机");
+                        return;
+                      }
+                      setTerminalPopover(false);
+                      setDrawer("ports");
+                      loadPortForwards();
+                    }}
                   >
-                    <LayoutGrid size={15} strokeWidth={1.65} />
+                    <Network size={14.5} strokeWidth={1.7} />
+                    <span>端口映射</span>
                   </button>
+
+                  {terminalPopover && (
+                    <div className="fd-terminal-popover">
+                      <button
+                        className="cc-item"
+                        onClick={() => openTerminalShell("powershell")}
+                      >
+                        <span className="cc-item-left">
+                          <Terminal size={13.5} />
+                          <span>Windows PowerShell</span>
+                        </span>
+                      </button>
+                      <button
+                        className="cc-item"
+                        onClick={() => openTerminalShell("wsl2")}
+                      >
+                        <span className="cc-item-left">
+                          <Terminal size={13.5} />
+                          <span>WSL2 Linux 终端</span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </section>
 
-              {/* Quick Launch Section */}
+              {/* Quick Launch Cards */}
               <section>
-                <div className="uu-section-title">快速启动</div>
-                {quickItems.length === 0 ? (
-                  <div className="uu-quick-box" onClick={addQuickPresets}>
-                    <div className="uu-quick-plus">
-                      <Plus size={20} strokeWidth={1.7} />
-                    </div>
-                    <span style={{ fontSize: 13, color: "#3f434a" }}>添加</span>
-                  </div>
-                ) : (
-                  <div className="uu-quick-grid">
-                    {quickItems.map((q) => (
-                      <button
-                        key={q.id}
-                        className="uu-quick-item"
-                        onClick={() => launchDesktop(currentDevice, q)}
-                      >
-                        <div style={{ fontSize: 13.5, fontWeight: 550, color: "#1a1b1e" }}>
-                          {q.title}
-                        </div>
-                        <div style={{ fontSize: 11.5, color: "#7c818c" }}>{q.subtitle}</div>
-                      </button>
-                    ))}
-                    <button
-                      className="uu-quick-item"
-                      style={{
-                        borderStyle: "dashed",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        color: "#7c818c",
-                      }}
-                      onClick={() => setDrawerOpen(true)}
-                    >
-                      <Plus size={16} />
-                      <span style={{ fontSize: 12 }}>更多情景</span>
-                    </button>
-                  </div>
-                )}
+                <div className="fd-section-head">
+                  <div className="fd-section-title">快捷启动预设</div>
+                  <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                    {currentDevice.codec_summary}
+                  </span>
+                </div>
+                <div className="fd-quick-grid">
+                  <button
+                    className="fd-quick-item"
+                    onClick={() => launchDesktop(currentDevice, "true_color")}
+                  >
+                    <strong style={{ fontSize: 13 }}>真彩办公 4:4:4</strong>
+                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                      {screenPx[0]}×{screenPx[1]} · 120Hz · 防窥开启
+                    </span>
+                  </button>
+                  <button
+                    className="fd-quick-item"
+                    onClick={() => launchDesktop(currentDevice, "low_bw")}
+                  >
+                    <strong style={{ fontSize: 13 }}>弱网中继省流</strong>
+                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                      HEVC 4:2:0 · 60Hz · 20 Mbps 上限
+                    </span>
+                  </button>
+                  <button
+                    className="fd-quick-item"
+                    onClick={() => launchDesktop(currentDevice, "readonly_mini")}
+                  >
+                    <strong style={{ fontSize: 13 }}>只读置顶监控窗</strong>
+                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                      小窗置顶 · 禁用鼠标防误触
+                    </span>
+                  </button>
+                </div>
               </section>
             </div>
           ) : (
-            <section className="uu-all-grid uu-content-stage" key={navSection}>
-              {devices.map((dev) => (
-                <div
-                  key={dev.id}
-                  className="uu-all-card"
-                  onClick={() => {
-                    setSelectedId(dev.id);
-                    setNavSection("device");
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className={`uu-os-badge ${dev.os === "macos" ? "mac" : ""}`}>
-                        {dev.os === "macos" ? <Laptop size={11} /> : <WindowsFourPaneIcon />}
+            <section className="fd-stage">
+              <div className="fd-section-head">
+                <div className="fd-section-title">Tailscale 网格全部节点</div>
+              </div>
+              <div className="fd-all-grid">
+                {devices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className="fd-all-card"
+                    onClick={() => {
+                      setSelectedId(dev.id);
+                      setNavSection("device");
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <span
+                          className={`fd-status-dot ${
+                            dev.online ? "online" : "offline"
+                          }`}
+                        />
+                        <strong style={{ fontSize: 14 }}>{dev.name}</strong>
+                      </div>
+                      <span
+                        className={`fd-link-badge ${
+                          dev.link_mode === "relay" ? "relay" : ""
+                        }`}
+                      >
+                        {linkLabel(dev)}
                       </span>
-                      <span style={{ fontWeight: 550, fontSize: 14 }}>{dev.name}</span>
                     </div>
-                    <span className={`uu-online-pill ${dev.online ? "" : "offline"}`}>
-                      <span className={`uu-status-dot ${dev.online ? "online" : "offline"}`} />
-                      {dev.online ? "在线" : "离线"}
-                    </span>
+                    <div
+                      className="fd-mono"
+                      style={{ fontSize: 12, color: "var(--text-2)" }}
+                    >
+                      {dev.ip}:{dev.media_port}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-3)" }}>
+                      {dev.codec_summary}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: "#7c818c" }}>
-                    {dev.ip}:{dev.media_port} · {dev.codec_summary}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </section>
           )}
         </div>
 
-        {/* Always-mounted drawer for smooth open/close slide transition */}
+        {/* Slide-Over Drawers */}
         <div
-          className={`uu-drawer-mask ${drawerOpen ? "open" : ""}`}
-          onClick={() => setDrawerOpen(false)}
+          className={`fd-drawer-mask ${drawer ? "open" : ""}`}
+          onClick={() => setDrawer(null)}
         >
-          <div className="uu-drawer" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 14.5, fontWeight: 600 }}>设置</span>
-              <button className="uu-dots-btn" onClick={() => setDrawerOpen(false)}>
-                <X size={15} />
-              </button>
-            </div>
+          <div className="fd-drawer" onClick={(e) => e.stopPropagation()}>
+            {drawer === "settings" && (
+              <>
+                <div className="fd-drawer-header">
+                  <span className="fd-drawer-title">默认串流与界面设置</span>
+                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
 
-            <div className="uu-setting-row">
-              <span>真彩 4:4:4 (10-bit · 120Hz)</span>
-              <button
-                className={`uu-switch ${preset === "true_color_office" ? "on" : ""}`}
-                onClick={() =>
-                  setPreset((p) =>
-                    p === "true_color_office" ? "smooth_low_bandwidth" : "true_color_office"
-                  )
-                }
-              />
-            </div>
+                <div className="fd-setting-row">
+                  <span>界面外观</span>
+                  <select
+                    className="fd-select"
+                    value={themeMode}
+                    onChange={(e) => onChangeTheme(e.target.value as ThemeMode)}
+                  >
+                    <option value="system">跟随 macOS</option>
+                    <option value="light">浅色模式</option>
+                    <option value="dark">深色模式</option>
+                  </select>
+                </div>
 
-            <div className="uu-setting-row">
-              <span>自适应虚拟主屏</span>
-              <button
-                className={`uu-switch ${virtualDisplay ? "on" : ""}`}
-                onClick={() => setVirtualDisplay((v) => !v)}
-              />
-            </div>
+                <div className="fd-setting-row">
+                  <span>默认分辨率</span>
+                  <select
+                    className="fd-select"
+                    value={resOption}
+                    onChange={(e) => setResOption(e.target.value)}
+                  >
+                    <option value="match">
+                      匹配本机 ({screenPx[0]}×{screenPx[1]})
+                    </option>
+                    <option value="2560x1600">2560×1600</option>
+                    <option value="2560x1440">2560×1440 (2K)</option>
+                    <option value="3840x2160">3840×2160 (4K)</option>
+                    <option value="1920x1080">1920×1080 (FHD)</option>
+                  </select>
+                </div>
 
-            <div className="uu-setting-row">
-              <span>隐私屏</span>
-              <button
-                className={`uu-switch ${privacyScreen ? "on" : ""}`}
-                onClick={() => setPrivacyScreen((v) => !v)}
-              />
-            </div>
+                <div className="fd-setting-row">
+                  <span>色彩与编码档</span>
+                  <select
+                    className="fd-select"
+                    value={preset}
+                    onChange={(e) => setPreset(e.target.value as QualityPreset)}
+                  >
+                    <option value="true_color_office">真彩 10-bit 4:4:4 · 120Hz</option>
+                    <option value="smooth_low_bandwidth">流畅 4:2:0 · 60Hz</option>
+                  </select>
+                </div>
 
-            <div className="uu-setting-row">
-              <span>自由鼠标</span>
-              <button
-                className={`uu-switch ${mouseMode === "free_absolute" ? "on" : ""}`}
-                onClick={() =>
-                  setMouseMode((m) =>
-                    m === "free_absolute" ? "locked_relative" : "free_absolute"
-                  )
-                }
-              />
-            </div>
+                <div className="fd-setting-row">
+                  <span>目标码率</span>
+                  <select
+                    className="fd-select"
+                    value={bitrateOption}
+                    onChange={(e) => setBitrateOption(Number(e.target.value))}
+                  >
+                    <option value={0}>自动（直连 80M / 中继 20M）</option>
+                    <option value={120000}>120 Mbps</option>
+                    <option value={80000}>80 Mbps</option>
+                    <option value={40000}>40 Mbps</option>
+                    <option value={20000}>20 Mbps</option>
+                  </select>
+                </div>
 
-            <div className="uu-setting-row">
-              <span>办公键位 (Cmd↔Ctrl)</span>
-              <button
-                className={`uu-switch ${keymapMode === "office_smart" ? "on" : ""}`}
-                onClick={() =>
-                  setKeymapMode((k) =>
-                    k === "office_smart" ? "passthrough" : "office_smart"
-                  )
-                }
-              />
-            </div>
+                <div className="fd-setting-row">
+                  <span>虚拟超级屏</span>
+                  <button
+                    className={`fd-switch ${virtualDisplay ? "on" : ""}`}
+                    onClick={() => setVirtualDisplay((v) => !v)}
+                  />
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>防窥隐私屏（熄灭物理屏）</span>
+                  <button
+                    className={`fd-switch ${privacyScreen ? "on" : ""}`}
+                    onClick={() => setPrivacyScreen((v) => !v)}
+                  />
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>鼠标模式</span>
+                  <select
+                    className="fd-select"
+                    value={mouseMode}
+                    onChange={(e) => setMouseMode(e.target.value as MouseMode)}
+                  >
+                    <option value="free_absolute">自由绝对鼠标</option>
+                    <option value="locked_relative">相对锁定 (3D 游戏)</option>
+                  </select>
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>键位映射</span>
+                  <select
+                    className="fd-select"
+                    value={keymapMode}
+                    onChange={(e) => setKeymapMode(e.target.value as KeymapMode)}
+                  >
+                    <option value="office_smart">办公智能 (Cmd↔Ctrl)</option>
+                    <option value="passthrough">物理键位直通</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {drawer === "files" && currentDevice && (
+              <>
+                <div className="fd-drawer-header">
+                  <span className="fd-drawer-title">
+                    文件快传 · {currentDevice.name}
+                  </span>
+                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => loadRemoteDir("::desktop")}
+                  >
+                    桌面
+                  </button>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => loadRemoteDir("::downloads")}
+                  >
+                    下载
+                  </button>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => loadRemoteDir("::home")}
+                  >
+                    用户目录
+                  </button>
+                  {dirListing?.parent_dir && (
+                    <button
+                      className="fd-btn-sm"
+                      onClick={() =>
+                        loadRemoteDir(dirListing.parent_dir || "::desktop")
+                      }
+                    >
+                      <CornerUpLeft size={12} />
+                      上级
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className="fd-mono"
+                  style={{
+                    fontSize: 11,
+                    color: "var(--text-2)",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {dirListing?.current_dir || "正在加载远端目录..."}
+                </div>
+
+                <div
+                  className={`fd-dropzone ${draggingFile ? "dragging" : ""}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(true);
+                  }}
+                  onDragLeave={() => setDraggingFile(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(false);
+                    uploadBrowserFiles(e.dataTransfer.files);
+                  }}
+                >
+                  <Upload size={16} color="var(--text-2)" />
+                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                    拖拽文件到此处或点击选择上传
+                  </span>
+                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>
+                    将保存到当前打开的远端目录
+                  </span>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    style={{ display: "none" }}
+                    onChange={(e) => uploadBrowserFiles(e.target.files)}
+                  />
+                </div>
+
+                <div className="fd-list-col">
+                  {filesLoading && (
+                    <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                      加载目录中...
+                    </span>
+                  )}
+                  {!filesLoading &&
+                    dirListing?.entries.map((entry) => (
+                      <div key={entry.path} className="fd-file-row">
+                        <div
+                          className="fd-file-row-left"
+                          style={{ cursor: entry.is_dir ? "pointer" : "default" }}
+                          onClick={() => entry.is_dir && loadRemoteDir(entry.path)}
+                        >
+                          {entry.is_dir ? (
+                            <Folder size={14} color="var(--accent)" />
+                          ) : (
+                            <FileText size={14} color="var(--text-2)" />
+                          )}
+                          <span className="fd-file-name" title={entry.name}>
+                            {entry.name}
+                          </span>
+                        </div>
+                        {entry.is_dir ? (
+                          <button
+                            className="fd-btn-sm"
+                            onClick={() => loadRemoteDir(entry.path)}
+                          >
+                            打开
+                          </button>
+                        ) : (
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 8,
+                            }}
+                          >
+                            <span
+                              className="fd-mono"
+                              style={{ fontSize: 11, color: "var(--text-3)" }}
+                            >
+                              {formatBytes(entry.size)}
+                            </span>
+                            <button
+                              className="fd-btn-sm"
+                              title="下载到本机 Downloads"
+                              onClick={() => handleDownloadFile(entry.path)}
+                            >
+                              <Download size={12} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              </>
+            )}
+
+            {drawer === "clipboard" && (
+              <>
+                <div className="fd-drawer-header">
+                  <span className="fd-drawer-title">跨机剪贴板同步记录</span>
+                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>
+                    状态：{clipPaused ? "已暂停同步" : "每 450ms 自动同步图文"}
+                  </span>
+                  <button className="fd-btn-sm" onClick={toggleClipPaused}>
+                    {clipPaused ? <Play size={12} /> : <Pause size={12} />}
+                    <span>{clipPaused ? "恢复" : "暂停"}</span>
+                  </button>
+                </div>
+
+                <div className="fd-list-col">
+                  {clipItems.length === 0 ? (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-3)",
+                        padding: "10px 4px",
+                      }}
+                    >
+                      本次会话暂无同步记录；进入桌面后，Mac 与远端复制的文字或截图会显示在这里。
+                    </span>
+                  ) : (
+                    clipItems.map((item) => (
+                      <div key={item.id} className="fd-file-row">
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                            minWidth: 0,
+                            flex: 1,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: 6,
+                              fontSize: 11,
+                              color: "var(--text-3)",
+                            }}
+                          >
+                            <span>
+                              {item.direction === "local->remote"
+                                ? "本机 → 远端"
+                                : "远端 → 本机"}
+                            </span>
+                            <span className="fd-mono">
+                              {formatClipTime(item.timestamp)}
+                            </span>
+                          </div>
+                          <div className="fd-file-name" title={item.preview}>
+                            {item.preview}
+                          </div>
+                        </div>
+                        <button
+                          className="fd-btn-sm"
+                          title="再次发送到远端剪贴板"
+                          onClick={() => resendClipItem(item.sha256)}
+                        >
+                          <Send size={12} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+
+            {drawer === "ports" && currentDevice && (
+              <>
+                <div className="fd-drawer-header">
+                  <span className="fd-drawer-title">
+                    端口映射 · {currentDevice.name}
+                  </span>
+                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr auto",
+                    gap: 6,
+                    alignItems: "center",
+                  }}
+                >
+                  <input
+                    className="fd-input fd-mono"
+                    value={pfRemotePort}
+                    onChange={(e) => setPfRemotePort(e.target.value)}
+                    placeholder="远端端口"
+                  />
+                  <input
+                    className="fd-input fd-mono"
+                    value={pfLocalPort}
+                    onChange={(e) => setPfLocalPort(e.target.value)}
+                    placeholder="本机端口"
+                  />
+                  <button
+                    className="fd-btn-primary"
+                    disabled={pfStarting}
+                    onClick={() => handleStartForward()}
+                  >
+                    {pfStarting ? "建立中" : "映射"}
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => handleStartForward(8888, 18888)}
+                  >
+                    Jupyter (8888→18888)
+                  </button>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => handleStartForward(6006, 16006)}
+                  >
+                    TensorBoard (6006)
+                  </button>
+                  <button
+                    className="fd-btn-sm"
+                    onClick={() => handleStartForward(27990, 27990)}
+                  >
+                    Apollo 面板 (27990)
+                  </button>
+                </div>
+
+                <div className="fd-list-col">
+                  {forwards.length === 0 ? (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-3)",
+                        padding: "10px 4px",
+                      }}
+                    >
+                      暂无运行中的转发隧道；可把远端服务直通到本机 127.0.0.1。
+                    </span>
+                  ) : (
+                    forwards.map((f) => (
+                      <div key={f.id} className="fd-file-row">
+                        <span className="fd-mono" style={{ fontSize: 12 }}>
+                          127.0.0.1:{f.local_port} → :{f.remote_port}
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            className="fd-btn-sm"
+                            onClick={() =>
+                              invoke("open_external_url", {
+                                url: `http://127.0.0.1:${f.local_port}`,
+                              })
+                            }
+                          >
+                            <ExternalLink size={12} />
+                            打开
+                          </button>
+                          <button
+                            className="fd-btn-sm"
+                            onClick={() => handleStopForward(f.local_port)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
 
+        {/* Fallback Pairing Modal (only if target host runs without Sidecar) */}
         {pairModal && (
-          <div className="uu-modal-mask" onClick={() => setPairModal(null)}>
-            <div className="uu-modal" onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 15, fontWeight: 600 }}>首次配对 {pairModal.dev.name}</span>
-                <button className="uu-dots-btn" onClick={() => setPairModal(null)}>
-                  <X size={15} />
+          <div className="fd-modal-mask">
+            <div className="fd-modal">
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <strong style={{ fontSize: 14 }}>首次配对 {pairModal.dev.name}</strong>
+                <button
+                  className="fd-btn-sm"
+                  onClick={() => setPairModal(null)}
+                >
+                  取消
                 </button>
               </div>
-              <div className="uu-pin-code">{pairModal.pin}</div>
-              <div style={{ fontSize: 12.5, color: "#5c606a", lineHeight: 1.6 }}>
-                请在浏览器打开 <code style={{ userSelect: "text", color: "#1a1b1e" }}>{pairModal.webUrl}</code>，填入上方 4 位 PIN 并提交，完成后将自动进入桌面。
+              <div style={{ fontSize: 12.5, color: "var(--text-2)" }}>
+                该主机未检测到 Sidecar 自动配对服务，请在远端输入以下 4 位 PIN：
               </div>
-              <div style={{ fontSize: 12, color: "#7c818c" }}>{pairModal.status}</div>
+              <div className="fd-pin-code fd-mono">{pairModal.pin}</div>
+              <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                {pairModal.status}
+              </div>
             </div>
           </div>
         )}
 
-        {toast && <div className="uu-toast">{toast}</div>}
+        {toast && <div className="fd-toast">{toast}</div>}
       </main>
     </div>
   );
