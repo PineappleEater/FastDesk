@@ -403,3 +403,68 @@ async fn relay_only_mode_forces_relay_and_prewarm_switches_cleanly() {
     drop(direct_bridge);
     srv.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn verify_live_paired_peer_p2p_and_relay() {
+    let ws_path = dirs::config_dir()
+        .unwrap()
+        .join("FastDesk")
+        .join("workspace.json");
+    let raw = std::fs::read_to_string(&ws_path).expect("read local workspace.json");
+    let cfg: fastdesk_proto::WorkspaceConfig =
+        serde_json::from_str(&raw).expect("parse workspace.json");
+    let peer = cfg
+        .known_peers
+        .first()
+        .expect("at least one known_peer in workspace.json");
+    let keys = derive_workspace_keys(&cfg.passphrase).expect("derive workspace keys");
+
+    let node = P2pNode::bind(NodeOptions {
+        ephemeral_key: false,
+        ..Default::default()
+    })
+    .await
+    .expect("bind local node");
+
+    let pw_direct = TunnelBridge::prewarm_connect(
+        &node,
+        &peer.endpoint_id,
+        &peer.direct_addrs,
+        peer.relay_url.as_deref(),
+        &keys.auth_key,
+        TunnelDialMode::DirectPreferred,
+    )
+    .await
+    .expect("live DirectPreferred connect to paired peer");
+    println!(
+        "[LIVE P2P DirectPreferred] peer={} link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        peer.name,
+        pw_direct.status.link_mode,
+        pw_direct.status.is_relay,
+        pw_direct.status.rtt_ms,
+        pw_direct.status.remote_addr
+    );
+    pw_direct.close();
+
+    let pw_relay = TunnelBridge::prewarm_connect(
+        &node,
+        &peer.endpoint_id,
+        &[],
+        peer.relay_url.as_deref(),
+        &keys.auth_key,
+        TunnelDialMode::RelayOnly,
+    )
+    .await
+    .expect("live RelayOnly connect to paired peer");
+    println!(
+        "[LIVE P2P RelayOnly] peer={} link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        peer.name,
+        pw_relay.status.link_mode,
+        pw_relay.status.is_relay,
+        pw_relay.status.rtt_ms,
+        pw_relay.status.remote_addr
+    );
+    assert!(pw_relay.status.is_relay, "RelayOnly must flow over relay");
+    pw_relay.close();
+}
