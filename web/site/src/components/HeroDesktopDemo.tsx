@@ -1,26 +1,36 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   ArrowRight,
   Check,
   ChevronRight,
   ClipboardList,
   Copy,
   Download,
+  Eye,
   EyeOff,
   Folder,
   FolderUp,
+  Image,
   KeyRound,
   Laptop,
+  Maximize2,
+  Minimize2,
   Monitor,
   Network,
   Pin,
   PinOff,
   Play,
   QrCode,
+  Shield,
   SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  Wrench,
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { useSimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 import { primaryDownloadLabel, type PlatformKind } from "./Navbar";
 import {
   RemoteDesktopCanvas,
@@ -35,8 +45,10 @@ interface HeroDesktopDemoProps {
   downloadHref: string;
 }
 
-type DesktopViewMode = "console" | "remote";
+type SessionPhase = "console" | "connecting" | "entering" | "connected";
 type DrawerTab = null | "files" | "clipboard" | "ports" | "workspace";
+type ControlSubmenu = null | "screen" | "quality" | "window" | "security" | "tools";
+type BitrateCap = "auto" | "120" | "80" | "40";
 
 interface HostProfile {
   id: DemoHostId;
@@ -66,44 +78,345 @@ const HOSTS: Record<DemoHostId, HostProfile> = {
   },
 };
 
+function SignalBarsIcon() {
+  return (
+    <svg width="13" height="11" viewBox="0 0 13 11" fill="none" aria-hidden="true">
+      <rect x="0.5" y="7" width="2.2" height="3.5" rx="0.6" fill="#22c55e" />
+      <rect x="3.8" y="5" width="2.2" height="5.5" rx="0.6" fill="#22c55e" />
+      <rect x="7.1" y="3" width="2.2" height="7.5" rx="0.6" fill="#22c55e" />
+      <rect x="10.4" y="1" width="2.2" height="9.5" rx="0.6" fill="#22c55e" />
+    </svg>
+  );
+}
+
 export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopDemoProps) {
   const c = COPY[lang].hero;
 
   const [hostId, setHostId] = useState<DemoHostId>("win5090");
-  const [viewMode, setViewMode] = useState<DesktopViewMode>("console");
+  const [phase, setPhase] = useState<SessionPhase>("console");
+  const [connectStage, setConnectStage] = useState<0 | 1 | 2>(0);
+  const [sessionKey, setSessionKey] = useState(0);
   const [drawer, setDrawer] = useState<DrawerTab>(null);
 
-  const [topbarPinned, setTopbarPinned] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsAutoHide, setFsAutoHide] = useState(true);
+  const [fsTopHovered, setFsTopHovered] = useState(false);
+
   const [ccOpen, setCcOpen] = useState(false);
+  const [ccSubmenu, setCcSubmenu] = useState<ControlSubmenu>(null);
+  const [ccSubTop, setCcSubTop] = useState(0);
+
   const [chroma444, setChroma444] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(false);
   const [fps, setFps] = useState<60 | 120>(120);
+  const [bitrateCap, setBitrateCap] = useState<BitrateCap>("auto");
   const [resolution, setResolution] = useState<DemoResolution>("2560×1600");
   const [scalePct, setScalePct] = useState<DemoScale>(125);
+  const [showHud, setShowHud] = useState(true);
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+
   const [startMenuOpen, setStartMenuOpen] = useState(false);
   const [taskMgrOpen, setTaskMgrOpen] = useState(false);
+  const [reconfiguring, setReconfiguring] = useState(false);
+  const [topbarNotice, setTopbarNotice] = useState<string | null>(null);
+  const [activityStamp, setActivityStamp] = useState(0);
+  const [resetPosKey, setResetPosKey] = useState(0);
 
   const [fileFolder, setFileFolder] = useState<"desktop" | "workspace">("workspace");
   const [transferredFile, setTransferredFile] = useState<{ name: string; size: string } | null>(null);
   const [clipCopiedIdx, setClipCopiedIdx] = useState<number | null>(null);
   const [syncClip, setSyncClip] = useState(true);
 
+  const timersRef = useRef<number[]>([]);
+  const noticeTimerRef = useRef<number | null>(null);
+  const reconfigTimerRef = useRef<number | null>(null);
+  const ccMenuRef = useRef<HTMLDivElement | null>(null);
+
+  function clearTimers() {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+  }
+
+  useEffect(() => {
+    return () => {
+      clearTimers();
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      if (reconfigTimerRef.current) window.clearTimeout(reconfigTimerRef.current);
+    };
+  }, []);
+
+  const isStreamActive = phase === "entering" || phase === "connected";
+
+  const telemetry = useSimulatedTelemetry({
+    active: isStreamActive,
+    hostId,
+    fps,
+    resolution,
+    chroma444,
+    reconfiguring,
+    sessionKey,
+    activityStamp,
+  });
+
   const activeHost = HOSTS[hostId];
   const hostOsDetail = hostId === "win5090" ? c.hostWinOs : c.hostMacOs;
   const hostLinkLabel = hostId === "win5090" ? c.hostWinLink : c.hostMacLink;
 
+  function bumpActivity() {
+    setActivityStamp(Date.now());
+  }
+
+  function flashNotice(text: string, durationMs = 1500) {
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    setTopbarNotice(text);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setTopbarNotice(null);
+    }, durationMs);
+  }
+
+  function triggerReconfigure(noticeText?: string) {
+    bumpActivity();
+    if (reconfigTimerRef.current) window.clearTimeout(reconfigTimerRef.current);
+    setReconfiguring(true);
+    flashNotice(noticeText || c.reconfiguringFlash, 1100);
+    reconfigTimerRef.current = window.setTimeout(() => {
+      setReconfiguring(false);
+    }, 380);
+  }
+
   function selectHost(id: DemoHostId) {
+    if (isStreamActive || phase === "connecting") {
+      if (id !== hostId) {
+        startConnect(id, true);
+      }
+      return;
+    }
     setHostId(id);
     setResolution(HOSTS[id].resolution);
     setStartMenuOpen(false);
     setTaskMgrOpen(false);
   }
 
-  function enterRemoteSession(targetHost?: DemoHostId) {
-    if (targetHost) selectHost(targetHost);
+  function startConnect(targetHost?: DemoHostId, quickSwitch = false) {
+    clearTimers();
+    const resolvedHost = targetHost ?? hostId;
+    const hostInfo = HOSTS[resolvedHost];
+    if (resolvedHost !== hostId) {
+      setHostId(resolvedHost);
+      setResolution(hostInfo.resolution);
+    }
+    setStartMenuOpen(false);
+    setTaskMgrOpen(false);
     setDrawer(null);
-    setViewMode("remote");
     setCcOpen(false);
+    setCcSubmenu(null);
+    setReadOnly(false);
+    setPhase("connecting");
+    setConnectStage(0);
+
+    const t1 = quickSwitch ? 180 : 240;
+    const t2 = quickSwitch ? 360 : 520;
+    const tEnter = quickSwitch ? 560 : 820;
+    const tReady = quickSwitch ? 1020 : 1320;
+
+    timersRef.current.push(
+      window.setTimeout(() => setConnectStage(1), t1),
+      window.setTimeout(() => setConnectStage(2), t2),
+      window.setTimeout(() => {
+        setSessionKey((k) => k + 1);
+        setPhase("entering");
+        const linkLbl = resolvedHost === "win5090" ? c.hostWinLink : c.hostMacLink;
+        const rttStr = resolvedHost === "win5090" ? "1.2" : "3.8";
+        flashNotice(
+          c.connectedFlash(linkLbl, rttStr, chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 8-bit 4:2:0"),
+          1800,
+        );
+      }, tEnter),
+      window.setTimeout(() => {
+        setPhase("connected");
+      }, tReady),
+    );
+  }
+
+  function cancelConnect() {
+    clearTimers();
+    setPhase("console");
+    setTopbarNotice(null);
+  }
+
+  function disconnectSession() {
+    clearTimers();
+    setCcOpen(false);
+    setCcSubmenu(null);
+    setIsFullscreen(false);
+    setReconfiguring(false);
+    setTopbarNotice(null);
+    setStartMenuOpen(false);
+    setTaskMgrOpen(false);
+    setPhase("console");
+  }
+
+  function toggleControlCenter(forceOpen?: boolean, initialSub?: ControlSubmenu) {
+    const next = forceOpen ?? !ccOpen;
+    setCcOpen(next);
+    if (!next) {
+      setCcSubmenu(null);
+    } else if (initialSub) {
+      setCcSubmenu(initialSub);
+      setCcSubTop(0);
+    } else {
+      setCcSubmenu("screen");
+      setCcSubTop(0);
+    }
+  }
+
+  function openSubmenuAt(cat: Exclude<ControlSubmenu, null>, el: HTMLElement) {
+    const rawTop = el.offsetTop - 4;
+    const clampedTop = Math.max(0, Math.min(165, rawTop));
+    setCcSubTop(clampedTop);
+    setCcSubmenu(cat);
+  }
+
+  const fullscreenBarVisible = !fsAutoHide || fsTopHovered || ccOpen;
+  const linkShortBadge = lang === "zh" ? (hostId === "win5090" ? "局域网" : "校园网") : hostId === "win5090" ? "LAN" : "Campus";
+
+  function renderTopbarShell(isCapsule: boolean) {
+    return (
+      <div className={isCapsule ? "remote-floating-topbar" : "remote-window-topbar"}>
+        <div className="remote-bar-left">
+          {!isCapsule && (
+            <div className="window-dots interactive">
+              <button
+                type="button"
+                className="win-dot-btn red"
+                title={c.exitRemote}
+                onClick={disconnectSession}
+                aria-label={c.exitRemote}
+              />
+              <span className="win-dot-static yellow" />
+              <button
+                type="button"
+                className="win-dot-btn green"
+                title={c.enterFs}
+                onClick={() => {
+                  setCcOpen(false);
+                  setIsFullscreen(true);
+                }}
+                aria-label={c.enterFs}
+              />
+            </div>
+          )}
+
+          <span className="topbar-host">{activeHost.hostname}</span>
+          <div className="topbar-vdiv" />
+
+          <button
+            type="button"
+            className={`topbar-display-pill ${ccOpen && ccSubmenu === "screen" ? "active" : ""}`}
+            onClick={() =>
+              ccOpen && ccSubmenu === "screen"
+                ? toggleControlCenter(false)
+                : toggleControlCenter(true, "screen")
+            }
+          >
+            <Monitor size={11.5} />
+            <span className="mono">
+              {c.displayVirtual} · {resolution} · {scalePct}%
+            </span>
+          </button>
+
+          {readOnly && (
+            <button
+              type="button"
+              className="topbar-readonly-pill"
+              onClick={() => {
+                setReadOnly(false);
+                flashNotice(c.readOnlyLabel);
+              }}
+            >
+              {c.readOnlyBadge}
+            </button>
+          )}
+        </div>
+
+        <div className="remote-bar-mid">
+          {topbarNotice || reconfiguring ? (
+            <span className="topbar-notice-flash">
+              {reconfiguring ? c.reconfiguringFlash : topbarNotice}
+            </span>
+          ) : (
+            <div className="topbar-status-mid">
+              <SignalBarsIcon />
+              <span>{linkShortBadge}</span>
+              <span className="mono">{telemetry?.clockText ?? "00:00:00"}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="remote-bar-actions">
+          <button
+            type="button"
+            className={`topbar-icon-btn ${privacyScreen ? "active" : ""}`}
+            title={c.privacyBtn}
+            onClick={() => {
+              const next = !privacyScreen;
+              setPrivacyScreen(next);
+              flashNotice(next ? c.ccPrivacyOn : c.ccPrivacyOff);
+            }}
+          >
+            {privacyScreen ? <EyeOff size={13} /> : <Shield size={13} />}
+          </button>
+
+          <button
+            type="button"
+            className={`topbar-icon-btn ${audioMuted ? "active" : ""}`}
+            title={audioMuted ? c.unmuteAudio : c.muteAudio}
+            onClick={() => {
+              const next = !audioMuted;
+              setAudioMuted(next);
+              flashNotice(next ? c.muteAudio : c.unmuteAudio);
+            }}
+          >
+            {audioMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          </button>
+
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            title={isFullscreen ? c.exitFs : c.enterFs}
+            onClick={() => {
+              setCcOpen(false);
+              setFsTopHovered(false);
+              setIsFullscreen((v) => !v);
+            }}
+          >
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+
+          <button
+            type="button"
+            className={`topbar-cc-btn ${ccOpen ? "open" : ""}`}
+            onClick={() => toggleControlCenter()}
+          >
+            <SlidersHorizontal size={12} />
+            <span>{c.controlCenterBtn}</span>
+          </button>
+
+          {isCapsule && (
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              title={c.exitRemote}
+              onClick={disconnectSession}
+              aria-label={c.exitRemote}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -121,7 +434,13 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
             <button
               type="button"
               className="btn-secondary-flat"
-              onClick={() => enterRemoteSession("win5090")}
+              onClick={() => {
+                if (isStreamActive) {
+                  toggleControlCenter(true, "quality");
+                } else {
+                  startConnect("win5090");
+                }
+              }}
             >
               <Play size={13} />
               <span>{c.ctaDemo}</span>
@@ -165,15 +484,19 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
             <div className="stage-mode-switch" role="tablist" aria-label="Demo view mode">
               <button
                 type="button"
-                className={`stage-mode-btn ${viewMode === "console" ? "active" : ""}`}
-                onClick={() => setViewMode("console")}
+                className={`stage-mode-btn ${!isStreamActive && phase !== "connecting" ? "active" : ""}`}
+                onClick={disconnectSession}
               >
                 {c.tabConsole}
               </button>
               <button
                 type="button"
-                className={`stage-mode-btn ${viewMode === "remote" ? "active" : ""}`}
-                onClick={() => enterRemoteSession()}
+                className={`stage-mode-btn ${isStreamActive || phase === "connecting" ? "active" : ""}`}
+                onClick={() => {
+                  if (!isStreamActive && phase !== "connecting") {
+                    startConnect();
+                  }
+                }}
               >
                 {c.tabRemote}
               </button>
@@ -181,7 +504,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
           </div>
 
           <div className="desktop-frame-16x10">
-            {viewMode === "console" ? (
+            {!isStreamActive ? (
               <div className="app-console-shell">
                 <div className="app-titlebar">
                   <div className="window-dots" aria-hidden="true">
@@ -268,8 +591,8 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
 
                     <button
                       type="button"
-                      className="console-preview-card"
-                      onClick={() => enterRemoteSession()}
+                      className={`console-preview-card ${phase === "connecting" ? "is-connecting" : ""}`}
+                      onClick={() => startConnect()}
                       aria-label={`${c.enterDesktop} ${activeHost.hostname}`}
                     >
                       <div className="console-preview-visual">
@@ -281,9 +604,10 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                         />
                         <div className="console-preview-vignette" />
                       </div>
+                      <span className="console-preview-tag">{c.livePreviewTag}</span>
                       <span className="console-preview-enter">
-                        <span>{c.enterDesktop}</span>
-                        <ArrowRight size={17} />
+                        <span>{phase === "connecting" ? c.connectingTitle : c.enterDesktop}</span>
+                        <ArrowRight size={18} className="console-enter-arrow" />
                       </span>
                     </button>
 
@@ -301,7 +625,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                         className="tool-strip-btn"
                         onClick={() => {
                           setPrivacyScreen(true);
-                          enterRemoteSession();
+                          startConnect();
                         }}
                       >
                         <EyeOff size={13} />
@@ -310,10 +634,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                       <button
                         type="button"
                         className="tool-strip-btn"
-                        onClick={() => {
-                          enterRemoteSession();
-                          setCcOpen(true);
-                        }}
+                        onClick={() => startConnect()}
                       >
                         <SlidersHorizontal size={13} />
                         <span>{c.toolControlCenter}</span>
@@ -368,7 +689,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                                     { name: "checkpoint_epoch40.safetensors", size: "412 MB" },
                                   ]
                                 : [
-                                    { name: "FastDesk_0.1.0_arm64.dmg", size: "22.0 MB" },
+                                    { name: "FastDesk-macOS-arm64.dmg", size: "22.0 MB" },
                                     { name: "paper_figures/", size: c.folderBadge },
                                   ]
                               ).map((f) => (
@@ -477,171 +798,453 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                     )}
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="remote-session-shell">
-                <div className={`remote-topbar-zone ${topbarPinned || ccOpen ? "pinned" : ""}`}>
-                  <div className="remote-floating-topbar">
-                    <div className="remote-tab-chip">
-                      <span className="status-dot-green" />
-                      <span>{activeHost.hostname}</span>
-                      <ChevronRight size={12} color="var(--text-3)" />
-                      <span className="mono" style={{ color: "var(--text-2)" }}>
-                        {fps} fps · {activeHost.rttMs} ms · {chroma444 ? "4:4:4" : "4:2:0"}
-                      </span>
-                    </div>
 
-                    <div className="remote-bar-actions">
-                      <button
-                        type="button"
-                        className={`remote-bar-btn ${privacyScreen ? "active" : ""}`}
-                        onClick={() => setPrivacyScreen((v) => !v)}
-                      >
-                        <EyeOff size={12} />
-                        <span>{c.privacyBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`remote-bar-btn ${ccOpen ? "active" : ""}`}
-                        onClick={() => setCcOpen((o) => !o)}
-                      >
-                        <SlidersHorizontal size={12} />
-                        <span>{c.controlCenterBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="remote-bar-icon-btn"
-                        onClick={() => setTopbarPinned((p) => !p)}
-                        title={topbarPinned ? c.unpinTopbar : c.pinTopbar}
-                      >
-                        {topbarPinned ? <Pin size={12} /> : <PinOff size={12} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="remote-bar-exit"
-                        onClick={() => {
-                          setCcOpen(false);
-                          setViewMode("console");
-                        }}
-                      >
-                        {c.exitRemote}
-                      </button>
+                {phase === "connecting" && (
+                  <div className="demo-connect-overlay">
+                    <img
+                      src={activeHost.wallpaper}
+                      alt=""
+                      className="demo-connect-bg-img"
+                      draggable={false}
+                    />
+                    <div className="demo-connect-scrim" />
+
+                    <div className="demo-connect-card">
+                      <div className="demo-connect-head">
+                        <div className="demo-connect-host">
+                          <span className="status-dot-green" />
+                          <strong>{activeHost.hostname}</strong>
+                        </div>
+                        <span className="demo-connect-link mono">
+                          {hostLinkLabel} {activeHost.rttMs}ms
+                        </span>
+                      </div>
+
+                      <div className="demo-connect-steps">
+                        {c.connectStages.map((stageLabel, idx) => {
+                          const done = idx < connectStage;
+                          const active = idx === connectStage;
+                          return (
+                            <div
+                              key={stageLabel}
+                              className={`demo-connect-step ${done ? "done" : active ? "active" : "pending"}`}
+                            >
+                              {done ? (
+                                <Check size={12} className="demo-step-check" />
+                              ) : active ? (
+                                <span className="demo-connect-pulse" />
+                              ) : (
+                                <span className="demo-connect-dot" />
+                              )}
+                              <span>{stageLabel}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="demo-connect-rail">
+                        <div
+                          className="demo-connect-fill"
+                          style={{
+                            width: connectStage === 0 ? "34%" : connectStage === 1 ? "68%" : "96%",
+                          }}
+                        />
+                      </div>
+
+                      <div className="demo-connect-foot">
+                        <span className="mono demo-connect-codec">
+                          {chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 8-bit 4:2:0"} · {fps}Hz
+                        </span>
+                        <button
+                          type="button"
+                          className="demo-connect-cancel"
+                          onClick={cancelConnect}
+                        >
+                          {c.connectingCancel}
+                        </button>
+                      </div>
                     </div>
                   </div>
+                )}
+              </div>
+            ) : (
+              <div className={`remote-session-shell ${isFullscreen ? "is-fullscreen" : "is-windowed"}`}>
+                {!isFullscreen ? (
+                  renderTopbarShell(false)
+                ) : (
+                  <div
+                    className={`remote-topbar-zone ${fullscreenBarVisible ? "visible" : ""}`}
+                    onMouseEnter={() => setFsTopHovered(true)}
+                    onMouseLeave={() => setFsTopHovered(false)}
+                  >
+                    <div className="fs-hover-sensor" />
+                    {!fullscreenBarVisible && (
+                      <div className="fs-edge-hint" aria-label={c.fsHintHover}>
+                        <span className="fs-edge-pill" />
+                      </div>
+                    )}
+                    {renderTopbarShell(true)}
+                  </div>
+                )}
+
+                <div className="remote-canvas-stage">
+                  <RemoteDesktopCanvas
+                    lang={lang}
+                    hostId={hostId}
+                    chroma444={chroma444}
+                    privacyScreen={privacyScreen}
+                    scalePct={scalePct}
+                    resolution={resolution}
+                    fps={fps}
+                    startMenuOpen={startMenuOpen}
+                    taskMgrOpen={taskMgrOpen}
+                    onToggleStartMenu={() => {
+                      bumpActivity();
+                      setStartMenuOpen((s) => !s);
+                    }}
+                    onToggleTaskMgr={() => {
+                      bumpActivity();
+                      setTaskMgrOpen((t) => !t);
+                    }}
+                    onDismissStartMenu={() => setStartMenuOpen(false)}
+                    onDisablePrivacy={() => {
+                      setPrivacyScreen(false);
+                      flashNotice(c.ccPrivacyOff);
+                    }}
+                    showHud={showHud}
+                    hudTelemetry={telemetry}
+                    entering={phase === "entering"}
+                    reconfiguring={reconfiguring}
+                    readOnly={readOnly}
+                    resetPosKey={resetPosKey}
+                    onUserActivity={bumpActivity}
+                    interactive
+                  />
                 </div>
 
-                <RemoteDesktopCanvas
-                  lang={lang}
-                  hostId={hostId}
-                  chroma444={chroma444}
-                  privacyScreen={privacyScreen}
-                  scalePct={scalePct}
-                  resolution={resolution}
-                  fps={fps}
-                  startMenuOpen={startMenuOpen}
-                  taskMgrOpen={taskMgrOpen}
-                  onToggleStartMenu={() => setStartMenuOpen((s) => !s)}
-                  onToggleTaskMgr={() => setTaskMgrOpen((t) => !t)}
-                  onDisablePrivacy={() => setPrivacyScreen(false)}
-                  interactive
-                />
-
                 {ccOpen && (
-                  <div className="remote-cc-popover">
-                    <div className="remote-cc-head">
-                      <strong>{c.ccTitle}</strong>
-                      <button
-                        type="button"
-                        className="drawer-close-btn"
-                        onClick={() => setCcOpen(false)}
-                        aria-label="Close"
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
+                  <div
+                    className="demo-cc-backdrop"
+                    onClick={() => toggleControlCenter(false)}
+                  >
+                    <div
+                      className={`demo-cc-wrap ${isFullscreen ? "fs-wrap" : ""}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {ccSubmenu === "screen" && (
+                        <div
+                          className="demo-cc-submenu"
+                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        >
+                          <div className="demo-cc-section-label">{c.ccResolution}</div>
+                          {(["2560×1600", "3840×2160", "1920×1200"] as const).map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              className="demo-cc-item"
+                              onClick={() => {
+                                setResolution(r);
+                                triggerReconfigure();
+                              }}
+                            >
+                              <span className="mono">{r}</span>
+                              {resolution === r && <Check size={12.5} />}
+                            </button>
+                          ))}
 
-                    <div className="cc-row">
-                      <span className="cc-label">{c.ccResolution}</span>
-                      <div className="cc-segs">
-                        {(["1920×1200", "2560×1600", "3840×2160"] as const).map((r) => (
+                          <div className="demo-cc-divider" />
+                          <div className="demo-cc-section-label">{c.ccScale}</div>
+                          <div className="demo-cc-pill-row">
+                            {([100, 125, 150] as const).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                className={`demo-cc-pill-btn mono ${scalePct === s ? "active" : ""}`}
+                                onClick={() => {
+                                  setScalePct(s);
+                                  triggerReconfigure();
+                                }}
+                              >
+                                {s}%
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {ccSubmenu === "quality" && (
+                        <div
+                          className="demo-cc-submenu"
+                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        >
+                          <div className="demo-cc-section-label">{c.ccRateChroma}</div>
                           <button
-                            key={r}
                             type="button"
-                            className={`cc-seg ${resolution === r ? "active" : ""}`}
-                            onClick={() => setResolution(r)}
+                            className="demo-cc-item"
+                            onClick={() => {
+                              setChroma444(true);
+                              triggerReconfigure();
+                            }}
                           >
-                            {r}
+                            <span>{c.ccChroma444}</span>
+                            {chroma444 && <Check size={12.5} />}
                           </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="cc-row">
-                      <span className="cc-label">{c.ccScale}</span>
-                      <div className="cc-segs">
-                        {([100, 125, 150] as const).map((s) => (
                           <button
-                            key={s}
                             type="button"
-                            className={`cc-seg ${scalePct === s ? "active" : ""}`}
-                            onClick={() => setScalePct(s)}
+                            className="demo-cc-item"
+                            onClick={() => {
+                              setChroma444(false);
+                              triggerReconfigure();
+                            }}
                           >
-                            {s}%
+                            <span>{c.ccChroma420}</span>
+                            {!chroma444 && <Check size={12.5} />}
                           </button>
-                        ))}
-                      </div>
-                    </div>
 
-                    <div className="cc-row">
-                      <span className="cc-label">{c.ccRateChroma}</span>
-                      <div className="cc-segs">
+                          <div className="demo-cc-divider" />
+                          <div className="demo-cc-pill-row cols-2">
+                            {([120, 60] as const).map((hz) => (
+                              <button
+                                key={hz}
+                                type="button"
+                                className={`demo-cc-pill-btn mono ${fps === hz ? "active" : ""}`}
+                                onClick={() => {
+                                  setFps(hz);
+                                  triggerReconfigure();
+                                }}
+                              >
+                                {hz} Hz
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="demo-cc-divider" />
+                          <div className="demo-cc-section-label">{c.ccBitrateLabel}</div>
+                          {(
+                            [
+                              ["auto", c.ccBitrateAuto],
+                              ["120", "120 Mbps"],
+                              ["80", "80 Mbps"],
+                              ["40", "40 Mbps"],
+                            ] as [BitrateCap, string][]
+                          ).map(([cap, label]) => (
+                            <button
+                              key={cap}
+                              type="button"
+                              className="demo-cc-item"
+                              onClick={() => {
+                                setBitrateCap(cap);
+                                triggerReconfigure();
+                              }}
+                            >
+                              <span>{label}</span>
+                              {bitrateCap === cap && <Check size={12.5} />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {ccSubmenu === "window" && (
+                        <div
+                          className="demo-cc-submenu"
+                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        >
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => setFsAutoHide((v) => !v)}
+                          >
+                            <span>{c.fsAutoHideLabel}</span>
+                            {fsAutoHide && <Check size={12.5} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => setShowHud((v) => !v)}
+                          >
+                            <span>{c.hudToggleLabel}</span>
+                            {showHud && <Check size={12.5} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => {
+                              setCcOpen(false);
+                              setIsFullscreen((v) => !v);
+                            }}
+                          >
+                            <span className="cc-item-left">
+                              {isFullscreen ? <PinOff size={12.5} /> : <Pin size={12.5} />}
+                              <span>{isFullscreen ? c.exitFs : c.enterFs}</span>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {ccSubmenu === "security" && (
+                        <div
+                          className="demo-cc-submenu"
+                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        >
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => setAudioMuted((v) => !v)}
+                          >
+                            <span>{c.muteAudio}</span>
+                            {audioMuted && <Check size={12.5} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => setPrivacyScreen((v) => !v)}
+                          >
+                            <span>{c.privacyBtn}</span>
+                            {privacyScreen && <Check size={12.5} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => setReadOnly((v) => !v)}
+                          >
+                            <span>{c.readOnlyLabel}</span>
+                            {readOnly && <Check size={12.5} />}
+                          </button>
+                        </div>
+                      )}
+
+                      {ccSubmenu === "tools" && (
+                        <div
+                          className="demo-cc-submenu"
+                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        >
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => {
+                              bumpActivity();
+                              setTaskMgrOpen((v) => !v);
+                              setCcOpen(false);
+                            }}
+                          >
+                            <span>{hostId === "win5090" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => {
+                              bumpActivity();
+                              setStartMenuOpen((v) => !v);
+                              setCcOpen(false);
+                            }}
+                          >
+                            <span>{c.ccOpenLauncher}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="demo-cc-item"
+                            onClick={() => {
+                              setResetPosKey((k) => k + 1);
+                              setCcOpen(false);
+                            }}
+                          >
+                            <span>{c.ccResetWindow}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="demo-cc-menu" ref={ccMenuRef}>
                         <button
                           type="button"
-                          className={`cc-seg ${fps === 120 ? "active" : ""}`}
-                          onClick={() => setFps(120)}
+                          className={`demo-cc-item ${ccSubmenu === "screen" ? "active" : ""}`}
+                          onMouseEnter={(e) => openSubmenuAt("screen", e.currentTarget)}
+                          onClick={(e) => openSubmenuAt("screen", e.currentTarget)}
                         >
-                          120Hz
+                          <span className="cc-item-left">
+                            <Monitor size={13} />
+                            <span>{c.ccCatScreen} ({scalePct}%)</span>
+                          </span>
+                          <ChevronRight size={13} />
                         </button>
+
                         <button
                           type="button"
-                          className={`cc-seg ${fps === 60 ? "active" : ""}`}
-                          onClick={() => setFps(60)}
+                          className={`demo-cc-item ${ccSubmenu === "quality" ? "active" : ""}`}
+                          onMouseEnter={(e) => openSubmenuAt("quality", e.currentTarget)}
+                          onClick={(e) => openSubmenuAt("quality", e.currentTarget)}
                         >
-                          60Hz
+                          <span className="cc-item-left">
+                            <Image size={13} />
+                            <span>{c.ccCatQuality}</span>
+                          </span>
+                          <ChevronRight size={13} />
                         </button>
+
                         <button
                           type="button"
-                          className={`cc-seg ${chroma444 ? "active" : ""}`}
-                          onClick={() => setChroma444(true)}
+                          className={`demo-cc-item ${ccSubmenu === "window" ? "active" : ""}`}
+                          onMouseEnter={(e) => openSubmenuAt("window", e.currentTarget)}
+                          onClick={(e) => openSubmenuAt("window", e.currentTarget)}
                         >
-                          {c.ccChroma444}
+                          <span className="cc-item-left">
+                            <AppWindow size={13} />
+                            <span>{c.ccCatWindow}</span>
+                          </span>
+                          <ChevronRight size={13} />
                         </button>
+
+                        <div className="demo-cc-divider" />
+
                         <button
                           type="button"
-                          className={`cc-seg ${!chroma444 ? "active" : ""}`}
-                          onClick={() => setChroma444(false)}
+                          className={`demo-cc-item ${ccSubmenu === "security" ? "active" : ""}`}
+                          onMouseEnter={(e) => openSubmenuAt("security", e.currentTarget)}
+                          onClick={(e) => openSubmenuAt("security", e.currentTarget)}
                         >
-                          {c.ccChroma420}
+                          <span className="cc-item-left">
+                            <Shield size={13} />
+                            <span>{c.ccCatSecurity}</span>
+                          </span>
+                          <ChevronRight size={13} />
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`demo-cc-item ${ccSubmenu === "tools" ? "active" : ""}`}
+                          onMouseEnter={(e) => openSubmenuAt("tools", e.currentTarget)}
+                          onClick={(e) => openSubmenuAt("tools", e.currentTarget)}
+                        >
+                          <span className="cc-item-left">
+                            <Wrench size={13} />
+                            <span>{c.ccCatTools}</span>
+                          </span>
+                          <ChevronRight size={13} />
+                        </button>
+
+                        <button
+                          type="button"
+                          className="demo-cc-item"
+                          onMouseEnter={() => setCcSubmenu(null)}
+                          onClick={() => setReadOnly((v) => !v)}
+                        >
+                          <span className="cc-item-left">
+                            <Eye size={13} />
+                            <span>{c.readOnlyLabel}</span>
+                          </span>
+                          {readOnly && <Check size={12.5} />}
+                        </button>
+
+                        <div className="demo-cc-divider" />
+
+                        <button
+                          type="button"
+                          className="demo-cc-item danger"
+                          onMouseEnter={() => setCcSubmenu(null)}
+                          onClick={disconnectSession}
+                        >
+                          <span>{c.exitRemote}</span>
                         </button>
                       </div>
-                    </div>
-
-                    <div className="cc-toggles">
-                      <button
-                        type="button"
-                        className={`cc-toggle-pill ${privacyScreen ? "active" : ""}`}
-                        onClick={() => setPrivacyScreen((v) => !v)}
-                      >
-                        <EyeOff size={12} />
-                        <span>{privacyScreen ? c.ccPrivacyOn : c.ccPrivacyOff}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`cc-toggle-pill ${taskMgrOpen ? "active" : ""}`}
-                        onClick={() => setTaskMgrOpen((v) => !v)}
-                      >
-                        <span>{hostId === "win5090" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
-                      </button>
                     </div>
                   </div>
                 )}

@@ -69,6 +69,31 @@ export interface SiteCopy {
     ccPrivacyOff: string;
     ccOpenTaskMgr: string;
     ccOpenActivityMon: string;
+    livePreviewTag: string;
+    connectingTitle: string;
+    connectingCancel: string;
+    connectStages: [string, string, string];
+    connectedFlash: (linkLabel: string, rtt: string, codec: string) => string;
+    reconfiguringFlash: string;
+    displayVirtual: string;
+    enterFs: string;
+    exitFs: string;
+    muteAudio: string;
+    unmuteAudio: string;
+    readOnlyLabel: string;
+    readOnlyBadge: string;
+    hudToggleLabel: string;
+    fsAutoHideLabel: string;
+    ccCatScreen: string;
+    ccCatQuality: string;
+    ccCatWindow: string;
+    ccCatSecurity: string;
+    ccCatTools: string;
+    ccBitrateLabel: string;
+    ccBitrateAuto: string;
+    ccResetWindow: string;
+    ccOpenLauncher: string;
+    fsHintHover: string;
   };
   canvas: {
     openAppTitle: string;
@@ -87,6 +112,10 @@ export interface SiteCopy {
     spotlightTooltip: string;
     editorTooltip: string;
     terminalTooltip: string;
+    hudConnecting: string;
+    hudRttSuffix: string;
+    hudDecSuffix: string;
+    hudFrmSuffix: string;
   };
   mobile: {
     heading: string;
@@ -147,6 +176,12 @@ export interface SiteCopy {
     landscapePrivacyOff: string;
     landscapePrivacyOn: string;
     restoreDisplay: string;
+    connectingTitle: string;
+    connectingSub: string;
+    connectedToast: (rtt: string) => string;
+    sheetHudLabel: string;
+    hideBar: string;
+    showBar: string;
   };
   chroma: {
     heading: string;
@@ -305,6 +340,35 @@ export const COPY: Record<Lang, SiteCopy> = {
       ccPrivacyOff: "开启防窥黑屏",
       ccOpenTaskMgr: "打开任务管理器",
       ccOpenActivityMon: "打开活动监视器",
+      livePreviewTag: "实时桌面",
+      connectingTitle: "正在连接...",
+      connectingCancel: "取消",
+      connectStages: [
+        "正在探测 P2P 直连路径...",
+        "校验 Ed25519 公钥并建立 QUIC 通道...",
+        "协商 HEVC 10-bit 4:4:4 · 120Hz 首帧...",
+      ],
+      connectedFlash: (linkLabel, rtt, codec) => `已建立${linkLabel} · ${rtt} ms · ${codec}`,
+      reconfiguringFlash: "正在重协商画面...",
+      displayVirtual: "虚拟屏",
+      enterFs: "进入全屏",
+      exitFs: "退出全屏",
+      muteAudio: "本地播放静音",
+      unmuteAudio: "取消本地静音",
+      readOnlyLabel: "只读观看模式",
+      readOnlyBadge: "只读",
+      hudToggleLabel: "右下角实时性能浮窗 (HUD)",
+      fsAutoHideLabel: "全屏时顶栏触顶自动滑出",
+      ccCatScreen: "分辨率与缩放",
+      ccCatQuality: "画质 · 帧率 · 码率",
+      ccCatWindow: "窗口与显示",
+      ccCatSecurity: "声音与防窥",
+      ccCatTools: "快捷工具",
+      ccBitrateLabel: "目标码率上限",
+      ccBitrateAuto: "自动（直连 80M）",
+      ccResetWindow: "重置窗口位置",
+      ccOpenLauncher: "打开开始菜单 / 聚焦",
+      fsHintHover: "悬停顶部边缘唤出顶栏",
     },
     canvas: {
       openAppTitle: "打开应用",
@@ -323,6 +387,10 @@ export const COPY: Record<Lang, SiteCopy> = {
       spotlightTooltip: "聚焦搜索",
       editorTooltip: "编辑器",
       terminalTooltip: "终端",
+      hudConnecting: "连接中...",
+      hudRttSuffix: "ms RTT",
+      hudDecSuffix: "ms dec.",
+      hudFrmSuffix: "ms frm.",
     },
     mobile: {
       heading: "手机和平板，一样好用",
@@ -383,6 +451,12 @@ export const COPY: Record<Lang, SiteCopy> = {
       landscapePrivacyOff: "防窥屏",
       landscapePrivacyOn: "关防窥屏",
       restoreDisplay: "恢复显示",
+      connectingTitle: "正在建立直连...",
+      connectingSub: "校验公钥 · 请求 HEVC 4:4:4 首帧",
+      connectedToast: (rtt) => `已直连 · ${rtt} ms · 120Hz`,
+      sheetHudLabel: "右下角实时性能浮窗 (HUD)",
+      hideBar: "收起顶栏",
+      showBar: "展开顶栏",
     },
     chroma: {
       heading: "红字、小字和代码，不再发虚",
@@ -599,6 +673,35 @@ export const COPY: Record<Lang, SiteCopy> = {
       ccPrivacyOff: "Enable Privacy Screen",
       ccOpenTaskMgr: "Open Task Manager",
       ccOpenActivityMon: "Open Activity Monitor",
+      livePreviewTag: "Live Preview",
+      connectingTitle: "Connecting...",
+      connectingCancel: "Cancel",
+      connectStages: [
+        "Probing direct P2P path...",
+        "Verifying Ed25519 allowlist & QUIC tunnel...",
+        "Negotiating HEVC 10-bit 4:4:4 · 120Hz first frame...",
+      ],
+      connectedFlash: (linkLabel, rtt, codec) => `${linkLabel} · ${rtt} ms · ${codec}`,
+      reconfiguringFlash: "Reconfiguring stream...",
+      displayVirtual: "Virtual",
+      enterFs: "Enter Fullscreen",
+      exitFs: "Exit Fullscreen",
+      muteAudio: "Mute Local Audio",
+      unmuteAudio: "Unmute Local Audio",
+      readOnlyLabel: "Read-Only View",
+      readOnlyBadge: "Read-Only",
+      hudToggleLabel: "Bottom-Right Performance HUD",
+      fsAutoHideLabel: "Auto-hide Topbar in Fullscreen",
+      ccCatScreen: "Resolution & Scale",
+      ccCatQuality: "Quality · FPS · Bitrate",
+      ccCatWindow: "Window & HUD",
+      ccCatSecurity: "Audio & Privacy",
+      ccCatTools: "Quick Actions",
+      ccBitrateLabel: "Target Bitrate",
+      ccBitrateAuto: "Auto (80 Mbps Direct)",
+      ccResetWindow: "Reset Window Position",
+      ccOpenLauncher: "Open Start / Spotlight",
+      fsHintHover: "Hover top edge for toolbar",
     },
     canvas: {
       openAppTitle: "Open Launcher",
@@ -617,6 +720,10 @@ export const COPY: Record<Lang, SiteCopy> = {
       spotlightTooltip: "Spotlight",
       editorTooltip: "Editor",
       terminalTooltip: "Terminal",
+      hudConnecting: "Connecting...",
+      hudRttSuffix: "ms RTT",
+      hudDecSuffix: "ms dec.",
+      hudFrmSuffix: "ms frm.",
     },
     mobile: {
       heading: "Built for Phone and iPad Too",
@@ -677,6 +784,12 @@ export const COPY: Record<Lang, SiteCopy> = {
       landscapePrivacyOff: "Privacy",
       landscapePrivacyOn: "Unmask",
       restoreDisplay: "Restore Display",
+      connectingTitle: "Connecting P2P...",
+      connectingSub: "Ed25519 verify · HEVC 4:4:4 IDR",
+      connectedToast: (rtt) => `Direct P2P · ${rtt} ms · 120Hz`,
+      sheetHudLabel: "Performance HUD Overlay",
+      hideBar: "Hide Bar",
+      showBar: "Show Bar",
     },
     chroma: {
       heading: "Sharp Code and Fine Text",

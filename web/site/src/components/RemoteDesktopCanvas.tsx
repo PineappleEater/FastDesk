@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
-  Cpu,
   EyeOff,
   FileCode2,
   Folder,
@@ -14,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import type { SimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 
 export type DemoHostId = "win5090" | "macm4";
 export type DemoResolution = "2560×1600" | "3840×2160" | "1920×1200";
@@ -38,6 +38,14 @@ export interface RemoteDesktopCanvasProps {
   compact?: boolean;
   scrollOffset?: number;
   typedCommand?: string;
+  showHud?: boolean;
+  hudTelemetry?: SimulatedTelemetry | null;
+  entering?: boolean;
+  reconfiguring?: boolean;
+  readOnly?: boolean;
+  resetPosKey?: number;
+  onUserActivity?: () => void;
+  onDismissStartMenu?: () => void;
 }
 
 const CODE_SNIPPETS: Record<
@@ -184,32 +192,41 @@ export function RemoteDesktopCanvas({
   compact = false,
   scrollOffset = 0,
   typedCommand = "",
+  showHud = true,
+  hudTelemetry = null,
+  entering = false,
+  reconfiguring = false,
+  readOnly = false,
+  resetPosKey = 0,
+  onUserActivity,
+  onDismissStartMenu,
 }: RemoteDesktopCanvasProps) {
   const c = COPY[lang].canvas;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [winPos, setWinPos] = useState<{ x: number; y: number }>({
-    x: hostId === "win5090" ? 8 : 11,
-    y: hostId === "win5090" ? 11 : 14,
+    x: hostId === "win5090" ? 10.5 : 8,
+    y: hostId === "win5090" ? 8 : 11,
   });
 
   useEffect(() => {
     setWinPos({
-      x: hostId === "win5090" ? 8 : 11,
-      y: hostId === "win5090" ? 11 : 14,
+      x: hostId === "win5090" ? 10.5 : 8,
+      y: hostId === "win5090" ? 8 : 11,
     });
-  }, [hostId]);
+  }, [hostId, resetPosKey]);
 
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; baseX: number; baseY: number }>({
     active: false,
     startX: 0,
     startY: 0,
-    baseX: 8,
-    baseY: 11,
+    baseX: 10.5,
+    baseY: 8,
   });
 
   function beginDrag(e: React.PointerEvent<HTMLDivElement>) {
-    if (!interactive || !rootRef.current) return;
+    if (!interactive || readOnly || !rootRef.current) return;
     e.stopPropagation();
+    onUserActivity?.();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       active: true,
@@ -226,8 +243,8 @@ export function RemoteDesktopCanvas({
     const dxPct = ((e.clientX - dragRef.current.startX) / rect.width) * 100;
     const dyPct = ((e.clientY - dragRef.current.startY) / rect.height) * 100;
     setWinPos({
-      x: Math.max(3, Math.min(28, dragRef.current.baseX + dxPct)),
-      y: Math.max(7, Math.min(34, dragRef.current.baseY + dyPct)),
+      x: Math.max(2, Math.min(28, dragRef.current.baseX + dxPct)),
+      y: Math.max(6, Math.min(34, dragRef.current.baseY + dyPct)),
     });
   }
 
@@ -246,13 +263,19 @@ export function RemoteDesktopCanvas({
   return (
     <div
       ref={rootRef}
-      className={`rdc-root ${compact ? "is-compact" : ""} ${hostId === "macm4" ? "is-mac" : "is-win"}`}
+      className={`rdc-root ${compact ? "is-compact" : ""} ${hostId === "macm4" ? "is-mac" : "is-win"} ${readOnly ? "is-readonly" : ""}`}
+      onPointerDown={() => {
+        if (interactive && !readOnly) {
+          onUserActivity?.();
+          if (startMenuOpen) onDismissStartMenu?.();
+        }
+      }}
     >
       <img src={wallpaperSrc} alt="" className="rdc-wallpaper" draggable={false} />
       <div className="rdc-wallpaper-scrim" />
 
       <div
-        className={`rdc-desktop-layer ${chroma444 ? "chroma-444" : "chroma-420"}`}
+        className={`rdc-desktop-layer ${chroma444 ? "chroma-444" : "chroma-420"} ${entering ? "is-entering" : ""} ${reconfiguring ? "is-reconfiguring" : ""}`}
         style={{ "--rdc-scale": scaleMultiplier } as React.CSSProperties}
       >
         {hostId === "macm4" && (
@@ -312,7 +335,7 @@ export function RemoteDesktopCanvas({
             onPointerDown={beginDrag}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
-            style={{ cursor: interactive ? "grab" : "default" }}
+            style={{ cursor: interactive && !readOnly ? "grab" : "default" }}
           >
             {hostId === "macm4" ? (
               <div className="rdc-mac-lights">
@@ -370,22 +393,6 @@ export function RemoteDesktopCanvas({
             </div>
           </div>
         </div>
-
-        {!compact && (
-          <div className={`rdc-mini-telemetry ${hostId === "macm4" ? "mac-light" : "win-dark"}`}>
-            <div className="rdc-mini-head">
-              <Cpu size={11} />
-              <span>{hostId === "win5090" ? "NVENC Stream" : "Metal Output"}</span>
-              <span className="rdc-live-dot" />
-            </div>
-            <div className="rdc-mini-grid mono">
-              <span>{resolution}</span>
-              <span>{fps} Hz</span>
-              <span>{chroma444 ? "10-bit 4:4:4" : "8-bit 4:2:0"}</span>
-              <span>{c.scaleLabel} {scalePct}%</span>
-            </div>
-          </div>
-        )}
 
         {startMenuOpen && (
           <div
@@ -506,6 +513,39 @@ export function RemoteDesktopCanvas({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Real-App Bottom-Right Click-Through Performance HUD */}
+      {showHud && hudTelemetry && !privacyScreen && (
+        <div
+          className={`rdc-perf-hud mono ${compact ? "compact" : ""} ${hostId === "macm4" ? "is-mac" : "is-win"}`}
+          aria-live="off"
+        >
+          {compact ? (
+            <>
+              <div className="rdc-hud-head">
+                <span className="rdc-hud-dot" />
+                <span>{hudTelemetry.clockText} · {hudTelemetry.transportShort}</span>
+              </div>
+              <div>{hudTelemetry.fps} fps · {hudTelemetry.rttMs.toFixed(1)}{c.hudRttSuffix}</div>
+              <div>{hudTelemetry.bitrateMbps.toFixed(1)} Mbps · {hudTelemetry.decodeMs.toFixed(1)}ms</div>
+              <div>{hudTelemetry.codecShort}</div>
+            </>
+          ) : (
+            <>
+              <div className="rdc-hud-head">
+                <span className="rdc-hud-dot" />
+                <span>{hudTelemetry.clockText}</span>
+              </div>
+              <div>{hudTelemetry.transport}</div>
+              <div>{hudTelemetry.fps} fps · {hudTelemetry.frameMs.toFixed(1)} {c.hudFrmSuffix}</div>
+              <div>{hudTelemetry.bitrateMbps.toFixed(1)} Mbps · {hudTelemetry.lossPct}</div>
+              <div>{hudTelemetry.rttMs.toFixed(1)} {c.hudRttSuffix} · {hudTelemetry.decodeMs.toFixed(1)} {c.hudDecSuffix}</div>
+              <div>{hudTelemetry.codecLabel}</div>
+              <div>{hudTelemetry.resolution}</div>
+            </>
+          )}
         </div>
       )}
 

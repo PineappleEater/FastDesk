@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   ClipboardList,
   FolderOpen,
   Hand,
@@ -14,10 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { useSimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 import { RemoteDesktopCanvas, type DemoHostId } from "./RemoteDesktopCanvas";
 
 type FormFactor = "iphone-portrait" | "iphone-landscape" | "ipad-landscape";
 type MobileScreen = "devices" | "stream";
+type MobileConnectPhase = "idle" | "connecting" | "entering" | "connected";
 type TouchInputMode = "direct" | "trackpad";
 type MobileSheet = null | "cc" | "files" | "clipboard";
 
@@ -33,11 +37,17 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
   const [formFactor, setFormFactor] = useState<FormFactor>("iphone-portrait");
   const [screen, setScreen] = useState<MobileScreen>("stream");
   const [hostId, setHostId] = useState<DemoHostId>("win5090");
+  const [connectPhase, setConnectPhase] = useState<MobileConnectPhase>("connected");
+  const [connectedToastVisible, setConnectedToastVisible] = useState(false);
+  const [sessionKey, setSessionKey] = useState(1);
+  const [activityStamp, setActivityStamp] = useState(0);
+
   const [touchMode, setTouchMode] = useState<TouchInputMode>("direct");
   const [dragLock, setDragLock] = useState(false);
-
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [typedText, setTypedText] = useState("");
+  const [showHud, setShowHud] = useState(true);
+  const [landBarVisible, setLandBarVisible] = useState(true);
 
   const [chroma444, setChroma444] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(false);
@@ -51,26 +61,82 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const timersRef = useRef<number[]>([]);
   const dragState = useRef<{ active: boolean; lx: number; ly: number }>({
     active: false,
     lx: 0,
     ly: 0,
   });
 
+  function clearMobTimers() {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+  }
+
+  useEffect(() => {
+    return () => clearMobTimers();
+  }, []);
+
+  const telemetry = useSimulatedTelemetry({
+    active: screen === "stream" && (connectPhase === "entering" || connectPhase === "connected"),
+    hostId,
+    fps: 120,
+    resolution: "2560×1600",
+    chroma444,
+    reconfiguring: false,
+    sessionKey,
+    activityStamp,
+  });
+
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
   }
 
+  function bumpActivity() {
+    setActivityStamp(Date.now());
+  }
+
+  function connectMobileHost(targetHost?: DemoHostId) {
+    clearMobTimers();
+    const resolved = targetHost ?? hostId;
+    if (resolved !== hostId) {
+      setHostId(resolved);
+    }
+    setStartMenuOpen(false);
+    setTaskMgrOpen(false);
+    setSheet(null);
+    setKeyboardOpen(false);
+    setScreen("stream");
+    setConnectPhase("connecting");
+    setConnectedToastVisible(false);
+
+    timersRef.current.push(
+      window.setTimeout(() => {
+        setSessionKey((k) => k + 1);
+        setConnectPhase("entering");
+        setConnectedToastVisible(true);
+      }, 680),
+      window.setTimeout(() => {
+        setConnectPhase("connected");
+      }, 1100),
+      window.setTimeout(() => {
+        setConnectedToastVisible(false);
+      }, 2280),
+    );
+  }
+
   function onTrackpadDown(e: React.PointerEvent<HTMLDivElement>) {
     e.currentTarget.setPointerCapture(e.pointerId);
+    bumpActivity();
     dragState.current = { active: true, lx: e.clientX, ly: e.clientY };
   }
 
   function onTrackpadMove(e: React.PointerEvent<HTMLDivElement>) {
     if (!dragState.current.active || !padRef.current) return;
+    bumpActivity();
     const rect = padRef.current.getBoundingClientRect();
-    const dx = ((e.clientX - dragState.current.lx) * 1.55 / rect.width) * 100;
-    const dy = ((e.clientY - dragState.current.ly) * 1.85 / rect.height) * 100;
+    const dx = (((e.clientX - dragState.current.lx) * 1.55) / rect.width) * 100;
+    const dy = (((e.clientY - dragState.current.ly) * 1.85) / rect.height) * 100;
     dragState.current.lx = e.clientX;
     dragState.current.ly = e.clientY;
     setCursorPct((cur) => ({
@@ -87,7 +153,8 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
   }
 
   function onScreenPointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if (!screenRef.current) return;
+    if (!screenRef.current || connectPhase === "connecting") return;
+    bumpActivity();
     if (touchMode === "direct") {
       const rect = screenRef.current.getBoundingClientRect();
       const nx = clamp(((e.clientX - rect.left) / rect.width) * 100, 3, 97);
@@ -102,6 +169,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
 
   function onScreenPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     if (touchMode !== "trackpad" || !dragState.current.active || !screenRef.current) return;
+    bumpActivity();
     const rect = screenRef.current.getBoundingClientRect();
     const dx = ((e.clientX - dragState.current.lx) / rect.width) * 100;
     const dy = ((e.clientY - dragState.current.ly) / rect.height) * 100;
@@ -118,6 +186,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
   }
 
   function triggerShortcut(kind: "win" | "esc" | "copy" | "taskmgr") {
+    bumpActivity();
     if (kind === "win") {
       setStartMenuOpen((v) => !v);
       setStatusNote(hostId === "win5090" ? "Win" : "Spotlight");
@@ -134,6 +203,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
   }
 
   function pressKey(k: string) {
+    bumpActivity();
     if (k === "BACK") {
       setTypedText((prev) => prev.slice(0, -1));
     } else if (k === "ENTER") {
@@ -148,6 +218,9 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
 
   const pxX = Math.round((cursorPct.x / 100) * 2560);
   const pxY = Math.round((cursorPct.y / 100) * 1600);
+  const activeRttStr = (telemetry?.rttMs ?? (hostId === "win5090" ? 1.2 : 3.8)).toFixed(1);
+  const activeFps = telemetry?.fps ?? 120;
+  const hostWallpaper = hostId === "win5090" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
 
   function renderDockControls(compactBar?: boolean) {
     return (
@@ -189,7 +262,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
     );
   }
 
-  function renderGlassKeyboard() {
+  function renderGlassKeyboard(showDismiss?: boolean) {
     return (
       <div className="mob-glass-keyboard" onPointerDown={(e) => e.stopPropagation()}>
         <div className="mob-kbd-shortcuts">
@@ -225,6 +298,33 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
             <button type="button" className="mob-key return" onClick={() => pressKey("ENTER")}>
               {c.enterKey}
             </button>
+            {showDismiss && (
+              <button
+                type="button"
+                className="mob-key action"
+                onClick={() => setKeyboardOpen(false)}
+              >
+                {c.keyboardHide}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderConnectingOverlay() {
+    if (connectPhase !== "connecting") return null;
+    return (
+      <div className="mob-connect-overlay" onPointerDown={(e) => e.stopPropagation()}>
+        <img src={hostWallpaper} alt="" className="mob-connect-bg" draggable={false} />
+        <div className="mob-connect-scrim" />
+        <div className="mob-connect-card">
+          <span className="mob-connect-spinner" />
+          <strong>{c.connectingTitle}</strong>
+          <span className="mono">{c.connectingSub}</span>
+          <div className="mob-connect-rail">
+            <div className="mob-connect-bar" />
           </div>
         </div>
       </div>
@@ -289,14 +389,26 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                 <button
                   type="button"
                   className={`sync-seg ${hostId === "win5090" ? "active" : ""}`}
-                  onClick={() => setHostId("win5090")}
+                  onClick={() => {
+                    if (screen === "stream" && hostId !== "win5090") {
+                      connectMobileHost("win5090");
+                    } else {
+                      setHostId("win5090");
+                    }
+                  }}
                 >
                   RTX-5090
                 </button>
                 <button
                   type="button"
                   className={`sync-seg ${hostId === "macm4" ? "active" : ""}`}
-                  onClick={() => setHostId("macm4")}
+                  onClick={() => {
+                    if (screen === "stream" && hostId !== "macm4") {
+                      connectMobileHost("macm4");
+                    } else {
+                      setHostId("macm4");
+                    }
+                  }}
                 >
                   MacBook Pro
                 </button>
@@ -311,8 +423,10 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     type="button"
                     className={`sync-seg ${screen === "devices" ? "active" : ""}`}
                     onClick={() => {
+                      clearMobTimers();
                       setSheet(null);
                       setKeyboardOpen(false);
+                      setConnectPhase("idle");
                       setScreen("devices");
                     }}
                   >
@@ -321,7 +435,11 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                   <button
                     type="button"
                     className={`sync-seg ${screen === "stream" ? "active" : ""}`}
-                    onClick={() => setScreen("stream")}
+                    onClick={() => {
+                      if (screen !== "stream") {
+                        connectMobileHost();
+                      }
+                    }}
                   >
                     {c.screenStream}
                   </button>
@@ -409,10 +527,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                           key={dev.id}
                           type="button"
                           className="mob-device-card"
-                          onClick={() => {
-                            setHostId(dev.id);
-                            setScreen("stream");
-                          }}
+                          onClick={() => connectMobileHost(dev.id)}
                         >
                           <div className="mob-card-thumb">
                             <img src={dev.img} alt="" draggable={false} />
@@ -434,13 +549,14 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                   </div>
                 ) : (
                   <div className="mob-stream-view">
-                    {/* Floating Apple Liquid Glass Top HUD */}
                     <div className="mob-glass-hud">
                       <button
                         type="button"
                         className="mob-hud-btn"
                         onClick={() => {
+                          clearMobTimers();
                           setKeyboardOpen(false);
+                          setConnectPhase("idle");
                           setScreen("devices");
                         }}
                       >
@@ -451,7 +567,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                           {hostId === "win5090" ? "RTX-5090 Workstation" : "MacBook Pro M4"}
                         </div>
                         <div className="mono mob-hud-sub">
-                          P2P {hostId === "win5090" ? "1ms" : "4ms"} · {chroma444 ? "4:4:4" : "4:2:0"} · 120Hz
+                          P2P {activeRttStr}ms · {activeFps}fps · {chroma444 ? "4:4:4" : "4:2:0"}
                         </div>
                       </div>
                       <button type="button" className="mob-hud-btn" onClick={() => setSheet("files")}>
@@ -465,7 +581,6 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       </button>
                     </div>
 
-                    {/* Clean Centered Full-Viewport Remote Canvas (Direct Touch Default!) */}
                     <div className="mob-stage-center">
                       <div
                         ref={screenRef}
@@ -484,14 +599,32 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                           fps={120}
                           startMenuOpen={startMenuOpen}
                           taskMgrOpen={taskMgrOpen}
-                          onToggleStartMenu={() => setStartMenuOpen((s) => !s)}
-                          onToggleTaskMgr={() => setTaskMgrOpen((t) => !t)}
+                          onToggleStartMenu={() => {
+                            bumpActivity();
+                            setStartMenuOpen((s) => !s);
+                          }}
+                          onToggleTaskMgr={() => {
+                            bumpActivity();
+                            setTaskMgrOpen((t) => !t);
+                          }}
+                          onDismissStartMenu={() => setStartMenuOpen(false)}
                           onDisablePrivacy={() => setPrivacyScreen(false)}
                           cursorPct={cursorPct}
                           clickRipple={clickRipple}
                           typedCommand={typedText}
+                          showHud={showHud}
+                          hudTelemetry={telemetry}
+                          entering={connectPhase === "entering"}
+                          onUserActivity={bumpActivity}
                           compact
                         />
+
+                        {connectedToastVisible && connectPhase !== "connecting" && (
+                          <div className="mob-connected-toast mono">
+                            <span className="status-dot-green" />
+                            <span>{c.connectedToast(activeRttStr)}</span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="mob-canvas-hint mono">
@@ -499,8 +632,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       </div>
                     </div>
 
-                    {/* Optional Liquid Glass Trackpad Overlay (only shown when user switches to Trackpad Mouse) */}
-                    {touchMode === "trackpad" && !keyboardOpen && (
+                    {touchMode === "trackpad" && !keyboardOpen && connectPhase !== "connecting" && (
                       <div
                         ref={padRef}
                         className="mob-glass-trackpad"
@@ -516,6 +648,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                           <button
                             type="button"
                             onClick={() => {
+                              bumpActivity();
                               setClickRipple({ x: cursorPct.x, y: cursorPct.y, key: Date.now() });
                               setStatusNote(c.leftClick);
                             }}
@@ -529,20 +662,26 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                           >
                             {dragLock ? c.dragLocked : c.dragLock}
                           </button>
-                          <button type="button" onClick={() => setStatusNote(c.rightClick)}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              bumpActivity();
+                              setStatusNote(c.rightClick);
+                            }}
+                          >
                             {c.rightClick}
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {/* Clickable Virtual Liquid Glass Keyboard (appears when user taps 键盘) */}
-                    {keyboardOpen && renderGlassKeyboard()}
+                    {keyboardOpen && connectPhase !== "connecting" && renderGlassKeyboard(false)}
 
-                    {/* Bottom Liquid Glass Action Capsule */}
                     <div className="mob-bottom-dock-wrap">
                       {renderDockControls()}
                     </div>
+
+                    {renderConnectingOverlay()}
 
                     {sheet && (
                       <div className="mob-sheet-backdrop" onClick={() => setSheet(null)}>
@@ -583,6 +722,16 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                                   {privacyScreen ? c.sheetPrivacyOn : c.sheetOff}
                                 </button>
                               </div>
+                              <div className="mob-sheet-row">
+                                <span>{c.sheetHudLabel}</span>
+                                <button
+                                  type="button"
+                                  className={`mob-pill-toggle ${showHud ? "on" : ""}`}
+                                  onClick={() => setShowHud((v) => !v)}
+                                >
+                                  {showHud ? c.sheetOn : c.sheetOff}
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -614,25 +763,6 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
             <div className="hw-iphone-landscape">
               <div className="hw-iphone-land-inner">
                 <div className="hw-land-island" aria-hidden="true" />
-                <div className="hw-land-topbar">
-                  <span className="mono">
-                    {hostId === "win5090" ? "RTX-5090" : "MacBook Pro"} · 120Hz · {chroma444 ? "4:4:4" : "4:2:0"}
-                  </span>
-                  <div className="hw-land-actions">
-                    <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
-                      {c.keyboardBtn}
-                    </button>
-                    <button type="button" onClick={() => setTouchMode((m) => (m === "direct" ? "trackpad" : "direct"))}>
-                      {touchMode === "direct" ? c.modeDirect : c.modeTrackpad}
-                    </button>
-                    <button type="button" onClick={() => setChroma444((v) => !v)}>
-                      {chroma444 ? c.landscapeSwitch420 : c.landscapeSwitch444}
-                    </button>
-                    <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
-                      {privacyScreen ? c.landscapePrivacyOn : c.landscapePrivacyOff}
-                    </button>
-                  </div>
-                </div>
 
                 <div
                   ref={screenRef}
@@ -651,19 +781,78 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     fps={120}
                     startMenuOpen={startMenuOpen}
                     taskMgrOpen={taskMgrOpen}
-                    onToggleStartMenu={() => setStartMenuOpen((s) => !s)}
-                    onToggleTaskMgr={() => setTaskMgrOpen((t) => !t)}
+                    onToggleStartMenu={() => {
+                      bumpActivity();
+                      setStartMenuOpen((s) => !s);
+                    }}
+                    onToggleTaskMgr={() => {
+                      bumpActivity();
+                      setTaskMgrOpen((t) => !t);
+                    }}
+                    onDismissStartMenu={() => setStartMenuOpen(false)}
                     onDisablePrivacy={() => setPrivacyScreen(false)}
                     cursorPct={cursorPct}
                     clickRipple={clickRipple}
                     typedCommand={typedText}
+                    showHud={showHud}
+                    hudTelemetry={telemetry}
+                    entering={connectPhase === "entering"}
+                    onUserActivity={bumpActivity}
                     compact
                   />
+
+                  <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
+                    {landBarVisible ? (
+                      <div className="hw-land-glass-bar">
+                        <span className="status-dot-green" />
+                        <span className="mono hw-glass-meta">
+                          {hostId === "win5090" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
+                        </span>
+                        <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
+                          {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTouchMode((m) => (m === "direct" ? "trackpad" : "direct"))}
+                        >
+                          {touchMode === "direct" ? c.modeDirect : c.modeTrackpad}
+                        </button>
+                        <button type="button" onClick={() => setChroma444((v) => !v)}>
+                          {chroma444 ? c.landscapeSwitch420 : c.landscapeSwitch444}
+                        </button>
+                        <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
+                          {privacyScreen ? c.landscapePrivacyOn : c.landscapePrivacyOff}
+                        </button>
+                        <button
+                          type="button"
+                          className="hw-collapse-btn"
+                          title={c.hideBar}
+                          aria-label={c.hideBar}
+                          onClick={() => setLandBarVisible(false)}
+                        >
+                          <ChevronUp size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="hw-bar-restore-pill"
+                        title={c.showBar}
+                        aria-label={c.showBar}
+                        onClick={() => setLandBarVisible(true)}
+                      >
+                        <ChevronDown size={11} />
+                      </button>
+                    )}
+                  </div>
+
                   {keyboardOpen && (
                     <div className="mob-land-kbd-overlay">
-                      {renderGlassKeyboard()}
+                      {renderGlassKeyboard(true)}
                     </div>
                   )}
+
+                  {renderConnectingOverlay()}
                 </div>
               </div>
             </div>
@@ -672,22 +861,6 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
           {formFactor === "ipad-landscape" && (
             <div className="hw-ipad-landscape">
               <div className="hw-ipad-inner">
-                <div className="hw-ipad-pill">
-                  <span className="status-dot-green" />
-                  <span className="mono">
-                    iPadOS · {hostId === "win5090" ? "RTX-5090 Workstation" : "MacBook Pro M4"} · 120Hz
-                  </span>
-                  <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
-                    {c.keyboardBtn}
-                  </button>
-                  <button type="button" onClick={() => triggerShortcut("taskmgr")}>
-                    {hostId === "win5090" ? c.taskMgr : c.activityMon}
-                  </button>
-                  <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
-                    {privacyScreen ? c.restoreDisplay : c.landscapePrivacyOff}
-                  </button>
-                </div>
-
                 <div
                   ref={screenRef}
                   className="hw-ipad-canvas"
@@ -705,19 +878,72 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     fps={120}
                     startMenuOpen={startMenuOpen}
                     taskMgrOpen={taskMgrOpen}
-                    onToggleStartMenu={() => setStartMenuOpen((s) => !s)}
-                    onToggleTaskMgr={() => setTaskMgrOpen((t) => !t)}
+                    onToggleStartMenu={() => {
+                      bumpActivity();
+                      setStartMenuOpen((s) => !s);
+                    }}
+                    onToggleTaskMgr={() => {
+                      bumpActivity();
+                      setTaskMgrOpen((t) => !t);
+                    }}
+                    onDismissStartMenu={() => setStartMenuOpen(false)}
                     onDisablePrivacy={() => setPrivacyScreen(false)}
                     cursorPct={cursorPct}
                     clickRipple={clickRipple}
                     typedCommand={typedText}
+                    showHud={showHud}
+                    hudTelemetry={telemetry}
+                    entering={connectPhase === "entering"}
+                    onUserActivity={bumpActivity}
                     interactive
                   />
+
+                  <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
+                    {landBarVisible ? (
+                      <div className="hw-ipad-glass-bar">
+                        <span className="status-dot-green" />
+                        <span className="mono hw-glass-meta">
+                          iPadOS · {hostId === "win5090" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {activeRttStr}ms
+                        </span>
+                        <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
+                          {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
+                        </button>
+                        <button type="button" onClick={() => triggerShortcut("taskmgr")}>
+                          {hostId === "win5090" ? c.taskMgr : c.activityMon}
+                        </button>
+                        <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
+                          {privacyScreen ? c.restoreDisplay : c.landscapePrivacyOff}
+                        </button>
+                        <button
+                          type="button"
+                          className="hw-collapse-btn"
+                          title={c.hideBar}
+                          aria-label={c.hideBar}
+                          onClick={() => setLandBarVisible(false)}
+                        >
+                          <ChevronUp size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="hw-bar-restore-pill"
+                        title={c.showBar}
+                        aria-label={c.showBar}
+                        onClick={() => setLandBarVisible(true)}
+                      >
+                        <ChevronDown size={11} />
+                      </button>
+                    )}
+                  </div>
+
                   {keyboardOpen && (
                     <div className="mob-land-kbd-overlay">
-                      {renderGlassKeyboard()}
+                      {renderGlassKeyboard(true)}
                     </div>
                   )}
+
+                  {renderConnectingOverlay()}
                 </div>
               </div>
             </div>
