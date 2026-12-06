@@ -13,13 +13,13 @@ export interface DownloadItem {
 export const DOWNLOAD_ITEMS: DownloadItem[] = [
   {
     id: "mac",
-    fileName: "FastDesk_0.1.0_arm64.dmg",
-    url: `${RELEASES_BASE}/FastDesk_0.1.0_arm64.dmg`,
+    fileName: "FastDesk-macOS-arm64.dmg",
+    url: `${RELEASES_BASE}/FastDesk-macOS-arm64.dmg`,
   },
   {
     id: "windows",
-    fileName: "FastDesk-Setup-0.1.0-x64.exe",
-    url: `${RELEASES_BASE}/FastDesk-Setup-0.1.0-x64.exe`,
+    fileName: "FastDesk-Setup-x64.exe",
+    url: `${RELEASES_BASE}/FastDesk-Setup-x64.exe`,
   },
   {
     id: "android",
