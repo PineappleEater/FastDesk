@@ -7,7 +7,7 @@ APP_NAME="FastDesk.app"
 APP_DIR="$OUT_DIR/$APP_NAME"
 DMG_STAGING="$OUT_DIR/dmg-root"
 ARCH="$(uname -m)"
-VERSION="${FASTDESK_VERSION:-0.2.0}"
+VERSION="${FASTDESK_VERSION:-0.2.4}"
 DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
 EVERGREEN_DMG="$OUT_DIR/FastDesk-macOS-${ARCH}.dmg"
 
@@ -64,7 +64,7 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
-  <string>zh_CN</string>
+  <string>en</string>
   <key>CFBundleDisplayName</key>
   <string>FastDesk</string>
   <key>CFBundleExecutable</key>

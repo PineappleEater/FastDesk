@@ -74,9 +74,9 @@ pub fn classify_announced_link(direct_addrs: &[String], relay_url: &str, online:
                     if v4.is_private() || v4.is_loopback() || v4.is_link_local() {
                         return "lan".into();
                     }
-                    // CGNAT 100.64.0.0/10 or campus networks (e.g. 143.89.0.0/16)
+                    // CGNAT 100.64.0.0/10 or routed institutional networks
                     let octets = v4.octets();
-                    if octets[0] == 143 && octets[1] == 89 {
+                    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
                         return "campus".into();
                     }
                     has_public = true;

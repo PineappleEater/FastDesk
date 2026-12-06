@@ -155,7 +155,7 @@ pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
                         return ("lan".into(), rtt_ms);
                     }
                     let octets = v4.octets();
-                    if octets[0] == 143 && octets[1] == 89 {
+                    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
                         return ("campus".into(), rtt_ms);
                     }
                 }

@@ -160,8 +160,8 @@ export function useSimulatedTelemetry({
 
   return useMemo(() => {
     if (!active) return null;
-    const baseRtt = hostId === "win5090" ? 1.2 : 3.8;
-    const baseDec = hostId === "win5090" ? 0.7 : 0.6;
+    const baseRtt = hostId === "win_pc" ? 1.2 : 3.8;
+    const baseDec = hostId === "win_pc" ? 6.2 : 4.8;
     const activityBitrateBoost = tickState.isBusy
       ? baseBitrateMbps(resolution, fps, chroma444) * 0.68
       : 0;
@@ -173,7 +173,7 @@ export function useSimulatedTelemetry({
       clamp(baseRtt + tickState.rttOffset + (tickState.isBusy ? 0.1 : 0), 0.7, 9.9).toFixed(1),
     );
     const decodeMs = Number(
-      clamp(baseDec + tickState.decodeOffset + activityDecBoost, 0.4, 1.8).toFixed(1),
+      clamp(baseDec + tickState.decodeOffset + activityDecBoost, 4.2, 7.6).toFixed(1),
     );
     const bitrateMbps = Number(
       clamp(
@@ -188,7 +188,7 @@ export function useSimulatedTelemetry({
     return {
       elapsedSecs: tickState.elapsedSecs,
       clockText: formatClock(tickState.elapsedSecs),
-      transport: hostId === "win5090" ? "UDP P2P · LAN" : "UDP P2P · Campus",
+      transport: hostId === "win_pc" ? "UDP P2P · LAN" : "UDP P2P · Campus",
       transportShort: "UDP P2P",
       rttMs,
       fps: measuredFps,

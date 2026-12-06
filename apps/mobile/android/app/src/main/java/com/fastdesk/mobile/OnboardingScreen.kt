@@ -220,7 +220,7 @@ fun OnboardingScreen(
                         errorMsg = parsed?.error ?: "派生工作区密钥失败"
                     }
                 },
-                enabled = config.passphrase.isNotEmpty() && config.rendezvousUrl.isNotBlank(),
+                enabled = config.passphrase.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)

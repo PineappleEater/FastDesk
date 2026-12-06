@@ -52,8 +52,8 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(
                     WorkspaceConfig(
                         passphrase = prefs.getString("passphrase", "").orEmpty(),
-                        rendezvousUrl = prefs.getString("rendezvous_url", "https://rv.fastdesk.app").orEmpty(),
-                        relayUrl = prefs.getString("relay_url", "https://aps1-1.relay.n0.iroh.link.").orEmpty(),
+                        rendezvousUrl = prefs.getString("rendezvous_url", "").orEmpty(),
+                        relayUrl = prefs.getString("relay_url", "").orEmpty(),
                         inviteCode = prefs.getString("invite_code", "").orEmpty(),
                         trustToken = prefs.getString("trust_token", "").orEmpty()
                     )

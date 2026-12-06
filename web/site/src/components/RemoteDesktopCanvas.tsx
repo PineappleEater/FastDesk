@@ -15,7 +15,7 @@ import {
 import { COPY, type Lang } from "../i18n";
 import type { SimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 
-export type DemoHostId = "win5090" | "macm4";
+export type DemoHostId = "win_pc" | "macm4";
 export type DemoResolution = "2560×1600" | "3840×2160" | "1920×1200";
 export type DemoScale = 100 | 125 | 150;
 
@@ -57,7 +57,7 @@ const CODE_SNIPPETS: Record<
     terminal: string;
   }
 > = {
-  win5090: {
+  win_pc: {
     file: "tunnel.rs",
     branch: "crates/p2p",
     lines: [
@@ -65,9 +65,9 @@ const CODE_SNIPPETS: Record<
         num: 42,
         tokens: [
           { text: "pub const ", color: "#ff7b72" },
-          { text: "ALPN_TUNNEL", color: "#d2a8ff" },
+          { text: "ALPN", color: "#d2a8ff" },
           { text: ": &[u8] = ", color: "#c9d1d9" },
-          { text: 'b"fastdesk/tunnel/1"', color: "#a5d6ff" },
+          { text: 'b"fastdesk/1"', color: "#a5d6ff" },
           { text: ";", color: "#c9d1d9" },
         ],
       },
@@ -76,15 +76,15 @@ const CODE_SNIPPETS: Record<
         tokens: [
           { text: "let ", color: "#ff7b72" },
           { text: "keys", color: "#ffa657" },
-          { text: " = WorkspaceKeys::from_passphrase(secret)?;", color: "#c9d1d9" },
+          { text: " = WorkspaceKeys::derive(secret)?;", color: "#c9d1d9" },
         ],
       },
       {
         num: 44,
         tokens: [
           { text: "let ", color: "#ff7b72" },
-          { text: "frame", color: "#ffa657" },
-          { text: " = keys.build_auth_frame(&cli_id, &host_id, now);", color: "#c9d1d9" },
+          { text: "auth", color: "#ffa657" },
+          { text: " = keys.auth_frame(&cli, &host, now);", color: "#c9d1d9" },
         ],
       },
       {
@@ -92,30 +92,30 @@ const CODE_SNIPPETS: Record<
         tokens: [
           { text: "conn.", color: "#c9d1d9" },
           { text: "send_datagram", color: "#79c0ff" },
-          { text: "(encode_hevc_444(nalu_slice))?;", color: "#c9d1d9" },
+          { text: "(hevc_444_nalu)?;", color: "#c9d1d9" },
         ],
       },
       {
         num: 46,
         tokens: [
-          { text: "// Zero-copy D3D11 -> NVENC · Direct QUIC", color: "#7ee787" },
+          { text: "// NVENC 10-bit 4:4:4 · Direct QUIC", color: "#7ee787" },
         ],
       },
       {
         num: 47,
         tokens: [
-          { text: "assert_eq!", color: "#79c0ff" },
-          { text: "(peer.rtt_ms, ", color: "#c9d1d9" },
-          { text: "1", color: "#a5d6ff" },
-          { text: "); // P2P direct verified", color: "#7ee787" },
+          { text: "assert!", color: "#79c0ff" },
+          { text: "(peer.rtt_ms < ", color: "#c9d1d9" },
+          { text: "2.0", color: "#a5d6ff" },
+          { text: "); // direct P2P", color: "#7ee787" },
         ],
       },
     ],
-    terminal: "RTX 5090 · 31.4 / 32.0 GB VRAM · Direct QUIC active",
+    terminal: "RTX 5090 · 31.4 / 32.0 GB VRAM · Direct QUIC",
   },
   macm4: {
-    file: "MetalRenderer.swift",
-    branch: "apps/desktop/macos",
+    file: "metal_window.m",
+    branch: "crates/render-mac",
     lines: [
       {
         num: 18,
@@ -158,7 +158,7 @@ const CODE_SNIPPETS: Record<
         ],
       },
     ],
-    terminal: "Apple M4 Max · VideoToolbox Decode 0.7 ms · 120.0 fps",
+    terminal: "Apple M4 Pro · VideoToolbox Decode 4.8 ms · 120.0 fps",
   },
 };
 
@@ -204,14 +204,14 @@ export function RemoteDesktopCanvas({
   const c = COPY[lang].canvas;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [winPos, setWinPos] = useState<{ x: number; y: number }>({
-    x: hostId === "win5090" ? 10.5 : 6.5,
-    y: hostId === "win5090" ? 7.5 : 10.5,
+    x: hostId === "win_pc" ? 9.4 : 6.0,
+    y: hostId === "win_pc" ? 7.5 : 10.5,
   });
 
   useEffect(() => {
     setWinPos({
-      x: hostId === "win5090" ? 10.5 : 6.5,
-      y: hostId === "win5090" ? 7.5 : 10.5,
+      x: hostId === "win_pc" ? 9.4 : 6.0,
+      y: hostId === "win_pc" ? 7.5 : 10.5,
     });
   }, [hostId, resetPosKey]);
 
@@ -260,7 +260,7 @@ export function RemoteDesktopCanvas({
   const visibleLines = compact
     ? snippet.lines.slice(scrollOffset, scrollOffset + 4)
     : snippet.lines.slice(scrollOffset);
-  const wallpaperSrc = hostId === "win5090" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
+  const wallpaperSrc = hostId === "win_pc" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
 
   return (
     <div
@@ -317,10 +317,10 @@ export function RemoteDesktopCanvas({
               type="button"
               className="rdc-desk-icon"
               onClick={onToggleTaskMgr}
-              title={hostId === "win5090" ? c.openTaskMgrTitle : c.openActivityMonTitle}
+              title={hostId === "win_pc" ? c.openTaskMgrTitle : c.openActivityMonTitle}
             >
               <span className="rdc-desk-glyph"><Activity size={14} /></span>
-              <span>{hostId === "win5090" ? "PerfMon" : "Monitor"}</span>
+              <span>{hostId === "win_pc" ? "PerfMon" : "Monitor"}</span>
             </button>
           </div>
         )}
@@ -364,8 +364,8 @@ export function RemoteDesktopCanvas({
               <div className="rdc-win-explorer">
                 <div className="rdc-exp-heading">WORKSPACE</div>
                 <div className="rdc-exp-item active mono">{snippet.file}</div>
-                <div className="rdc-exp-item mono">{hostId === "win5090" ? "crypto.rs" : "QuicBridge.swift"}</div>
-                <div className="rdc-exp-item mono">{hostId === "win5090" ? "lib.rs" : "ControlSheet.swift"}</div>
+                <div className="rdc-exp-item mono">{hostId === "win_pc" ? "crypto.rs" : "QuicBridge.swift"}</div>
+                <div className="rdc-exp-item mono">{hostId === "win_pc" ? "lib.rs" : "ControlSheet.swift"}</div>
               </div>
             )}
 
@@ -403,7 +403,7 @@ export function RemoteDesktopCanvas({
           >
             <div className="rdc-overlay-search">
               <Search size={12} />
-              <span>{hostId === "win5090" ? c.searchWin : c.searchMac}</span>
+              <span>{hostId === "win_pc" ? c.searchWin : c.searchMac}</span>
             </div>
             <div className="rdc-start-apps">
               {c.startApps.map((item, idx) => (
@@ -430,7 +430,7 @@ export function RemoteDesktopCanvas({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="rdc-taskmgr-head">
-              <strong>{hostId === "win5090" ? c.taskMgrTitle : c.activityMonTitle}</strong>
+              <strong>{hostId === "win_pc" ? c.taskMgrTitle : c.activityMonTitle}</strong>
               {onToggleTaskMgr && (
                 <button type="button" className="rdc-overlay-close" onClick={onToggleTaskMgr} aria-label="Close">
                   <X size={11} />
@@ -438,18 +438,18 @@ export function RemoteDesktopCanvas({
               )}
             </div>
             <div className="rdc-taskmgr-stats mono">
-              <span>{hostId === "win5090" ? "GPU RTX 5090 · 14%" : "GPU Apple M4 · 11%"}</span>
+              <span>{hostId === "win_pc" ? "GPU RTX 5090 · 14%" : "GPU Apple M4 · 11%"}</span>
               <span style={{ color: "var(--green)" }}>{fps}Hz · P2P Direct</span>
             </div>
             <div className="rdc-taskmgr-rows mono">
               <div><span>fastdesk-sidecar</span><span>18.2 MB</span></div>
-              <div><span>{hostId === "win5090" ? "apollo-host.exe" : "screencapture-host"}</span><span>54.8 MB</span></div>
+              <div><span>{hostId === "win_pc" ? "apollo-host.exe" : "screencapture-host"}</span><span>54.8 MB</span></div>
               <div><span>rust-analyzer</span><span>368.0 MB</span></div>
             </div>
           </div>
         )}
 
-        {hostId === "win5090" ? (
+        {hostId === "win_pc" ? (
           <div className="rdc-win-taskbar">
             <div className="rdc-taskbar-icons">
               <button

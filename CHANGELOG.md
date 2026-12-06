@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to FastDesk are documented in this file.
+
+## [0.2.4] - 2026-12-07
+
+### Changed
+- Replaced the header-level device scan strip with zero-shift in-card latency probing (`probe_device_rtt`), eliminating layout movement when refreshing link metrics.
+- Refined desktop, Control Center, and mobile UI copy to concise, platform-native wording.
+- Hardened mobile workspace key generation to match desktop's 125-bit Base32 format (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).
+- Scrubbed personal fixtures, standardized GPL-3.0 metadata across all Cargo workspace crates, and updated architecture and benchmark documentation.
+
+## [0.2.3] - 2026-12-06
+
+### Added
+- Apple-styled full-canvas frosted topology overlay and morphing bottom progress dock during session connection.
+- Native 120–160 ms window open, close, borderless fullscreen, and Mini Mode (`520×340`) transitions on macOS and Windows.
+
+## [0.2.2] - 2026-12-06
+
+### Added
+- Multi-stage connection telemetry events (`fastdesk-connect-stage`) with real per-step millisecond timings.
+
+## [0.2.1] - 2026-12-06
+
+### Added
+- In-app self-updater (`SHA-256` verification, CDN manifest + GitHub Releases fallback, atomic in-place replace and relaunch).
+- Windowless Windows `Sidecar` background service (`windows_subsystem = "windows"` + `CREATE_NO_WINDOW`) eliminating console popups.
+- Responsive Mini Mode (`520×340`) topbar layout with automatic HUD hide and one-click restore.
+- Optimized incremental desktop release build pipeline (`scripts/fast-release.sh`, parallel codegen units, `rust-lld`).
+
+## [0.2.0] - 2026-12-05
+
+### Added
+- Cross-platform `iroh` QUIC direct-first P2P transport, encrypted LAN `mDNS` discovery, and optional self-hosted blind relay (`fastdesk-server`).
+- Native iOS / iPadOS (SwiftUI + `AVSampleBufferDisplayLayer`) and Android (Jetpack Compose + `MediaCodec`) clients backed by a shared Rust FFI core.
+- Windows `Win32` + Media Foundation `D3D11VA` + WASAPI desktop client and Inno Setup installer (`FastDesk-Setup-x64.exe`).
+- Bidirectional text/image clipboard sync, file browser transfer, remote Windows DPI control, and SSH port forwarding.

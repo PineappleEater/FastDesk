@@ -72,7 +72,7 @@ export function DocsPage({
     };
   }, [secretKey]);
 
-  const skillCmd = "bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --domain relay.example.com";
+  const skillCmd = "bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10";
 
   async function copySkillCmd() {
     try {

@@ -2,6 +2,7 @@
 name = "fastdesk-input-map"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 fastdesk-proto = { path = "../proto" }

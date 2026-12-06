@@ -2,6 +2,7 @@
 name = "fastdesk-render-win"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 cc = "1"

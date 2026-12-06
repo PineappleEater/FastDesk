@@ -384,7 +384,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             _pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&err];
         }
 
-        // Bottom-right UU-style click-through monospace HUD (tight 4px radius)
+        // Bottom-right floating click-through monospace HUD (tight 4px radius)
         _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 144, 12, 132, 126)];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         _hudBox.wantsLayer = YES;

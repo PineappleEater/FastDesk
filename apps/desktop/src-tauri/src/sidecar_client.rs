@@ -526,30 +526,31 @@ mod live_tests {
 
     #[test]
     #[ignore]
-    fn verify_live_autopair_win5090() {
+    fn verify_live_autopair_host() {
         tauri::async_runtime::block_on(async {
-            let ip = "100.126.239.125";
+            let ip = std::env::var("FASTDESK_TEST_HOST_IP")
+                .expect("Set FASTDESK_TEST_HOST_IP to run live host autopair test");
             let media_port = 27989u16;
             let sidecar_port = 27995u16;
 
             assert!(
-                is_sidecar_managed(ip, sidecar_port).await,
-                "Sidecar on win5090 should be managed and healthy"
+                is_sidecar_managed(&ip, sidecar_port).await,
+                "Sidecar on target host should be managed and healthy"
             );
 
-            let before = fetch_server_info(ip, media_port).expect("fetch_server_info before");
+            let before = fetch_server_info(&ip, media_port).expect("fetch_server_info before");
             println!("Before: paired={} https_port={}", before.paired, before.https_port);
 
             if !before.paired {
-                auto_pair_via_sidecar(ip, media_port, sidecar_port, "FastDesk-Mac")
+                auto_pair_via_sidecar(&ip, media_port, sidecar_port, "FastDesk-Mac")
                     .await
                     .expect("auto_pair_via_sidecar failed");
                 println!("Zero-browser auto-pair + full-perm grant SUCCEEDED!");
             }
 
-            let after = fetch_server_info(ip, media_port).expect("fetch_server_info after");
+            let after = fetch_server_info(&ip, media_port).expect("fetch_server_info after");
             assert!(after.paired, "Host must report paired=true after auto-pair");
-            let apps = fetch_app_list(ip, after.https_port).expect("fetch_app_list after");
+            let apps = fetch_app_list(&ip, after.https_port).expect("fetch_app_list after");
             println!("After: paired={} apps={:?}", after.paired, apps);
             assert!(
                 apps.iter().any(|a| a.title.eq_ignore_ascii_case("Desktop")),

@@ -665,10 +665,11 @@ mod live_decode_tests {
 
     #[test]
     #[ignore]
-    fn verify_live_video_decode_win5090() {
-        let ip = "100.126.239.125";
+    fn verify_live_video_decode_host() {
+        let ip = std::env::var("FASTDESK_TEST_HOST_IP")
+            .expect("Set FASTDESK_TEST_HOST_IP to run live decode test");
         let port = 27989u16;
-        let l = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+        let l = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
             .expect("launch_desktop_session failed");
         println!(
             "Launched live session: rtsp={} codec_mask=0x{:x}",
@@ -685,14 +686,15 @@ mod live_decode_tests {
 
     #[test]
     #[ignore]
-    fn verify_live_reconfigure_restart_win5090() {
-        let ip = "100.126.239.125";
+    fn verify_live_reconfigure_restart_host() {
+        let ip = std::env::var("FASTDESK_TEST_HOST_IP")
+            .expect("Set FASTDESK_TEST_HOST_IP to run live reconfigure test");
         let port = 27989u16;
 
         // Phase 1: Start 2560x1600@120 and keep it actively receiving/decoding
         stop_moonlight_sync();
-        let _ = cancel_session(ip, port.saturating_sub(5));
-        let l1 = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+        let _ = cancel_session(&ip, port.saturating_sub(5));
+        let l1 = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
             .expect("phase 1 launch_desktop_session failed");
         let p1 = build_probe_params(&l1, true);
         let d1 = unsafe { fd_ml_probe_session_step(&p1.raw, 3, true) };
@@ -700,7 +702,7 @@ mod live_decode_tests {
 
         // Phase 2: Hot-replace active stream WITHOUT calling stop first (reproduces crash fix)
         let _ = cancel_session(&l1.ip, l1.https_port);
-        let l2 = launch_desktop_session(ip, port, 1920, 1080, 60, 40000, true)
+        let l2 = launch_desktop_session(&ip, port, 1920, 1080, 60, 40000, true)
             .expect("phase 2 launch_desktop_session failed");
         let p2 = build_probe_params(&l2, true);
         let d2 = unsafe { fd_ml_probe_session_step(&p2.raw, 4, false) };
@@ -709,7 +711,7 @@ mod live_decode_tests {
 
         // Phase 3: Clean stop -> fresh relaunch at 2560x1600@120
         stop_moonlight_sync();
-        let l3 = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+        let l3 = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
             .expect("phase 3 launch_desktop_session failed");
         let p3 = build_probe_params(&l3, true);
         let d3 = unsafe { fd_ml_probe_live_decode(&p3.raw, 3) };

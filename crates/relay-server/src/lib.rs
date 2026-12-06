@@ -45,7 +45,7 @@ impl Default for RelayServerSettings {
             relay_bind: "0.0.0.0:3340".into(),
             rendezvous_bind: "0.0.0.0:3341".into(),
             public_relay_url: None,
-            region_label: "sg-own".into(),
+            region_label: "custom".into(),
             require_invite: false,
             invite_codes: Vec::new(),
             relay_client_max_mbps: 25,

@@ -348,9 +348,9 @@ export default function OrbView() {
     tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
   const linkBadge =
     tel?.link_mode === "relay"
-      ? "SG中继"
+      ? "中继"
       : tel?.link_mode === "lan"
-      ? "LAN"
+      ? "局域网"
       : "直连";
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
 
@@ -394,7 +394,7 @@ export default function OrbView() {
             <button
               className="topbar-link-pill readonly"
               style={{ border: "none", cursor: "pointer" }}
-              title="点击解除只读防误触模式"
+              title="点击关闭只读模式"
               onClick={() => pushWindowOptions({ readOnly: false })}
             >
               只读
@@ -491,7 +491,7 @@ export default function OrbView() {
               >
                 <div className="cc-section-label">远端分辨率</div>
                 {[
-                  ["match", "匹配本机全屏 (3024×1890)"],
+                  ["match", "匹配本机全屏"],
                   ["3840x2160", "3840×2160 (4K UHD)"],
                   ["2560x1600", "2560×1600 (16:10)"],
                   ["2560x1440", "2560×1440 (2K QHD)"],
@@ -532,14 +532,14 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ virt: true })}
                 >
-                  <span>虚拟超级屏（独立独占）</span>
+                  <span>独立虚拟显示器</span>
                   {virtualDisplay && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ virt: false })}
                 >
-                  <span>远端物理主屏</span>
+                  <span>远端物理显示器</span>
                   {!virtualDisplay && <Check size={13.5} />}
                 </button>
               </div>
@@ -556,14 +556,14 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ chroma: true })}
                 >
-                  <span>真彩 4:4:4 (10-bit · 文字锐利)</span>
+                  <span>4:4:4 原生色度 (10-bit)</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ chroma: false })}
                 >
-                  <span>流畅 4:2:0 (省流兼容)</span>
+                  <span>4:2:0 标准色度</span>
                   {!chroma444 && <Check size={13.5} />}
                 </button>
 
@@ -587,10 +587,10 @@ export default function OrbView() {
                 <div className="cc-section-label">目标码率上限</div>
                 {[
                   [0, "自动（直连 80M / 中继 20M）"],
-                  [120000, "120 Mbps (极清)"],
-                  [80000, "80 Mbps (真彩)"],
-                  [40000, "40 Mbps (均衡)"],
-                  [20000, "20 Mbps (省流)"],
+                  [120000, "120 Mbps"],
+                  [80000, "80 Mbps"],
+                  [40000, "40 Mbps"],
+                  [20000, "20 Mbps"],
                 ].map(([kbps, lbl]) => (
                   <button
                     key={String(kbps)}
@@ -684,7 +684,7 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => pushWindowOptions({ hostMuted: !hostMuted })}
                 >
-                  <span>被控端外放静音（不吵旁人）</span>
+                  <span>远端扬声器静音</span>
                   {hostMuted && <Check size={13.5} />}
                 </button>
               </div>
@@ -702,21 +702,21 @@ export default function OrbView() {
                     pushStreamOptions({ privacyScreen: !privacyScreen })
                   }
                 >
-                  <span>防窥隐私屏（熄灭物理屏）</span>
+                  <span>远端屏幕防窥（关闭物理显示）</span>
                   {privacyScreen && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushWindowOptions({ autoLock: !autoLock })}
                 >
-                  <span>退出远控后自动锁屏</span>
+                  <span>断开连接后自动锁屏</span>
                   {autoLock && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushWindowOptions({ readOnly: !readOnly })}
                 >
-                  <span>只读观看模式（防误触）</span>
+                  <span>只读模式</span>
                   {readOnly && <Check size={13.5} />}
                 </button>
               </div>
@@ -830,7 +830,7 @@ export default function OrbView() {
                 >
                   <span className="cc-item-left">
                     <Camera size={13.5} />
-                    <span>截取高清画面到桌面</span>
+                    <span>存储屏幕快照到桌面</span>
                   </span>
                 </button>
                 <button

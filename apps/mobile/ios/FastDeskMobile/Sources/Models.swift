@@ -94,8 +94,8 @@ struct WorkspaceConfig: Codable, Equatable {
 
     static let `default` = WorkspaceConfig(
         passphrase: "",
-        rendezvousURL: "https://rv.fastdesk.app",
-        relayURL: "https://aps1-1.relay.n0.iroh.link.",
+        rendezvousURL: "",
+        relayURL: "",
         inviteCode: "",
         trustToken: ""
     )
@@ -135,7 +135,7 @@ struct PeerDevice: Codable, Identifiable, Equatable {
         case "campus":
             return rtt_ms.map { "校园网直连 \($0)ms" } ?? "校园网直连"
         case "relay":
-            return rtt_ms.map { "SG 中继 \($0)ms" } ?? "SG 中继"
+            return rtt_ms.map { "加密中继 \($0)ms" } ?? "加密中继"
         default:
             return rtt_ms.map { "P2P 直连 \($0)ms" } ?? "P2P 直连"
         }

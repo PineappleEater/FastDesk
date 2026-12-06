@@ -4,6 +4,7 @@
 import glob
 import os
 import pathlib
+import shutil
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -15,7 +16,7 @@ SRC_FILES = sorted(
 OUT_DIR = ROOT / "public" / "fonts"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-PYFTSUBSET = "/Users/admin/Projects/.venv/bin/pyftsubset"
+PYFTSUBSET = os.environ.get("PYFTSUBSET", shutil.which("pyftsubset") or "pyftsubset")
 SRC_FONTS = {
     "MiSans-Regular": os.path.expanduser("~/Library/Fonts/MiSans-Regular.otf"),
     "MiSans-Medium": os.path.expanduser("~/Library/Fonts/MiSans-Medium.otf"),

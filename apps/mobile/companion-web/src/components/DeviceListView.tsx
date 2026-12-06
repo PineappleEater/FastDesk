@@ -36,7 +36,7 @@ function linkBadge(peer: PeerDevice): { text: string; bg: string } {
     case "campus":
       return { text: `校园网直连 ${peer.rtt_ms ?? 8}ms`, bg: "#16a34a" };
     case "relay":
-      return { text: `SG 中继 ${peer.rtt_ms ?? 46}ms`, bg: "#d97706" };
+      return { text: `加密中继 ${peer.rtt_ms ?? 46}ms`, bg: "#d97706" };
     default:
       return { text: `P2P 直连 ${peer.rtt_ms ?? 19}ms`, bg: "#2563eb" };
   }

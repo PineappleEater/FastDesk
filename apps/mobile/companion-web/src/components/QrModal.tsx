@@ -162,10 +162,10 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
                 onClick={() => {
                   const demoUri = buildQrUri({
                     v: 1,
-                    passphrase: "maple-ridge-topaz-glade-88",
-                    rendezvous_url: "https://rv.fastdesk.app",
-                    relay_url: "https://aps1-1.relay.n0.iroh.link.",
-                    invite_code: "HKUST-LAB-2026",
+                    passphrase: "7K4QP-9MZ2X-H8RTV-3NW6D-B5YFC",
+                    rendezvous_url: "",
+                    relay_url: "",
+                    invite_code: "STUDIO-LAB-2026",
                   });
                   setUriInput(demoUri);
                   setErr("");

@@ -256,7 +256,7 @@ jobs:
           manifest = {
               "version": ver,
               "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
-              "notes": f"FastDesk {tag}：内置应用内一键更新（SHA-256 校验 + 原地自动重启）、双端双向控制/被控一体化安装包。",
+              "notes": f"FastDesk {tag}: in-app SHA-256 verified updates, macOS (.dmg) / Windows (.exe, .zip) / iOS (.ipa) / Android (.apk) builds.",
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "assets": assets,
           }
@@ -264,7 +264,7 @@ jobs:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
           PY
 
-          NOTES="FastDesk ${TAG}：支持应用内一键检查与原地自动更新（SHA-256 校验保护），macOS (.dmg) / Windows (.exe & .zip) 控制端与被控端一体。"
+          NOTES="FastDesk ${TAG} — macOS (.dmg), Windows (.exe & .zip), iOS (.ipa), Android (.apk), and Linux blind relay binaries with SHA256SUMS."
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$REPO" --title "FastDesk $TAG" --notes "$NOTES"
           fi

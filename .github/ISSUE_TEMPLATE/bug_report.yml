@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a crash, rendering glitch, input issue, or connection failure
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Please avoid posting personal IP addresses, workspace keys, or access tokens.
+  - type: input
+    id: version
+    attributes:
+      label: FastDesk Version
+      placeholder: e.g. v0.2.4
+    validations:
+      required: true
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Controller -> Host Platforms
+      options:
+        - macOS -> Windows
+        - Windows -> macOS
+        - macOS -> macOS
+        - Windows -> Windows
+        - iOS / iPadOS -> Desktop
+        - Android -> Desktop
+        - Self-Hosted Relay Server
+    validations:
+      required: true
+  - type: dropdown
+    id: encoder
+    attributes:
+      label: Host Media Engine
+      options:
+        - Apollo (Windows)
+        - Sunshine (macOS / Windows)
+        - None / Not applicable
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Hardware & Network Details
+      description: GPU / Apple Silicon model, OS version, resolution/Hz, and link mode (LAN / P2P / Relay).
+      placeholder: |
+        - Controller: MacBook Pro M4, macOS 15.x
+        - Host: Windows 11, RTX 4080, Apollo v0.4.6
+        - Link: Direct LAN (2560x1600 @ 120Hz 10-bit 4:4:4)
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots
+      description: Optional terminal output, HUD telemetry, or screenshots.
+    validations:
+      required: false

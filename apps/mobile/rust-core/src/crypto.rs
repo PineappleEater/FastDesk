@@ -285,23 +285,19 @@ pub fn verify_tunnel_auth_frame(
     bool::from(frame[10..42].ct_eq(&expected))
 }
 
+/// Generate a cryptographically random 125-bit Base32 workspace key
+/// (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`), matching FastDesk Desktop.
 pub fn generate_passphrase() -> String {
-    const WORDS: &[&str] = &[
-        "amber", "atlas", "birch", "breeze", "cedar", "cloud", "cobalt", "coral", "delta",
-        "dune", "ember", "falcon", "fjord", "flint", "frost", "glade", "granite", "harbor",
-        "horizon", "indigo", "ivory", "jasper", "kelp", "lagoon", "larch", "linen", "lunar",
-        "maple", "meadow", "mistral", "moss", "nebula", "nordic", "oak", "obsidian", "olive",
-        "onyx", "opal", "orchid", "pebble", "pine", "plume", "prism", "quartz", "raven",
-        "ridge", "river", "rowan", "saffron", "sage", "sequoia", "sierra", "slate", "solstice",
-        "spruce", "summit", "terra", "thistle", "tidal", "timber", "topaz", "tundra", "umbra",
-        "vale", "velvet", "vernal", "willow", "zephyr",
-    ];
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
     let mut rng = OsRng;
-    let mut pick = |n: usize| -> usize { (rng.next_u32() as usize) % n };
-    let w1 = WORDS[pick(WORDS.len())];
-    let w2 = WORDS[pick(WORDS.len())];
-    let w3 = WORDS[pick(WORDS.len())];
-    let w4 = WORDS[pick(WORDS.len())];
-    let num = 10 + (rng.next_u32() % 90);
-    format!("{w1}-{w2}-{w3}-{w4}-{num}")
+    let mut chars = Vec::with_capacity(25);
+    for _ in 0..25 {
+        let idx = (rng.next_u32() as usize) % ALPHABET.len();
+        chars.push(ALPHABET[idx] as char);
+    }
+    chars
+        .chunks(5)
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
 }

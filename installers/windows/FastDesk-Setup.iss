@@ -1,5 +1,5 @@
 #define AppName "FastDesk"
-#define AppVersion "0.2.3"
+#define AppVersion "0.2.4"
 #define AppPublisher "FastDesk"
 #define AppExeName "fastdesk-desktop.exe"
 
@@ -28,8 +28,8 @@ Name: "{commonappdata}\FastDesk"; Permissions: users-modify
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加选项:"
-Name: "enablehost"; Description: "将本机配置为被控主机 (安装虚拟屏驱动、Sidecar 服务并允许内网/P2P 接入)"; GroupDescription: "附加选项:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional tasks:"
+Name: "enablehost"; Description: "Enable host mode on this PC (install Apollo virtual display driver and Sidecar service)"; GroupDescription: "Additional tasks:"
 
 [Files]
 Source: "..\..\dist-win-stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -39,5 +39,5 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\bootstrap_host.ps1"" -InstallDir ""{app}"""; Tasks: enablehost; StatusMsg: "正在初始化 FastDesk 被控端与虚拟屏驱动..."; Flags: runhidden waituntilterminated
-Filename: "{app}\{#AppExeName}"; Description: "立即启动 FastDesk"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\bootstrap_host.ps1"" -InstallDir ""{app}"""; Tasks: enablehost; StatusMsg: "Configuring FastDesk host Sidecar and virtual display driver..."; Flags: runhidden waituntilterminated
+Filename: "{app}\{#AppExeName}"; Description: "Launch FastDesk"; Flags: nowait postinstall skipifsilent

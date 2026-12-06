@@ -37,7 +37,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
 
   const [formFactor, setFormFactor] = useState<FormFactor>("iphone-portrait");
   const [screen, setScreen] = useState<MobileScreen>("stream");
-  const [hostId, setHostId] = useState<DemoHostId>("win5090");
+  const [hostId, setHostId] = useState<DemoHostId>("win_pc");
   const [connectPhase, setConnectPhase] = useState<MobileConnectPhase>("connected");
   const [connectedToastVisible, setConnectedToastVisible] = useState(false);
   const [sessionKey, setSessionKey] = useState(1);
@@ -190,10 +190,10 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
     bumpActivity();
     if (kind === "win") {
       setStartMenuOpen((v) => !v);
-      setStatusNote(hostId === "win5090" ? "Win" : "Spotlight");
+      setStatusNote(hostId === "win_pc" ? "Win" : "Spotlight");
     } else if (kind === "taskmgr") {
       setTaskMgrOpen((v) => !v);
-      setStatusNote(hostId === "win5090" ? c.taskMgr : c.activityMon);
+      setStatusNote(hostId === "win_pc" ? c.taskMgr : c.activityMon);
     } else if (kind === "esc") {
       setStartMenuOpen(false);
       setTaskMgrOpen(false);
@@ -219,9 +219,9 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
 
   const pxX = Math.round((cursorPct.x / 100) * 2560);
   const pxY = Math.round((cursorPct.y / 100) * 1600);
-  const activeRttStr = (telemetry?.rttMs ?? (hostId === "win5090" ? 1.2 : 3.8)).toFixed(1);
+  const activeRttStr = (telemetry?.rttMs ?? (hostId === "win_pc" ? 1.2 : 3.8)).toFixed(1);
   const activeFps = telemetry?.fps ?? 120;
-  const hostWallpaper = hostId === "win5090" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
+  const hostWallpaper = hostId === "win_pc" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
 
   function renderDockControls(compactBar?: boolean) {
     return (
@@ -256,7 +256,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
             className={`mob-dock-pill ${taskMgrOpen ? "active" : ""}`}
             onClick={() => triggerShortcut("taskmgr")}
           >
-            <span>{hostId === "win5090" ? c.taskMgr : c.activityMon}</span>
+            <span>{hostId === "win_pc" ? c.taskMgr : c.activityMon}</span>
           </button>
         )}
       </div>
@@ -269,11 +269,11 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
         <div className="mob-kbd-shortcuts">
           <button type="button" onClick={() => triggerShortcut("esc")}>Esc</button>
           <button type="button" className={startMenuOpen ? "active" : ""} onClick={() => triggerShortcut("win")}>
-            {hostId === "win5090" ? "Win" : "⌘Space"}
+            {hostId === "win_pc" ? "Win" : "⌘Space"}
           </button>
           <button type="button" onClick={() => triggerShortcut("copy")}>{c.copyBtn}</button>
           <button type="button" className={taskMgrOpen ? "active" : ""} onClick={() => triggerShortcut("taskmgr")}>
-            {hostId === "win5090" ? c.taskMgr : c.activityMon}
+            {hostId === "win_pc" ? c.taskMgr : c.activityMon}
           </button>
         </div>
 
@@ -391,8 +391,8 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       {(
                         [
                           {
-                            id: "win5090" as const,
-                            name: "RTX-5090 Workstation",
+                            id: "win_pc" as const,
+                            name: "RTX-5090 Studio",
                             meta: "Windows 11 · NVENC 4:4:4",
                             badge: c.lanBadge,
                             img: "/wallpapers/win-studio.jpg",
@@ -447,7 +447,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       </button>
                       <div className="mob-hud-meta">
                         <div className="mob-hud-title">
-                          {hostId === "win5090" ? "RTX-5090 Workstation" : "MacBook Pro M4"}
+                          {hostId === "win_pc" ? "RTX-5090 Studio" : "MacBook Pro M4"}
                         </div>
                         <div className="mono mob-hud-sub">
                           P2P {activeRttStr}ms · {activeFps}fps · {chroma444 ? "4:4:4" : "4:2:0"}
@@ -689,7 +689,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       <div className="hw-land-glass-bar">
                         <span className="status-dot-green" />
                         <span className="mono hw-glass-meta">
-                          {hostId === "win5090" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
+                          {hostId === "win_pc" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
                         </span>
                         <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
                           {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
@@ -787,13 +787,13 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       <div className="hw-ipad-glass-bar">
                         <span className="status-dot-green" />
                         <span className="mono hw-glass-meta">
-                          iPadOS · {hostId === "win5090" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {activeRttStr}ms
+                          iPadOS · {hostId === "win_pc" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {activeRttStr}ms
                         </span>
                         <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
                           {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
                         </button>
                         <button type="button" onClick={() => triggerShortcut("taskmgr")}>
-                          {hostId === "win5090" ? c.taskMgr : c.activityMon}
+                          {hostId === "win_pc" ? c.taskMgr : c.activityMon}
                         </button>
                         <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
                           {privacyScreen ? c.restoreDisplay : c.landscapePrivacyOff}
@@ -880,12 +880,12 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
               <div className="sync-segs">
                 <button
                   type="button"
-                  className={`sync-seg ${hostId === "win5090" ? "active" : ""}`}
+                  className={`sync-seg ${hostId === "win_pc" ? "active" : ""}`}
                   onClick={() => {
-                    if (screen === "stream" && hostId !== "win5090") {
-                      connectMobileHost("win5090");
+                    if (screen === "stream" && hostId !== "win_pc") {
+                      connectMobileHost("win_pc");
                     } else {
-                      setHostId("win5090");
+                      setHostId("win_pc");
                     }
                   }}
                 >

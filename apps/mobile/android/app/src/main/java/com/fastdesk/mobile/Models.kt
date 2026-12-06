@@ -22,8 +22,8 @@ enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean)
 @Serializable
 data class WorkspaceConfig(
     val passphrase: String = "",
-    val rendezvousUrl: String = "https://rv.fastdesk.app",
-    val relayUrl: String = "https://aps1-1.relay.n0.iroh.link.",
+    val rendezvousUrl: String = "",
+    val relayUrl: String = "",
     val inviteCode: String = "",
     val trustToken: String = ""
 )

@@ -151,17 +151,17 @@ fn run_tailscale_status_json() -> Option<TsStatus> {
     None
 }
 
-/// Read local node's preferred DERP relay region (e.g. `("sg-own", true)`).
+/// Read local node's preferred DERP relay region (e.g. `("default", true)`).
 pub fn get_tailscale_relay_summary() -> (String, bool) {
     let Some(st) = run_tailscale_status_json() else {
-        return ("sg-own".into(), false);
+        return ("default".into(), false);
     };
     let region = st
         .self_node
         .and_then(|n| n.relay)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "sg-own".into());
+        .unwrap_or_else(|| "default".into());
     (region, true)
 }
 
@@ -192,7 +192,7 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("sg-own")
+            .unwrap_or("default")
             .to_string();
         let link_mode = classify_link_mode(
             online,
@@ -210,7 +210,11 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             (
                 false,
                 27989,
-                "本机 (Apple M4 Pro · HEVC 10-bit 4:4:4 实测通过)".into(),
+                match os {
+                    OsKind::MacOS => "macOS 本机 · HEVC 10-bit 4:4:4".into(),
+                    OsKind::Windows => "Windows 本机 · HEVC 10-bit 4:4:4".into(),
+                    _ => "本机 · HEVC 10-bit 4:4:4".into(),
+                },
                 Some(1),
             )
         } else {
@@ -316,11 +320,11 @@ mod tests {
 
     #[test]
     fn classifies_lan_direct_and_relay_links() {
-        assert_eq!(classify_link_mode(false, false, Some("1.2.3.4:1"), Some("sg-own")), "offline");
-        assert_eq!(classify_link_mode(true, true, None, Some("sg-own")), "local");
-        assert_eq!(classify_link_mode(true, false, Some("192.168.1.20:41641"), Some("sg-own")), "lan");
-        assert_eq!(classify_link_mode(true, false, Some("143.89.147.100:41641"), Some("sg-own")), "direct");
-        assert_eq!(classify_link_mode(true, false, None, Some("sg-own")), "relay");
+        assert_eq!(classify_link_mode(false, false, Some("198.51.100.1:1"), Some("default")), "offline");
+        assert_eq!(classify_link_mode(true, true, None, Some("default")), "local");
+        assert_eq!(classify_link_mode(true, false, Some("192.168.1.20:41641"), Some("default")), "lan");
+        assert_eq!(classify_link_mode(true, false, Some("203.0.113.100:41641"), Some("default")), "direct");
+        assert_eq!(classify_link_mode(true, false, None, Some("default")), "relay");
     }
 
     #[test]
@@ -338,7 +342,7 @@ mod tests {
             codec_summary: "HEVC 10-bit 4:4:4".into(),
             transport_kind: "P2P".into(),
             link_mode: "lan".into(),
-            relay_region: "sg-own".into(),
+            relay_region: "default".into(),
             rtt_ms: Some(1),
             endpoint_id: Some("ep123".into()),
             direct_addrs: vec![],
@@ -349,7 +353,7 @@ mod tests {
             id: "ts1".into(),
             name: "LAPTOP-ROG".into(),
             os: OsKind::Windows,
-            ip: "100.1.2.3".into(),
+            ip: "100.64.1.2".into(),
             media_port: 27989,
             sidecar_port: 27995,
             online: true,
@@ -358,7 +362,7 @@ mod tests {
             codec_summary: "HEVC".into(),
             transport_kind: "Tailscale".into(),
             link_mode: "direct".into(),
-            relay_region: "sg-own".into(),
+            relay_region: "default".into(),
             rtt_ms: Some(12),
             endpoint_id: None,
             direct_addrs: vec![],

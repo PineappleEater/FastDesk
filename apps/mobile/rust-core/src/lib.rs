@@ -109,16 +109,16 @@ mod tests {
         let keys_b = WorkspaceKeys::from_passphrase("workspace-secret-beta").unwrap();
 
         let ann = DeviceAnnouncement {
-            device_id: "dev-win5090".into(),
-            hostname: "WIN-5090-LAB".into(),
+            device_id: "dev-workstation".into(),
+            hostname: "DEMO-WORKSTATION".into(),
             os: "Windows".into(),
             endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             direct_addrs: vec!["192.168.1.50:27989".into()],
-            relay_url: "https://aps1-1.relay.n0.iroh.link.".into(),
+            relay_url: "https://relay.example.com".into(),
             media_port: 27989,
             sidecar_port: 27995,
             codec_summary: "HEVC 10-bit 4:4:4".into(),
-            ssh_user: "xuange".into(),
+            ssh_user: "demo".into(),
         };
 
         let fixed_nonce = [7u8; 12];
@@ -148,7 +148,7 @@ mod tests {
             passphrase: "maple-ridge-topaz-glade-88".into(),
             rendezvous_url: "https://rv.fastdesk.example".into(),
             relay_url: "https://relay.fastdesk.example".into(),
-            invite_code: "INV-2026-HKUST".into(),
+            invite_code: "INV-2026-DEMO".into(),
         };
         let uri = build_qr_uri(&payload).unwrap();
         assert!(uri.starts_with("fastdesk://join?data="));
@@ -536,20 +536,20 @@ mod tests {
             let base = format!("http://{addr}");
 
             // Test Blinded Rendezvous + wrong-passphrase filtering in same room
-            let keys = WorkspaceKeys::from_passphrase("hkust-lab-pass").unwrap();
+            let keys = WorkspaceKeys::from_passphrase("studio-lab-pass").unwrap();
             let wrong = WorkspaceKeys::from_passphrase("intruder-pass").unwrap();
 
             let ann_host = DeviceAnnouncement {
-                device_id: "host-5090".into(),
-                hostname: "win5090".into(),
+                device_id: "host-demo".into(),
+                hostname: "workstation-01".into(),
                 os: "Windows".into(),
                 endpoint_id: "ep-host".into(),
                 direct_addrs: vec!["192.168.50.10:27989".into()],
-                relay_url: "https://aps1-1.relay.n0.iroh.link.".into(),
+                relay_url: "https://relay.example.com".into(),
                 media_port: 27989,
                 sidecar_port: 27995,
                 codec_summary: "HEVC 10-bit 4:4:4".into(),
-                ssh_user: "admin".into(),
+                ssh_user: "demo".into(),
             };
             announce_self(&base, "INV-999", &keys, &ann_host, Some(90))
                 .await
@@ -579,7 +579,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(peers.len(), 1);
-            assert_eq!(peers[0].hostname, "win5090");
+            assert_eq!(peers[0].hostname, "workstation-01");
             assert_eq!(peers[0].link_mode, "lan");
 
             // Test Sidecar REST helpers
@@ -694,7 +694,7 @@ mod tests {
                 media_port: 27989,
                 sidecar_port: 27995,
                 codec_summary: "HEVC 10-bit 4:4:4".into(),
-                ssh_user: "admin".into(),
+                ssh_user: "demo".into(),
                 updated_at: 0,
                 online: true,
                 link_mode: "lan".into(),
@@ -762,7 +762,7 @@ mod tests {
                 "passphrase": "c-abi-passphrase",
                 "rendezvous_url": "https://rv.fastdesk.test",
                 "relay_url": "https://relay.fastdesk.test",
-                "invite_code": "HKUST-01"
+                "invite_code": "DEMO-01"
             })
             .to_string(),
         )
@@ -782,7 +782,7 @@ mod tests {
         .unwrap();
         ffi::fastdesk_mobile_free_string(parsed_ptr);
         assert_eq!(parsed["ok"], true);
-        assert_eq!(parsed["invite_code"], "HKUST-01");
+        assert_eq!(parsed["invite_code"], "DEMO-01");
 
         // Touch translator C ABI
         let tr = ffi::fastdesk_mobile_touch_create(1, 1000.0, 500.0, 2000, 1000);

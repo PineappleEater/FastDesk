@@ -220,6 +220,6 @@ PY
 
 echo "=================================================================="
 echo "FastDesk Private Relay Ready!"
-echo "Paste this link into FastDesk -> Workspace -> Advanced -> Import Relay:"
+echo "Paste this link into FastDesk -> Workspace -> Self-Hosted Relay:"
 echo "$RELAY_URI"
 echo "=================================================================="

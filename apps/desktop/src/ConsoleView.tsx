@@ -190,7 +190,7 @@ export default function ConsoleView({
 
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
     relay_region: "p2p-direct",
-    relay_label: "P2P 直连（免中继）",
+    relay_label: "P2P 直连",
     relay_ip: "",
     active: true,
   });
@@ -264,7 +264,7 @@ export default function ConsoleView({
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
 
-  // Scheme C Apple-Style Connection Topology & Dock state
+  // Frosted connection topology & progress dock state
   const [connectProbe, setConnectProbe] = useState<ConnectStageEvent | null>(null);
   const [probeVisible, setProbeVisible] = useState(false);
   const probeHideTimer = useRef<number | null>(null);
@@ -605,7 +605,7 @@ export default function ConsoleView({
       percent: 12,
       elapsed_ms: 0,
       host_name: dev.name,
-      local_name: wsConfig.device_name || "MacBook Pro",
+      local_name: wsConfig.device_name || "本机",
       link_mode: "probing",
       rtt_ms: dev.rtt_ms,
       protocol_line: "正在并发探测四路候选网络路径...",
@@ -1074,10 +1074,10 @@ export default function ConsoleView({
             />
             <span>
               {wsConfig.direct_only
-                ? "纯 P2P 直连"
+                ? "仅点对点直连"
                 : wsConfig.relay_url.trim()
                 ? "P2P + 自建中继"
-                : "P2P 直连（免中继）"}
+                : "P2P 直连"}
             </span>
           </span>
           <span className="fd-mono" style={{ color: "var(--text-3)" }}>
@@ -1190,7 +1190,7 @@ export default function ConsoleView({
               title={
                 updateInfo?.update_available
                   ? `发现新版本 v${updateInfo.latest_version} · 点击一键更新`
-                  : `检查软件更新（当前 v${appVer?.version || "0.2.0"}）`
+                  : `检查软件更新（当前 v${appVer?.version || "0.2.4"}）`
               }
               onClick={() => {
                 const opening = drawer !== "update";
@@ -1466,7 +1466,7 @@ export default function ConsoleView({
                 </>
               ) : (
                 <>
-                  {/* Real Live Screenshot / Wallpaper Hero Card + Scheme C Apple Frosted Blueprint */}
+                  {/* Real Live Screenshot / Wallpaper Hero Card + Frosted Connection Topology */}
                   <section className="fd-hero-card">
                     <div
                       className={`fd-hero-banner ${
@@ -1529,7 +1529,7 @@ export default function ConsoleView({
                         </span>
                       </div>
 
-                      {/* Scheme C: Full-Canvas Apple Frosted Blueprint Topology (Always-mounted smooth crossfade) */}
+                      {/* Full-Canvas Frosted Connection Topology (Always-mounted smooth crossfade) */}
                       <div
                         className={`fd-canvas-c ${
                           (connecting || probeVisible) && connectProbe ? "open" : ""
@@ -1588,7 +1588,7 @@ export default function ConsoleView({
                               className="fd-c-node-rect"
                             />
                             <text x="58" y="56" textAnchor="middle" className="fd-c-node-title">
-                              {(connectProbe?.local_name || wsConfig.device_name || "MacBook Pro").slice(0, 13)}
+                              {(connectProbe?.local_name || wsConfig.device_name || "本机").slice(0, 13)}
                             </text>
                             <text x="58" y="70" textAnchor="middle" className="fd-c-node-sub">
                               本机控制端
@@ -1713,7 +1713,7 @@ export default function ConsoleView({
                       </div>
                     </div>
 
-                    {/* Morphing Bottom 44px Strip: Crossfades between 4 Tools and Scheme C Progress Dock */}
+                    {/* Morphing Bottom 44px Strip: Crossfades between 4 Tools and Progress Dock */}
                     <div
                       className={`fd-action-strip ${
                         connecting || probeVisible ? "dock-active" : ""
@@ -2098,7 +2098,7 @@ export default function ConsoleView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                     <span>软件版本</span>
                     <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                      FastDesk v{appVer?.version || "0.2.0"}
+                      FastDesk v{appVer?.version || "0.2.4"}
                     </span>
                   </div>
                   <button
@@ -2290,7 +2290,7 @@ export default function ConsoleView({
                         padding: "10px 4px",
                       }}
                     >
-                      本次会话暂无同步记录；进入桌面后，Mac 与远端复制的文字或截图会显示在这里。
+                      本次会话暂无同步记录；进入桌面后，本机与远端复制的文字或截图会显示在这里。
                     </span>
                   ) : (
                     clipItems.map((item) => (
@@ -2342,29 +2342,29 @@ export default function ConsoleView({
             {drawer === "workspace" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">零知识工作区与双向互控</span>
+                  <span className="fd-drawer-title">工作区与设备配对</span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
                 </div>
 
                 <div className="fd-zk-note">
-                  默认端到端 P2P 直连，无需中继服务器。同局域网与校园网毫秒直达，跨网自动 UDP 打洞；所有设备名与密钥均在本地派生加密。
+                  设备间优先通过局域网或点对点加密直连；设备名称与会话密钥均在本地派生，不上传明文信息。
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div className="fd-strength-row">
                     <span className="fd-field-label">
-                      工作区密钥（随机生成 125-bit 防撞车）
+                      工作区密钥
                     </span>
                     {keyStrength && (
                       <span className={`fd-strength-badge ${keyStrength.level}`}>
                         {keyStrength.entropy_bits}-bit ·{" "}
                         {keyStrength.collision_safe
-                          ? "零撞车"
+                          ? "高强度"
                           : keyStrength.level === "moderate"
                           ? "中等"
-                          : "偏弱"}
+                          : "较弱"}
                       </span>
                     )}
                   </div>
@@ -2540,10 +2540,10 @@ export default function ConsoleView({
                 </div>
 
                 <details className="fd-advanced-details">
-                  <summary>高级：自建私有中继节点（可选，默认免中继直连）</summary>
+                  <summary>自建中继服务器（可选）</summary>
                   <div className="fd-advanced-body">
                     <span style={{ fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.45 }}>
-                      两台电脑默认 P2P 打洞或局域网直连。仅在严苛企业防火墙下可部署私有中继（支持 fastdesk-relay-setup 一键脚本）。
+                      默认采用点对点直连。若网络受防火墙限制无法直连，可填入自建中继服务器地址。
                     </span>
                     <div style={{ display: "flex", gap: 6 }}>
                       <input
@@ -2588,7 +2588,7 @@ export default function ConsoleView({
                       onChange={(e) =>
                         setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
                       }
-                      placeholder="留空默认免中继"
+                      placeholder="留空则使用默认 P2P 发现"
                     />
                     <span className="fd-field-label">私有中继访问令牌（可选）</span>
                     <div style={{ display: "flex", gap: 6 }}>
@@ -2598,7 +2598,7 @@ export default function ConsoleView({
                         onChange={(e) =>
                           setWsConfig((c) => ({ ...c, invite_code: e.target.value }))
                         }
-                        placeholder="无鉴权私服留空即可"
+                        placeholder="未启用令牌校验可留空"
                       />
                       <button
                         className="fd-btn-sm"
@@ -2843,7 +2843,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.2.0"}
+                          v{appVer?.version || updateInfo?.current_version || "0.2.4"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? "已安装应用" : "独立运行"}
@@ -2936,7 +2936,7 @@ export default function ConsoleView({
                       <div className="fd-update-row">
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
-                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.0"}）
+                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.4"}）
                         </span>
                       </div>
                       <span style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.45 }}>

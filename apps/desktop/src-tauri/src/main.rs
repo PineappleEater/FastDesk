@@ -355,7 +355,7 @@ fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String
             .and_then(|m| m.get(ip_or_ep).and_then(|d| d.ssh_user.clone()))
             .or_else(|| std::env::var("USER").ok())
             .or_else(|| std::env::var("USERNAME").ok())
-            .unwrap_or_else(|| "admin".into());
+            .unwrap_or_else(|| "user".into());
         return Ok(format!("{user}@{ip_or_ep}"));
     }
     if let Ok(map) = state.peer_catalog.lock() {
@@ -368,7 +368,8 @@ fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String
                             .ssh_user
                             .clone()
                             .or_else(|| std::env::var("USER").ok())
-                            .unwrap_or_else(|| "admin".into());
+                            .or_else(|| std::env::var("USERNAME").ok())
+                            .unwrap_or_else(|| "user".into());
                         return Ok(format!("{user}@{v4}"));
                     }
                 }

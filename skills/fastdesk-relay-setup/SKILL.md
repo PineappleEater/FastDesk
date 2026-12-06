@@ -5,7 +5,7 @@ description: Turn any Linux VPS (Ubuntu/Debian/Rocky/Alibaba/Tencent/AWS/Oracle/
 
 # FastDesk 私有中继部署（`fastdesk-relay-setup`）
 
-> FastDesk 默认**直接两台电脑 P2P 互连**（同局域网 mDNS 毫秒直达，跨网自动 UDP 打洞），无需中继服务器。仅当朋友/团队身处严格对称 NAT 或企业防火墙、希望自建一台 100% 受控的私有备用中继时使用本 skill。
+> FastDesk 默认**直接两台电脑 P2P 互连**（同局域网 mDNS 毫秒直达，跨网由 `iroh` 默认公共信令辅助 UDP 打洞，全程端到端 QUIC 加密）。如需完全避免第三方中继，或身处严格对称 NAT / 企业防火墙、希望自建一台 100% 受控的私有备用中继时使用本 skill。
 > **零知识保证**：中继只转发密文房间号（BLAKE3 盲化哈希）和端到端加密 QUIC 包；服务器管理员看不到任何明文主机名、画面或剪贴板内容。
 
 ## 0. 安全与资源红线
@@ -21,7 +21,7 @@ description: Turn any Linux VPS (Ubuntu/Debian/Rocky/Alibaba/Tencent/AWS/Oracle/
 ## 1. 部署前检查（Preflight）
 
 先收集目标机器信息：
-- SSH 目标（如 `ubuntu@1.2.3.4`）与密钥路径（或 SSH config 别名）
+- SSH 目标（如 `ubuntu@203.0.113.10`）与密钥路径（或 SSH config 别名）
 - 期望端口：默认 Relay `3340`、Rendezvous `3341`（可按需修改）
 - 可选域名：若用户有域名并想启用 HTTPS/TLS（例如 `relay.example.com` + `rv.example.com`），配合 Caddy 自动签发 Let's Encrypt 证书；无域名时使用 `http://<公网IP>:3340` 与 `http://<公网IP>:3341`（仍为 iroh QUIC + AEAD 端到端加密）。
 - 访问控制：`require_invite`（默认 `false` 仅自用私服可不设令牌；若想限制仅授权好友可用，设 `require_invite = true` 并生成随机访问令牌 + 每月流量配额 `monthly_quota_gb`）。
@@ -96,11 +96,11 @@ print(f"fastdesk://relay?data={b64}")
 PY
 ```
 
-用户在 FastDesk 桌面端：**左上角盾牌 → 高级：自建私有中继节点 → 粘贴该 `fastdesk://relay?data=...` 点击「导入」**，工作区 125-bit 密钥保持不变，即可使用这台私有中继。
+用户在 FastDesk 桌面端：**右上角工作区图标 → 自建中继服务器（可选）→ 粘贴该 `fastdesk://relay?data=...` 点击「导入」**，工作区 125-bit 密钥保持不变，即可使用这台私有中继。
 
 ## 5. 日常运维：查配额、查日志、卸载
 
 - **健康状态与配置确认**：`curl -s --max-time 5 http://<IP>:<PORT_RV>/health`
-- **查看某令牌本月流量消耗**：`curl -s --max-time 5 "http://<IP>:<PORT_RV>/v1/quota?invite_code=<TOKEN>"`
+- **查看某令牌本月流量消耗**：`curl -s --max-time 5 -H "X-Invite-Code: <TOKEN>" "http://<IP>:<PORT_RV>/v1/quota"`
 - **实时日志**：`ssh -o ConnectTimeout=5 <HOST> "journalctl -u fastdesk-server -n 50 --no-pager"`
 - **完整卸载**：`bash scripts/setup-relay.sh --host <HOST> [--key <KEY>] --uninstall`

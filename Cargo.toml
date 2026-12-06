@@ -18,6 +18,10 @@ members = [
 [workspace.package]
 version = "0.2.4"
 edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/PineappleEater/FastDesk"
+homepage = "https://fastdesk.pages.dev"
+description = "120Hz HEVC 10-bit 4:4:4 cross-platform remote desktop with zero-copy GPU rendering and direct-first P2P encryption"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

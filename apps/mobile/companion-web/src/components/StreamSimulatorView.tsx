@@ -193,7 +193,7 @@ export function StreamSimulatorView({
                   flexShrink: 0,
                 }}
               >
-                {peer.link_mode === "relay" ? "SG 中继" : "P2P 直连"} {peer.rtt_ms ?? 12}ms
+                {peer.link_mode === "relay" ? "加密中继" : "P2P 直连"} {peer.rtt_ms ?? 12}ms
               </span>
             </div>
             <div className="mono" style={{ fontSize: 9.5, opacity: 0.72 }}>

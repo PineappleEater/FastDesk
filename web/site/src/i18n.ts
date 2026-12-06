@@ -353,11 +353,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "下载 iOS",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.2.5 · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.2.4 · macOS · Windows · iOS · Android",
       title: "120Hz 真彩，点对点直连",
       sub: "免费开源，不限帧率与画质。装完即可双向互控。",
       ctaDemo: "试玩交互桌面",
-      specs: ["v0.2.5", "macOS · Windows · iOS · Android", "默认零中继 P2P", "开源构建"],
+      specs: ["v0.2.4", "macOS · Windows · iOS · Android", "直连优先加密 P2P", "开源构建"],
       tabConsole: "控制台",
       tabRemote: "16:10 实景远控",
       windowTitle: "FastDesk · 本机同时作为控制端与被控端",
@@ -386,7 +386,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       clipboardSyncLabel: "自动双向同步文本与截图",
       copied: "已复制",
       copy: "复制",
-      portForwarded: "已通过 QUIC 加密转发",
+      portForwarded: "本地端口转发已活跃",
       workspaceDesc:
         "125-bit 随机口令在本地派生 256-bit 加密通道密钥，扫码就能加入；只有本地 Ed25519 公钥白名单里的设备才能互相连接。",
       roomVerified: "Ed25519 指纹已校验 · 无需注册第三方账号",
@@ -611,12 +611,12 @@ export const COPY: Record<Lang, SiteCopy> = {
           desc: "主界面用轻量 Tauri，视频渲染独占原生 Metal / DXGI 交换链；M4 Pro 实测 2560×1600 10-bit 4:4:4 硬编仅占 3.4% 单核 CPU、硬解 4.5–7 ms。",
         },
       ],
-      heading: "不经过第三方服务器，两台电脑直接连",
-      lead: "默认按最近路径点对点直连，装好即可互为主被控端。",
+      heading: "直连优先，双向互控",
+      lead: "优先按最近路径建立端到端加密直连，装好即可互为主被控端。",
       flipDirection: "调换主控与被控方向",
       roleController: "主控发起",
       roleHost: "Sidecar 被控",
-      wireDirectLabel: (rtt) => `QUIC 点对点直连 · ${rtt} · 无第三方服务器`,
+      wireDirectLabel: (rtt) => `QUIC 点对点直连 · ${rtt} · 端到端加密`,
       wireRelayLabel: "端到端 QUIC -> 个人盲中继 -> 对端",
       blindRelayBox: "私有盲中继",
       hops: [
@@ -725,7 +725,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         android: {
           name: "Android",
           role: "移动端控制端",
-          spec: "Android 9+ · .apk",
+          spec: "Android 8.0+ · .apk",
           note: "内置 P2P 内核、MediaCodec 硬解与触摸直控。",
         },
         ios: {
@@ -812,7 +812,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk v0.2.5 · HEVC 10-bit 4:4:4 · 端到端 QUIC P2P",
+      left: "FastDesk v0.2.4 · HEVC 10-bit 4:4:4 · 端到端 QUIC P2P",
       docsLink: "文档与帮助",
       right: "macOS · Windows · iOS · Android",
     },
@@ -837,11 +837,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "Download IPA",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.2.5 · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.2.4 · macOS · Windows · iOS · Android",
       title: "120Hz True Color, Direct P2P",
       sub: "Free, open source, and direct P2P. Zero paywalls on 120Hz or 4:4:4.",
       ctaDemo: "Try Interactive Desktop",
-      specs: ["v0.2.5", "macOS · Windows · iOS · Android", "Zero-Relay P2P Default", "Open Source"],
+      specs: ["v0.2.4", "macOS · Windows · iOS · Android", "Direct-First Encrypted P2P", "Open Source"],
       tabConsole: "Console",
       tabRemote: "16:10 Remote Session",
       windowTitle: "FastDesk · Symmetric Controller & Host",
@@ -870,7 +870,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       clipboardSyncLabel: "Sync text and screenshots both ways",
       copied: "Copied",
       copy: "Copy",
-      portForwarded: "Forwarded via QUIC",
+      portForwarded: "Port Forward Active",
       workspaceDesc:
         "A 125-bit local passphrase derives your 256-bit tunnel keys and QR pairing payload. Only machines approved in your local Ed25519 allowlist can connect.",
       roomVerified: "Ed25519 verified · No central account required",
@@ -1100,7 +1100,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       flipDirection: "Reverse Control Direction",
       roleController: "Controller",
       roleHost: "Sidecar Host",
-      wireDirectLabel: (rtt) => `Direct QUIC Tunnel · ${rtt} · Zero Third-Party Hops`,
+      wireDirectLabel: (rtt) => `Direct QUIC Tunnel · ${rtt} · End-to-End Encrypted`,
       wireRelayLabel: "End-to-End QUIC -> Private Blind Relay -> Peer",
       blindRelayBox: "Blind Relay",
       hops: [
@@ -1209,7 +1209,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         android: {
           name: "Android",
           role: "Mobile Controller",
-          spec: "Android 9+ · .apk",
+          spec: "Android 8.0+ · .apk",
           note: "Rust P2P engine, MediaCodec decoding, and direct touch control.",
         },
         ios: {
@@ -1296,7 +1296,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk v0.2.5 · HEVC 10-bit 4:4:4 · End-to-End QUIC P2P",
+      left: "FastDesk v0.2.4 · HEVC 10-bit 4:4:4 · End-to-End QUIC P2P",
       docsLink: "Docs & Help",
       right: "macOS · Windows · iOS · Android",
     },

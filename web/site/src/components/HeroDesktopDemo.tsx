@@ -60,9 +60,9 @@ interface HostProfile {
 }
 
 const HOSTS: Record<DemoHostId, HostProfile> = {
-  win5090: {
-    id: "win5090",
-    hostname: "RTX-5090 Workstation",
+  win_pc: {
+    id: "win_pc",
+    hostname: "RTX-5090 Studio",
     os: "Windows",
     rttMs: 1,
     resolution: "2560×1600",
@@ -92,7 +92,7 @@ function SignalBarsIcon() {
 export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopDemoProps) {
   const c = COPY[lang].hero;
 
-  const [hostId, setHostId] = useState<DemoHostId>("win5090");
+  const [hostId, setHostId] = useState<DemoHostId>("win_pc");
   const [phase, setPhase] = useState<SessionPhase>("console");
   const [connectStage, setConnectStage] = useState<0 | 1 | 2>(0);
   const [sessionKey, setSessionKey] = useState(0);
@@ -160,8 +160,8 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
   });
 
   const activeHost = HOSTS[hostId];
-  const hostOsDetail = hostId === "win5090" ? c.hostWinOs : c.hostMacOs;
-  const hostLinkLabel = hostId === "win5090" ? c.hostWinLink : c.hostMacLink;
+  const hostOsDetail = hostId === "win_pc" ? c.hostWinOs : c.hostMacOs;
+  const hostLinkLabel = hostId === "win_pc" ? c.hostWinLink : c.hostMacLink;
 
   function bumpActivity() {
     setActivityStamp(Date.now());
@@ -226,8 +226,8 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
       window.setTimeout(() => {
         setSessionKey((k) => k + 1);
         setPhase("entering");
-        const linkLbl = resolvedHost === "win5090" ? c.hostWinLink : c.hostMacLink;
-        const rttStr = resolvedHost === "win5090" ? "1.2" : "3.8";
+        const linkLbl = resolvedHost === "win_pc" ? c.hostWinLink : c.hostMacLink;
+        const rttStr = resolvedHost === "win_pc" ? "1.2" : "3.8";
         flashNotice(
           c.connectedFlash(linkLbl, rttStr, chroma444 ? "4:4:4 10-bit" : "4:2:0"),
           1800,
@@ -279,7 +279,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
   }
 
   const fullscreenBarVisible = !fsAutoHide || fsTopHovered || ccOpen;
-  const linkShortBadge = lang === "zh" ? (hostId === "win5090" ? "局域网" : "校园网") : hostId === "win5090" ? "LAN" : "Campus";
+  const linkShortBadge = lang === "zh" ? (hostId === "win_pc" ? "局域网" : "校园网") : hostId === "win_pc" ? "LAN" : "Campus";
 
   function renderTopbarShell(isCapsule: boolean) {
     return (
@@ -439,7 +439,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                 if (isStreamActive) {
                   toggleControlCenter(true, "quality");
                 } else {
-                  startConnect("win5090");
+                  startConnect("win_pc");
                 }
               }}
             >
@@ -469,7 +469,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                     <div>
                       <div className="sidebar-section-label">{c.myDevices}</div>
                       <div className="sidebar-list">
-                        {(["win5090", "macm4"] as const).map((id) => {
+                        {(["win_pc", "macm4"] as const).map((id) => {
                           const h = HOSTS[id];
                           const active = hostId === id;
                           return (
@@ -544,11 +544,19 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                       aria-label={`${c.enterDesktop} ${activeHost.hostname}`}
                     >
                       <div className="console-preview-visual">
-                        <img
-                          src={activeHost.wallpaper}
-                          alt={activeHost.hostname}
-                          className="console-preview-img"
-                          draggable={false}
+                        <RemoteDesktopCanvas
+                          lang={lang}
+                          hostId={hostId}
+                          chroma444={chroma444}
+                          privacyScreen={false}
+                          scalePct={100}
+                          resolution={resolution}
+                          fps={fps}
+                          startMenuOpen={false}
+                          taskMgrOpen={false}
+                          compact
+                          interactive={false}
+                          showHud={false}
                         />
                         <div className="console-preview-vignette" />
                       </div>
@@ -678,7 +686,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                               {[
                                 "cargo test --workspace --release",
                                 "nvidia-smi --query-gpu=utilization.enc --format=csv",
-                                "fastdesk://pair?room=8f2a9c4d10e3b771",
+                                "fastdesk://join?data=eyJ2IjoxLCJwYXNzcGhyYXNlIjoiN0s0UVAtLi4uIn0",
                               ].map((txt, idx) => (
                                 <div key={txt} className="drawer-item-row">
                                   <span className="mono drawer-clip-text">{txt}</span>
@@ -1075,7 +1083,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                               setCcOpen(false);
                             }}
                           >
-                            <span>{hostId === "win5090" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
+                            <span>{hostId === "win_pc" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
                           </button>
                           <button
                             type="button"
@@ -1203,7 +1211,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
 
           <div className="stage-floating-dock">
             <div className="stage-host-tabs" role="tablist" aria-label="Host selector">
-              {(["win5090", "macm4"] as const).map((id) => {
+              {(["win_pc", "macm4"] as const).map((id) => {
                 const h = HOSTS[id];
                 const active = hostId === id;
                 return (

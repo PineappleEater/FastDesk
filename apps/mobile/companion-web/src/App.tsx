@@ -20,10 +20,10 @@ export default function App() {
   const [layout, setLayout] = useState<FrameLayout>("portrait");
 
   const [config, setConfig] = useState<WorkspaceConfig>({
-    passphrase: "maple-ridge-topaz-glade-88",
-    rendezvousUrl: "https://rv.fastdesk.app",
-    relayUrl: "https://aps1-1.relay.n0.iroh.link.",
-    inviteCode: "HKUST-LAB-2026",
+    passphrase: "7K4QP-9MZ2X-H8RTV-3NW6D-B5YFC",
+    rendezvousUrl: "",
+    relayUrl: "",
+    inviteCode: "",
   });
 
   const [namespaceFp, setNamespaceFp] = useState<string>("9f3c21a8e4b01972d588120c7741aa22d0b491c6");
@@ -112,10 +112,10 @@ export default function App() {
   function handleUploadFile(dir: "::desktop" | "::downloads" | "::documents", file: File) {
     const folderPrefix =
       dir === "::desktop"
-        ? "C:\\Users\\xuange\\Desktop\\"
+        ? "C:\\Users\\demo\\Desktop\\"
         : dir === "::downloads"
-        ? "C:\\Users\\xuange\\Downloads\\"
-        : "C:\\Users\\xuange\\Documents\\";
+        ? "C:\\Users\\demo\\Downloads\\"
+        : "C:\\Users\\demo\\Documents\\";
     setRemoteFiles((prev) => [
       {
         name: file.name,

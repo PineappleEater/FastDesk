@@ -10,8 +10,8 @@ private struct ActiveSession: Identifiable {
 struct FastDeskMobileApp: App {
     @AppStorage("fd_theme_preference") private var themeRaw: String = ThemePreference.system.rawValue
     @AppStorage("fd_workspace_passphrase") private var storedPassphrase: String = ""
-    @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = "https://rv.fastdesk.app"
-    @AppStorage("fd_workspace_relay") private var storedRelay: String = "https://aps1-1.relay.n0.iroh.link."
+    @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = ""
+    @AppStorage("fd_workspace_relay") private var storedRelay: String = ""
     @AppStorage("fd_workspace_invite") private var storedInvite: String = ""
     @AppStorage("fd_workspace_trust_token") private var storedTrustToken: String = ""
 

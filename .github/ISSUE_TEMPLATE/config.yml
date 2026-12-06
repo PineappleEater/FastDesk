@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Interactive Demo & Documentation
+    url: https://fastdesk.pages.dev
+    about: Try the interactive FastDesk desktop & mobile showcase and read the docs
+  - name: Security Vulnerability Report
+    url: https://github.com/PineappleEater/FastDesk/security/advisories/new
+    about: Privately disclose a security issue without creating a public ticket
