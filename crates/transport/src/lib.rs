@@ -1,5 +1,6 @@
-use fastdesk_proto::{OsKind, PeerDevice};
+use fastdesk_proto::{OsKind, PeerDevice, RouteCandidate, RouteKind};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::process::Command;
@@ -43,12 +44,158 @@ fn is_private_ipv4_addr(addr: &str) -> bool {
     false
 }
 
-/// Classify Tailscale peer link path ("offline" | "local" | "lan" | "direct" | "relay").
+/// Returns true if an IPv4 is a candidate for direct LAN/campus TCP probing
+/// (excludes loopback, link-local, Tailscale CGNAT 100.64/10, and Clash/Mihomo fake-IP 198.18/15).
+pub fn is_lan_probe_candidate_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    // Exclude Tailscale CGNAT 100.64.0.0/10
+    if o[0] == 100 && (64..=127).contains(&o[1]) {
+        return false;
+    }
+    // Exclude proxy TUN / benchmark range 198.18.0.0/15 (MihomoTun, Clash, etc.)
+    if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
+        return false;
+    }
+    ip.is_private()
+}
+
+/// Fast concurrent TCP probe over private IPv4 addresses advertised by a peer to find a true low-latency
+/// LAN/campus direct route. Rejects slow VPN overlay addresses (`> 45 ms`) so CorpLink/VPN tunnels
+/// are never misclassified as LAN.
+pub fn probe_fast_lan_candidate(
+    direct_addrs: &[String],
+    media_port: u16,
+    sidecar_port: u16,
+) -> RouteCandidate {
+    let mut ips: Vec<Ipv4Addr> = Vec::new();
+    for raw in direct_addrs {
+        let host = raw
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(raw)
+            .trim()
+            .trim_matches(['[', ']']);
+        if let Ok(v4) = host.parse::<Ipv4Addr>() {
+            if is_lan_probe_candidate_ipv4(v4) && !ips.contains(&v4) {
+                ips.push(v4);
+            }
+        }
+    }
+
+    if ips.is_empty() {
+        return RouteCandidate {
+            id: "lan_direct".into(),
+            kind: RouteKind::LanDirect,
+            label: "局域网直连".into(),
+            target: String::new(),
+            detail: "未发现同网段局域网地址".into(),
+            link_mode: "lan".into(),
+            available: false,
+            rtt_ms: None,
+            media_port,
+            sidecar_port,
+            relay_url: None,
+            direct_addrs: Vec::new(),
+        };
+    }
+
+    let handles: Vec<_> = ips
+        .into_iter()
+        .take(6)
+        .map(|ip| {
+            std::thread::spawn(move || {
+                let sa = SocketAddr::from((ip, media_port));
+                let t0 = Instant::now();
+                if TcpStream::connect_timeout(&sa, Duration::from_millis(240)).is_ok() {
+                    let ms = (t0.elapsed().as_millis() as u32).max(1);
+                    Some((ip, ms))
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+
+    let mut best: Option<(Ipv4Addr, u32)> = None;
+    let mut saw_slow_vpn = false;
+    for h in handles {
+        if let Ok(Some((ip, ms))) = h.join() {
+            if ms <= 45 {
+                if best.map(|(_, bms)| ms < bms).unwrap_or(true) {
+                    best = Some((ip, ms));
+                }
+            } else {
+                saw_slow_vpn = true;
+            }
+        }
+    }
+
+    if let Some((ip, ms)) = best {
+        let oct = ip.octets();
+        let is_home_lan = oct[0] == 192 && oct[1] == 168;
+        RouteCandidate {
+            id: "lan_direct".into(),
+            kind: RouteKind::LanDirect,
+            label: if is_home_lan || ms <= 3 {
+                "局域网直连".into()
+            } else {
+                "校园内网直连".into()
+            },
+            target: ip.to_string(),
+            detail: format!("{ip}:{media_port} · 裸直连零隧道开销"),
+            link_mode: if is_home_lan || ms <= 3 {
+                "lan".into()
+            } else {
+                "campus".into()
+            },
+            available: true,
+            rtt_ms: Some(ms),
+            media_port,
+            sidecar_port,
+            relay_url: None,
+            direct_addrs: vec![format!("{ip}:{media_port}")],
+        }
+    } else {
+        RouteCandidate {
+            id: "lan_direct".into(),
+            kind: RouteKind::LanDirect,
+            label: "局域网直连".into(),
+            target: String::new(),
+            detail: if saw_slow_vpn {
+                "跨子网隔离（仅检测到高延迟 VPN 虚拟网）".into()
+            } else {
+                "跨子网或被路由器隔离".into()
+            },
+            link_mode: "lan".into(),
+            available: false,
+            rtt_ms: None,
+            media_port,
+            sidecar_port,
+            relay_url: None,
+            direct_addrs: Vec::new(),
+        }
+    }
+}
+
+/// Classify Tailscale peer link path ("offline" | "local" | "lan" | "campus" | "direct" | "relay").
 pub fn classify_link_mode(
     online: bool,
     is_self: bool,
     cur_addr: Option<&str>,
     relay: Option<&str>,
+) -> String {
+    classify_link_mode_with_rtt(online, is_self, cur_addr, relay, None)
+}
+
+pub fn classify_link_mode_with_rtt(
+    online: bool,
+    is_self: bool,
+    cur_addr: Option<&str>,
+    relay: Option<&str>,
+    rtt_ms: Option<u32>,
 ) -> String {
     if !online {
         return "offline".into();
@@ -59,6 +206,9 @@ pub fn classify_link_mode(
     if let Some(addr) = cur_addr.map(str::trim).filter(|s| !s.is_empty()) {
         if is_private_ipv4_addr(addr) {
             return "lan".into();
+        }
+        if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
+            return "campus".into();
         }
         return "direct".into();
     }
@@ -194,13 +344,6 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             .filter(|s| !s.is_empty())
             .unwrap_or("sg-own")
             .to_string();
-        let link_mode = classify_link_mode(
-            online,
-            is_self,
-            node.cur_addr.as_deref(),
-            node.relay.as_deref(),
-        );
-
         let (apollo_ready, media_port, codec_summary, rtt_ms) = if online && !is_self {
             match probe_apollo(&ip, &[27989, 47989]) {
                 Some((p, codecs, rtt)) => (true, p, codecs, Some(rtt)),
@@ -210,11 +353,59 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             (
                 false,
                 27989,
-                "本机 (Apple M4 Pro · HEVC 10-bit 4:4:4 实测通过)".into(),
+                match os {
+                    OsKind::MacOS => "macOS 本机 · HEVC 10-bit 4:4:4".into(),
+                    OsKind::Windows => "Windows 本机 · HEVC 10-bit 4:4:4".into(),
+                    _ => "本机 · HEVC 10-bit 4:4:4".into(),
+                },
                 Some(1),
             )
         } else {
             (false, 27989, "离线".into(), None)
+        };
+
+        let link_mode = classify_link_mode_with_rtt(
+            online,
+            is_self,
+            node.cur_addr.as_deref(),
+            node.relay.as_deref(),
+            rtt_ms,
+        );
+
+        let cur_host = node
+            .cur_addr
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|a| a.rsplit_once(':').map(|(h, _)| h).unwrap_or(a).to_string());
+
+        let routes = if !is_self {
+            let ts_label = match link_mode.as_str() {
+                "lan" => "Tailscale 局域网".to_string(),
+                "campus" => "Tailscale 校园直连".to_string(),
+                "relay" => format!("Tailscale 中继 ({relay_region})"),
+                _ => "Tailscale 直连".to_string(),
+            };
+            let ts_detail = match &cur_host {
+                Some(h) => format!("{ip} · 经 {h}"),
+                None => format!("{ip} · 经 DERP {relay_region}"),
+            };
+            vec![RouteCandidate {
+                id: "tailscale".into(),
+                kind: RouteKind::Tailscale,
+                label: ts_label,
+                target: ip.clone(),
+                detail: ts_detail,
+                link_mode: link_mode.clone(),
+                available: online,
+                rtt_ms,
+                media_port,
+                sidecar_port: 27995,
+                relay_url: None,
+                direct_addrs: cur_host.into_iter().collect(),
+            }]
+        } else {
+            Vec::new()
         };
 
         devices.push(PeerDevice {
@@ -236,6 +427,8 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             direct_addrs: Vec::new(),
             relay_url: None,
             ssh_user: None,
+            routes,
+            preferred_route: RouteKind::Auto,
         });
     };
 
@@ -267,23 +460,235 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
     devices
 }
 
+fn route_display_order(kind: RouteKind) -> u8 {
+    match kind {
+        RouteKind::LanDirect => 0,
+        RouteKind::P2pDirect => 1,
+        RouteKind::Tailscale => 2,
+        RouteKind::P2pRelay => 3,
+        RouteKind::Auto => 9,
+    }
+}
+
+/// Deterministic ranking key for Auto route selection: lower is better.
+pub fn route_auto_score(r: &RouteCandidate) -> (u8, u32) {
+    if !r.available {
+        return (9, u32::MAX);
+    }
+    match r.kind {
+        RouteKind::LanDirect => (0, r.rtt_ms.unwrap_or(2)),
+        RouteKind::P2pDirect | RouteKind::Tailscale => {
+            if r.link_mode == "relay" {
+                (2, r.rtt_ms.unwrap_or(120))
+            } else {
+                // Direct P2P / Tailscale direct: prefer whichever has lower measured RTT;
+                // an unmeasured candidate gets a fair neutral score of 22ms so a measured 4ms link wins.
+                (1, r.rtt_ms.unwrap_or(22))
+            }
+        }
+        RouteKind::P2pRelay => (3, r.rtt_ms.unwrap_or(150)),
+        RouteKind::Auto => (9, u32::MAX),
+    }
+}
+
+/// Choose the active route for a device given its candidate routes and user preference.
+pub fn select_best_route<'a>(
+    routes: &'a [RouteCandidate],
+    preferred: RouteKind,
+) -> Option<&'a RouteCandidate> {
+    if preferred != RouteKind::Auto {
+        if let Some(chosen) = routes.iter().find(|r| r.kind == preferred && r.available) {
+            return Some(chosen);
+        }
+    }
+    routes
+        .iter()
+        .filter(|r| r.available)
+        .min_by_key(|r| route_auto_score(r))
+}
+
+fn ensure_default_route_from_peer(dev: &mut PeerDevice) {
+    if dev.is_self || !dev.routes.is_empty() {
+        return;
+    }
+    if let Some(ref ep) = dev.endpoint_id {
+        dev.routes.push(RouteCandidate {
+            id: "p2p_direct".into(),
+            kind: RouteKind::P2pDirect,
+            label: "FastDesk P2P".into(),
+            target: ep.clone(),
+            detail: "QUIC 打洞直连".into(),
+            link_mode: dev.link_mode.clone(),
+            available: dev.online,
+            rtt_ms: dev.rtt_ms,
+            media_port: dev.media_port,
+            sidecar_port: dev.sidecar_port,
+            relay_url: dev.relay_url.clone(),
+            direct_addrs: dev.direct_addrs.clone(),
+        });
+    } else if !dev.ip.is_empty() {
+        dev.routes.push(RouteCandidate {
+            id: "tailscale".into(),
+            kind: RouteKind::Tailscale,
+            label: "Tailscale 直连".into(),
+            target: dev.ip.clone(),
+            detail: dev.ip.clone(),
+            link_mode: dev.link_mode.clone(),
+            available: dev.online,
+            rtt_ms: dev.rtt_ms,
+            media_port: dev.media_port,
+            sidecar_port: dev.sidecar_port,
+            relay_url: None,
+            direct_addrs: Vec::new(),
+        });
+    }
+}
+
+fn upsert_route(routes: &mut Vec<RouteCandidate>, cand: RouteCandidate) {
+    if let Some(existing) = routes.iter_mut().find(|r| r.kind == cand.kind) {
+        let replace = (!existing.available && cand.available)
+            || (existing.available
+                && cand.available
+                && match (existing.rtt_ms, cand.rtt_ms) {
+                    (None, Some(_)) => true,
+                    (Some(a), Some(b)) => b < a,
+                    _ => false,
+                });
+        if replace {
+            *existing = cand;
+        }
+    } else {
+        routes.push(cand);
+    }
+}
+
 /// Merge zero-knowledge P2P / LAN discovered peers with optional Tailscale peers.
-/// Deduplicates by device ID or hostname and prefers active P2P/LAN paths.
+/// Combines all available transport routes onto a single unified `PeerDevice` instead of dropping alternates.
 pub fn merge_discovered_peers(
     p2p_peers: Vec<PeerDevice>,
     tailscale_peers: Vec<PeerDevice>,
 ) -> Vec<PeerDevice> {
-    let mut out = p2p_peers;
-    let mut seen_names: std::collections::HashSet<String> =
-        out.iter().map(|d| d.name.to_lowercase()).collect();
+    merge_discovered_peers_with_prefs(p2p_peers, tailscale_peers, &HashMap::new(), false)
+}
 
-    for ts in tailscale_peers {
+pub fn merge_discovered_peers_with_prefs(
+    p2p_peers: Vec<PeerDevice>,
+    tailscale_peers: Vec<PeerDevice>,
+    prefs: &HashMap<String, RouteKind>,
+    probe_lan: bool,
+) -> Vec<PeerDevice> {
+    let mut out: Vec<PeerDevice> = Vec::new();
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+
+    for mut p in p2p_peers {
+        ensure_default_route_from_peer(&mut p);
+        let norm = p.name.to_lowercase();
+        if !p.is_self {
+            by_name.insert(norm, out.len());
+        }
+        out.push(p);
+    }
+
+    for mut ts in tailscale_peers {
+        ensure_default_route_from_peer(&mut ts);
         let norm = ts.name.to_lowercase();
-        if !ts.is_self && seen_names.contains(&norm) {
+        if !ts.is_self {
+            if let Some(&idx) = by_name.get(&norm) {
+                let target = &mut out[idx];
+                target.online = target.online || ts.online;
+                target.apollo_ready = target.apollo_ready || ts.apollo_ready;
+                if ts.apollo_ready
+                    && !ts.codec_summary.is_empty()
+                    && !ts.codec_summary.contains("未检测")
+                {
+                    target.codec_summary = ts.codec_summary;
+                }
+                if target.relay_region == "p2p-direct" && !ts.relay_region.is_empty() {
+                    target.relay_region = ts.relay_region;
+                }
+                for r in ts.routes {
+                    upsert_route(&mut target.routes, r);
+                }
+                continue;
+            }
+            by_name.insert(norm, out.len());
+        }
+        out.push(ts);
+    }
+
+    // Finalize each remote peer: probe LAN direct (when requested), ensure canonical 4-route order,
+    // and select the active summary route according to user preference or Auto ranking.
+    for dev in &mut out {
+        if dev.is_self {
             continue;
         }
-        seen_names.insert(norm);
-        out.push(ts);
+        if probe_lan && dev.online {
+            let mut all_addrs = dev.direct_addrs.clone();
+            for r in &dev.routes {
+                for a in &r.direct_addrs {
+                    if !all_addrs.contains(a) {
+                        all_addrs.push(a.clone());
+                    }
+                }
+            }
+            let lan_cand = probe_fast_lan_candidate(&all_addrs, dev.media_port, dev.sidecar_port);
+            upsert_route(&mut dev.routes, lan_cand);
+        }
+
+        // If peer has no P2P pairing yet, expose an informative unavailable P2P row so user sees why
+        if dev.endpoint_id.is_none()
+            && !dev.routes.iter().any(|r| r.kind == RouteKind::P2pDirect)
+        {
+            dev.routes.push(RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: String::new(),
+                detail: "同步工作区密钥后启用免 Tailscale 打洞".into(),
+                link_mode: "direct".into(),
+                available: false,
+                rtt_ms: None,
+                media_port: dev.media_port,
+                sidecar_port: dev.sidecar_port,
+                relay_url: None,
+                direct_addrs: Vec::new(),
+            });
+        }
+
+        dev.routes.sort_by_key(|r| route_display_order(r.kind));
+
+        let pref = prefs
+            .get(&dev.name.to_lowercase())
+            .copied()
+            .unwrap_or(dev.preferred_route);
+        dev.preferred_route = pref;
+
+        if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
+            if !best.target.is_empty() {
+                dev.ip = best.target.clone();
+            }
+            dev.link_mode = best.link_mode.clone();
+            dev.rtt_ms = best.rtt_ms;
+            if best.media_port > 0 {
+                dev.media_port = best.media_port;
+            }
+            if best.sidecar_port > 0 {
+                dev.sidecar_port = best.sidecar_port;
+            }
+            dev.transport_kind = match best.kind {
+                RouteKind::LanDirect => "LAN".into(),
+                RouteKind::P2pDirect => {
+                    if dev.transport_kind.is_empty() || dev.transport_kind == "Tailscale" {
+                        "P2P".into()
+                    } else {
+                        dev.transport_kind.clone()
+                    }
+                }
+                RouteKind::Tailscale => "Tailscale".into(),
+                RouteKind::P2pRelay => "Relay".into(),
+                RouteKind::Auto => dev.transport_kind.clone(),
+            };
+        }
     }
 
     out.sort_by(|a, b| {
@@ -315,16 +720,29 @@ mod tests {
     }
 
     #[test]
-    fn classifies_lan_direct_and_relay_links() {
+    fn classifies_lan_campus_direct_and_relay_links() {
         assert_eq!(classify_link_mode(false, false, Some("1.2.3.4:1"), Some("sg-own")), "offline");
         assert_eq!(classify_link_mode(true, true, None, Some("sg-own")), "local");
         assert_eq!(classify_link_mode(true, false, Some("192.168.1.20:41641"), Some("sg-own")), "lan");
         assert_eq!(classify_link_mode(true, false, Some("143.89.147.100:41641"), Some("sg-own")), "direct");
+        assert_eq!(
+            classify_link_mode_with_rtt(true, false, Some("143.89.147.100:41641"), Some("sg-own"), Some(4)),
+            "campus"
+        );
         assert_eq!(classify_link_mode(true, false, None, Some("sg-own")), "relay");
     }
 
     #[test]
-    fn merge_prefers_p2p_over_tailscale_duplicate() {
+    fn lan_probe_filter_rejects_vpn_and_fake_ip_ranges() {
+        assert!(is_lan_probe_candidate_ipv4(Ipv4Addr::new(192, 168, 1, 50)));
+        assert!(is_lan_probe_candidate_ipv4(Ipv4Addr::new(10, 79, 64, 177)));
+        assert!(!is_lan_probe_candidate_ipv4(Ipv4Addr::new(100, 126, 239, 125)));
+        assert!(!is_lan_probe_candidate_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!is_lan_probe_candidate_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+    }
+
+    #[test]
+    fn merge_combines_p2p_and_tailscale_routes_and_honors_preference() {
         let p2p = vec![PeerDevice {
             id: "ep123".into(),
             name: "laptop-rog".into(),
@@ -344,6 +762,8 @@ mod tests {
             direct_addrs: vec![],
             relay_url: None,
             ssh_user: None,
+            routes: vec![],
+            preferred_route: RouteKind::Auto,
         }];
         let ts = vec![PeerDevice {
             id: "ts1".into(),
@@ -364,9 +784,21 @@ mod tests {
             direct_addrs: vec![],
             relay_url: None,
             ssh_user: None,
+            routes: vec![],
+            preferred_route: RouteKind::Auto,
         }];
-        let merged = merge_discovered_peers(p2p, ts);
+        let merged = merge_discovered_peers(p2p.clone(), ts.clone());
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].transport_kind, "P2P");
+        assert!(merged[0].routes.iter().any(|r| r.kind == RouteKind::P2pDirect));
+        assert!(merged[0].routes.iter().any(|r| r.kind == RouteKind::Tailscale));
+
+        // Locking preference to Tailscale switches active target to Tailscale IP
+        let mut prefs = HashMap::new();
+        prefs.insert("laptop-rog".into(), RouteKind::Tailscale);
+        let forced = merge_discovered_peers_with_prefs(p2p, ts, &prefs, false);
+        assert_eq!(forced[0].transport_kind, "Tailscale");
+        assert_eq!(forced[0].ip, "100.1.2.3");
+        assert_eq!(forced[0].preferred_route, RouteKind::Tailscale);
     }
 }

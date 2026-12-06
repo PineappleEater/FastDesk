@@ -141,6 +141,9 @@ struct SharedCallbackState {
     last_shortcut: String,
     link_mode: String,
     relay_region: String,
+    active_route_kind: String,
+    active_route_label: String,
+    active_rtt_ms: Option<u32>,
     target_fps: u32,
     target_bitrate_kbps: u32,
     closed: bool,
@@ -298,6 +301,9 @@ impl MacStreamHandle {
             last_shortcut: String::new(),
             link_mode,
             relay_region,
+            active_route_kind: String::new(),
+            active_route_label: String::new(),
+            active_rtt_ms: None,
             target_fps,
             target_bitrate_kbps,
             closed: false,
@@ -482,6 +488,23 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn set_route_info(
+        &self,
+        link_mode: String,
+        relay_region: String,
+        route_kind: String,
+        route_label: String,
+        rtt_ms: Option<u32>,
+    ) {
+        if let Ok(mut g) = self.cb_state.lock() {
+            g.link_mode = link_mode;
+            g.relay_region = relay_region;
+            g.active_route_kind = route_kind;
+            g.active_route_label = route_label;
+            g.active_rtt_ms = rtt_ms;
+        }
+    }
+
     pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
         if let Ok(mut g) = self.cb_state.lock() {
             let was_closed = g.closed;
@@ -544,6 +567,10 @@ impl MacStreamHandle {
             relay_region: g.relay_region.clone(),
             target_fps: g.target_fps,
             target_bitrate_kbps: g.target_bitrate_kbps,
+            active_route_kind: g.active_route_kind.clone(),
+            active_route_label: g.active_route_label.clone(),
+            active_rtt_ms: g.active_rtt_ms,
+            auto_switch_better_route: false,
         }
     }
 }

@@ -71,6 +71,9 @@ pub struct WinSharedState {
     pub last_shortcut: String,
     pub link_mode: String,
     pub relay_region: String,
+    pub active_route_kind: String,
+    pub active_route_label: String,
+    pub active_rtt_ms: Option<u32>,
     pub target_fps: u32,
     pub target_bitrate_kbps: u32,
     pub measured_fps: f64,
@@ -132,6 +135,10 @@ impl WinSharedState {
             relay_region: self.relay_region.clone(),
             target_fps: self.target_fps,
             target_bitrate_kbps: self.target_bitrate_kbps,
+            active_route_kind: self.active_route_kind.clone(),
+            active_route_label: self.active_route_label.clone(),
+            active_rtt_ms: self.active_rtt_ms,
+            auto_switch_better_route: false,
         }
     }
 }

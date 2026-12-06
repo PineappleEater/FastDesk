@@ -79,6 +79,9 @@ impl Default for NodeOptions {
 pub struct P2pNode {
     pub endpoint: Endpoint,
     pub relay_url: Option<RelayUrl>,
+    pub secret_key: SecretKey,
+    pub invite_code: Option<String>,
+    pub direct_only: bool,
 }
 
 impl P2pNode {
@@ -95,6 +98,12 @@ impl P2pNode {
             .datagram_send_buffer_size(2 * 1024 * 1024);
 
         let mut custom_relay_url = None;
+        let clean_invite = opts
+            .invite_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let relay_mode = if opts.direct_only {
             RelayMode::Disabled
         } else if let Some(raw_url) = opts
@@ -108,12 +117,7 @@ impl P2pNode {
                 .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
             custom_relay_url = Some(parsed.clone());
             let mut rcfg = RelayConfig::new(parsed, None);
-            if let Some(code) = opts
-                .invite_code
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(ref code) = clean_invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
@@ -123,7 +127,7 @@ impl P2pNode {
         };
 
         let builder = Endpoint::builder(presets::N0)
-            .secret_key(secret_key)
+            .secret_key(secret_key.clone())
             .alpns(vec![TUNNEL_ALPN.to_vec()])
             .relay_mode(relay_mode)
             .transport_config(transport_cfg.build());
@@ -138,7 +142,55 @@ impl P2pNode {
         Ok(Self {
             endpoint,
             relay_url: custom_relay_url,
+            secret_key,
+            invite_code: clean_invite,
+            direct_only: opts.direct_only,
         })
+    }
+
+    /// Spawn a temporary relay-only client Endpoint reusing this node's Ed25519 identity
+    /// so it passes peer allowlists while strictly disabling direct IP UDP transports.
+    pub async fn bind_relay_only_client(
+        &self,
+        relay_override: Option<&str>,
+    ) -> Result<(Endpoint, Option<RelayUrl>), String> {
+        if self.direct_only {
+            return Err("工作区已开启「仅限纯直连」，关闭该开关后可使用加密中继".into());
+        }
+        let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
+        transport_cfg = transport_cfg
+            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
+            .datagram_send_buffer_size(2 * 1024 * 1024);
+
+        let mut target_relay = self.relay_url.clone();
+        if let Some(raw) = relay_override.map(str::trim).filter(|s| !s.is_empty()) {
+            let parsed: RelayUrl = raw
+                .parse()
+                .map_err(|e| format!("invalid relay url {raw}: {e}"))?;
+            target_relay = Some(parsed);
+        }
+
+        let relay_mode = if let Some(ref url) = target_relay {
+            let mut rcfg = RelayConfig::new(url.clone(), None);
+            if let Some(ref code) = self.invite_code {
+                rcfg = rcfg.with_auth_token(code);
+            }
+            let rmap: RelayMap = rcfg.into();
+            RelayMode::Custom(rmap)
+        } else {
+            RelayMode::Default
+        };
+
+        let ep = Endpoint::builder(presets::N0)
+            .secret_key(self.secret_key.clone())
+            .clear_ip_transports()
+            .relay_mode(relay_mode)
+            .transport_config(transport_cfg.build())
+            .bind()
+            .await
+            .map_err(|e| format!("bind relay-only iroh endpoint: {e:#}"))?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
+        Ok((ep, target_relay))
     }
 
     pub fn endpoint_id(&self) -> EndpointId {
@@ -502,20 +554,37 @@ async fn handle_host_connection(
 
 // ========================= CLIENT LOOPBACK TUNNEL BRIDGE =========================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelDialMode {
+    /// Race direct hole-punching and relay; iroh automatically migrates to direct when ready.
+    Auto,
+    /// Prefer direct P2P hole-punching (waits briefly for CallMeMaybe direct upgrade before returning).
+    DirectPreferred,
+    /// Strictly force traffic over Relay (`clear_ip_transports`), disallowing direct UDP paths.
+    RelayOnly,
+}
+
 #[derive(Debug, Clone)]
 pub struct TunnelPathStatus {
     pub link_mode: String, // "lan" | "campus" | "direct" | "relay"
     pub rtt_ms: Option<u32>,
     pub remote_addr: Option<String>,
+    pub is_relay: bool,
 }
 
 pub fn classify_ip_addr(addr: &SocketAddr) -> &'static str {
+    classify_ip_addr_with_rtt(addr, None)
+}
+
+pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'static str {
     match addr.ip() {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
             if v4.is_loopback() || (oct[0] == 192 && oct[1] == 168) {
                 "lan"
             } else if oct[0] == 10 || (oct[0] == 172 && (16..=31).contains(&oct[1])) {
+                "campus"
+            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
                 "campus"
             } else {
                 "direct"
@@ -524,6 +593,8 @@ pub fn classify_ip_addr(addr: &SocketAddr) -> &'static str {
         IpAddr::V6(v6) => {
             if v6.is_loopback() || v6.is_unique_local() || (v6.segments()[0] & 0xffc0 == 0xfe80) {
                 "lan"
+            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
+                "campus"
             } else {
                 "direct"
             }
@@ -538,35 +609,65 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
         let selected = p.is_selected();
         let rtt = Some((p.rtt().as_millis() as u32).max(1));
         if let TransportAddr::Ip(sa) = p.remote_addr() {
-            let mode = classify_ip_addr(sa).to_string();
-                let st = TunnelPathStatus {
-                    link_mode: mode,
-                    rtt_ms: rtt,
-                    remote_addr: Some(sa.to_string()),
-                };
-                if selected {
-                    return st;
-                }
-                best_fallback = Some(st);
+            let mode = classify_ip_addr_with_rtt(sa, rtt).to_string();
+            let st = TunnelPathStatus {
+                link_mode: mode,
+                rtt_ms: rtt,
+                remote_addr: Some(sa.to_string()),
+                is_relay: false,
+            };
+            if selected {
+                return st;
+            }
+            best_fallback = Some(st);
         } else if p.is_relay() && (selected || best_fallback.is_none()) {
-            best_fallback = Some(TunnelPathStatus {
+            let st = TunnelPathStatus {
                 link_mode: "relay".into(),
                 rtt_ms: rtt,
                 remote_addr: None,
-            });
+                is_relay: true,
+            };
+            if selected {
+                return st;
+            }
+            best_fallback = Some(st);
         }
     }
     best_fallback.unwrap_or(TunnelPathStatus {
         link_mode: "relay".into(),
         rtt_ms: None,
         remote_addr: None,
+        is_relay: true,
     })
+}
+
+/// An authenticated iroh connection pre-warmed in the background without binding any local
+/// loopback ports yet, preventing TCP/UDP port collisions during live mid-session route switches.
+pub struct PrewarmedTunnel {
+    pub host_endpoint_id: String,
+    pub conn: iroh::endpoint::Connection,
+    pub owned_endpoint: Option<Endpoint>,
+    pub dial_mode: TunnelDialMode,
+    pub status: TunnelPathStatus,
+}
+
+impl PrewarmedTunnel {
+    pub fn close(mut self) {
+        self.conn.close(0u32.into(), b"prewarm_cancelled");
+        if let Some(ep) = self.owned_endpoint.take() {
+            tokio::spawn(async move {
+                ep.close().await;
+            });
+        }
+    }
 }
 
 pub struct TunnelBridge {
     pub local_ip: String,
     pub host_endpoint_id: String,
     pub conn: iroh::endpoint::Connection,
+    owned_endpoint: Option<Endpoint>,
+    dial_mode: TunnelDialMode,
     shutdown_tx: watch::Sender<bool>,
     tcp_bound_ports: Mutex<HashMap<u16, u16>>,
     udp_bound_ports: HashMap<u16, u16>,
@@ -574,43 +675,66 @@ pub struct TunnelBridge {
 }
 
 impl TunnelBridge {
-    pub async fn connect(
+    /// Dial and HMAC-authenticate an iroh connection without binding local loopback ports.
+    pub async fn prewarm_connect(
         node: &P2pNode,
         host_endpoint_id_str: &str,
         direct_addrs: &[String],
         relay_url: Option<&str>,
         auth_key: &[u8; 32],
-        media_port: u16,
-        sidecar_port: u16,
-    ) -> Result<Self, String> {
+        dial_mode: TunnelDialMode,
+    ) -> Result<PrewarmedTunnel, String> {
         let host_ep: EndpointId = host_endpoint_id_str
             .trim()
             .parse()
             .map_err(|e| format!("invalid host endpoint_id: {e}"))?;
 
-        let mut addrs: Vec<TransportAddr> = direct_addrs
-            .iter()
-            .filter_map(|s| s.parse::<SocketAddr>().ok())
-            .filter(|sa| sa.port() != 0)
-            .map(TransportAddr::Ip)
-            .collect();
-
-        if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(r_url) = r_str.parse::<RelayUrl>() {
-                addrs.push(TransportAddr::Relay(r_url));
+        let (conn, owned_endpoint) = match dial_mode {
+            TunnelDialMode::RelayOnly => {
+                let (relay_ep, resolved_relay) = node.bind_relay_only_client(relay_url).await?;
+                let mut addrs: Vec<TransportAddr> = Vec::new();
+                if let Some(r_url) = resolved_relay {
+                    addrs.push(TransportAddr::Relay(r_url));
+                }
+                let target_addr = EndpointAddr::from_parts(host_ep, addrs);
+                let conn = tokio::time::timeout(
+                    Duration::from_secs(9),
+                    relay_ep.connect(target_addr, TUNNEL_ALPN),
+                )
+                .await
+                .map_err(|_| "中继连接超时".to_string())?
+                .map_err(|e| format!("中继连接失败: {e:#}"))?;
+                (conn, Some(relay_ep))
             }
-        } else if let Some(ref own_relay) = node.relay_url {
-            addrs.push(TransportAddr::Relay(own_relay.clone()));
-        }
+            TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
+                let mut addrs: Vec<TransportAddr> = direct_addrs
+                    .iter()
+                    .filter_map(|s| s.parse::<SocketAddr>().ok())
+                    .filter(|sa| sa.port() != 0)
+                    .map(TransportAddr::Ip)
+                    .collect();
 
-        let target_addr = EndpointAddr::from_parts(host_ep, addrs);
-        let conn = tokio::time::timeout(
-            Duration::from_secs(8),
-            node.endpoint.connect(target_addr, TUNNEL_ALPN),
-        )
-        .await
-        .map_err(|_| "iroh connect timed out".to_string())?
-        .map_err(|e| format!("iroh connect failed: {e:#}"))?;
+                if !node.direct_only {
+                    if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Ok(r_url) = r_str.parse::<RelayUrl>() {
+                            addrs.push(TransportAddr::Relay(r_url));
+                        }
+                    } else if let Some(ref own_relay) = node.relay_url {
+                        addrs.push(TransportAddr::Relay(own_relay.clone()));
+                    }
+                }
+
+                let target_addr = EndpointAddr::from_parts(host_ep, addrs);
+                let conn = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    node.endpoint.connect(target_addr, TUNNEL_ALPN),
+                )
+                .await
+                .map_err(|_| "iroh connect timed out".to_string())?
+                .map_err(|e| format!("iroh connect failed: {e:#}"))?;
+                (conn, None)
+            }
+        };
 
         // Stream #0 Workspace HMAC authentication
         let (mut send0, mut recv0) = conn
@@ -618,7 +742,12 @@ impl TunnelBridge {
             .await
             .map_err(|e| format!("open auth stream: {e}"))?;
         let now = now_unix_secs();
-        let hmac_tag = compute_tunnel_hmac(auth_key, node.endpoint_id().as_bytes(), host_ep.as_bytes(), now);
+        let hmac_tag = compute_tunnel_hmac(
+            auth_key,
+            node.endpoint_id().as_bytes(),
+            host_ep.as_bytes(),
+            now,
+        );
         let mut frame = [0u8; 42];
         frame[0] = MAGIC_AUTH_REQ;
         frame[1] = KIND_AUTH;
@@ -637,8 +766,93 @@ impl TunnelBridge {
             .map_err(|e| format!("read auth reply: {e}"))?;
         if reply != [MAGIC_AUTH_REQ, AUTH_OK] {
             conn.close(2u32.into(), b"auth_rejected");
+            if let Some(ep) = owned_endpoint {
+                tokio::spawn(async move {
+                    ep.close().await;
+                });
+            }
             return Err("远端拒绝接入：工作区口令不匹配".into());
         }
+
+        // For DirectPreferred, allow a short settle window for iroh CallMeMaybe hole-punching to promote to direct IP
+        let mut status = inspect_connection_path(&conn);
+        if dial_mode == TunnelDialMode::DirectPreferred && status.is_relay {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let next = inspect_connection_path(&conn);
+                status = next;
+                if !status.is_relay {
+                    break;
+                }
+            }
+        }
+
+        Ok(PrewarmedTunnel {
+            host_endpoint_id: host_endpoint_id_str.trim().to_string(),
+            conn,
+            owned_endpoint,
+            dial_mode,
+            status,
+        })
+    }
+
+    pub async fn connect(
+        node: &P2pNode,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        auth_key: &[u8; 32],
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<Self, String> {
+        Self::connect_with_mode(
+            node,
+            host_endpoint_id_str,
+            direct_addrs,
+            relay_url,
+            auth_key,
+            media_port,
+            sidecar_port,
+            TunnelDialMode::Auto,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_with_mode(
+        node: &P2pNode,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        auth_key: &[u8; 32],
+        media_port: u16,
+        sidecar_port: u16,
+        dial_mode: TunnelDialMode,
+    ) -> Result<Self, String> {
+        let prewarmed = Self::prewarm_connect(
+            node,
+            host_endpoint_id_str,
+            direct_addrs,
+            relay_url,
+            auth_key,
+            dial_mode,
+        )
+        .await?;
+        Self::activate_prewarmed(prewarmed, media_port, sidecar_port).await
+    }
+
+    pub async fn activate_prewarmed(
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<Self, String> {
+        let PrewarmedTunnel {
+            host_endpoint_id,
+            conn,
+            owned_endpoint,
+            dial_mode,
+            ..
+        } = prewarmed;
 
         // Choose loopback bind IP: on Windows 127.0.0.0/8 is natively routed so 127.0.0.2 avoids
         // local Apollo conflicts cleanly; on macOS/Linux 127.0.0.1 is always routed and per-port ephemeral fallback is used.
@@ -778,8 +992,10 @@ impl TunnelBridge {
 
         Ok(Self {
             local_ip: bind_ip.to_string(),
-            host_endpoint_id: host_endpoint_id_str.trim().to_string(),
+            host_endpoint_id,
             conn,
+            owned_endpoint,
+            dial_mode,
             shutdown_tx,
             tcp_bound_ports: Mutex::new(bound_tcp),
             udp_bound_ports: bound_udp,
@@ -866,12 +1082,27 @@ impl TunnelBridge {
     pub fn path_status(&self) -> TunnelPathStatus {
         inspect_connection_path(&self.conn)
     }
+
+    pub fn dial_mode(&self) -> TunnelDialMode {
+        self.dial_mode
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.conn.close_reason().is_some()
+    }
 }
 
 impl Drop for TunnelBridge {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.conn.close(0u32.into(), b"bridge_dropped");
+        if let Some(ep) = self.owned_endpoint.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    ep.close().await;
+                });
+            }
+        }
     }
 }
 

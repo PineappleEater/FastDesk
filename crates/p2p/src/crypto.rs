@@ -92,7 +92,7 @@ pub fn assess_passphrase_strength(passphrase: &str) -> PassphraseStrength {
             entropy_bits: 0,
             level: "weak".into(),
             collision_safe: false,
-            warning: Some("尚未设置工作区密钥，请点击随机生成 125-bit 高强度密钥".into()),
+            warning: Some("请生成或输入 125-bit 工作区密钥".into()),
         };
     }
 
@@ -124,7 +124,7 @@ pub fn assess_passphrase_strength(passphrase: &str) -> PassphraseStrength {
             entropy_bits: 16,
             level: "weak".into(),
             collision_safe: false,
-            warning: Some("常见或重复口令极易与陌生人撞车，强烈建议点击「生成」使用 125-bit 随机密钥".into()),
+            warning: Some("密钥过于简单，可能与其他设备冲突，建议点击「生成」创建随机密钥".into()),
         };
     }
 
@@ -182,7 +182,7 @@ pub fn assess_passphrase_strength(passphrase: &str) -> PassphraseStrength {
             level: "weak".into(),
             collision_safe: false,
             warning: Some(format!(
-                "当前仅约 {capped_bits}-bit 熵，手动短口令存在撞车风险；建议至少 12 位混合字符或随机生成"
+                "密钥强度较低（约 {capped_bits}-bit），建议使用至少 12 位混合字符或随机生成"
             )),
         }
     } else if capped_bits < 96 {
@@ -191,7 +191,7 @@ pub fn assess_passphrase_strength(passphrase: &str) -> PassphraseStrength {
             level: "moderate".into(),
             collision_safe: false,
             warning: Some(format!(
-                "当前约 {capped_bits}-bit 熵（中等），日常可用；追求零撞车建议使用随机 125-bit 密钥"
+                "密钥强度中等（约 {capped_bits}-bit），建议使用 125-bit 随机密钥"
             )),
         }
     } else {

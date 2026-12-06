@@ -66,6 +66,9 @@ impl WinStreamHandle {
             last_shortcut: String::new(),
             link_mode,
             relay_region,
+            active_route_kind: String::new(),
+            active_route_label: String::new(),
+            active_rtt_ms: None,
             target_fps,
             target_bitrate_kbps,
             measured_fps: 0.0,
@@ -202,6 +205,23 @@ impl WinStreamHandle {
         }
         #[cfg(target_os = "windows")]
         self.native.restart_moonlight(chroma444, launch);
+    }
+
+    pub fn set_route_info(
+        &self,
+        link_mode: String,
+        relay_region: String,
+        route_kind: String,
+        route_label: String,
+        rtt_ms: Option<u32>,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            g.link_mode = link_mode;
+            g.relay_region = relay_region;
+            g.active_route_kind = route_kind;
+            g.active_route_label = route_label;
+            g.active_rtt_ms = rtt_ms;
+        }
     }
 
     pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {

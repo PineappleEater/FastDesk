@@ -18,6 +18,8 @@ import {
   ClipboardList,
   Network,
   ChevronUp,
+  ChevronDown,
+  Check,
   Grid,
   X,
   Folder,
@@ -55,6 +57,8 @@ import type {
   AppUpdateInfo,
   UpdateProgressEvent,
   ConnectStageEvent,
+  RouteCandidate,
+  RouteKind,
 } from "./types";
 
 interface ConsoleViewProps {
@@ -108,8 +112,23 @@ function linkLabel(dev: PeerDevice): string {
     return dev.rtt_ms ? `加密中继 ${dev.rtt_ms}ms` : "加密中继";
   }
   if (dev.link_mode === "lan") return dev.rtt_ms ? `局域网 ${dev.rtt_ms}ms` : "局域网直连";
-  if (dev.link_mode === "campus") return dev.rtt_ms ? `校园网 ${dev.rtt_ms}ms` : "校园网直连";
+  if (dev.link_mode === "campus") return dev.rtt_ms ? `校园直连 ${dev.rtt_ms}ms` : "校园网直连";
   return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : "P2P 直连";
+}
+
+function routeKindShortName(kind: RouteKind): string {
+  switch (kind) {
+    case "lan_direct":
+      return "局域网直连";
+    case "p2p_direct":
+      return "FastDesk P2P";
+    case "tailscale":
+      return "Tailscale";
+    case "p2p_relay":
+      return "加密中继";
+    default:
+      return "自动优选";
+  }
 }
 
 function formatPeerEndpoint(ip: string, port: number): string {
@@ -177,6 +196,8 @@ export default function ConsoleView({
 
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [terminalPopover, setTerminalPopover] = useState(false);
+  const [routePopoverOpen, setRoutePopoverOpen] = useState(false);
+  const [probingRoutes, setProbingRoutes] = useState(false);
 
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
   const [resOption, setResOption] = useState<string>("2560x1600");
@@ -190,7 +211,7 @@ export default function ConsoleView({
 
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
     relay_region: "p2p-direct",
-    relay_label: "P2P 直连（免中继）",
+    relay_label: "P2P 直连",
     relay_ip: "",
     active: true,
   });
@@ -244,6 +265,8 @@ export default function ConsoleView({
     strict_peer_allowlist: false,
     trusted_endpoint_ids: [],
     known_peers: [],
+    auto_switch_better_route: false,
+    peer_route_prefs: {},
   });
   const [wsSaving, setWsSaving] = useState(false);
   const [wsQrUri, setWsQrUri] = useState("");
@@ -357,36 +380,72 @@ export default function ConsoleView({
     }
   }
 
+  async function probeAllPeerRoutes(dev: PeerDevice, silent = false) {
+    if (probingRoutes) return;
+    setProbingRoutes(true);
+    try {
+      const routes = await invoke<RouteCandidate[]>("probe_peer_routes", {
+        peerKey: dev.name,
+      });
+      setDevices((prev) =>
+        prev.map((item) =>
+          item.name.toLowerCase() === dev.name.toLowerCase()
+            ? { ...item, routes }
+            : item
+        )
+      );
+      await refreshDevices();
+      if (!silent) {
+        showToast("已刷新全部候选链路延迟");
+      }
+    } catch (e) {
+      if (!silent) showToast(`链路探测失败: ${String(e)}`);
+    } finally {
+      setProbingRoutes(false);
+    }
+  }
+
+  async function selectPeerRoute(dev: PeerDevice, kind: RouteKind) {
+    try {
+      const updated = await invoke<WorkspaceConfig>("set_peer_route_preference", {
+        peerName: dev.name,
+        routeKind: kind,
+      });
+      setWsConfig(updated);
+      await refreshDevices();
+      setRoutePopoverOpen(false);
+      showToast(
+        kind === "auto"
+          ? `${dev.name} 已恢复自动优选链路`
+          : `${dev.name} 已选择：${routeKindShortName(kind)}`
+      );
+    } catch (e) {
+      showToast(`设置链路失败: ${String(e)}`);
+    }
+  }
+
+  async function toggleAutoSwitchBetterRoute(nextVal: boolean) {
+    try {
+      const updated = await invoke<WorkspaceConfig>("set_auto_switch_better_route", {
+        enabled: nextVal,
+      });
+      setWsConfig(updated);
+      showToast(
+        nextVal
+          ? "已开启：发现更优直连链路时自动热切换"
+          : "已关闭自动切换：发现更优链路时在顶栏弹出提示"
+      );
+    } catch (e) {
+      showToast(`保存失败: ${String(e)}`);
+    }
+  }
+
   async function probeCurrentDeviceLatency(dev: PeerDevice) {
     if (probingLatency) return;
     setProbingLatency(true);
     const t0 = performance.now();
     try {
-      const probePromise = invoke<{
-        ok: boolean;
-        rtt_ms: number | null;
-        link_mode: string;
-      }>("probe_device_rtt", {
-        ip: dev.ip,
-        mediaPort: dev.media_port,
-        sidecarPort: dev.sidecar_port,
-      }).catch(() => null);
-
-      const [probe] = await Promise.all([probePromise, refreshDevices()]);
-      if (probe && probe.rtt_ms != null) {
-        setDevices((prev) =>
-          prev.map((item) =>
-            item.id === dev.id || item.name.toLowerCase() === dev.name.toLowerCase()
-              ? {
-                  ...item,
-                  rtt_ms: probe.rtt_ms,
-                  link_mode: probe.link_mode || item.link_mode,
-                  online: true,
-                }
-              : item
-          )
-        );
-      }
+      await probeAllPeerRoutes(dev, true);
       const elapsed = performance.now() - t0;
       if (elapsed < 220) {
         await new Promise((r) => setTimeout(r, 220 - elapsed));
@@ -460,6 +519,15 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    let unlistenAutoSwitch: (() => void) | null = null;
+    listen<boolean>("fastdesk-auto-switch-changed", (ev) => {
+      setWsConfig((cur) => ({ ...cur, auto_switch_better_route: Boolean(ev.payload) }));
+    })
+      .then((fn) => {
+        unlistenAutoSwitch = fn;
+      })
+      .catch(() => {});
+
     const bgCheckTimer = setTimeout(() => {
       checkAppUpdate(false);
     }, 2200);
@@ -479,6 +547,7 @@ export default function ConsoleView({
       if (latencyBadgeTimer.current) window.clearTimeout(latencyBadgeTimer.current);
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenConnect) unlistenConnect();
+      if (unlistenAutoSwitch) unlistenAutoSwitch();
     };
   }, []);
 
@@ -608,12 +677,12 @@ export default function ConsoleView({
       local_name: wsConfig.device_name || "MacBook Pro",
       link_mode: "probing",
       rtt_ms: dev.rtt_ms,
-      protocol_line: "正在并发探测四路候选网络路径...",
+      protocol_line: "正在探测可用网络路径...",
       steps: [
-        { idx: 1, label: "网络寻径", state: "active", ms: null, meta: "竞速中" },
-        { idx: 2, label: "能力与鉴权", state: "pending", ms: null, meta: "" },
-        { idx: 3, label: "虚拟屏挂载", state: "pending", ms: null, meta: "" },
-        { idx: 4, label: "首帧硬解", state: "pending", ms: null, meta: "" },
+        { idx: 1, label: "网络探测", state: "active", ms: null, meta: "探测中" },
+        { idx: 2, label: "设备鉴权", state: "pending", ms: null, meta: "" },
+        { idx: 3, label: "显示配置", state: "pending", ms: null, meta: "" },
+        { idx: 4, label: "硬件解码", state: "pending", ms: null, meta: "" },
       ],
     });
     setTerminalPopover(false);
@@ -636,6 +705,7 @@ export default function ConsoleView({
       keymap_mode: keymapMode,
       virtual_display: virtualDisplay,
       privacy_screen: privacyScreen,
+      preferred_route: dev.preferred_route ?? "auto",
     };
 
     try {
@@ -882,7 +952,13 @@ export default function ConsoleView({
   const activePreview = currentDevice ? previewMap[currentDevice.id] : undefined;
 
   return (
-    <div className="fd-shell" onClick={() => setTerminalPopover(false)}>
+    <div
+      className="fd-shell"
+      onClick={() => {
+        setTerminalPopover(false);
+        setRoutePopoverOpen(false);
+      }}
+    >
       {/* Left Sidebar */}
       <aside className="fd-sidebar">
         <div className="fd-drag-spacer" data-tauri-drag-region />
@@ -1058,7 +1134,7 @@ export default function ConsoleView({
         {/* Workspace & Direct-First P2P Footer */}
         <div
           className="fd-sidebar-footer"
-          title="配置 125-bit 零知识工作区密钥、本机被控状态与可选私有中继"
+          title="工作区密钥、被控权限与中继设置"
           onClick={() => {
             setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
             refreshLocalHostStatus();
@@ -1074,14 +1150,14 @@ export default function ConsoleView({
             />
             <span>
               {wsConfig.direct_only
-                ? "纯 P2P 直连"
+                ? "仅点对点直连"
                 : wsConfig.relay_url.trim()
                 ? "P2P + 自建中继"
-                : "P2P 直连（免中继）"}
+                : "P2P 直连"}
             </span>
           </span>
           <span className="fd-mono" style={{ color: "var(--text-3)" }}>
-            {wsConfig.host_mode_enabled ? "双向" : "仅主控"}
+            {wsConfig.host_mode_enabled ? "允许连入" : "仅主控"}
           </span>
         </div>
       </aside>
@@ -1110,13 +1186,132 @@ export default function ConsoleView({
                 </span>
                 <span className="fd-header-title">{currentDevice.name}</span>
                 {currentDevice.online && !currentDevice.is_self && (
-                  <span
-                    className={`fd-link-badge ${
-                      currentDevice.link_mode === "relay" ? "relay" : ""
-                    }`}
+                  <div
+                    className="fd-route-picker-anchor"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    {linkLabel(currentDevice)}
-                  </span>
+                    <button
+                      className={`fd-route-pill ${
+                        currentDevice.link_mode === "relay" ? "relay" : ""
+                      } ${routePopoverOpen ? "open" : ""}`}
+                      title="点击选择或测试连接链路（连接前/连接中均可切换）"
+                      onClick={() => {
+                        const opening = !routePopoverOpen;
+                        setRoutePopoverOpen(opening);
+                        if (opening && !probingRoutes) {
+                          probeAllPeerRoutes(currentDevice, true);
+                        }
+                      }}
+                    >
+                      <span
+                        className={`fd-route-dot ${
+                          currentDevice.link_mode === "relay" ? "relay" : "direct"
+                        }`}
+                      />
+                      <span>
+                        {currentDevice.preferred_route &&
+                        currentDevice.preferred_route !== "auto"
+                          ? `锁定 · ${routeKindShortName(
+                              currentDevice.preferred_route
+                            )}${
+                              currentDevice.rtt_ms != null
+                                ? ` ${currentDevice.rtt_ms}ms`
+                                : ""
+                            }`
+                          : `自动 · ${linkLabel(currentDevice)}`}
+                      </span>
+                      <ChevronDown size={11.5} strokeWidth={2} />
+                    </button>
+
+                    {routePopoverOpen && (
+                      <div className="fd-route-popover">
+                        <div className="fd-route-pop-head">
+                          <span>连接链路策略</span>
+                          <button
+                            className="fd-route-reprobe-btn"
+                            disabled={probingRoutes}
+                            onClick={() => probeAllPeerRoutes(currentDevice, false)}
+                          >
+                            <RefreshCw
+                              size={11}
+                              className={probingRoutes ? "fd-spin" : ""}
+                            />
+                            <span>{probingRoutes ? "测速中" : "全部测速"}</span>
+                          </button>
+                        </div>
+
+                        <button
+                          className={`fd-route-row ${
+                            !currentDevice.preferred_route ||
+                            currentDevice.preferred_route === "auto"
+                              ? "selected"
+                              : ""
+                          }`}
+                          onClick={() => selectPeerRoute(currentDevice, "auto")}
+                        >
+                          <div className="fd-route-row-left">
+                            <span className="fd-route-dot auto" />
+                            <div className="fd-route-row-copy">
+                              <span className="fd-route-row-title">
+                                自动优选（推荐）
+                              </span>
+                              <span className="fd-route-row-sub">
+                                按实测延迟自动选路 · 当前命中 {linkLabel(currentDevice)}
+                              </span>
+                            </div>
+                          </div>
+                          {(!currentDevice.preferred_route ||
+                            currentDevice.preferred_route === "auto") && (
+                            <Check size={13.5} className="fd-route-check" />
+                          )}
+                        </button>
+
+                        <div className="fd-route-divider" />
+
+                        {(currentDevice.routes || []).map((r) => {
+                          const isLocked = currentDevice.preferred_route === r.kind;
+                          return (
+                            <button
+                              key={r.id}
+                              className={`fd-route-row ${isLocked ? "selected" : ""} ${
+                                !r.available ? "disabled" : ""
+                              }`}
+                              disabled={!r.available}
+                              onClick={() => selectPeerRoute(currentDevice, r.kind)}
+                            >
+                              <div className="fd-route-row-left">
+                                <span
+                                  className={`fd-route-dot ${
+                                    !r.available
+                                      ? "off"
+                                      : r.link_mode === "relay"
+                                      ? "relay"
+                                      : "direct"
+                                  }`}
+                                />
+                                <div className="fd-route-row-copy">
+                                  <span className="fd-route-row-title">{r.label}</span>
+                                  <span className="fd-route-row-sub">{r.detail}</span>
+                                </div>
+                              </div>
+                              <div className="fd-route-row-right">
+                                <span className="fd-route-rtt fd-mono">
+                                  {!r.available
+                                    ? "不可用"
+                                    : r.rtt_ms != null
+                                    ? `${r.rtt_ms} ms`
+                                    : "就绪"}
+                                </span>
+                                {isLocked && (
+                                  <Check size={13.5} className="fd-route-check" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {telemetry?.active && telemetry.host_name === currentDevice.name && (
                   <span className="fd-link-badge">
@@ -1135,7 +1330,7 @@ export default function ConsoleView({
               className={`fd-circle-btn ${
                 drawer === "workspace" ? "active" : ""
               }`}
-              title="私密工作区、双向被控与免 Tailscale P2P 组网"
+              title="工作区与设备配对设置"
               onClick={() => {
                 setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
                 refreshLocalHostStatus();
@@ -1229,7 +1424,7 @@ export default function ConsoleView({
                       <div className="fd-self-toprow">
                         <div className="fd-self-id-group">
                           <span className="fd-self-badge">
-                            当前设备（本机）· 不可远控自身
+                            当前本机
                           </span>
                           <span className="fd-mono fd-self-ip">
                             {currentDevice.ip}
@@ -1281,10 +1476,10 @@ export default function ConsoleView({
                         </span>
                         <span className="fd-status-chip ok">
                           {wsConfig.direct_only
-                            ? "纯 P2P 直连"
+                            ? "仅点对点直连"
                             : wsConfig.relay_url.trim()
-                            ? "P2P + 私有中继"
-                            : "P2P 直连就绪"}
+                            ? "P2P + 自建中继"
+                            : "P2P 直连"}
                         </span>
                       </div>
 
@@ -1553,7 +1748,7 @@ export default function ConsoleView({
                           </div>
                           <span className="fd-c-route-summary fd-mono">
                             {!connectProbe || connectProbe.link_mode === "probing"
-                              ? "四路路径并发测速中"
+                              ? "正在探测路由"
                               : connectProbe.link_mode === "lan"
                               ? `局域网直连${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
@@ -1682,10 +1877,10 @@ export default function ConsoleView({
                         <div className="fd-c-step-well">
                           {(
                             connectProbe?.steps || [
-                              { idx: 1, label: "网络寻径", state: "active", ms: null, meta: "" },
-                              { idx: 2, label: "能力与鉴权", state: "pending", ms: null, meta: "" },
-                              { idx: 3, label: "虚拟屏挂载", state: "pending", ms: null, meta: "" },
-                              { idx: 4, label: "首帧硬解", state: "pending", ms: null, meta: "" },
+                              { idx: 1, label: "网络探测", state: "active", ms: null, meta: "" },
+                              { idx: 2, label: "设备鉴权", state: "pending", ms: null, meta: "" },
+                              { idx: 3, label: "显示配置", state: "pending", ms: null, meta: "" },
+                              { idx: 4, label: "硬件解码", state: "pending", ms: null, meta: "" },
                             ]
                           ).map((st) => (
                             <div
@@ -1759,7 +1954,7 @@ export default function ConsoleView({
                           }}
                         >
                           <Terminal size={14.5} strokeWidth={1.7} />
-                          <span>一键终端</span>
+                          <span>远程终端</span>
                         </button>
 
                         <button
@@ -1793,7 +1988,7 @@ export default function ConsoleView({
 
                       <div className="fd-dock-status-layer">
                         <span className="fd-dock-msg">
-                          {connectProbe?.protocol_line || "正在建立低延迟远控会话..."}
+                          {connectProbe?.protocol_line || "正在建立远控连接..."}
                         </span>
                         <span className="fd-dock-metrics fd-mono">
                           {preset === "smooth_low_bandwidth" ? "60Hz" : "120Hz · 4:4:4"} ·{" "}
@@ -1900,7 +2095,7 @@ export default function ConsoleView({
                         <span className="fd-quick-sub">
                           {forwards.length > 0
                             ? `已活跃 ${forwards.length} 条本地转发`
-                            : "一键映射 Jupyter / TensorBoard / SSH"}
+                            : "映射 Jupyter / TensorBoard / SSH 至本机"}
                         </span>
                       </button>
                     </div>
@@ -1911,7 +2106,7 @@ export default function ConsoleView({
           ) : (
             <section className="fd-stage">
               <div className="fd-section-head">
-                <div className="fd-section-title">工作区全部设备（局域网 · P2P · 兼容网格）</div>
+                <div className="fd-section-title">全部设备</div>
               </div>
               <div className="fd-all-grid">
                 {sortedDevices.map((dev) => (
@@ -2034,8 +2229,8 @@ export default function ConsoleView({
                     value={preset}
                     onChange={(e) => setPreset(e.target.value as QualityPreset)}
                   >
-                    <option value="true_color_office">真彩 10-bit 4:4:4 · 120Hz</option>
-                    <option value="smooth_low_bandwidth">流畅 4:2:0 · 60Hz</option>
+                    <option value="true_color_office">4:4:4 原生色度 (10-bit · 120Hz)</option>
+                    <option value="smooth_low_bandwidth">4:2:0 标准色度 (60Hz)</option>
                   </select>
                 </div>
 
@@ -2055,7 +2250,7 @@ export default function ConsoleView({
                 </div>
 
                 <div className="fd-setting-row">
-                  <span>虚拟超级屏</span>
+                  <span>独立虚拟显示器</span>
                   <button
                     className={`fd-switch ${virtualDisplay ? "on" : ""}`}
                     onClick={() => setVirtualDisplay((v) => !v)}
@@ -2063,10 +2258,27 @@ export default function ConsoleView({
                 </div>
 
                 <div className="fd-setting-row">
-                  <span>防窥隐私屏（熄灭物理屏）</span>
+                  <span>远端屏幕防窥（关闭物理显示）</span>
                   <button
                     className={`fd-switch ${privacyScreen ? "on" : ""}`}
                     onClick={() => setPrivacyScreen((v) => !v)}
+                  />
+                </div>
+
+                <div className="fd-setting-row">
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    <span>发现更优链路时自动切换</span>
+                    <span style={{ fontSize: 11, color: "var(--text-3)" }}>
+                      中继恢复直连或发现更快内网时自动热切，关闭则在顶栏弹出提示
+                    </span>
+                  </div>
+                  <button
+                    className={`fd-switch ${
+                      wsConfig.auto_switch_better_route ? "on" : ""
+                    }`}
+                    onClick={() =>
+                      toggleAutoSwitchBetterRoute(!wsConfig.auto_switch_better_route)
+                    }
                   />
                 </div>
 
@@ -2342,29 +2554,29 @@ export default function ConsoleView({
             {drawer === "workspace" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">零知识工作区与双向互控</span>
+                  <span className="fd-drawer-title">工作区与设备配对</span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
                 </div>
 
                 <div className="fd-zk-note">
-                  默认端到端 P2P 直连，无需中继服务器。同局域网与校园网毫秒直达，跨网自动 UDP 打洞；所有设备名与密钥均在本地派生加密。
+                  设备间优先通过局域网或点对点加密直连；设备名称与会话密钥均在本地派生，不上传明文信息。
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div className="fd-strength-row">
                     <span className="fd-field-label">
-                      工作区密钥（随机生成 125-bit 防撞车）
+                      工作区密钥
                     </span>
                     {keyStrength && (
                       <span className={`fd-strength-badge ${keyStrength.level}`}>
                         {keyStrength.entropy_bits}-bit ·{" "}
                         {keyStrength.collision_safe
-                          ? "零撞车"
+                          ? "高强度"
                           : keyStrength.level === "moderate"
                           ? "中等"
-                          : "偏弱"}
+                          : "较弱"}
                       </span>
                     )}
                   </div>
@@ -2418,7 +2630,7 @@ export default function ConsoleView({
                 {/* Dual-Role Local Host Card */}
                 <div className="fd-host-card">
                   <div className="fd-setting-row">
-                    <span>允许本机作为被控主机（双向互控）</span>
+                    <span>允许其他已配对设备连接本机</span>
                     <button
                       className={`fd-switch ${wsConfig.host_mode_enabled ? "on" : ""}`}
                       onClick={() =>
@@ -2486,7 +2698,7 @@ export default function ConsoleView({
                 </div>
 
                 <div className="fd-setting-row">
-                  <span>仅限纯直连（严禁使用任何中继）</span>
+                  <span>仅使用点对点直连（禁用中继）</span>
                   <button
                     className={`fd-switch ${wsConfig.direct_only ? "on" : ""}`}
                     onClick={() =>
@@ -2499,7 +2711,7 @@ export default function ConsoleView({
                 </div>
 
                 <div className="fd-setting-row">
-                  <span>严格设备白名单（仅已配对 Ed25519 设备可连入）</span>
+                  <span>仅允许已配对设备连入</span>
                   <button
                     className={`fd-switch ${wsConfig.strict_peer_allowlist ? "on" : ""}`}
                     onClick={() =>
@@ -2540,17 +2752,17 @@ export default function ConsoleView({
                 </div>
 
                 <details className="fd-advanced-details">
-                  <summary>高级：自建私有中继节点（可选，默认免中继直连）</summary>
+                  <summary>自建中继服务器（可选）</summary>
                   <div className="fd-advanced-body">
                     <span style={{ fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.45 }}>
-                      两台电脑默认 P2P 打洞或局域网直连。仅在严苛企业防火墙下可部署私有中继（支持 fastdesk-relay-setup 一键脚本）。
+                      默认采用点对点直连。若网络受防火墙限制无法直连，可填入自建中继服务器地址。
                     </span>
                     <div style={{ display: "flex", gap: 6 }}>
                       <input
                         className="fd-input fd-mono"
                         value={relayImportText}
                         onChange={(e) => setRelayImportText(e.target.value)}
-                        placeholder="粘贴 fastdesk://relay?data=... 一键导入"
+                        placeholder="粘贴 fastdesk://relay?data=... 导入配置"
                       />
                       <button
                         className="fd-btn-sm"
@@ -2579,7 +2791,7 @@ export default function ConsoleView({
                       onChange={(e) =>
                         setWsConfig((c) => ({ ...c, rendezvous_url: e.target.value }))
                       }
-                      placeholder="留空默认 P2P 直连"
+                      placeholder="留空使用点对点直连"
                     />
                     <span className="fd-field-label">Relay 中继地址（可选）</span>
                     <input
@@ -2588,9 +2800,9 @@ export default function ConsoleView({
                       onChange={(e) =>
                         setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
                       }
-                      placeholder="留空默认免中继"
+                      placeholder="留空不使用中继"
                     />
-                    <span className="fd-field-label">私有中继访问令牌（可选）</span>
+                    <span className="fd-field-label">中继访问令牌（可选）</span>
                     <div style={{ display: "flex", gap: 6 }}>
                       <input
                         className="fd-input fd-mono"
@@ -2598,7 +2810,7 @@ export default function ConsoleView({
                         onChange={(e) =>
                           setWsConfig((c) => ({ ...c, invite_code: e.target.value }))
                         }
-                        placeholder="无鉴权私服留空即可"
+                        placeholder="未启用令牌校验可留空"
                       />
                       <button
                         className="fd-btn-sm"
@@ -2659,7 +2871,7 @@ export default function ConsoleView({
                       dangerouslySetInnerHTML={{ __html: wsQrSvg }}
                     />
                     <div style={{ fontSize: 11.5, color: "var(--text-2)", textAlign: "center" }}>
-                      用 FastDesk 手机或另一台电脑扫码/粘贴即可直连本机（含本机端到端身份）
+                      使用手机端或另一台电脑扫描二维码即可完成配对
                     </div>
                     <button
                       className="fd-btn-sm"
@@ -2776,7 +2988,7 @@ export default function ConsoleView({
                         padding: "10px 4px",
                       }}
                     >
-                      暂无运行中的转发隧道；可把远端服务直通到本机 127.0.0.1。
+                      暂无活跃转发，可将远端端口映射至本机 127.0.0.1。
                     </span>
                   ) : (
                     forwards.map((f) => (
@@ -2813,7 +3025,7 @@ export default function ConsoleView({
             {drawer === "update" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">软件版本与一键更新</span>
+                  <span className="fd-drawer-title">软件更新</span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
@@ -2890,11 +3102,11 @@ export default function ConsoleView({
 
                       <div className="fd-chip-row">
                         <span className="fd-status-chip">
-                          原地替换免重装配置
+                          保留本地配置
                         </span>
                         {updateInfo.asset_sha256 && (
                           <span className="fd-status-chip ok">
-                            SHA-256 完整性校验
+                            SHA-256 校验
                           </span>
                         )}
                       </div>
@@ -2927,7 +3139,7 @@ export default function ConsoleView({
                           onClick={handleInstallUpdate}
                         >
                           <Download size={13.5} />
-                          <span>一键下载并重启更新至 v{updateInfo.latest_version}</span>
+                          <span>下载并重启更新至 v{updateInfo.latest_version}</span>
                         </button>
                       )}
                     </div>
@@ -2940,7 +3152,7 @@ export default function ConsoleView({
                         </span>
                       </div>
                       <span style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.45 }}>
-                        后续发布新版本后，顶栏更新图标会自动亮起提示，点击即可在应用内直接完成校验、原地替换并自动重启，无需手动打开浏览器下载安装包。
+                        发现新版本时顶栏将显示提示，可在此直接完成下载校验并重启更新。
                       </span>
                       {lastCheckedTime && (
                         <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>

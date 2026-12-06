@@ -33,9 +33,9 @@ struct WorkspaceOnboardingView: View {
                                 .foregroundColor(.accentColor)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("零知识加密工作区")
+                            Text("工作区与设备配对")
                                 .font(.headline)
-                            Text("PBKDF2 100k + BLAKE3 + ChaCha20Poly1305，服务端只见盲化房间号。")
+                            Text("设备名称与会话密钥均在本地派生加密，支持局域网与点对点直连。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -43,15 +43,15 @@ struct WorkspaceOnboardingView: View {
                     .padding(.vertical, 4)
                 }
 
-                Section("工作区密语与校验") {
+                Section("工作区密钥") {
                     HStack {
                         if revealPassphrase {
-                            TextField("输入或生成工作区密语", text: $config.passphrase)
+                            TextField("输入或生成工作区密钥", text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.body, design: .monospaced))
                         } else {
-                            SecureField("输入或生成工作区密语", text: $config.passphrase)
+                            SecureField("输入或生成工作区密钥", text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -69,33 +69,33 @@ struct WorkspaceOnboardingView: View {
                             config.passphrase = RustCoreBridge.generatePassphrase()
                             errorMessage = nil
                         } label: {
-                            Label("随机生成密语", systemImage: "wand.and.stars")
+                            Label("随机生成密钥", systemImage: "wand.and.stars")
                         }
                         Spacer()
-                        Text("房间指纹 \(derivedNamespacePreview)")
+                        Text("工作区标识 \(derivedNamespacePreview)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
 
-                    TextField("私有中继访问令牌（仅自建中继需要，留空默认直连）", text: $config.inviteCode)
+                    TextField("中继访问令牌（可选，留空使用直连）", text: $config.inviteCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
 
-                Section("P2P 与可选自建中继") {
-                    TextField("Rendezvous 服务地址（留空使用局域网与 P2P 直连）", text: $config.rendezvousURL)
+                Section("网络与自建中继（可选）") {
+                    TextField("Rendezvous 地址（可选）", text: $config.rendezvousURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.subheadline, design: .monospaced))
 
-                    TextField("私有中继 Relay 地址（可选）", text: $config.relayURL)
+                    TextField("Relay 中继地址（可选）", text: $config.relayURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.subheadline, design: .monospaced))
 
-                    SecureField("Sidecar Trust Token (办公侧通道鉴权)", text: $config.trustToken)
+                    SecureField("Sidecar 访问令牌（可选）", text: $config.trustToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }

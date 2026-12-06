@@ -1195,7 +1195,7 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         ctrl->_menuExpanded = expanded ? YES : NO;
-        ctrl->_overlayHeight = expanded ? MAX(620.0, height) : kTopBarHeight;
+        ctrl->_overlayHeight = expanded ? (height > kTopBarHeight ? height : 620.0) : kTopBarHeight;
         if (expanded) {
             [ctrl cancelFsHideTimer];
             ctrl->_fsTopBarVisible = YES;

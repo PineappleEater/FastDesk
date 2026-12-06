@@ -87,10 +87,10 @@
 <body>
   <main class="wrap">
     <section class="hero">
-      <span class="badge">HEVC 10-bit 4:4:4 · 120Hz · 零知识 P2P 直连</span>
+      <span class="badge">HEVC 10-bit 4:4:4 · 120Hz · 点对点加密直连</span>
       <h1>FastDesk</h1>
       <p class="sub">
-        安装即连，无需额外装组网工具，也无需暴露内网。同局域网与校园网毫秒直连，跨网自动 QUIC UDP 打洞。
+        安装即可配对互连，无需额外部署组网工具或暴露内网端口。优先使用局域网与校园网直连，跨网支持 QUIC 点对点连接。
       </p>
       <div class="cta-row" id="downloads">
         <a class="btn primary" id="btn-mac" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg">下载 macOS 版 (.dmg)</a>
@@ -106,8 +106,8 @@
         <p>设备名与画面由你的 125-bit 随机工作区密钥在本地派生 ChaCha20Poly1305 与 HMAC 加密；第三方及服务器无法解密或连入你的电脑。</p>
       </div>
       <div class="card">
-        <h3>直连优先智能寻径</h3>
-        <p>默认零中继：优先 mDNS 局域网与校园内网直连，跨网自动 QUIC UDP 打洞；进阶用户可选部署私有中继兜底。</p>
+        <h3>直连优先网络寻径</h3>
+        <p>默认无需中继服务器：优先通过 mDNS 局域网与校园网直连，跨网建立 QUIC 点对点连接；受限网络下可选配置自建中继。</p>
       </div>
       <div class="card">
         <h3>每台电脑双向互控</h3>
@@ -125,8 +125,8 @@
         </div>
         <div class="card">
           <span class="step-num">STEP 02</span>
-          <h3>随机生成 125-bit 工作区密钥</h3>
-          <p>点击左上角盾牌图标 → 随机生成 125-bit 防撞车密钥 → 点击「保存并应用」（默认纯 P2P 直连，无需配置服务器）。</p>
+          <h3>生成 125-bit 工作区密钥</h3>
+          <p>点击右上角工作区图标 → 生成 125-bit 随机密钥 → 点击「保存并应用」（默认点对点直连，无需配置服务器）。</p>
         </div>
         <div class="card">
           <span class="step-num">STEP 03</span>

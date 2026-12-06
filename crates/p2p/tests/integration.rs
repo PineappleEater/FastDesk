@@ -1,7 +1,7 @@
 use fastdesk_p2p::crypto::{decrypt_meta, derive_workspace_keys, encrypt_meta};
 use fastdesk_p2p::rendezvous::{announce_self, fetch_workspace_peers};
 use fastdesk_p2p::tunnel::{
-    spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge,
+    spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge, TunnelDialMode,
 };
 use fastdesk_proto::{DeviceAnnouncement, OsKind};
 use fastdesk_relay_server::{start_fastdesk_server, RelayServerSettings};
@@ -303,4 +303,103 @@ async fn direct_only_and_allowlist_isolation() {
     let resp_str = String::from_utf8_lossy(&resp[..n]);
     assert!(resp_str.contains("Authorization: Bearer TRUSTED-SIDECAR-SECRET"));
     assert!(resp_str.contains("X-FastDesk-Token: TRUSTED-SIDECAR-SECRET"));
+}
+
+#[tokio::test]
+async fn relay_only_mode_forces_relay_and_prewarm_switches_cleanly() {
+    let srv = start_fastdesk_server(RelayServerSettings {
+        relay_bind: "127.0.0.1:0".into(),
+        rendezvous_bind: "127.0.0.1:0".into(),
+        require_invite: false,
+        ..Default::default()
+    })
+    .await
+    .expect("start local relay");
+    let relay_url = srv.relay_url.to_string();
+    let keys = derive_workspace_keys("SWITCH-TEST-9G4M2-7X8K1-3P5Q9").unwrap();
+
+    let host = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind host");
+
+    let client = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind client");
+
+    let echo_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sidecar_port = echo_tcp.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = echo_tcp.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+
+    let host_cfg = HostTunnelConfig::for_apollo_and_sidecar(
+        keys.auth_key,
+        27989,
+        sidecar_port,
+        Some("SWITCH-TOK".into()),
+    );
+    let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let _accept = spawn_host_acceptor(host.endpoint.clone(), slot);
+
+    let host_ep = host.endpoint_id().to_string();
+    let host_addrs = host.direct_addrs();
+
+    // 1. Force RelayOnly even though both nodes are on loopback!
+    let relay_bridge = TunnelBridge::connect_with_mode(
+        &client,
+        &host_ep,
+        &host_addrs,
+        Some(&relay_url),
+        &keys.auth_key,
+        27989,
+        sidecar_port,
+        TunnelDialMode::RelayOnly,
+    )
+    .await
+    .expect("relay-only connect");
+    let relay_st = relay_bridge.path_status();
+    assert!(relay_st.is_relay, "RelayOnly MUST use relay path, got {:?}", relay_st);
+    assert_eq!(relay_st.link_mode, "relay");
+
+    // 2. Background prewarm DirectPreferred while relay_bridge is still alive (zero local port collision!)
+    let prewarmed = TunnelBridge::prewarm_connect(
+        &client,
+        &host_ep,
+        &host_addrs,
+        Some(&relay_url),
+        &keys.auth_key,
+        TunnelDialMode::DirectPreferred,
+    )
+    .await
+    .expect("prewarm direct");
+    assert!(
+        !prewarmed.status.is_relay,
+        "DirectPreferred on localhost should reach direct IP, got {:?}",
+        prewarmed.status
+    );
+
+    // 3. Drop old bridge and activate prewarmed direct bridge cleanly
+    drop(relay_bridge);
+    let direct_bridge = TunnelBridge::activate_prewarmed(prewarmed, 27989, sidecar_port)
+        .await
+        .expect("activate prewarmed direct");
+    assert!(!direct_bridge.path_status().is_relay);
+
+    drop(direct_bridge);
+    srv.shutdown().await;
 }

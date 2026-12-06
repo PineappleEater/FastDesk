@@ -1,8 +1,13 @@
 use crate::crypto::{derive_workspace_keys, WorkspaceKeys};
 use crate::lan::LanBeacon;
 use crate::rendezvous::{announce_self, fetch_workspace_peers};
-use crate::tunnel::{spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge};
-use fastdesk_proto::{DeviceAnnouncement, OsKind, PeerDevice, WorkspaceConfig};
+use crate::tunnel::{
+    spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, PrewarmedTunnel, TunnelBridge,
+    TunnelDialMode,
+};
+use fastdesk_proto::{
+    DeviceAnnouncement, OsKind, PeerDevice, RouteCandidate, RouteKind, WorkspaceConfig,
+};
 use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -301,24 +306,103 @@ impl P2pRuntime {
         let region = relay_region_from_url(&cfg.relay_url);
         let tunnels_guard = self.tunnels.lock().await;
         for (_, (ann, transport_label)) in by_id {
-            let tunnel_st = tunnels_guard.get(&ann.endpoint_id).map(|b| b.path_status());
-            let (link_mode, rtt_ms) = match tunnel_st {
-                Some(st) => (st.link_mode, st.rtt_ms),
+            let live_bridge = tunnels_guard
+                .get(&ann.endpoint_id)
+                .filter(|b| !b.is_closed());
+            let tunnel_st = live_bridge.map(|b| b.path_status());
+            let dial_mode = live_bridge.map(|b| b.dial_mode());
+
+            let (link_mode, rtt_ms, direct_detail) = match &tunnel_st {
+                Some(st) => {
+                    let det = st
+                        .remote_addr
+                        .clone()
+                        .unwrap_or_else(|| "已建立加密中继隧道".into());
+                    (st.link_mode.clone(), st.rtt_ms, det)
+                }
                 None => {
-                    let has_lan = ann.direct_addrs.iter().any(|a| a.starts_with("192.168."));
-                    let has_campus = ann
-                        .direct_addrs
-                        .iter()
-                        .any(|a| a.starts_with("10.") || a.starts_with("172."));
-                    if has_lan {
-                        ("lan".into(), Some(2))
-                    } else if has_campus {
-                        ("campus".into(), Some(5))
-                    } else {
-                        ("direct".into(), None)
-                    }
+                    let short_ep: String = ann.endpoint_id.chars().take(10).collect();
+                    ("direct".into(), None, format!("QUIC 端到端 · {short_ep}…"))
                 }
             };
+
+            let eff_relay_url = if cfg.direct_only {
+                None
+            } else {
+                ann.relay_url.clone().or_else(|| {
+                    let u = cfg.relay_url.trim();
+                    if u.is_empty() {
+                        None
+                    } else {
+                        Some(u.to_string())
+                    }
+                })
+            };
+
+            let mut routes = Vec::new();
+            let p2p_direct_rtt = tunnel_st
+                .as_ref()
+                .filter(|st| !st.is_relay)
+                .and_then(|st| st.rtt_ms);
+            let p2p_direct_mode = tunnel_st
+                .as_ref()
+                .filter(|st| !st.is_relay)
+                .map(|st| st.link_mode.clone())
+                .unwrap_or_else(|| "direct".into());
+            routes.push(RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: ann.endpoint_id.clone(),
+                detail: if tunnel_st.as_ref().map(|s| !s.is_relay).unwrap_or(false) {
+                    direct_detail
+                } else {
+                    "QUIC 打洞直连（端到端加密）".into()
+                },
+                link_mode: p2p_direct_mode,
+                available: true,
+                rtt_ms: p2p_direct_rtt,
+                media_port: ann.media_port,
+                sidecar_port: ann.sidecar_port,
+                relay_url: eff_relay_url.clone(),
+                direct_addrs: ann.direct_addrs.clone(),
+            });
+
+            let relay_rtt = tunnel_st
+                .as_ref()
+                .filter(|st| st.is_relay || dial_mode == Some(TunnelDialMode::RelayOnly))
+                .and_then(|st| st.rtt_ms);
+            let relay_label = if eff_relay_url.is_some() {
+                "私有中继 (Relay)".into()
+            } else {
+                "加密中继 (Relay)".into()
+            };
+            routes.push(RouteCandidate {
+                id: "p2p_relay".into(),
+                kind: RouteKind::P2pRelay,
+                label: relay_label,
+                target: ann.endpoint_id.clone(),
+                detail: if cfg.direct_only {
+                    "已启用「仅使用点对点直连」".into()
+                } else if let Some(ref u) = eff_relay_url {
+                    format!("经自建节点 {u}")
+                } else {
+                    "QUIC 端到端加密中继转发".into()
+                },
+                link_mode: "relay".into(),
+                available: !cfg.direct_only,
+                rtt_ms: relay_rtt,
+                media_port: ann.media_port,
+                sidecar_port: ann.sidecar_port,
+                relay_url: eff_relay_url.clone(),
+                direct_addrs: Vec::new(),
+            });
+
+            let pref = cfg
+                .peer_route_prefs
+                .get(&ann.hostname.to_lowercase())
+                .copied()
+                .unwrap_or(RouteKind::Auto);
 
             out.push(PeerDevice {
                 id: ann.endpoint_id.clone(),
@@ -341,13 +425,96 @@ impl P2pRuntime {
                 rtt_ms,
                 endpoint_id: Some(ann.endpoint_id),
                 direct_addrs: ann.direct_addrs,
-                relay_url: if cfg.direct_only { None } else { ann.relay_url },
+                relay_url: eff_relay_url,
                 ssh_user: ann.ssh_user,
+                routes,
+                preferred_route: pref,
             });
         }
         drop(tunnels_guard);
 
         out
+    }
+
+    async fn peer_dial_hints(&self, endpoint_id: &str) -> (Vec<String>, Option<String>) {
+        let cfg = self.cfg.lock().await.clone();
+        let from_cache = {
+            let cache = self.cached_peers.lock().await;
+            cache
+                .iter()
+                .find(|(a, _)| a.endpoint_id == endpoint_id)
+                .map(|(a, _)| (a.direct_addrs.clone(), a.relay_url.clone()))
+        };
+        if let Some((addrs, r)) = from_cache {
+            let eff_r = if cfg.direct_only {
+                None
+            } else {
+                r.or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+            };
+            return (addrs, eff_r);
+        }
+        if let Some(kp) = cfg.known_peers.iter().find(|k| k.endpoint_id == endpoint_id) {
+            let eff_r = if cfg.direct_only {
+                None
+            } else {
+                kp.relay_url
+                    .clone()
+                    .or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+            };
+            return (kp.direct_addrs.clone(), eff_r);
+        }
+        let eff_r = if cfg.direct_only {
+            None
+        } else {
+            Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty())
+        };
+        (Vec::new(), eff_r)
+    }
+
+    pub async fn prewarm_tunnel_for_peer(
+        &self,
+        endpoint_id: &str,
+        dial_mode: TunnelDialMode,
+    ) -> Result<PrewarmedTunnel, String> {
+        let cfg = self.cfg.lock().await.clone();
+        let keys = derive_workspace_keys(&cfg.passphrase)?;
+        let (direct_addrs, relay_url) = self.peer_dial_hints(endpoint_id).await;
+        TunnelBridge::prewarm_connect(
+            &self.node,
+            endpoint_id,
+            &direct_addrs,
+            relay_url.as_deref(),
+            &keys.auth_key,
+            dial_mode,
+        )
+        .await
+    }
+
+    pub async fn install_prewarmed_tunnel(
+        &self,
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        let ep_id = prewarmed.host_endpoint_id.clone();
+        // Drop any old bridge for this peer first so 127.0.0.1 media UDP ports are immediately free
+        {
+            let mut guard = self.tunnels.lock().await;
+            guard.remove(&ep_id);
+        }
+        let bridge = TunnelBridge::activate_prewarmed(prewarmed, media_port, sidecar_port).await?;
+        let st = bridge.path_status();
+        let local_ip = bridge.local_ip.clone();
+        let bridge_arc = Arc::new(bridge);
+        self.tunnels
+            .lock()
+            .await
+            .insert(ep_id, Arc::clone(&bridge_arc));
+        Ok((local_ip, st.link_mode, st.rtt_ms, bridge_arc))
+    }
+
+    pub async fn drop_tunnel_for_peer(&self, endpoint_id: &str) {
+        self.tunnels.lock().await.remove(endpoint_id);
     }
 
     pub async fn ensure_tunnel_for_peer(
@@ -356,56 +523,49 @@ impl P2pRuntime {
         media_port: u16,
         sidecar_port: u16,
     ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        self.ensure_tunnel_for_peer_with_mode(
+            endpoint_id,
+            media_port,
+            sidecar_port,
+            TunnelDialMode::Auto,
+        )
+        .await
+    }
+
+    pub async fn ensure_tunnel_for_peer_with_mode(
+        &self,
+        endpoint_id: &str,
+        media_port: u16,
+        sidecar_port: u16,
+        dial_mode: TunnelDialMode,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
         {
             let mut guard = self.tunnels.lock().await;
             if let Some(existing) = guard.get(endpoint_id) {
-                let st = existing.path_status();
-                return Ok((
-                    existing.local_ip.clone(),
-                    st.link_mode,
-                    st.rtt_ms,
-                    Arc::clone(existing),
-                ));
+                let mode_compatible = match (existing.dial_mode(), dial_mode) {
+                    (a, b) if a == b => true,
+                    (TunnelDialMode::DirectPreferred, TunnelDialMode::Auto)
+                    | (TunnelDialMode::Auto, TunnelDialMode::DirectPreferred) => {
+                        !existing.path_status().is_relay
+                    }
+                    _ => false,
+                };
+                if !existing.is_closed() && mode_compatible {
+                    let st = existing.path_status();
+                    return Ok((
+                        existing.local_ip.clone(),
+                        st.link_mode,
+                        st.rtt_ms,
+                        Arc::clone(existing),
+                    ));
+                }
+                guard.remove(endpoint_id);
             }
-            let _ = &mut guard;
         }
 
-        let cfg = self.cfg.lock().await.clone();
-        let keys = derive_workspace_keys(&cfg.passphrase)?;
-
-        let (direct_addrs, relay_url) = {
-            let cache = self.cached_peers.lock().await;
-            cache
-                .iter()
-                .find(|(a, _)| a.endpoint_id == endpoint_id)
-                .map(|(a, _)| (a.direct_addrs.clone(), a.relay_url.clone()))
-                .unwrap_or_default()
-        };
-
-        let bridge = TunnelBridge::connect(
-            &self.node,
-            endpoint_id,
-            &direct_addrs,
-            if cfg.direct_only {
-                None
-            } else {
-                relay_url.as_deref()
-            },
-            &keys.auth_key,
-            media_port,
-            sidecar_port,
-        )
-        .await?;
-
-        let st = bridge.path_status();
-        let local_ip = bridge.local_ip.clone();
-        let bridge_arc = Arc::new(bridge);
-        self.tunnels
-            .lock()
+        let prewarmed = self.prewarm_tunnel_for_peer(endpoint_id, dial_mode).await?;
+        self.install_prewarmed_tunnel(prewarmed, media_port, sidecar_port)
             .await
-            .insert(endpoint_id.to_string(), Arc::clone(&bridge_arc));
-
-        Ok((local_ip, st.link_mode, st.rtt_ms, bridge_arc))
     }
 
     pub async fn announce_controller_presence(&self, local_name: &str) -> Result<(), String> {

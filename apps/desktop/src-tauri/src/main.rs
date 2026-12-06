@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod routing;
 mod sidecar_client;
 mod updater;
 
@@ -13,14 +14,15 @@ use fastdesk_p2p::crypto::{
     PassphraseStrength, QrPairingPayload, RelayConfigPayload,
 };
 use fastdesk_p2p::rendezvous::verify_invite_and_quota;
-use fastdesk_p2p::tunnel::TunnelBridge;
+use fastdesk_p2p::tunnel::{PrewarmedTunnel, TunnelBridge, TunnelDialMode};
 use fastdesk_p2p::{detect_local_media_port, P2pRuntime};
 use fastdesk_proto::{
-    KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset, StreamConfig,
-    StreamTelemetry, WorkspaceConfig,
+    KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset, RouteCandidate,
+    RouteKind, StreamConfig, StreamTelemetry, WorkspaceConfig,
 };
 use fastdesk_transport::{
-    discover_tailscale_peers, get_tailscale_relay_summary, merge_discovered_peers,
+    discover_tailscale_peers, get_tailscale_relay_summary, merge_discovered_peers_with_prefs,
+    probe_apollo, probe_fast_lan_candidate, select_best_route,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -49,14 +51,45 @@ use fastdesk_render_win::{
 };
 
 struct ActiveSessionMeta {
+    peer_name: String,
+    raw_target: String,
     host_ip: String,
     sidecar_port: u16,
+    remote_media_port: u16,
+    remote_sidecar_port: u16,
     clip_stop: Arc<AtomicBool>,
+    monitor_stop: Arc<AtomicBool>,
     last_privacy: bool,
     current_config: StreamConfig,
     link_mode: String,
     _relay_region: String,
+    active_route_kind: RouteKind,
+    active_route_label: String,
+    active_rtt_ms: Option<u32>,
+    last_switch_at: Instant,
     _bridge: Option<Arc<TunnelBridge>>,
+}
+
+#[derive(Clone, Serialize)]
+struct BetterRouteEvent {
+    route_kind: RouteKind,
+    route_label: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    current_label: String,
+    current_rtt_ms: Option<u32>,
+    detail: String,
+}
+
+#[derive(Clone, Serialize)]
+struct RouteSwitchedEvent {
+    route_kind: RouteKind,
+    route_label: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    bitrate_kbps: u32,
+    auto_triggered: bool,
+    seamless: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -124,6 +157,7 @@ impl AppState {
         if let Ok(mut g) = self.meta.lock() {
             if let Some(m) = g.take() {
                 m.clip_stop.store(true, Ordering::Relaxed);
+                m.monitor_stop.store(true, Ordering::Relaxed);
                 return Some((m.host_ip, m.sidecar_port));
             }
         }
@@ -352,23 +386,35 @@ fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String
             .peer_catalog
             .lock()
             .ok()
-            .and_then(|m| m.get(ip_or_ep).and_then(|d| d.ssh_user.clone()))
+            .and_then(|m| {
+                routing::find_peer_in_catalog(&m, ip_or_ep).and_then(|d| d.ssh_user)
+            })
             .or_else(|| std::env::var("USER").ok())
             .or_else(|| std::env::var("USERNAME").ok())
             .unwrap_or_else(|| "admin".into());
         return Ok(format!("{user}@{ip_or_ep}"));
     }
     if let Ok(map) = state.peer_catalog.lock() {
-        if let Some(dev) = map.get(ip_or_ep) {
+        if let Some(dev) = routing::find_peer_in_catalog(&map, ip_or_ep) {
+            let user = dev
+                .ssh_user
+                .clone()
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_else(|| "admin".into());
+            // Prefer reachable LAN or Tailscale IP from unified routes
+            for pref_kind in [RouteKind::LanDirect, RouteKind::Tailscale] {
+                if let Some(r) = dev
+                    .routes
+                    .iter()
+                    .find(|r| r.kind == pref_kind && r.available && r.target.parse::<IpAddr>().is_ok())
+                {
+                    return Ok(format!("{user}@{}", r.target));
+                }
+            }
             for addr in &dev.direct_addrs {
                 let host_ip = addr.split(':').next().unwrap_or("").trim();
                 if let Ok(IpAddr::V4(v4)) = host_ip.parse::<IpAddr>() {
                     if v4.is_private() {
-                        let user = dev
-                            .ssh_user
-                            .clone()
-                            .or_else(|| std::env::var("USER").ok())
-                            .unwrap_or_else(|| "admin".into());
                         return Ok(format!("{user}@{v4}"));
                     }
                 }
@@ -426,9 +472,11 @@ async fn resolve_peer_endpoint(
         map.insert(target.to_string(), (link_mode.clone(), region_label.into()));
     }
     if let Ok(mut cat) = state.peer_catalog.lock() {
-        if let Some(dev) = cat.get_mut(target) {
-            dev.link_mode = link_mode.clone();
-            dev.rtt_ms = rtt_ms;
+        for dev in cat.values_mut() {
+            if dev.ip == target || dev.endpoint_id.as_deref() == Some(target) {
+                dev.link_mode = link_mode.clone();
+                dev.rtt_ms = rtt_ms;
+            }
         }
     }
     Ok((local_ip, eff_sport, eff_mport, link_mode, Some(bridge)))
@@ -707,13 +755,12 @@ async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
-async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
+async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
 
     let mut p2p_peers = Vec::new();
     if !cfg.passphrase.trim().is_empty() {
-        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+        if let Ok(rt) = ensure_p2p_runtime(state).await {
             let _ = rt.announce_controller_presence(&cfg.device_name).await;
             p2p_peers = rt.discover_workspace_peers().await;
         }
@@ -727,18 +774,463 @@ async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>,
         Vec::new()
     };
 
-    let list = merge_discovered_peers(p2p_peers, ts_peers);
+    let prefs = cfg.peer_route_prefs.clone();
+    let list = tauri::async_runtime::spawn_blocking(move || {
+        merge_discovered_peers_with_prefs(p2p_peers, ts_peers, &prefs, true)
+    })
+    .await
+    .unwrap_or_default();
+
     if let Ok(mut map) = state.peer_links.lock() {
         for d in &list {
             map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
+            for r in &d.routes {
+                if !r.target.is_empty() {
+                    map.insert(r.target.clone(), (r.link_mode.clone(), d.relay_region.clone()));
+                }
+            }
         }
     }
     if let Ok(mut cat) = state.peer_catalog.lock() {
+        cat.clear();
         for d in &list {
-            cat.insert(d.ip.clone(), d.clone());
+            cat.insert(d.name.to_lowercase(), d.clone());
         }
     }
-    Ok(list)
+    list
+}
+
+#[tauri::command]
+async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
+    Ok(refresh_catalog_inner(&state).await)
+}
+
+#[tauri::command]
+async fn set_peer_route_preference(
+    state: State<'_, AppState>,
+    peer_name: String,
+    route_kind: RouteKind,
+) -> Result<WorkspaceConfig, String> {
+    let key = peer_name.trim().to_lowercase();
+    if key.is_empty() {
+        return Err("无效的设备名".into());
+    }
+    let next_cfg = {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        if route_kind == RouteKind::Auto {
+            cfg.peer_route_prefs.remove(&key);
+        } else {
+            cfg.peer_route_prefs.insert(key.clone(), route_kind);
+        }
+        persist_workspace_config(&cfg)?;
+        cfg.clone()
+    };
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        if let Some(dev) = cat.get_mut(&key) {
+            dev.preferred_route = route_kind;
+            if let Some(best) = select_best_route(&dev.routes, route_kind).cloned() {
+                if !best.target.is_empty() {
+                    dev.ip = best.target;
+                }
+                dev.link_mode = best.link_mode;
+                dev.rtt_ms = best.rtt_ms;
+            }
+        }
+    }
+    Ok(next_cfg)
+}
+
+#[tauri::command]
+async fn set_auto_switch_better_route(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<WorkspaceConfig, String> {
+    let next_cfg = {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.auto_switch_better_route = enabled;
+        persist_workspace_config(&cfg)?;
+        cfg.clone()
+    };
+    let _ = app.emit("fastdesk-auto-switch-changed", enabled);
+    Ok(next_cfg)
+}
+
+async fn probe_peer_routes_inner(
+    state: &AppState,
+    peer_key: &str,
+    live_p2p_probe: bool,
+) -> Result<Vec<RouteCandidate>, String> {
+    let mut dev = {
+        let cat = state.peer_catalog.lock().map_err(|e| e.to_string())?;
+        routing::find_peer_in_catalog(&cat, peer_key)
+    };
+    if dev.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        let cat = state.peer_catalog.lock().map_err(|e| e.to_string())?;
+        dev = routing::find_peer_in_catalog(&cat, peer_key);
+    }
+    let mut dev = dev.ok_or_else(|| format!("未找到设备 {peer_key}"))?;
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let norm_name = dev.name.to_lowercase();
+
+    // 1. Collect all private direct address hints for LAN probing
+    let mut all_addrs = dev.direct_addrs.clone();
+    for r in &dev.routes {
+        for a in &r.direct_addrs {
+            if !all_addrs.contains(a) {
+                all_addrs.push(a.clone());
+            }
+        }
+    }
+    let mport = dev.media_port;
+    let sport = dev.sidecar_port;
+
+    // Run LAN probe & Tailscale probe concurrently
+    let lan_fut = tauri::async_runtime::spawn_blocking(move || {
+        probe_fast_lan_candidate(&all_addrs, mport, sport)
+    });
+    let ts_enabled = cfg.enable_tailscale_fallback;
+    let ts_name = norm_name.clone();
+    let ts_fut = tauri::async_runtime::spawn_blocking(move || {
+        if !ts_enabled {
+            return None;
+        }
+        discover_tailscale_peers()
+            .into_iter()
+            .find(|p| !p.is_self && p.name.to_lowercase() == ts_name)
+            .and_then(|p| p.routes.into_iter().find(|r| r.kind == RouteKind::Tailscale))
+    });
+
+    // Check active session bridge (if any) so we avoid redialing an already-active iroh path
+    let active_bridge_info = state.meta.lock().ok().and_then(|g| {
+        let m = g.as_ref()?;
+        if m.peer_name.to_lowercase() != norm_name {
+            return None;
+        }
+        m._bridge
+            .as_ref()
+            .map(|b| (b.dial_mode(), b.path_status(), b.host_endpoint_id.clone()))
+    });
+
+    let ep_opt = dev.endpoint_id.clone();
+    let direct_only = cfg.direct_only;
+    let custom_relay = cfg.relay_url.trim().to_string();
+
+    // Probe P2P direct & relay concurrently when requested
+    let p2p_direct_fut = async {
+        let Some(ref ep) = ep_opt else {
+            return RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: String::new(),
+                detail: "同步工作区密钥后启用免 Tailscale 打洞".into(),
+                link_mode: "direct".into(),
+                available: false,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                direct_addrs: Vec::new(),
+            };
+        };
+        if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
+            if &b_ep == ep && dm != TunnelDialMode::RelayOnly && !st.is_relay {
+                return RouteCandidate {
+                    id: "p2p_direct".into(),
+                    kind: RouteKind::P2pDirect,
+                    label: routing::route_label_for_kind(RouteKind::P2pDirect, &st.link_mode, ""),
+                    target: ep.clone(),
+                    detail: st
+                        .remote_addr
+                        .unwrap_or_else(|| "当前活跃 QUIC 直连".into()),
+                    link_mode: st.link_mode,
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    direct_addrs: dev.direct_addrs.clone(),
+                };
+            }
+        }
+        if live_p2p_probe {
+            if let Ok(rt) = ensure_p2p_runtime(state).await {
+                if let Ok(Ok(pw)) = tokio::time::timeout(
+                    Duration::from_millis(4200),
+                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::DirectPreferred),
+                )
+                .await
+                {
+                    let st = pw.status.clone();
+                    pw.close();
+                    let label = routing::route_label_for_kind(
+                        RouteKind::P2pDirect,
+                        &st.link_mode,
+                        "",
+                    );
+                    let detail = if st.is_relay {
+                        "当前 NAT 未打通直连（将回退中继）".into()
+                    } else {
+                        st.remote_addr
+                            .map(|a| format!("QUIC 直连 · {a}"))
+                            .unwrap_or_else(|| "QUIC 直连已就绪".into())
+                    };
+                    return RouteCandidate {
+                        id: "p2p_direct".into(),
+                        kind: RouteKind::P2pDirect,
+                        label,
+                        target: ep.clone(),
+                        detail,
+                        link_mode: st.link_mode,
+                        available: true,
+                        rtt_ms: st.rtt_ms,
+                        media_port: mport,
+                        sidecar_port: sport,
+                        relay_url: if custom_relay.is_empty() {
+                            None
+                        } else {
+                            Some(custom_relay.clone())
+                        },
+                        direct_addrs: dev.direct_addrs.clone(),
+                    };
+                }
+            }
+        }
+        dev.routes
+            .iter()
+            .find(|r| r.kind == RouteKind::P2pDirect)
+            .cloned()
+            .unwrap_or_else(|| RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: ep.clone(),
+                detail: "QUIC 打洞直连（端到端加密）".into(),
+                link_mode: "direct".into(),
+                available: true,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                direct_addrs: dev.direct_addrs.clone(),
+            })
+    };
+
+    let p2p_relay_fut = async {
+        let Some(ref ep) = ep_opt else {
+            return None;
+        };
+        if direct_only {
+            return Some(RouteCandidate {
+                id: "p2p_relay".into(),
+                kind: RouteKind::P2pRelay,
+                label: "加密中继 (Relay)".into(),
+                target: ep.clone(),
+                detail: "工作区已开启「仅限纯直连」".into(),
+                link_mode: "relay".into(),
+                available: false,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                direct_addrs: Vec::new(),
+            });
+        }
+        if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
+            if &b_ep == ep && (dm == TunnelDialMode::RelayOnly || st.is_relay) {
+                return Some(RouteCandidate {
+                    id: "p2p_relay".into(),
+                    kind: RouteKind::P2pRelay,
+                    label: if custom_relay.is_empty() {
+                        "加密中继 (Relay)".into()
+                    } else {
+                        "私有中继 (Relay)".into()
+                    },
+                    target: ep.clone(),
+                    detail: if custom_relay.is_empty() {
+                        "当前活跃 QUIC 加密中继".into()
+                    } else {
+                        format!("经 {custom_relay}")
+                    },
+                    link_mode: "relay".into(),
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    direct_addrs: Vec::new(),
+                });
+            }
+        }
+        if live_p2p_probe {
+            if let Ok(rt) = ensure_p2p_runtime(state).await {
+                if let Ok(Ok(pw)) = tokio::time::timeout(
+                    Duration::from_millis(5000),
+                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::RelayOnly),
+                )
+                .await
+                {
+                    let st = pw.status.clone();
+                    pw.close();
+                    return Some(RouteCandidate {
+                        id: "p2p_relay".into(),
+                        kind: RouteKind::P2pRelay,
+                        label: if custom_relay.is_empty() {
+                            "加密中继 (Relay)".into()
+                        } else {
+                            "私有中继 (Relay)".into()
+                        },
+                        target: ep.clone(),
+                        detail: if custom_relay.is_empty() {
+                            "QUIC 端到端加密中继可用".into()
+                        } else {
+                            format!("经私有中继 {custom_relay}")
+                        },
+                        link_mode: "relay".into(),
+                        available: true,
+                        rtt_ms: st.rtt_ms,
+                        media_port: mport,
+                        sidecar_port: sport,
+                        relay_url: if custom_relay.is_empty() {
+                            None
+                        } else {
+                            Some(custom_relay.clone())
+                        },
+                        direct_addrs: Vec::new(),
+                    });
+                }
+            }
+        }
+        Some(
+            dev.routes
+                .iter()
+                .find(|r| r.kind == RouteKind::P2pRelay)
+                .cloned()
+                .unwrap_or_else(|| RouteCandidate {
+                    id: "p2p_relay".into(),
+                    kind: RouteKind::P2pRelay,
+                    label: if custom_relay.is_empty() {
+                        "加密中继 (Relay)".into()
+                    } else {
+                        "私有中继 (Relay)".into()
+                    },
+                    target: ep.clone(),
+                    detail: "QUIC 端到端加密中继兜底".into(),
+                    link_mode: "relay".into(),
+                    available: true,
+                    rtt_ms: None,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    direct_addrs: Vec::new(),
+                }),
+        )
+    };
+
+    let (lan_res, ts_res, p2p_direct_cand, p2p_relay_opt) =
+        tokio::join!(lan_fut, ts_fut, p2p_direct_fut, p2p_relay_fut);
+
+    let mut routes = Vec::new();
+    if let Ok(lan_c) = lan_res {
+        routes.push(lan_c);
+    }
+    routes.push(p2p_direct_cand);
+    if let Ok(Some(ts_c)) = ts_res {
+        routes.push(ts_c);
+    } else if let Some(old_ts) = dev.routes.iter().find(|r| r.kind == RouteKind::Tailscale) {
+        routes.push(old_ts.clone());
+    }
+    if let Some(relay_c) = p2p_relay_opt {
+        routes.push(relay_c);
+    }
+
+    dev.routes = routes.clone();
+    let pref = cfg
+        .peer_route_prefs
+        .get(&norm_name)
+        .copied()
+        .unwrap_or(dev.preferred_route);
+    dev.preferred_route = pref;
+    if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
+        if !best.target.is_empty() {
+            dev.ip = best.target;
+        }
+        dev.link_mode = best.link_mode;
+        dev.rtt_ms = best.rtt_ms;
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        cat.insert(norm_name, dev);
+    }
+    Ok(routes)
+}
+
+#[tauri::command]
+async fn probe_peer_routes(
+    state: State<'_, AppState>,
+    peer_key: String,
+) -> Result<Vec<RouteCandidate>, String> {
+    probe_peer_routes_inner(&state, &peer_key, true).await
+}
+
+#[tauri::command]
+async fn get_active_session_routes(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Value, String> {
+    let meta_snap = state.meta.lock().map_err(|e| e.to_string())?.as_ref().map(|m| {
+        (
+            m.peer_name.clone(),
+            m.active_route_kind,
+            m.active_route_label.clone(),
+            m.link_mode.clone(),
+            m.active_rtt_ms,
+        )
+    });
+    let Some((peer_name, active_kind, active_label, link_mode, active_rtt)) = meta_snap else {
+        return Err("当前没有活跃远控会话".into());
+    };
+    let routes = if refresh.unwrap_or(false) {
+        probe_peer_routes_inner(&state, &peer_name, true).await?
+    } else {
+        let cached = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name))
+            .map(|d| d.routes);
+        match cached {
+            Some(r) if !r.is_empty() => r,
+            _ => probe_peer_routes_inner(&state, &peer_name, false).await?,
+        }
+    };
+    let auto_switch = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.auto_switch_better_route)
+        .unwrap_or(false);
+    Ok(json!({
+        "peer_name": peer_name,
+        "active_route_kind": active_kind.as_str(),
+        "active_route_label": active_label,
+        "link_mode": link_mode,
+        "active_rtt_ms": active_rtt,
+        "auto_switch_better_route": auto_switch,
+        "routes": routes,
+    }))
 }
 
 #[tauri::command]
@@ -784,10 +1276,15 @@ async fn probe_device_rtt(
 
     if let Some(rtt) = probe_res {
         if let Ok(mut cat) = state.peer_catalog.lock() {
-            if let Some(dev) = cat.get_mut(&raw_key) {
-                dev.rtt_ms = Some(rtt);
-                dev.link_mode = link_mode.clone();
-                dev.online = true;
+            for dev in cat.values_mut() {
+                if dev.ip == raw_key
+                    || dev.endpoint_id.as_deref() == Some(raw_key.as_str())
+                    || dev.routes.iter().any(|r| r.target == raw_key)
+                {
+                    dev.rtt_ms = Some(rtt);
+                    dev.link_mode = link_mode.clone();
+                    dev.online = true;
+                }
             }
         }
     }
@@ -883,7 +1380,7 @@ async fn get_network_status(state: State<'_, AppState>) -> Result<Value, String>
             } else if custom_relay {
                 format!("私有中继 ({})", cfg.relay_url)
             } else {
-                "P2P 直连（免中继）".to_string()
+                "P2P 直连".to_string()
             },
             "relay_ip": cfg.relay_url,
             "active": p2p_online || cfg.enable_lan_mdns,
@@ -917,6 +1414,806 @@ async fn fetch_host_preview(
 fn parse_rtsp_port(url: &str) -> Option<u16> {
     let tail = url.rsplit(':').next()?;
     tail.split('/').next()?.parse::<u16>().ok()
+}
+
+struct ResolvedSessionRoute {
+    eff_ip: String,
+    eff_sport: u16,
+    eff_mport: u16,
+    remote_media_port: u16,
+    remote_sidecar_port: u16,
+    link_mode: String,
+    relay_region: String,
+    route_kind: RouteKind,
+    route_label: String,
+    rtt_ms: Option<u32>,
+    bridge: Option<Arc<TunnelBridge>>,
+}
+
+async fn resolve_route_for_session(
+    state: &AppState,
+    peer_name: &str,
+    fallback_target: &str,
+    media_port: u16,
+    sidecar_port: u16,
+    requested: RouteKind,
+) -> Result<ResolvedSessionRoute, String> {
+    let mut dev = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .and_then(|cat| {
+            routing::find_peer_in_catalog(&cat, peer_name)
+                .or_else(|| routing::find_peer_in_catalog(&cat, fallback_target))
+        });
+
+    if dev.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        dev = state.peer_catalog.lock().ok().and_then(|cat| {
+            routing::find_peer_in_catalog(&cat, peer_name)
+                .or_else(|| routing::find_peer_in_catalog(&cat, fallback_target))
+        });
+    }
+
+    let chosen_opt = dev
+        .as_ref()
+        .and_then(|d| select_best_route(&d.routes, requested).cloned());
+
+    if requested != RouteKind::Auto {
+        if let Some(ref d) = dev {
+            if let Some(exact) = d.routes.iter().find(|r| r.kind == requested) {
+                if !exact.available {
+                    return Err(format!(
+                        "{} 当前不可用：{}",
+                        exact.label,
+                        if exact.detail.is_empty() {
+                            "目标路径未就绪"
+                        } else {
+                            &exact.detail
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(cand) = chosen_opt {
+        let r_mport = if cand.media_port > 0 {
+            cand.media_port
+        } else {
+            media_port
+        };
+        let r_sport = if cand.sidecar_port > 0 {
+            cand.sidecar_port
+        } else {
+            sidecar_port
+        };
+        let peer_relay_region = dev
+            .as_ref()
+            .map(|d| d.relay_region.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "p2p-direct".into());
+
+        match cand.kind {
+            RouteKind::LanDirect | RouteKind::Tailscale => {
+                let target_ip = cand.target.clone();
+                // Quick RTT refresh if missing
+                let mut rtt = cand.rtt_ms;
+                if rtt.is_none() {
+                    let ip_p = target_ip.clone();
+                    rtt = tauri::async_runtime::spawn_blocking(move || {
+                        probe_apollo(&ip_p, &[r_mport]).map(|(_, _, ms)| ms)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                }
+                let label = routing::route_label_for_kind(
+                    cand.kind,
+                    &cand.link_mode,
+                    &peer_relay_region,
+                );
+                return Ok(ResolvedSessionRoute {
+                    eff_ip: target_ip,
+                    eff_sport: r_sport,
+                    eff_mport: r_mport,
+                    remote_media_port: r_mport,
+                    remote_sidecar_port: r_sport,
+                    link_mode: cand.link_mode,
+                    relay_region: peer_relay_region,
+                    route_kind: cand.kind,
+                    route_label: label,
+                    rtt_ms: rtt,
+                    bridge: None,
+                });
+            }
+            RouteKind::P2pDirect | RouteKind::P2pRelay => {
+                let dial_mode = if cand.kind == RouteKind::P2pRelay {
+                    TunnelDialMode::RelayOnly
+                } else {
+                    TunnelDialMode::DirectPreferred
+                };
+                let rt = ensure_p2p_runtime(state).await?;
+                let (local_ip, link_mode, rtt_ms, bridge) = rt
+                    .ensure_tunnel_for_peer_with_mode(&cand.target, r_mport, r_sport, dial_mode)
+                    .await?;
+                let eff_sport = bridge.local_tcp_port(r_sport);
+                let eff_mport = bridge.local_tcp_port(r_mport);
+                let actual_kind = if dial_mode == TunnelDialMode::RelayOnly {
+                    RouteKind::P2pRelay
+                } else {
+                    RouteKind::P2pDirect
+                };
+                let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+                let r_reg = if has_custom {
+                    "custom-relay".to_string()
+                } else if link_mode == "relay" {
+                    "iroh-relay".to_string()
+                } else {
+                    "p2p-direct".to_string()
+                };
+                let label = routing::route_label_for_kind(actual_kind, &link_mode, &r_reg);
+                return Ok(ResolvedSessionRoute {
+                    eff_ip: local_ip,
+                    eff_sport,
+                    eff_mport,
+                    remote_media_port: r_mport,
+                    remote_sidecar_port: r_sport,
+                    link_mode,
+                    relay_region: r_reg,
+                    route_kind: actual_kind,
+                    route_label: label,
+                    rtt_ms,
+                    bridge: Some(bridge),
+                });
+            }
+            RouteKind::Auto => {}
+        }
+    }
+
+    // Fallback: resolve raw target directly (legacy path)
+    let (eff_ip, eff_sport, eff_mport, link_mode, bridge) =
+        resolve_peer_endpoint(state, fallback_target, media_port, sidecar_port).await?;
+    let inferred_kind = if bridge.is_some() {
+        if link_mode == "relay" {
+            RouteKind::P2pRelay
+        } else {
+            RouteKind::P2pDirect
+        }
+    } else if fallback_target.starts_with("100.") {
+        RouteKind::Tailscale
+    } else {
+        RouteKind::LanDirect
+    };
+    let rtt = dev.as_ref().and_then(|d| d.rtt_ms);
+    let r_reg = dev
+        .as_ref()
+        .map(|d| d.relay_region.clone())
+        .unwrap_or_else(|| "p2p-direct".into());
+    let label = routing::route_label_for_kind(inferred_kind, &link_mode, &r_reg);
+    Ok(ResolvedSessionRoute {
+        eff_ip,
+        eff_sport,
+        eff_mport,
+        remote_media_port: media_port,
+        remote_sidecar_port: sidecar_port,
+        link_mode,
+        relay_region: r_reg,
+        route_kind: inferred_kind,
+        route_label: label,
+        rtt_ms: rtt,
+        bridge,
+    })
+}
+
+enum PreparedRouteSwitch {
+    DirectIp {
+        ip: String,
+        link_mode: String,
+        relay_region: String,
+        rtt_ms: Option<u32>,
+        remote_media_port: u16,
+        remote_sidecar_port: u16,
+        kind: RouteKind,
+    },
+    IrohTunnel {
+        prewarmed: PrewarmedTunnel,
+        relay_region: String,
+        remote_media_port: u16,
+        remote_sidecar_port: u16,
+        kind: RouteKind,
+    },
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn execute_route_switch(
+    app: &AppHandle,
+    state: &AppState,
+    target_route: RouteKind,
+    auto_triggered: bool,
+) -> Result<Value, String> {
+    if target_route == RouteKind::Auto {
+        return Err("请指定具体的目标链路".into());
+    }
+
+    let _op_guard = state.session_op_lock.lock().await;
+
+    let (
+        peer_name,
+        raw_target,
+        old_ip,
+        old_mport,
+        remote_mport,
+        remote_sport,
+        cur_kind,
+        cur_cfg,
+        cur_bridge,
+        was_host_muted,
+    ) = {
+        let g = state.meta.lock().map_err(|e| e.to_string())?;
+        let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+        (
+            m.peer_name.clone(),
+            m.raw_target.clone(),
+            m.host_ip.clone(),
+            m.current_config.media_port,
+            m.remote_media_port,
+            m.remote_sidecar_port,
+            m.active_route_kind,
+            m.current_config.clone(),
+            m._bridge.clone(),
+            state.host_muted.lock().map(|h| *h).unwrap_or(false),
+        )
+    };
+
+    // Fast 0-blackout path: already on an active iroh bridge that natively migrated to direct!
+    if target_route == RouteKind::P2pDirect {
+        if let Some(ref br) = cur_bridge {
+            let st = br.path_status();
+            if br.dial_mode() != TunnelDialMode::RelayOnly && !st.is_relay {
+                let label = routing::route_label_for_kind(RouteKind::P2pDirect, &st.link_mode, "");
+                if let Ok(slot) = state.stream.lock() {
+                    if let Some(handle) = slot.as_ref() {
+                        handle.set_route_info(
+                            st.link_mode.clone(),
+                            "p2p-direct".into(),
+                            RouteKind::P2pDirect.as_str().into(),
+                            label.clone(),
+                            st.rtt_ms,
+                        );
+                    }
+                }
+                if let Ok(mut g) = state.meta.lock() {
+                    if let Some(m) = g.as_mut() {
+                        m.link_mode = st.link_mode.clone();
+                        m.active_route_kind = RouteKind::P2pDirect;
+                        m.active_route_label = label.clone();
+                        m.active_rtt_ms = st.rtt_ms;
+                        m.last_switch_at = Instant::now();
+                    }
+                }
+                let _ = app.emit(
+                    "fastdesk-route-switched",
+                    RouteSwitchedEvent {
+                        route_kind: RouteKind::P2pDirect,
+                        route_label: label.clone(),
+                        link_mode: st.link_mode.clone(),
+                        rtt_ms: st.rtt_ms,
+                        bitrate_kbps: cur_cfg.bitrate_kbps,
+                        auto_triggered,
+                        seamless: true,
+                    },
+                );
+                return Ok(json!({
+                    "route_kind": RouteKind::P2pDirect.as_str(),
+                    "route_label": label,
+                    "link_mode": st.link_mode,
+                    "rtt_ms": st.rtt_ms,
+                    "seamless": true,
+                }));
+            }
+        }
+    }
+
+    if target_route == cur_kind {
+        return Err("当前已在使用该链路".into());
+    }
+
+    // Look up candidate route (refreshing if absent)
+    let mut peer_opt = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name));
+    if peer_opt.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        peer_opt = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name));
+    }
+    let peer = peer_opt.ok_or_else(|| format!("未找到主机 {peer_name} 的路由清单"))?;
+    let cand = peer
+        .routes
+        .iter()
+        .find(|r| r.kind == target_route)
+        .cloned()
+        .ok_or_else(|| format!("该主机暂不支持 {}", target_route.display_name()))?;
+    if !cand.available || cand.target.trim().is_empty() {
+        return Err(format!(
+            "{} 当前不可用：{}",
+            cand.label,
+            if cand.detail.is_empty() {
+                "路径未就绪"
+            } else {
+                &cand.detail
+            }
+        ));
+    }
+
+    let eff_remote_mport = if cand.media_port > 0 {
+        cand.media_port
+    } else {
+        remote_mport
+    };
+    let eff_remote_sport = if cand.sidecar_port > 0 {
+        cand.sidecar_port
+    } else {
+        remote_sport
+    };
+
+    // ===== STAGE A: BACKGROUND PRE-WARM (Old session keeps streaming with ZERO interruption!) =====
+    let prepared = match target_route {
+        RouteKind::LanDirect | RouteKind::Tailscale => {
+            let test_ip = cand.target.clone();
+            let probe_ip = test_ip.clone();
+            let probe_res = tauri::async_runtime::spawn_blocking(move || {
+                let t0 = Instant::now();
+                let info = fetch_server_info(&probe_ip, eff_remote_mport)?;
+                let ms = (t0.elapsed().as_millis() as u32).max(1);
+                Ok::<(HostServerInfo, u32), String>((info, ms))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            let actual_rtt = cand.rtt_ms.unwrap_or(probe_res.1).min(probe_res.1);
+            PreparedRouteSwitch::DirectIp {
+                ip: test_ip,
+                link_mode: cand.link_mode.clone(),
+                relay_region: peer.relay_region.clone(),
+                rtt_ms: Some(actual_rtt),
+                remote_media_port: eff_remote_mport,
+                remote_sidecar_port: eff_remote_sport,
+                kind: target_route,
+            }
+        }
+        RouteKind::P2pDirect | RouteKind::P2pRelay => {
+            let dial_mode = if target_route == RouteKind::P2pRelay {
+                TunnelDialMode::RelayOnly
+            } else {
+                TunnelDialMode::DirectPreferred
+            };
+            let rt = ensure_p2p_runtime(state).await?;
+            let pw = rt
+                .prewarm_tunnel_for_peer(&cand.target, dial_mode)
+                .await
+                .map_err(|e| format!("预热 {} 失败（原会话保持不变）：{e}", cand.label))?;
+            let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+            let r_reg = if has_custom {
+                "custom-relay".to_string()
+            } else if pw.status.is_relay {
+                "iroh-relay".to_string()
+            } else {
+                "p2p-direct".to_string()
+            };
+            PreparedRouteSwitch::IrohTunnel {
+                prewarmed: pw,
+                relay_region: r_reg,
+                remote_media_port: eff_remote_mport,
+                remote_sidecar_port: eff_remote_sport,
+                kind: target_route,
+            }
+        }
+        RouteKind::Auto => unreachable!(),
+    };
+
+    // ===== STAGE B: CLEAN SERIAL CUTOVER (~400-650ms, stream window stays open & fullscreen intact) =====
+    // 1. Stop old clipboard sync & monitor, stop old Moonlight engine, cancel old Apollo session
+    if let Ok(mut g) = state.meta.lock() {
+        if let Some(m) = g.as_mut() {
+            m.clip_stop.store(true, Ordering::Relaxed);
+            m.monitor_stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let cancel_old_ip = old_ip.clone();
+    let cancel_old_https = old_mport.saturating_sub(5);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        stop_moonlight_sync();
+        if !cancel_old_ip.is_empty() && cancel_old_https > 0 {
+            let _ = cancel_session(&cancel_old_ip, cancel_old_https);
+        }
+    })
+    .await;
+
+    // 2. Release old TunnelBridge BEFORE activating new bridge so 127.0.0.1 media UDP ports are free!
+    if let Ok(mut g) = state.meta.lock() {
+        if let Some(m) = g.as_mut() {
+            m._bridge = None;
+        }
+    }
+    drop(cur_bridge);
+    if let Some(ref ep) = peer.endpoint_id {
+        if let Some(rt) = state.p2p.lock().await.clone() {
+            rt.drop_tunnel_for_peer(ep).await;
+        }
+    }
+
+    // 3. Activate prepared transport
+    let (new_ip, new_sport, new_mport, new_link_mode, new_relay_region, new_kind, new_rtt, new_bridge) =
+        match prepared {
+            PreparedRouteSwitch::DirectIp {
+                ip,
+                link_mode,
+                relay_region,
+                rtt_ms,
+                remote_media_port,
+                remote_sidecar_port,
+                kind,
+            } => (
+                ip,
+                remote_sidecar_port,
+                remote_media_port,
+                link_mode,
+                relay_region,
+                kind,
+                rtt_ms,
+                None,
+            ),
+            PreparedRouteSwitch::IrohTunnel {
+                prewarmed,
+                relay_region,
+                remote_media_port,
+                remote_sidecar_port,
+                kind,
+            } => {
+                let rt = ensure_p2p_runtime(state).await?;
+                let (local_ip, lmode, rtt_ms, br) = rt
+                    .install_prewarmed_tunnel(prewarmed, remote_media_port, remote_sidecar_port)
+                    .await?;
+                let eff_sport = br.local_tcp_port(remote_sidecar_port);
+                let eff_mport = br.local_tcp_port(remote_media_port);
+                (
+                    local_ip,
+                    eff_sport,
+                    eff_mport,
+                    lmode,
+                    relay_region,
+                    kind,
+                    rtt_ms,
+                    Some(br),
+                )
+            }
+        };
+
+    // 4. Auto-adapt bitrate on Relay <-> Direct switch when bitrate is Auto (0)
+    let chroma444 = matches!(cur_cfg.preset, QualityPreset::TrueColorOffice);
+    let eff_bitrate = if cur_cfg.bitrate_kbps == 0 {
+        if new_link_mode == "relay" {
+            20_000
+        } else if chroma444 {
+            80_000
+        } else {
+            30_000
+        }
+    } else {
+        cur_cfg.bitrate_kbps
+    };
+
+    // Ensure paired on new path if needed, then reapply privacy & host mute
+    let ip_chk = new_ip.clone();
+    let local_dev_name = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.device_name.clone())
+        .unwrap_or_else(|_| "FastDesk-Client".into());
+    if let Ok(Ok(info)) =
+        tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip_chk, new_mport)).await
+    {
+        if !info.paired && sidecar_client::is_sidecar_managed(&new_ip, new_sport).await {
+            let _ = sidecar_client::auto_pair_via_sidecar(
+                &new_ip,
+                new_mport,
+                new_sport,
+                &local_dev_name,
+            )
+            .await;
+        }
+    }
+    sidecar_client::set_remote_privacy(&new_ip, new_sport, cur_cfg.privacy_screen).await;
+    if was_host_muted {
+        let _ = sidecar_client::send_system_action(&new_ip, new_sport, "mute_host", Some(true))
+            .await;
+    }
+
+    // 5. Launch Apollo stream on the new path and restart native decoder seamlessly in existing window
+    let launch_ip = new_ip.clone();
+    let tw = cur_cfg.width;
+    let th = cur_cfg.height;
+    let tfps = cur_cfg.fps;
+    let tvd = cur_cfg.virtual_display;
+    let launched = tauri::async_runtime::spawn_blocking(move || {
+        launch_desktop_session(&launch_ip, new_mport, tw, th, tfps, eff_bitrate, tvd)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Some(ref br) = new_bridge {
+        if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+            let _ = br.ensure_tcp_port(rtsp_p).await;
+        }
+    }
+
+    let new_label = routing::route_label_for_kind(new_kind, &new_link_mode, &new_relay_region);
+
+    if let Ok(slot) = state.stream.lock() {
+        if let Some(handle) = slot.as_ref() {
+            handle.set_route_info(
+                new_link_mode.clone(),
+                new_relay_region.clone(),
+                new_kind.as_str().into(),
+                new_label.clone(),
+                new_rtt,
+            );
+            handle.restart_stream(tvd, chroma444, tfps, eff_bitrate, &launched);
+        }
+    }
+
+    // 6. Respawn clipboard sync & better-route monitor on the updated session metadata
+    let new_clip_stop = Arc::new(AtomicBool::new(false));
+    if sidecar_client::is_sidecar_online(&new_ip, new_sport).await {
+        sidecar_client::spawn_clipboard_sync(
+            new_ip.clone(),
+            new_sport,
+            Arc::clone(&new_clip_stop),
+            Arc::clone(&state.clip_paused),
+            Arc::clone(&state.clip_history),
+        );
+    }
+    let new_mon_stop = Arc::new(AtomicBool::new(false));
+    let mut updated_cfg = cur_cfg;
+    updated_cfg.host_ip = new_ip.clone();
+    updated_cfg.media_port = new_mport;
+    updated_cfg.preferred_route = new_kind;
+
+    if let Ok(mut g) = state.meta.lock() {
+        *g = Some(ActiveSessionMeta {
+            peer_name: peer_name.clone(),
+            raw_target,
+            host_ip: new_ip,
+            sidecar_port: new_sport,
+            remote_media_port: eff_remote_mport,
+            remote_sidecar_port: eff_remote_sport,
+            clip_stop: new_clip_stop,
+            monitor_stop: Arc::clone(&new_mon_stop),
+            last_privacy: updated_cfg.privacy_screen,
+            current_config: updated_cfg,
+            link_mode: new_link_mode.clone(),
+            _relay_region: new_relay_region,
+            active_route_kind: new_kind,
+            active_route_label: new_label.clone(),
+            active_rtt_ms: new_rtt,
+            last_switch_at: Instant::now(),
+            _bridge: new_bridge,
+        });
+    }
+
+    spawn_route_monitor(app.clone(), new_mon_stop);
+
+    let _ = app.emit(
+        "fastdesk-route-switched",
+        RouteSwitchedEvent {
+            route_kind: new_kind,
+            route_label: new_label.clone(),
+            link_mode: new_link_mode.clone(),
+            rtt_ms: new_rtt,
+            bitrate_kbps: eff_bitrate,
+            auto_triggered,
+            seamless: false,
+        },
+    );
+
+    Ok(json!({
+        "route_kind": new_kind.as_str(),
+        "route_label": new_label,
+        "link_mode": new_link_mode,
+        "rtt_ms": new_rtt,
+        "bitrate_kbps": eff_bitrate,
+        "seamless": false,
+    }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_route_monitor(app: AppHandle, stop_flag: Arc<AtomicBool>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick: u32 = 0;
+        let mut candidate_streak: Option<(RouteKind, u8)> = None;
+        let mut last_offered: Option<RouteKind> = None;
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+
+            let st = app.state::<AppState>();
+            let snap = {
+                let Ok(g) = st.meta.lock() else {
+                    break;
+                };
+                let Some(m) = g.as_ref() else {
+                    break;
+                };
+                (
+                    m.peer_name.clone(),
+                    m.active_route_kind,
+                    m.active_route_label.clone(),
+                    m.link_mode.clone(),
+                    m.active_rtt_ms,
+                    m.last_switch_at,
+                    m._bridge.clone(),
+                )
+            };
+
+            let (peer_name, cur_kind, cur_label, cur_mode, cur_rtt, last_switch, bridge_opt) = snap;
+
+            // 1. Detect native 0-blackout iroh QUIC migration (Relay -> Direct)
+            if let Some(ref br) = bridge_opt {
+                let pst = br.path_status();
+                if br.dial_mode() != TunnelDialMode::RelayOnly
+                    && cur_mode == "relay"
+                    && !pst.is_relay
+                {
+                    let new_label =
+                        routing::route_label_for_kind(RouteKind::P2pDirect, &pst.link_mode, "");
+                    if let Ok(slot) = st.stream.lock() {
+                        if let Some(h) = slot.as_ref() {
+                            h.set_route_info(
+                                pst.link_mode.clone(),
+                                "p2p-direct".into(),
+                                RouteKind::P2pDirect.as_str().into(),
+                                new_label.clone(),
+                                pst.rtt_ms,
+                            );
+                        }
+                    }
+                    if let Ok(mut g) = st.meta.lock() {
+                        if let Some(m) = g.as_mut() {
+                            m.link_mode = pst.link_mode.clone();
+                            m.active_route_kind = RouteKind::P2pDirect;
+                            m.active_route_label = new_label.clone();
+                            m.active_rtt_ms = pst.rtt_ms;
+                            m.last_switch_at = Instant::now();
+                        }
+                    }
+                    let _ = app.emit(
+                        "fastdesk-route-switched",
+                        RouteSwitchedEvent {
+                            route_kind: RouteKind::P2pDirect,
+                            route_label: new_label,
+                            link_mode: pst.link_mode,
+                            rtt_ms: pst.rtt_ms,
+                            bitrate_kbps: 80_000,
+                            auto_triggered: true,
+                            seamless: true,
+                        },
+                    );
+                    continue;
+                }
+            }
+
+            // 2. Every 6 seconds, when on Relay or slow link (>= 25ms), probe alternate faster routes
+            if tick % 3 != 0 {
+                continue;
+            }
+            let cur_is_relay = cur_kind == RouteKind::P2pRelay || cur_mode == "relay";
+            let cur_is_slow = cur_rtt.map(|ms| ms >= 25).unwrap_or(false);
+            if !cur_is_relay && !cur_is_slow {
+                candidate_streak = None;
+                continue;
+            }
+
+            // Anti-flap cooldown: wait >= 10s after a manual/auto switch before offering another
+            // (shorter 6s if currently on Relay so relay->direct recovery feels responsive)
+            let min_cooldown = if cur_is_relay { 6 } else { 15 };
+            if last_switch.elapsed() < Duration::from_secs(min_cooldown) {
+                continue;
+            }
+
+            // Probe LAN + Tailscale + P2P direct (when on relay)
+            let probe_p2p = cur_is_relay;
+            let Ok(routes) = probe_peer_routes_inner(&st, &peer_name, probe_p2p).await else {
+                continue;
+            };
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let best_upgrade = routes
+                .into_iter()
+                .filter(|c| routing::should_offer_upgrade(cur_kind, &cur_mode, cur_rtt, c))
+                .min_by_key(|c| fastdesk_transport::route_auto_score(c));
+
+            let Some(cand) = best_upgrade else {
+                candidate_streak = None;
+                continue;
+            };
+
+            let streak = match candidate_streak {
+                Some((k, n)) if k == cand.kind => n.saturating_add(1),
+                _ => 1,
+            };
+            candidate_streak = Some((cand.kind, streak));
+
+            // Require 2 consecutive confirmations (or 1 immediate confirmation if recovering from relay to <= 15ms direct)
+            let required_hits = if cur_is_relay && cand.rtt_ms.map(|m| m <= 15).unwrap_or(false) {
+                1
+            } else {
+                2
+            };
+            if streak < required_hits {
+                continue;
+            }
+
+            let auto_switch = st
+                .workspace_cfg
+                .lock()
+                .map(|c| c.auto_switch_better_route)
+                .unwrap_or(false);
+
+            if auto_switch {
+                if execute_route_switch(&app, &st, cand.kind, true)
+                    .await
+                    .is_ok()
+                {
+                    break; // new monitor spawned by execute_route_switch
+                }
+            } else if last_offered != Some(cand.kind) {
+                last_offered = Some(cand.kind);
+                let _ = app.emit(
+                    "fastdesk-better-route-available",
+                    BetterRouteEvent {
+                        route_kind: cand.kind,
+                        route_label: cand.label,
+                        link_mode: cand.link_mode,
+                        rtt_ms: cand.rtt_ms,
+                        current_label: cur_label,
+                        current_rtt_ms: cur_rtt,
+                        detail: cand.detail,
+                    },
+                );
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn switch_active_route(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    route_kind: RouteKind,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        execute_route_switch(&app, &state, route_kind, false).await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, state, route_kind);
+        Err("Desktop only".into())
+    }
 }
 
 #[tauri::command]
@@ -980,28 +2277,28 @@ async fn open_stream_window(
         let mut steps = vec![
             ConnectStepItem {
                 idx: 1,
-                label: "网络寻径".into(),
+                label: "网络探测".into(),
                 state: "active".into(),
                 ms: None,
-                meta: "竞速中".into(),
+                meta: "探测中".into(),
             },
             ConnectStepItem {
                 idx: 2,
-                label: "能力与鉴权".into(),
+                label: "设备鉴权".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 3,
-                label: "虚拟屏挂载".into(),
+                label: "显示配置".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 4,
-                label: "首帧硬解".into(),
+                label: "硬件解码".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
@@ -1039,52 +2336,61 @@ async fn open_stream_window(
             16,
             "probing",
             None,
-            "正在并发探测四路候选网络路径...".into(),
+            "正在探测可用网络路径...".into(),
             &steps,
         );
 
         let step1_t = Instant::now();
-        let (eff_ip, eff_sport, eff_mport, link_mode, bridge_opt) =
-            match resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    steps[0].state = "error".into();
-                    steps[0].meta = "失败".into();
-                    emit_stage(1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
-                    return Err(e);
-                }
-            };
-
-        let known_rtt = state
-            .peer_catalog
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&raw_target).and_then(|d| d.rtt_ms));
-        let ui_link_lane = if bridge_opt.is_none() && raw_target.starts_with("100.") {
-            "tailscale".to_string()
-        } else if bridge_opt.is_none()
-            && (raw_target.starts_with("192.168.") || raw_target.starts_with("172."))
-        {
-            "lan".to_string()
-        } else if bridge_opt.is_none() && raw_target.starts_with("10.") {
-            "campus".to_string()
+        let requested_route = if config.preferred_route != RouteKind::Auto {
+            config.preferred_route
         } else {
-            link_mode.clone()
+            state
+                .workspace_cfg
+                .lock()
+                .ok()
+                .and_then(|c| c.peer_route_prefs.get(&config.host_name.to_lowercase()).copied())
+                .unwrap_or(RouteKind::Auto)
         };
+        let resolved = match resolve_route_for_session(
+            &state,
+            &config.host_name,
+            &raw_target,
+            config.media_port,
+            sidecar_port,
+            requested_route,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                steps[0].state = "error".into();
+                steps[0].meta = "失败".into();
+                emit_stage(1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
+                return Err(e);
+            }
+        };
+
+        let ResolvedSessionRoute {
+            eff_ip,
+            eff_sport,
+            eff_mport,
+            remote_media_port,
+            remote_sidecar_port,
+            link_mode,
+            relay_region,
+            route_kind,
+            route_label,
+            rtt_ms: known_rtt,
+            bridge: bridge_opt,
+        } = resolved;
+
+        let ui_link_lane = routing::ui_lane_for_route(route_kind, &link_mode);
 
         steps[0].state = "done".into();
         steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
-        steps[0].meta = "已锁定".into();
+        steps[0].meta = route_label.clone();
         steps[1].state = "active".into();
         steps[1].meta = "握手中".into();
-
-        let relay_region = state
-            .peer_links
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&raw_target).map(|(_, rr)| rr.clone()))
-            .unwrap_or_else(|| "p2p-direct".into());
 
         // Auto bitrate adapts to direct vs relay so relay stays smooth and frugal
         let effective_bitrate = if config.bitrate_kbps == 0 {
@@ -1110,7 +2416,7 @@ async fn open_stream_window(
             38,
             &ui_link_lane,
             known_rtt,
-            "正在完成双向安全鉴权与编码能力握手...".into(),
+            "正在完成设备鉴权与编码协商...".into(),
             &steps,
         );
 
@@ -1154,7 +2460,7 @@ async fn open_stream_window(
                 72,
                 &ui_link_lane,
                 known_rtt,
-                format!("正在挂载虚拟屏 {}×{} @ {}Hz...", w, h, fps),
+                format!("正在配置显示输出 {}×{} @ {}Hz...", w, h, fps),
                 &steps,
             );
 
@@ -1235,6 +2541,13 @@ async fn open_stream_window(
                 effective_bitrate,
                 launch_res.as_ref(),
             );
+            handle.set_route_info(
+                link_mode.clone(),
+                relay_region.clone(),
+                route_kind.as_str().into(),
+                route_label.clone(),
+                known_rtt,
+            );
             handle.set_appearance(theme_mode);
             *slot = Some(handle);
         }
@@ -1248,9 +2561,9 @@ async fn open_stream_window(
             &ui_link_lane,
             known_rtt,
             if cfg!(target_os = "macos") {
-                "正在初始化 VideoToolbox 零拷贝硬解管线...".into()
+                "正在初始化 VideoToolbox 硬件解码...".into()
             } else {
-                "正在初始化 Direct3D11 硬件解码管线...".into()
+                "正在初始化 Direct3D11 硬件解码...".into()
             },
             &steps,
         );
@@ -1297,36 +2610,51 @@ async fn open_stream_window(
                     local_name: local_fin,
                     link_mode: lane_fin,
                     rtt_ms: known_rtt,
-                    protocol_line: "首帧硬件解码已就绪，正在展开桌面窗口...".into(),
+                    protocol_line: "画面已就绪，正在打开窗口...".into(),
                     steps: steps_fin,
                 },
             );
         });
 
-        if launch_res.is_some() && sidecar_client::is_sidecar_online(&eff_ip, eff_sport).await {
+        if launch_res.is_some() {
             let stop_flag = Arc::new(AtomicBool::new(false));
-            sidecar_client::spawn_clipboard_sync(
-                eff_ip.clone(),
-                eff_sport,
-                Arc::clone(&stop_flag),
-                Arc::clone(&state.clip_paused),
-                Arc::clone(&state.clip_history),
-            );
+            let monitor_stop = Arc::new(AtomicBool::new(false));
+            if sidecar_client::is_sidecar_online(&eff_ip, eff_sport).await {
+                sidecar_client::spawn_clipboard_sync(
+                    eff_ip.clone(),
+                    eff_sport,
+                    Arc::clone(&stop_flag),
+                    Arc::clone(&state.clip_paused),
+                    Arc::clone(&state.clip_history),
+                );
+            }
+            let peer_name_stored = config.host_name.clone();
             let mut stored_cfg = config;
             stored_cfg.host_ip = eff_ip.clone();
             stored_cfg.media_port = eff_mport;
+            stored_cfg.preferred_route = route_kind;
             if let Ok(mut g) = state.meta.lock() {
                 *g = Some(ActiveSessionMeta {
+                    peer_name: peer_name_stored,
+                    raw_target,
                     host_ip: eff_ip,
                     sidecar_port: eff_sport,
+                    remote_media_port,
+                    remote_sidecar_port,
                     clip_stop: stop_flag,
+                    monitor_stop: Arc::clone(&monitor_stop),
                     last_privacy: stored_cfg.privacy_screen,
                     current_config: stored_cfg,
                     link_mode,
                     _relay_region: relay_region,
+                    active_route_kind: route_kind,
+                    active_route_label: route_label,
+                    active_rtt_ms: known_rtt,
+                    last_switch_at: Instant::now(),
                     _bridge: bridge_opt,
                 });
             }
+            spawn_route_monitor(app.clone(), monitor_stop);
         }
 
         Ok(if launch_res.is_some() {
@@ -2076,11 +3404,18 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
+    let auto_switch = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.auto_switch_better_route)
+        .unwrap_or(false);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if let Ok(slot) = state.stream.lock() {
             if let Some(handle) = slot.as_ref() {
-                return handle.telemetry();
+                let mut tel = handle.telemetry();
+                tel.auto_switch_better_route = auto_switch;
+                return tel;
             }
         }
     }
@@ -2092,6 +3427,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         mouse_mode: format!("{:?}", MouseMode::FreeAbsolute),
         keymap_mode: format!("{:?}", KeymapMode::OfficeSmart),
         scale_mode: "fit".into(),
+        auto_switch_better_route: auto_switch,
         ..Default::default()
     }
 }
@@ -2283,6 +3619,11 @@ fn main() {
             verify_server_invite,
             get_p2p_status,
             discover_devices,
+            set_peer_route_preference,
+            set_auto_switch_better_route,
+            probe_peer_routes,
+            get_active_session_routes,
+            switch_active_route,
             check_host_status,
             probe_device_rtt,
             generate_pair_pin,
