@@ -6,6 +6,10 @@ edition.workspace = true
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 serde.workspace = true
