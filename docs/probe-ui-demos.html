@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FastDesk · 连接探测与拓扑动画方案对比 Demo</title>
+  <style>
+    :root,
+    :root[data-theme="light"] {
+      --bg-page: #eceef2;
+      --bg-sidebar: #f5f6f8;
+      --bg-main: #ffffff;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f4f5f7;
+      --bg-hover: #ecedf1;
+      --border: #e5e7ec;
+      --border-strong: #cfd3dc;
+      --text-1: #16181d;
+      --text-2: #595e69;
+      --text-3: #8c929e;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.09);
+      --green: #16a34a;
+      --ink-line: #181a20;
+      --wire-muted: #dfe2e8;
+      --wire-probe: #9ca3af;
+      --glass-bg: rgba(255, 255, 255, 0.86);
+      --glass-border: rgba(255, 255, 255, 0.78);
+      --glass-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08);
+      --card-shadow: 0 14px 34px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.08);
+      --grid-line: rgba(15, 23, 42, 0.035);
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    :root[data-theme="dark"] {
+      --bg-page: #111216;
+      --bg-sidebar: #18191d;
+      --bg-main: #1d1f24;
+      --bg-surface: #23262d;
+      --bg-subtle: #191b20;
+      --bg-hover: #2d313a;
+      --border: #2e323b;
+      --border-strong: #3d424f;
+      --text-1: #eef0f4;
+      --text-2: #a0a6b3;
+      --text-3: #6c7280;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --green: #22c55e;
+      --ink-line: #eef0f4;
+      --wire-muted: #2f343e;
+      --wire-probe: #6b7280;
+      --glass-bg: rgba(34, 37, 45, 0.84);
+      --glass-border: rgba(255, 255, 255, 0.14);
+      --glass-shadow: 0 20px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.10);
+      --card-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.10);
+      --grid-line: rgba(255, 255, 255, 0.03);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg-page);
+      color: var(--text-1);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+      padding: 24px 28px 48px;
+    }
+
+    .mono {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Top Control Toolbar */
+    .demo-toolbar {
+      max-width: 1240px;
+      margin: 0 auto 20px;
+      padding: 12px 16px;
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      height: 26px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-1);
+    }
+
+    .seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--text-1);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--border);
+    }
+
+    .replay-btn {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 5px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-line);
+      color: var(--bg-main);
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: opacity 120ms ease, transform 90ms ease;
+    }
+
+    .replay-btn:hover {
+      opacity: 0.9;
+    }
+
+    .replay-btn:active {
+      transform: scale(0.97);
+    }
+
+    /* Grid of Mock Client Cards */
+    .demo-grid {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 22px;
+    }
+
+    .demo-grid.compare-all {
+      grid-template-columns: repeat(auto-fit, minmax(560px, 1fr));
+    }
+
+    .scheme-block {
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .scheme-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .scheme-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-1);
+    }
+
+    .scheme-sub {
+      font-size: 12px;
+      color: var(--text-3);
+    }
+
+    /* Simulated FastDesk Hero Card (exact 274px banner + 46px strip) */
+    .fd-hero-card {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      overflow: hidden;
+    }
+
+    .fd-hero-banner {
+      position: relative;
+      height: 274px;
+      width: 100%;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #17191f;
+    }
+
+    /* Subtle architectural photo-like wallpaper backdrop (no neon) */
+    .wallpaper-bg {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(165deg, #2a303c 0%, #1b1f27 48%, #13161c 100%);
+      transform: scale(1.06);
+      filter: blur(14px) brightness(0.76);
+      transition: transform 360ms var(--ease-out), filter 360ms var(--ease-out);
+    }
+
+    .wallpaper-shapes {
+      position: absolute;
+      inset: 0;
+      opacity: 0.35;
+      background:
+        radial-gradient(ellipse 60% 45% at 72% 32%, rgba(203, 213, 225, 0.30), transparent 70%),
+        radial-gradient(ellipse 50% 40% at 24% 78%, rgba(148, 163, 184, 0.20), transparent 70%);
+      filter: blur(18px);
+    }
+
+    .fd-action-strip {
+      height: 44px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    .fd-action-cell {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-2);
+      border-right: 1px solid var(--border);
+    }
+
+    .fd-action-cell:last-child {
+      border-right: none;
+    }
+
+    @keyframes dashMove {
+      from { stroke-dashoffset: 12; }
+      to   { stroke-dashoffset: 0; }
+    }
+
+    @keyframes pulseOpacity {
+      0%, 100% { opacity: 1; }
+      50%      { opacity: 0.32; }
+    }
+
+    /* ==========================================================================
+       SCHEME A: SWISS ARCHITECTURAL CARD (正交工程总线拓扑 + 极简对齐单据)
+       Uses exact var(--bg-surface) white/graphite card — zero dark-navy clash!
+       ========================================================================== */
+    .card-a {
+      position: relative;
+      z-index: 2;
+      width: min(508px, calc(100% - 32px));
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      box-shadow: var(--card-shadow);
+      padding: 13px 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .topo-a-svg {
+      width: 100%;
+      height: 68px;
+      display: block;
+    }
+
+    .node-box {
+      fill: var(--bg-subtle);
+      stroke: var(--border-strong);
+      stroke-width: 1;
+    }
+
+    .node-title {
+      font-size: 10px;
+      font-weight: 600;
+      fill: var(--text-1);
+    }
+
+    .node-sub {
+      font-size: 8.5px;
+      fill: var(--text-3);
+    }
+
+    .wire-orth {
+      fill: none;
+      stroke: var(--wire-muted);
+      stroke-width: 1;
+      transition: stroke 160ms ease, stroke-width 160ms ease;
+    }
+
+    .wire-orth.probing {
+      stroke: var(--wire-probe);
+      stroke-dasharray: 3 3;
+      animation: dashMove 480ms linear infinite;
+    }
+
+    .wire-orth.winner {
+      stroke: var(--ink-line);
+      stroke-width: 1.5;
+      stroke-dasharray: none;
+    }
+
+    .lane-pill-bg {
+      fill: var(--bg-surface);
+      stroke: var(--border);
+      stroke-width: 0.75;
+    }
+
+    .lane-pill-bg.winner {
+      stroke: var(--ink-line);
+    }
+
+    .lane-label {
+      font-size: 8.5px;
+      fill: var(--text-3);
+    }
+
+    .lane-label.winner {
+      fill: var(--text-1);
+      font-weight: 600;
+    }
+
+    .ledger-a {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .ledger-row {
+      display: grid;
+      grid-template-columns: 14px 92px 1fr 48px;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+
+    .ledger-row.pending {
+      color: var(--text-3);
+      opacity: 0.58;
+    }
+
+    .ledger-row.active {
+      color: var(--text-1);
+      font-weight: 500;
+    }
+
+    .ledger-row.done {
+      color: var(--text-1);
+    }
+
+    .ledger-mark {
+      text-align: center;
+      font-size: 10.5px;
+    }
+
+    .ledger-row.active .ledger-mark {
+      color: var(--accent);
+      animation: pulseOpacity 700ms ease-in-out infinite;
+    }
+
+    .ledger-spec {
+      color: var(--text-2);
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ledger-row.pending .ledger-spec {
+      color: var(--text-3);
+    }
+
+    .ledger-ms {
+      text-align: right;
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    .foot-bar-a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    .track-thin {
+      flex: 1;
+      height: 2px;
+      background: var(--bg-hover);
+      overflow: hidden;
+    }
+
+    .fill-ink {
+      height: 100%;
+      background: var(--ink-line);
+      transition: width 160ms var(--ease-out);
+    }
+
+    .pct-label {
+      font-size: 11px;
+      color: var(--text-2);
+      min-width: 78px;
+      text-align: right;
+    }
+
+    /* ==========================================================================
+       SCHEME B: TRANSLUCENT FROSTED CAPSULE (控制中心同款毛玻璃胶囊 + 紧凑并联拓扑)
+       ========================================================================== */
+    .capsule-b {
+      position: relative;
+      z-index: 2;
+      width: min(468px, calc(100% - 36px));
+      background: var(--glass-bg);
+      backdrop-filter: blur(32px) saturate(180%);
+      -webkit-backdrop-filter: blur(32px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      border-radius: 8px;
+      padding: 13px 16px 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .b-toprow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .b-stage-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-1);
+    }
+
+    .b-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      animation: pulseOpacity 750ms ease-in-out infinite;
+    }
+
+    .b-dot.done {
+      background: var(--green);
+      animation: none;
+    }
+
+    .topo-b-svg {
+      width: 100%;
+      height: 66px;
+      display: block;
+    }
+
+    .b-crumbs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 10.5px;
+      color: var(--text-3);
+      padding-bottom: 10px;
+      white-space: nowrap;
+    }
+
+    .b-crumb-list {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .b-crumb.lit {
+      color: var(--text-1);
+      font-weight: 500;
+    }
+
+    .b-edge-progress {
+      margin: 0 -16px;
+      height: 2.5px;
+      background: rgba(128, 134, 148, 0.16);
+    }
+
+    .b-edge-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 160ms var(--ease-out);
+    }
+
+    /* ==========================================================================
+       SCHEME C: FULL-CANVAS ARCHITECTURAL BLUEPRINT + BOTTOM DOCK PROGRESS
+       Zero floating modal! Turns the 274px canvas itself into clean blueprint!
+       ========================================================================== */
+    .canvas-c {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      background-color: var(--bg-subtle);
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 24px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px 22px 14px;
+    }
+
+    .c-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+
+    .c-topo-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .topo-c-svg {
+      width: 100%;
+      max-width: 520px;
+      height: 132px;
+      display: block;
+    }
+
+    .c-step-pills {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .c-step-cell {
+      padding: 5px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-3);
+    }
+
+    .c-step-cell.active {
+      border-color: var(--ink-line);
+      color: var(--text-1);
+      font-weight: 550;
+    }
+
+    .c-step-cell.done {
+      color: var(--text-1);
+    }
+
+    .dock-strip-c {
+      position: relative;
+      height: 44px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: 12px;
+    }
+
+    .dock-progress-line {
+      position: absolute;
+      top: -1px;
+      left: 0;
+      height: 2px;
+      background: var(--ink-line);
+      transition: width 160ms var(--ease-out);
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-toolbar">
+    <div class="toolbar-left">
+      <span class="brand-title">FastDesk 连接拓扑与加载方案 Demo</span>
+      <div class="seg-group" id="view-tabs">
+        <button class="seg-btn active" data-view="all">三方案同屏对比</button>
+        <button class="seg-btn" data-view="a">仅看方案 A</button>
+        <button class="seg-btn" data-view="b">仅看方案 B</button>
+        <button class="seg-btn" data-view="c">仅看方案 C</button>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="seg-group" id="route-tabs">
+        <button class="seg-btn" data-route="lan">同局域网 mDNS</button>
+        <button class="seg-btn" data-route="campus">校园网三层</button>
+        <button class="seg-btn active" data-route="direct">QUIC P2P 打洞</button>
+        <button class="seg-btn" data-route="relay">私有中继</button>
+      </div>
+
+      <div class="seg-group" id="stage-tabs">
+        <button class="seg-btn" data-stage="1">18% 寻径</button>
+        <button class="seg-btn" data-stage="2">45% 鉴权</button>
+        <button class="seg-btn active" data-stage="3">76% 虚拟屏</button>
+        <button class="seg-btn" data-stage="4">100% 首帧</button>
+      </div>
+
+      <div class="seg-group" id="theme-tabs">
+        <button class="seg-btn active" data-theme-val="light">浅色</button>
+        <button class="seg-btn" data-theme-val="dark">深色</button>
+      </div>
+
+      <button class="replay-btn" id="btn-replay">▶ 播放完整探测过程</button>
+    </div>
+  </div>
+
+  <div class="demo-grid compare-all" id="demo-grid">
+    <!-- ==================== SCHEME A ==================== -->
+    <section class="scheme-block" data-card="a">
+      <div class="scheme-head">
+        <span class="scheme-title">方案 A · 正交工程实卡</span>
+        <span class="scheme-sub">与设置抽屉同源纯白/石墨底 · 90° 总线拓扑 + 4 行对齐毫秒单据</span>
+      </div>
+      <div class="fd-hero-card">
+        <div class="fd-hero-banner">
+          <div class="wallpaper-bg"></div>
+          <div class="wallpaper-shapes"></div>
+          <div class="card-a" id="mount-a"></div>
+        </div>
+        <div class="fd-action-strip">
+          <div class="fd-action-cell">文件快传</div>
+          <div class="fd-action-cell">一键终端</div>
+          <div class="fd-action-cell">剪贴板历史</div>
+          <div class="fd-action-cell">端口映射</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCHEME B ==================== -->
+    <section class="scheme-block" data-card="b">
+      <div class="scheme-head">
+        <span class="scheme-title">方案 B · 原生毛玻璃拓扑胶囊</span>
+        <span class="scheme-sub">与控制中心同款通透磨砂 · 内嵌四轨并联拓扑 + 单行点亮参数串</span>
+      </div>
+      <div class="fd-hero-card">
+        <div class="fd-hero-banner">
+          <div class="wallpaper-bg"></div>
+          <div class="wallpaper-shapes"></div>
+          <div class="capsule-b" id="mount-b"></div>
+        </div>
+        <div class="fd-action-strip">
+          <div class="fd-action-cell">文件快传</div>
+          <div class="fd-action-cell">一键终端</div>
+          <div class="fd-action-cell">剪贴板历史</div>
+          <div class="fd-action-cell">端口映射</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCHEME C ==================== -->
+    <section class="scheme-block" data-card="c">
+      <div class="scheme-head">
+        <span class="scheme-title">方案 C · 全画布蓝图拓扑 + 底栏进度坞</span>
+        <span class="scheme-sub">无嵌套弹窗，画面切换为 1px 工程网格画布 · 底栏顶边作进度线</span>
+      </div>
+      <div class="fd-hero-card">
+        <div class="fd-hero-banner">
+          <div class="canvas-c" id="mount-c"></div>
+        </div>
+        <div class="dock-strip-c" id="mount-c-dock"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const ROUTES = {
+      lan:    { label: "LAN mDNS",   short: "局域网直连", rtt: "0.8 ms" },
+      campus: { label: "Campus L3",  short: "校园网直连", rtt: "2.4 ms" },
+      direct: { label: "QUIC P2P",   short: "P2P 打洞",  rtt: "4.1 ms" },
+      relay:  { label: "Relay",      short: "私有中继",  rtt: "31 ms" },
+    };
+
+    const LANE_LIST = [
+      { id: "lan",    name: "LAN mDNS" },
+      { id: "campus", name: "Campus L3" },
+      { id: "direct", name: "QUIC P2P" },
+      { id: "relay",  name: "Relay" },
+    ];
+
+    let state = {
+      view: "all",
+      route: "direct",
+      stage: 3, // 1..4
+      theme: "light",
+      timer: null,
+    };
+
+    function stageSnapshot(stage, routeKey) {
+      const r = ROUTES[routeKey];
+      const probing = stage === 1;
+      const pctMap = { 1: 18, 2: 45, 3: 76, 4: 100 };
+      const msMap  = { 1: 24, 2: 68, 3: 184, 4: 262 };
+      const titleMap = {
+        1: "正在并发探测四路候选网络路径...",
+        2: "正在完成零知识双向鉴权与编码握手...",
+        3: "正在挂载虚拟超级屏 3024×1890 @ 120Hz...",
+        4: "VideoToolbox 首帧硬解就绪，正在展开窗口...",
+      };
+      const rows = [
+        {
+          name: "网络寻径",
+          state: stage === 1 ? "active" : "done",
+          spec: stage === 1 ? "mDNS / Campus / QUIC 竞速中" : `${r.short} · ${r.rtt} · MTU 1024`,
+          ms: stage === 1 ? "..." : "12 ms",
+        },
+        {
+          name: "能力与鉴权",
+          state: stage < 2 ? "pending" : stage === 2 ? "active" : "done",
+          spec: stage < 2 ? "等待握手" : "HEVC RExt 4:4:4 · 防窥开启",
+          ms: stage < 2 ? "--" : stage === 2 ? "..." : "41 ms",
+        },
+        {
+          name: "虚拟屏挂载",
+          state: stage < 3 ? "pending" : stage === 3 ? "active" : "done",
+          spec: stage < 3 ? "3024×1890 @ 120Hz" : "3024×1890 @ 120Hz · 80 Mbps",
+          ms: stage < 3 ? "--" : stage === 3 ? "..." : "118 ms",
+        },
+        {
+          name: "首帧硬解",
+          state: stage < 4 ? "pending" : "done",
+          spec: "VideoToolbox 零拷贝 (pf44)",
+          ms: stage < 4 ? "--" : "79 ms",
+        },
+      ];
+      return {
+        probing,
+        pct: pctMap[stage],
+        elapsed: msMap[stage],
+        title: titleMap[stage],
+        routeInfo: r,
+        rows,
+      };
+    }
+
+    function buildOrthogonalTopoSvg(svgClass, height, yPositions, snap) {
+      const midY = Math.round(height / 2);
+      const boxH = 30;
+      const boxY = midY - boxH / 2;
+
+      const lanesHtml = LANE_LIST.map((l, idx) => {
+        const y = yPositions[idx];
+        const isWin = !snap.probing && l.id === state.route;
+        const cls = snap.probing ? "probing" : isWin ? "winner" : "";
+        // Clean 90-degree orthogonal bus routing with 4px corner chamfers
+        const d = `M 98 ${midY} L 122 ${midY} L 122 ${y} L 354 ${y} L 354 ${midY} L 378 ${midY}`;
+        const pillText = isWin ? `${l.name} · ${snap.routeInfo.rtt}` : l.name;
+        const pillW = isWin ? 108 : 74;
+        return `
+          <g>
+            <path d="${d}" class="wire-orth ${cls}" />
+            <rect x="${238 - pillW / 2}" y="${y - 6.5}" width="${pillW}" height="13" rx="3" class="lane-pill-bg ${isWin ? "winner" : ""}" />
+            <text x="238" y="${y + 2.8}" text-anchor="middle" class="mono lane-label ${isWin ? "winner" : ""}">${pillText}</text>
+          </g>
+        `;
+      }).join("");
+
+      return `
+        <svg viewBox="0 0 476 ${height}" class="${svgClass}">
+          <rect x="2" y="${boxY}" width="96" height="${boxH}" rx="4" class="node-box" />
+          <text x="50" y="${boxY + 13}" text-anchor="middle" class="node-title">MacBook Pro</text>
+          <text x="50" y="${boxY + 24}" text-anchor="middle" class="mono node-sub">M4 Pro · 本机</text>
+
+          ${lanesHtml}
+
+          <rect x="378" y="${boxY}" width="96" height="${boxH}" rx="4" class="node-box" />
+          <text x="426" y="${boxY + 13}" text-anchor="middle" class="node-title">win5090</text>
+          <text x="426" y="${boxY + 24}" text-anchor="middle" class="mono node-sub">RTX 5090 · 远端</text>
+        </svg>
+      `;
+    }
+
+    function renderAll() {
+      document.documentElement.setAttribute("data-theme", state.theme);
+      const grid = document.getElementById("demo-grid");
+      grid.className = state.view === "all" ? "demo-grid compare-all" : "demo-grid";
+      document.querySelectorAll("[data-card]").forEach((el) => {
+        el.style.display = state.view === "all" || el.dataset.card === state.view ? "flex" : "none";
+      });
+
+      const snap = stageSnapshot(state.stage, state.route);
+
+      // Render Scheme A
+      document.getElementById("mount-a").innerHTML = `
+        ${buildOrthogonalTopoSvg("topo-a-svg", 68, [9, 25, 43, 59], snap)}
+        <div class="ledger-a">
+          ${snap.rows
+            .map((r) => {
+              const mark = r.state === "done" ? "✓" : r.state === "active" ? "●" : "·";
+              return `
+                <div class="ledger-row ${r.state}">
+                  <span class="mono ledger-mark">${mark}</span>
+                  <span>${r.name}</span>
+                  <span class="mono ledger-spec">${r.spec}</span>
+                  <span class="mono ledger-ms">${r.ms}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+        <div class="foot-bar-a">
+          <div class="track-thin">
+            <div class="fill-ink" style="width:${snap.pct}%"></div>
+          </div>
+          <span class="mono pct-label">${snap.pct}% · ${snap.elapsed} ms</span>
+        </div>
+      `;
+
+      // Render Scheme B
+      document.getElementById("mount-b").innerHTML = `
+        <div class="b-toprow">
+          <div class="b-stage-title">
+            <span class="b-dot ${state.stage === 4 ? "done" : ""}"></span>
+            <span>${snap.title}</span>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--text-2);">${snap.elapsed} ms</span>
+        </div>
+        ${buildOrthogonalTopoSvg("topo-b-svg", 66, [9, 25, 42, 58], snap)}
+        <div class="b-crumbs mono">
+          <div class="b-crumb-list">
+            <span class="b-crumb ${state.stage >= 2 ? "lit" : ""}">${snap.probing ? "寻径中" : snap.routeInfo.short + " " + snap.routeInfo.rtt}</span>
+            <span>·</span>
+            <span class="b-crumb ${state.stage >= 2 ? "lit" : ""}">HEVC 4:4:4</span>
+            <span>·</span>
+            <span class="b-crumb ${state.stage >= 3 ? "lit" : ""}">3024×1890@120Hz</span>
+            <span>·</span>
+            <span class="b-crumb ${state.stage >= 4 ? "lit" : ""}">VideoToolbox</span>
+          </div>
+          <span style="color:var(--text-1);font-weight:600;">${snap.pct}%</span>
+        </div>
+        <div class="b-edge-progress">
+          <div class="b-edge-fill" style="width:${snap.pct}%"></div>
+        </div>
+      `;
+
+      // Render Scheme C
+      document.getElementById("mount-c").innerHTML = `
+        <div class="c-header">
+          <span style="font-weight:600;color:var(--text-1);">正在建立低延迟远控链路 · win5090</span>
+          <span class="mono">${snap.probing ? "4 路候选并发测速中" : `胜出路径：${snap.routeInfo.label} (${snap.routeInfo.rtt})`}</span>
+        </div>
+        <div class="c-topo-wrap">
+          ${buildOrthogonalTopoSvg("topo-c-svg", 112, [16, 43, 69, 96], snap)}
+        </div>
+        <div class="c-step-pills">
+          ${snap.rows
+            .map((r, i) => {
+              const mark = r.state === "done" ? "✓" : r.state === "active" ? "●" : `0${i + 1}`;
+              return `
+                <div class="c-step-cell ${r.state}">
+                  <span><span class="mono" style="margin-right:5px;">${mark}</span>${r.name}</span>
+                  <span class="mono">${r.ms}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+
+      document.getElementById("mount-c-dock").innerHTML = `
+        <div class="dock-progress-line" style="width:${snap.pct}%"></div>
+        <span style="color:var(--text-1);font-weight:500;">${snap.title}</span>
+        <span class="mono" style="color:var(--text-2);">3024×1890 · 120Hz · ${snap.pct}% (${snap.elapsed} ms)</span>
+      `;
+    }
+
+    function syncActiveButtons(groupId, attr, val) {
+      document.querySelectorAll(`#${groupId} .seg-btn`).forEach((b) => {
+        b.classList.toggle("active", b.getAttribute(attr) === String(val));
+      });
+    }
+
+    document.getElementById("view-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      state.view = btn.dataset.view;
+      syncActiveButtons("view-tabs", "data-view", state.view);
+      renderAll();
+    });
+
+    document.getElementById("route-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      state.route = btn.dataset.route;
+      syncActiveButtons("route-tabs", "data-route", state.route);
+      renderAll();
+    });
+
+    document.getElementById("stage-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      state.stage = Number(btn.dataset.stage);
+      syncActiveButtons("stage-tabs", "data-stage", state.stage);
+      renderAll();
+    });
+
+    document.getElementById("theme-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      state.theme = btn.getAttribute("data-theme-val");
+      syncActiveButtons("theme-tabs", "data-theme-val", state.theme);
+      renderAll();
+    });
+
+    document.getElementById("btn-replay").addEventListener("click", () => {
+      if (state.timer) clearInterval(state.timer);
+      state.stage = 1;
+      syncActiveButtons("stage-tabs", "data-stage", 1);
+      renderAll();
+      const delays = [420, 900, 1480];
+      delays.forEach((ms, idx) => {
+        setTimeout(() => {
+          state.stage = idx + 2;
+          syncActiveButtons("stage-tabs", "data-stage", state.stage);
+          renderAll();
+        }, ms);
+      });
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("theme") === "dark") {
+      state.theme = "dark";
+      syncActiveButtons("theme-tabs", "data-theme-val", "dark");
+    }
+    if (params.get("stage")) {
+      state.stage = Number(params.get("stage")) || 3;
+      syncActiveButtons("stage-tabs", "data-stage", state.stage);
+    }
+    renderAll();
+  </script>
+</body>
+</html>

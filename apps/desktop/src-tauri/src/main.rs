@@ -92,14 +92,6 @@ struct ConnectStageEvent {
     steps: Vec<ConnectStepItem>,
 }
 
-#[derive(Clone, Serialize)]
-struct ScanProgressEvent {
-    phase: String,
-    percent: u8,
-    message: String,
-    count: usize,
-}
-
 static CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct PortForwardProc {
@@ -716,17 +708,8 @@ async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn discover_devices(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
+async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
-    let _ = app.emit(
-        "fastdesk-scan-progress",
-        ScanProgressEvent {
-            phase: "start".into(),
-            percent: 18,
-            message: "PROBES :: mDNS _fastdesk._udp + QUIC Endpoint Discovery".into(),
-            count: 0,
-        },
-    );
 
     let mut p2p_peers = Vec::new();
     if !cfg.passphrase.trim().is_empty() {
@@ -735,19 +718,6 @@ async fn discover_devices(app: AppHandle, state: State<'_, AppState>) -> Result<
             p2p_peers = rt.discover_workspace_peers().await;
         }
     }
-
-    let _ = app.emit(
-        "fastdesk-scan-progress",
-        ScanProgressEvent {
-            phase: "tailscale".into(),
-            percent: 68,
-            message: format!(
-                "PROBES :: P2P 命中 {} 台 · 正在探测直连与组网候选地址",
-                p2p_peers.len()
-            ),
-            count: p2p_peers.len(),
-        },
-    );
 
     let ts_peers = if cfg.enable_tailscale_fallback {
         tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
@@ -758,16 +728,6 @@ async fn discover_devices(app: AppHandle, state: State<'_, AppState>) -> Result<
     };
 
     let list = merge_discovered_peers(p2p_peers, ts_peers);
-    let online_cnt = list.iter().filter(|d| d.online).count();
-    let _ = app.emit(
-        "fastdesk-scan-progress",
-        ScanProgressEvent {
-            phase: "done".into(),
-            percent: 100,
-            message: format!("READY :: 共发现 {} 台设备（{} 台在线）", list.len(), online_cnt),
-            count: online_cnt,
-        },
-    );
     if let Ok(mut map) = state.peer_links.lock() {
         for d in &list {
             map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
@@ -975,42 +935,28 @@ async fn open_stream_window(
         let mut steps = vec![
             ConnectStepItem {
                 idx: 1,
-                label: "四路并发寻径与加密隧道".into(),
+                label: "网络寻径".into(),
                 state: "active".into(),
                 ms: None,
-                meta: "探测中".into(),
+                meta: "竞速中".into(),
             },
             ConnectStepItem {
                 idx: 2,
-                label: "被控端硬件编码器握手".into(),
+                label: "能力与鉴权".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 3,
-                label: "零知识双向鉴权与防窥下发".into(),
+                label: "虚拟屏挂载".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 4,
-                label: "虚拟超级屏与色彩管线挂载".into(),
-                state: "pending".into(),
-                ms: None,
-                meta: String::new(),
-            },
-            ConnectStepItem {
-                idx: 5,
-                label: "RTSP / ENet 低延迟流通道".into(),
-                state: "pending".into(),
-                ms: None,
-                meta: String::new(),
-            },
-            ConnectStepItem {
-                idx: 6,
-                label: "首帧 IDR 硬件零拷贝上屏".into(),
+                label: "首帧硬解".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
@@ -1045,13 +991,10 @@ async fn open_stream_window(
         emit_stage(
             1,
             "running",
-            10,
+            16,
             "probing",
             None,
-            format!(
-                "ICE/QUIC :: mDNS _fastdesk._udp | Campus L3 | UDP Punch -> {}",
-                raw_target
-            ),
+            "正在并发探测四路候选网络路径...".into(),
             &steps,
         );
 
@@ -1062,8 +1005,8 @@ async fn open_stream_window(
                 Ok(v) => v,
                 Err(e) => {
                     steps[0].state = "error".into();
-                    steps[0].meta = e.clone();
-                    emit_stage(1, "error", 10, "probing", None, format!("ERR :: {e}"), &steps);
+                    steps[0].meta = "失败".into();
+                    emit_stage(1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
                     return Err(e);
                 }
             };
@@ -1087,12 +1030,9 @@ async fn open_stream_window(
 
         steps[0].state = "done".into();
         steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
-        steps[0].meta = match known_rtt {
-            Some(r) => format!("{} · {}ms · MTU 1024", ui_link_lane.to_uppercase(), r),
-            None => format!("{} · MTU 1024", ui_link_lane.to_uppercase()),
-        };
+        steps[0].meta = "已锁定".into();
         steps[1].state = "active".into();
-        steps[1].meta = "查询编码器".into();
+        steps[1].meta = "握手中".into();
 
         let relay_region = state
             .peer_links
@@ -1122,14 +1062,10 @@ async fn open_stream_window(
         emit_stage(
             2,
             "running",
-            28,
+            38,
             &ui_link_lane,
             known_rtt,
-            format!(
-                "TLS 1.3 :: GET https://{}:{}/serverinfo",
-                eff_ip,
-                eff_mport.saturating_sub(5)
-            ),
+            "正在完成双向安全鉴权与编码能力握手...".into(),
             &steps,
         );
 
@@ -1140,35 +1076,7 @@ async fn open_stream_window(
             .map_err(|e| e.to_string())?
             .ok();
 
-        steps[1].state = "done".into();
-        steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
-        steps[1].meta = if let Some(ref inf) = info_opt {
-            if chroma444 {
-                format!("v{} · HEVC RExt 4:4:4", inf.app_version)
-            } else {
-                format!("v{} · HEVC Main10", inf.app_version)
-            }
-        } else {
-            "本地渲染预览".into()
-        };
-
         let launch_res = if let Some(info) = info_opt {
-            steps[2].state = "active".into();
-            steps[2].meta = if info.paired { "校验证书".into() } else { "静默配对".into() };
-            emit_stage(
-                3,
-                "running",
-                46,
-                &ui_link_lane,
-                known_rtt,
-                format!(
-                    "ZK-AUTH :: X.509 ClientCert + HMAC-SHA256 · Privacy={}",
-                    if config.privacy_screen { "ON" } else { "OFF" }
-                ),
-                &steps,
-            );
-
-            let step3_t = Instant::now();
             if !info.paired {
                 if sidecar_client::is_sidecar_managed(&eff_ip, eff_sport).await {
                     if let Err(e) = sidecar_client::auto_pair_via_sidecar(
@@ -1179,9 +1087,9 @@ async fn open_stream_window(
                     )
                     .await
                     {
-                        steps[2].state = "error".into();
-                        steps[2].meta = e.clone();
-                        emit_stage(3, "error", 46, &ui_link_lane, known_rtt, format!("ERR :: {e}"), &steps);
+                        steps[1].state = "error".into();
+                        steps[1].meta = "失败".into();
+                        emit_stage(2, "error", 42, &ui_link_lane, known_rtt, format!("鉴权失败：{e}"), &steps);
                         return Err(e);
                     }
                 } else {
@@ -1189,34 +1097,23 @@ async fn open_stream_window(
                 }
             }
             sidecar_client::set_remote_privacy(&eff_ip, eff_sport, config.privacy_screen).await;
-            steps[2].state = "done".into();
-            steps[2].ms = Some(step3_t.elapsed().as_millis() as u64);
-            steps[2].meta = format!(
-                "{} · 防窥{}",
-                if info.paired { "双向互信" } else { "自动授权" },
-                if config.privacy_screen { "已开" } else { "关闭" }
-            );
+            steps[1].state = "done".into();
+            steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+            steps[1].meta = if chroma444 { "4:4:4 10-bit".into() } else { "HEVC Main10".into() };
 
-            steps[3].state = "active".into();
-            steps[3].meta = format!("{}×{}@{}Hz", w, h, fps);
+            steps[2].state = "active".into();
+            steps[2].meta = "配置中".into();
             emit_stage(
-                4,
+                3,
                 "running",
-                66,
+                72,
                 &ui_link_lane,
                 known_rtt,
-                format!(
-                    "SudoVDA/NVENC :: {}x{} @ {}fps · {} Mbps · {}",
-                    w,
-                    h,
-                    fps,
-                    effective_bitrate / 1000,
-                    if chroma444 { "YUV444P10" } else { "NV12" }
-                ),
+                format!("正在挂载虚拟屏 {}×{} @ {}Hz...", w, h, fps),
                 &steps,
             );
 
-            let step4_t = Instant::now();
+            let step3_t = Instant::now();
             let ip_launch = eff_ip.clone();
             let launched = match tauri::async_runtime::spawn_blocking(move || {
                 launch_desktop_session(&ip_launch, eff_mport, w, h, fps, effective_bitrate, vd)
@@ -1226,46 +1123,27 @@ async fn open_stream_window(
             {
                 Ok(l) => l,
                 Err(e) => {
-                    steps[3].state = "error".into();
-                    steps[3].meta = e.clone();
-                    emit_stage(4, "error", 66, &ui_link_lane, known_rtt, format!("ERR :: {e}"), &steps);
+                    steps[2].state = "error".into();
+                    steps[2].meta = "失败".into();
+                    emit_stage(3, "error", 72, &ui_link_lane, known_rtt, format!("启动桌面失败：{e}"), &steps);
                     return Err(e);
                 }
             };
-            steps[3].state = "done".into();
-            steps[3].ms = Some(step4_t.elapsed().as_millis() as u64);
-            steps[3].meta = format!(
-                "{}×{} · {}Hz · {}M",
-                w,
-                h,
-                fps,
-                effective_bitrate / 1000
-            );
-
-            steps[4].state = "active".into();
-            steps[4].meta = "RTSP 建链".into();
-            emit_stage(
-                5,
-                "running",
-                85,
-                &ui_link_lane,
-                known_rtt,
-                format!("RTSP/ENet :: {} · AES-128-GCM", launched.rtsp_session_url),
-                &steps,
-            );
 
             if let Some(ref br) = bridge_opt {
                 if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
                     let _ = br.ensure_tcp_port(rtsp_p).await;
                 }
             }
+            steps[2].state = "done".into();
+            steps[2].ms = Some(step3_t.elapsed().as_millis() as u64);
+            steps[2].meta = format!("{}×{}", w, h);
             Some(launched)
         } else {
-            for s in steps.iter_mut().skip(2).take(3) {
-                s.state = "done".into();
-                s.ms = Some(0);
-                s.meta = "跳过".into();
-            }
+            steps[1].state = "done".into();
+            steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+            steps[2].state = "done".into();
+            steps[2].ms = Some(0);
             None
         };
 
@@ -1316,25 +1194,18 @@ async fn open_stream_window(
             *slot = Some(handle);
         }
 
-        steps[4].state = "done".into();
-        steps[4].ms = Some(12);
-        steps[4].meta = "UDP :47998-48000".into();
-        steps[5].state = "active".into();
-        steps[5].meta = if cfg!(target_os = "macos") {
-            "VideoToolbox 零拷贝".into()
-        } else {
-            "D3D11VA 硬解".into()
-        };
+        steps[3].state = "active".into();
+        steps[3].meta = "解码中".into();
         emit_stage(
-            6,
+            4,
             "running",
-            94,
+            92,
             &ui_link_lane,
             known_rtt,
             if cfg!(target_os = "macos") {
-                "DECODE :: Apple VideoToolbox AVSampleBufferDisplayLayer (pf44 FullRange)".into()
+                "正在初始化 VideoToolbox 零拷贝硬解管线...".into()
             } else {
-                "DECODE :: Direct3D11 + MediaFoundation Hardware MFT".into()
+                "正在初始化 Direct3D11 硬件解码管线...".into()
             },
             &steps,
         );
@@ -1366,14 +1237,14 @@ async fn open_stream_window(
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            steps_fin[5].state = "done".into();
-            steps_fin[5].ms = Some(idr_t.elapsed().as_millis() as u64);
-            steps_fin[5].meta = "IDR 首帧就绪".into();
+            steps_fin[3].state = "done".into();
+            steps_fin[3].ms = Some(idr_t.elapsed().as_millis() as u64);
+            steps_fin[3].meta = "就绪".into();
             let _ = app_fin.emit(
                 "fastdesk-connect-stage",
                 ConnectStageEvent {
                     session_seq: seq,
-                    stage: 6,
+                    stage: 4,
                     status: "done".into(),
                     percent: 100,
                     elapsed_ms: t0.elapsed().as_millis() as u64,
@@ -1381,7 +1252,7 @@ async fn open_stream_window(
                     local_name: local_fin,
                     link_mode: lane_fin,
                     rtt_ms: known_rtt,
-                    protocol_line: "STREAM ACTIVE :: Zero-Copy 120Hz Pipeline Locked".into(),
+                    protocol_line: "首帧硬件解码已就绪，正在展开桌面窗口...".into(),
                     steps: steps_fin,
                 },
             );

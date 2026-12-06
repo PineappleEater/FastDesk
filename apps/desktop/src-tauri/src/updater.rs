@@ -858,12 +858,12 @@ mod tests {
             .expect("live GitHub release check from 0.1.0 must succeed");
         println!("Live check (from 0.1.0): {older:#?}");
         assert!(older.update_available);
-        assert_eq!(older.latest_version, "0.2.2");
+        assert_eq!(older.latest_version, "0.2.3");
         assert!(!older.download_url.is_empty());
 
-        let current = check_for_updates_with_version("0.2.2")
+        let current = check_for_updates_with_version("0.2.3")
             .await
-            .expect("live GitHub release check from 0.2.2 must succeed");
+            .expect("live GitHub release check from 0.2.3 must succeed");
         assert!(!current.update_available);
     }
 }

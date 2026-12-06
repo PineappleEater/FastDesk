@@ -55,7 +55,6 @@ import type {
   AppUpdateInfo,
   UpdateProgressEvent,
   ConnectStageEvent,
-  ScanProgressEvent,
 } from "./types";
 
 interface ConsoleViewProps {
@@ -127,6 +126,33 @@ function formatClipTime(ts: string): string {
 
 function cachePreviewKey(deviceId: string): string {
   return `fastdesk_preview_${deviceId}`;
+}
+
+/** Apple Shortcuts / Instruments style rounded-elbow orthogonal bus path */
+function buildFilletedBusPath(midY: number, laneY: number): string {
+  const xStart = 112;
+  const xTurn1 = 142;
+  const xTurn2 = 378;
+  const xEnd = 408;
+  const dy = laneY - midY;
+  const absDy = Math.abs(dy);
+  if (absDy < 1) {
+    return `M ${xStart} ${midY} L ${xEnd} ${midY}`;
+  }
+  const r = Math.min(7, absDy / 2);
+  const s = dy > 0 ? 1 : -1;
+  return [
+    `M ${xStart} ${midY}`,
+    `L ${xTurn1 - r} ${midY}`,
+    `Q ${xTurn1} ${midY} ${xTurn1} ${midY + s * r}`,
+    `L ${xTurn1} ${laneY - s * r}`,
+    `Q ${xTurn1} ${laneY} ${xTurn1 + r} ${laneY}`,
+    `L ${xTurn2 - r} ${laneY}`,
+    `Q ${xTurn2} ${laneY} ${xTurn2} ${laneY - s * r}`,
+    `L ${xTurn2} ${midY + s * r}`,
+    `Q ${xTurn2} ${midY} ${xTurn2 + r} ${midY}`,
+    `L ${xEnd} ${midY}`,
+  ].join(" ");
 }
 
 export default function ConsoleView({
@@ -226,10 +252,9 @@ export default function ConsoleView({
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
 
-  // Hardcore Connection Probe & Scan Telemetry state
+  // Scheme C Apple-Style Connection Topology & Dock state
   const [connectProbe, setConnectProbe] = useState<ConnectStageEvent | null>(null);
   const [probeVisible, setProbeVisible] = useState(false);
-  const [scanState, setScanState] = useState<ScanProgressEvent | null>(null);
   const probeHideTimer = useRef<number | null>(null);
 
   async function checkAppUpdate(manual = false) {
@@ -353,29 +378,15 @@ export default function ConsoleView({
       if (ev.payload.status === "done") {
         probeHideTimer.current = window.setTimeout(() => {
           setProbeVisible(false);
-        }, 520);
+        }, 420);
       } else if (ev.payload.status === "error") {
         probeHideTimer.current = window.setTimeout(() => {
           setProbeVisible(false);
-        }, 1800);
+        }, 1600);
       }
     })
       .then((fn) => {
         unlistenConnect = fn;
-      })
-      .catch(() => {});
-
-    let unlistenScan: (() => void) | null = null;
-    listen<ScanProgressEvent>("fastdesk-scan-progress", (ev) => {
-      setScanState(ev.payload);
-      if (ev.payload.phase === "done") {
-        window.setTimeout(() => {
-          setScanState((cur) => (cur?.phase === "done" ? null : cur));
-        }, 900);
-      }
-    })
-      .then((fn) => {
-        unlistenScan = fn;
       })
       .catch(() => {});
 
@@ -397,7 +408,6 @@ export default function ConsoleView({
       if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenConnect) unlistenConnect();
-      if (unlistenScan) unlistenScan();
     };
   }, []);
 
@@ -521,20 +531,18 @@ export default function ConsoleView({
       session_seq: 0,
       stage: 1,
       status: "running",
-      percent: 6,
+      percent: 12,
       elapsed_ms: 0,
       host_name: dev.name,
-      local_name: wsConfig.device_name || "FastDesk",
+      local_name: wsConfig.device_name || "MacBook Pro",
       link_mode: "probing",
       rtt_ms: dev.rtt_ms,
-      protocol_line: `ICE/QUIC :: Probing routes -> ${dev.ip}:${dev.media_port}`,
+      protocol_line: "正在并发探测四路候选网络路径...",
       steps: [
-        { idx: 1, label: "四路并发寻径与加密隧道", state: "active", ms: null, meta: "探测中" },
-        { idx: 2, label: "被控端硬件编码器握手", state: "pending", ms: null, meta: "" },
-        { idx: 3, label: "零知识双向鉴权与防窥下发", state: "pending", ms: null, meta: "" },
-        { idx: 4, label: "虚拟超级屏与色彩管线挂载", state: "pending", ms: null, meta: "" },
-        { idx: 5, label: "RTSP / ENet 低延迟流通道", state: "pending", ms: null, meta: "" },
-        { idx: 6, label: "首帧 IDR 硬件零拷贝上屏", state: "pending", ms: null, meta: "" },
+        { idx: 1, label: "网络寻径", state: "active", ms: null, meta: "竞速中" },
+        { idx: 2, label: "能力与鉴权", state: "pending", ms: null, meta: "" },
+        { idx: 3, label: "虚拟屏挂载", state: "pending", ms: null, meta: "" },
+        { idx: 4, label: "首帧硬解", state: "pending", ms: null, meta: "" },
       ],
     });
     setTerminalPopover(false);
@@ -1139,17 +1147,6 @@ export default function ConsoleView({
           </div>
         </header>
 
-        {/* Precision Device Discovery Scan Bar */}
-        <div className={`fd-scan-bar-wrap ${scanState || refreshingNodes ? "active" : ""}`}>
-          <div
-            className="fd-scan-bar-fill"
-            style={{ width: `${scanState ? scanState.percent : refreshingNodes ? 45 : 0}%` }}
-          />
-          {scanState && (
-            <span className="fd-scan-caption fd-mono">{scanState.message}</span>
-          )}
-        </div>
-
         <div className="fd-content">
           {navSection === "device" && currentDevice ? (
             <div className="fd-stage" key={currentDevice.id}>
@@ -1398,7 +1395,7 @@ export default function ConsoleView({
                 </>
               ) : (
                 <>
-                  {/* Real Live Screenshot / Wallpaper Hero Card (Remote Peers Only) */}
+                  {/* Real Live Screenshot / Wallpaper Hero Card + Scheme C Apple Frosted Blueprint */}
                   <section className="fd-hero-card">
                     <div
                       className={`fd-hero-banner ${
@@ -1419,257 +1416,322 @@ export default function ConsoleView({
                       )}
                       <div className="fd-hero-vignette" />
 
-                      {!(connecting || probeVisible) && (
-                        <div
-                          className={`fd-hero-topmeta ${
-                            previewLoading ? "loading" : ""
-                          }`}
-                        >
-                          <span className="fd-preview-tag">
-                            {!currentDevice.online
-                              ? "离线缓存"
-                              : activePreview?.source === "live"
-                              ? "实时桌面"
-                              : activePreview?.source === "wallpaper"
-                              ? "系统壁纸"
-                              : `${currentDevice.ip}:${currentDevice.media_port}`}
-                          </span>
-                          {currentDevice.online && (
-                            <button
-                              className="fd-preview-refresh"
-                              title="立即刷新远端预览图"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                loadDevicePreview(currentDevice, true);
-                              }}
-                            >
-                              <RefreshCw
-                                size={13}
-                                className={previewLoading ? "fd-spin" : ""}
-                              />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div
+                        className={`fd-hero-topmeta ${
+                          previewLoading ? "loading" : ""
+                        } ${connecting || probeVisible ? "hidden-meta" : ""}`}
+                      >
+                        <span className="fd-preview-tag">
+                          {!currentDevice.online
+                            ? "离线缓存"
+                            : activePreview?.source === "live"
+                            ? "实时桌面"
+                            : activePreview?.source === "wallpaper"
+                            ? "系统壁纸"
+                            : `${currentDevice.ip}:${currentDevice.media_port}`}
+                        </span>
+                        {currentDevice.online && (
+                          <button
+                            className="fd-preview-refresh"
+                            title="立即刷新远端预览图"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              loadDevicePreview(currentDevice, true);
+                            }}
+                          >
+                            <RefreshCw
+                              size={13}
+                              className={previewLoading ? "fd-spin" : ""}
+                            />
+                          </button>
+                        )}
+                      </div>
 
-                      {(connecting || probeVisible) && connectProbe ? (
-                        <div
-                          className="fd-probe-hud"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {/* 1. Four-Lane Live Path Probe Topology SVG */}
-                          <div className="fd-probe-topo">
-                            <svg
-                              viewBox="0 0 520 68"
-                              className="fd-probe-svg"
-                              aria-hidden="true"
-                            >
-                              {/* Left Local Node */}
-                              <rect
-                                x="2"
-                                y="19"
-                                width="96"
-                                height="30"
-                                rx="4"
-                                className="fd-topo-node"
-                              />
-                              <text x="50" y="32" textAnchor="middle" className="fd-topo-role">
-                                LOCAL
-                              </text>
-                              <text x="50" y="43" textAnchor="middle" className="fd-topo-name">
-                                {(connectProbe.local_name || "THIS-MAC").slice(0, 12)}
-                              </text>
+                      <div
+                        className={`fd-enter-cta ${
+                          connecting || probeVisible ? "cta-hidden" : ""
+                        }`}
+                      >
+                        <span>进入桌面</span>
+                        <span className="fd-enter-arrow">
+                          <ArrowRight size={19} strokeWidth={1.6} />
+                        </span>
+                      </div>
 
-                              {/* Right Host Node */}
-                              <rect
-                                x="422"
-                                y="19"
-                                width="96"
-                                height="30"
-                                rx="4"
-                                className="fd-topo-node"
-                              />
-                              <text x="470" y="32" textAnchor="middle" className="fd-topo-role">
-                                TARGET
-                              </text>
-                              <text x="470" y="43" textAnchor="middle" className="fd-topo-name">
-                                {(connectProbe.host_name || currentDevice.name).slice(0, 12)}
-                              </text>
-
-                              {/* 4 Candidate Probe Lanes */}
-                              {[
-                                { id: "lan", label: "LAN mDNS", y: 11, match: ["lan"] },
-                                { id: "campus", label: "CAMPUS L3", y: 26, match: ["campus"] },
-                                { id: "direct", label: "QUIC PUNCH", y: 42, match: ["direct", "p2p"] },
-                                {
-                                  id: "tailscale",
-                                  label: "TAILSCALE / RELAY",
-                                  y: 57,
-                                  match: ["tailscale", "relay"],
-                                },
-                              ].map((lane) => {
-                                const isProbing = connectProbe.link_mode === "probing";
-                                const isWinner = lane.match.includes(connectProbe.link_mode);
-                                const pathD = `M 98 34 C 142 34, 146 ${lane.y}, 190 ${lane.y} L 330 ${lane.y} C 374 ${lane.y}, 378 34, 422 34`;
-                                return (
-                                  <g key={lane.id}>
-                                    <path
-                                      d={pathD}
-                                      fill="none"
-                                      className={`fd-topo-wire ${
-                                        isProbing
-                                          ? "probing"
-                                          : isWinner
-                                          ? "winner"
-                                          : "muted"
-                                      }`}
-                                    />
-                                    <text
-                                      x="260"
-                                      y={lane.y - 2.5}
-                                      textAnchor="middle"
-                                      className={`fd-topo-lane-txt ${
-                                        isWinner ? "winner" : isProbing ? "" : "muted"
-                                      }`}
-                                    >
-                                      {isWinner && connectProbe.rtt_ms != null
-                                        ? `${lane.label} · ${connectProbe.rtt_ms}ms`
-                                        : lane.label}
-                                    </text>
-                                    {isWinner && (
-                                      <circle r="2.6" className="fd-topo-packet">
-                                        <animateMotion
-                                          dur="0.65s"
-                                          repeatCount="indefinite"
-                                          path={pathD}
-                                        />
-                                      </circle>
-                                    )}
-                                  </g>
-                                );
-                              })}
-                            </svg>
+                      {/* Scheme C: Full-Canvas Apple Frosted Blueprint Topology (Always-mounted smooth crossfade) */}
+                      <div
+                        className={`fd-canvas-c ${
+                          (connecting || probeVisible) && connectProbe ? "open" : ""
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="fd-c-header">
+                          <div className="fd-c-title-group">
+                            <span
+                              className={`fd-c-live-dot ${
+                                connectProbe?.status === "done"
+                                  ? "done"
+                                  : connectProbe?.status === "error"
+                                  ? "err"
+                                  : ""
+                              }`}
+                            />
+                            <span className="fd-c-title">
+                              正在接入 {connectProbe?.host_name || currentDevice.name}
+                            </span>
                           </div>
-
-                          {/* 2. 6-Stage Real-Time Handshake Matrix */}
-                          <div className="fd-probe-steps">
-                            {connectProbe.steps.map((st) => (
-                              <div
-                                key={st.idx}
-                                className={`fd-probe-step ${st.state}`}
-                              >
-                                <div className="fd-probe-step-left">
-                                  <span className="fd-probe-idx fd-mono">
-                                    0{st.idx}
-                                  </span>
-                                  <span className="fd-probe-dot" />
-                                  <span className="fd-probe-label">{st.label}</span>
-                                </div>
-                                <span className="fd-probe-meta fd-mono">
-                                  {st.ms != null
-                                    ? `${st.ms}ms`
-                                    : st.state === "active"
-                                    ? st.meta || "..."
-                                    : "--"}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* 3. Live Protocol Line + Segmented 2px Progress Bar */}
-                          <div className="fd-probe-footer">
-                            <div className="fd-probe-proto-row fd-mono">
-                              <span className="fd-probe-proto-txt">
-                                {connectProbe.protocol_line}
-                              </span>
-                              <span className="fd-probe-pct">
-                                {connectProbe.percent}% · {connectProbe.elapsed_ms}ms
-                              </span>
-                            </div>
-                            <div className="fd-probe-bar-track">
-                              <div
-                                className={`fd-probe-bar-fill ${
-                                  connectProbe.status === "error" ? "error" : ""
+                          <span className="fd-c-route-summary fd-mono">
+                            {!connectProbe || connectProbe.link_mode === "probing"
+                              ? "四路路径并发测速中"
+                              : connectProbe.link_mode === "lan"
+                              ? `局域网直连${
+                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
+                                }`
+                              : connectProbe.link_mode === "campus"
+                              ? `校园网直连${
+                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
+                                }`
+                              : connectProbe.link_mode === "relay"
+                              ? `私有中继${
+                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
+                                }`
+                              : `P2P 直连${
+                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`}
-                                style={{ width: `${connectProbe.percent}%` }}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="fd-enter-cta">
-                          <span>进入桌面</span>
-                          <span className="fd-enter-arrow">
-                            <ArrowRight size={19} strokeWidth={1.6} />
                           </span>
                         </div>
-                      )}
+
+                        <div className="fd-c-topo-stage">
+                          <svg
+                            viewBox="0 0 520 118"
+                            className="fd-c-topo-svg"
+                            aria-hidden="true"
+                          >
+                            {/* Left Local Endpoint Card */}
+                            <rect
+                              x="4"
+                              y="38"
+                              width="108"
+                              height="42"
+                              rx="8"
+                              className="fd-c-node-rect"
+                            />
+                            <text x="58" y="56" textAnchor="middle" className="fd-c-node-title">
+                              {(connectProbe?.local_name || wsConfig.device_name || "MacBook Pro").slice(0, 13)}
+                            </text>
+                            <text x="58" y="70" textAnchor="middle" className="fd-c-node-sub">
+                              本机控制端
+                            </text>
+
+                            {/* 4 Filleted Orthogonal Route Tracks */}
+                            {[
+                              { id: "lan", label: "局域网 mDNS", y: 15, match: ["lan"] },
+                              { id: "campus", label: "校园网三层", y: 44, match: ["campus"] },
+                              { id: "direct", label: "QUIC 直连", y: 74, match: ["direct", "p2p"] },
+                              {
+                                id: "tailscale",
+                                label: "组网 / 中继",
+                                y: 103,
+                                match: ["tailscale", "relay"],
+                              },
+                            ].map((lane) => {
+                              const mode = connectProbe?.link_mode || "probing";
+                              const isProbing = mode === "probing";
+                              const isWinner = !isProbing && lane.match.includes(mode);
+                              const d = buildFilletedBusPath(59, lane.y);
+                              const pillLabel =
+                                isWinner && connectProbe?.rtt_ms != null
+                                  ? `${lane.label} · ${connectProbe.rtt_ms} ms`
+                                  : lane.label;
+                              const pillW = isWinner && connectProbe?.rtt_ms != null ? 116 : 84;
+                              return (
+                                <g key={lane.id}>
+                                  <path
+                                    d={d}
+                                    className={`fd-c-wire ${
+                                      isProbing ? "probing" : isWinner ? "winner" : "muted"
+                                    }`}
+                                  />
+                                  {isWinner && (
+                                    <circle r="2.4" className="fd-c-signal-dot">
+                                      <animateMotion
+                                        dur="0.85s"
+                                        repeatCount="indefinite"
+                                        keyPoints="0;1"
+                                        keyTimes="0;1"
+                                        calcMode="spline"
+                                        keySplines="0.22 1 0.36 1"
+                                        path={d}
+                                      />
+                                    </circle>
+                                  )}
+                                  <rect
+                                    x={260 - pillW / 2}
+                                    y={lane.y - 8.5}
+                                    width={pillW}
+                                    height={17}
+                                    rx="8.5"
+                                    className={`fd-c-lane-pill ${
+                                      isWinner ? "winner" : isProbing ? "probing" : "muted"
+                                    }`}
+                                  />
+                                  <text
+                                    x="260"
+                                    y={lane.y + 3.2}
+                                    textAnchor="middle"
+                                    className={`fd-c-lane-txt ${
+                                      isWinner ? "winner" : isProbing ? "" : "muted"
+                                    }`}
+                                  >
+                                    {pillLabel}
+                                  </text>
+                                </g>
+                              );
+                            })}
+
+                            {/* Right Remote Endpoint Card */}
+                            <rect
+                              x="408"
+                              y="38"
+                              width="108"
+                              height="42"
+                              rx="8"
+                              className="fd-c-node-rect"
+                            />
+                            <text x="462" y="56" textAnchor="middle" className="fd-c-node-title">
+                              {(connectProbe?.host_name || currentDevice.name).slice(0, 13)}
+                            </text>
+                            <text x="462" y="70" textAnchor="middle" className="fd-c-node-sub">
+                              {currentDevice.os === "macos" ? "macOS 远端" : "Windows 远端"}
+                            </text>
+                          </svg>
+                        </div>
+
+                        {/* Apple Segmented 4-Step Track */}
+                        <div className="fd-c-step-well">
+                          {(
+                            connectProbe?.steps || [
+                              { idx: 1, label: "网络寻径", state: "active", ms: null, meta: "" },
+                              { idx: 2, label: "能力与鉴权", state: "pending", ms: null, meta: "" },
+                              { idx: 3, label: "虚拟屏挂载", state: "pending", ms: null, meta: "" },
+                              { idx: 4, label: "首帧硬解", state: "pending", ms: null, meta: "" },
+                            ]
+                          ).map((st) => (
+                            <div
+                              key={st.idx}
+                              className={`fd-c-step-pill ${st.state}`}
+                            >
+                              <div className="fd-c-step-left">
+                                {st.state === "done" ? (
+                                  <span className="fd-c-check">✓</span>
+                                ) : (
+                                  <span className="fd-c-step-dot" />
+                                )}
+                                <span className="fd-c-step-name">{st.label}</span>
+                              </div>
+                              <span className="fd-c-step-ms fd-mono">
+                                {st.ms != null
+                                  ? `${st.ms} ms`
+                                  : st.state === "active"
+                                  ? st.meta || "..."
+                                  : "--"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     </div>
 
-                    {/* FastDesk 4 Practical Tools Strip */}
+                    {/* Morphing Bottom 44px Strip: Crossfades between 4 Tools and Scheme C Progress Dock */}
                     <div
-                      className="fd-action-strip"
+                      className={`fd-action-strip ${
+                        connecting || probeVisible ? "dock-active" : ""
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        className={`fd-action-btn ${
-                          drawer === "files" ? "active" : ""
+                      <div
+                        className={`fd-dock-progress-line ${
+                          connectProbe?.status === "error" ? "err" : ""
                         }`}
-                        onClick={() => {
-                          setTerminalPopover(false);
-                          setDrawer("files");
-                          loadRemoteDir("::desktop");
+                        style={{
+                          width: `${
+                            connecting || probeVisible ? connectProbe?.percent ?? 12 : 0
+                          }%`,
                         }}
-                      >
-                        <FolderUp size={14.5} strokeWidth={1.7} />
-                        <span>文件快传</span>
-                      </button>
+                      />
 
-                      <button
-                        className={`fd-action-btn ${
-                          terminalPopover ? "active" : ""
-                        }`}
-                        onClick={() => {
-                          if (currentDevice.os === "windows") {
-                            setTerminalPopover((v) => !v);
-                          } else {
-                            openTerminalShell("ssh");
-                          }
-                        }}
-                      >
-                        <Terminal size={14.5} strokeWidth={1.7} />
-                        <span>一键终端</span>
-                      </button>
+                      <div className="fd-action-tools-layer">
+                        <button
+                          className={`fd-action-btn ${
+                            drawer === "files" ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            setTerminalPopover(false);
+                            setDrawer("files");
+                            loadRemoteDir("::desktop");
+                          }}
+                        >
+                          <FolderUp size={14.5} strokeWidth={1.7} />
+                          <span>文件快传</span>
+                        </button>
 
-                      <button
-                        className={`fd-action-btn ${
-                          drawer === "clipboard" ? "active" : ""
-                        }`}
-                        onClick={() => {
-                          setTerminalPopover(false);
-                          setDrawer("clipboard");
-                          loadClipboardDrawer();
-                        }}
-                      >
-                        <ClipboardList size={14.5} strokeWidth={1.7} />
-                        <span>剪贴板历史</span>
-                      </button>
+                        <button
+                          className={`fd-action-btn ${
+                            terminalPopover ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            if (currentDevice.os === "windows") {
+                              setTerminalPopover((v) => !v);
+                            } else {
+                              openTerminalShell("ssh");
+                            }
+                          }}
+                        >
+                          <Terminal size={14.5} strokeWidth={1.7} />
+                          <span>一键终端</span>
+                        </button>
 
-                      <button
-                        className={`fd-action-btn ${
-                          drawer === "ports" ? "active" : ""
-                        }`}
-                        onClick={() => {
-                          setTerminalPopover(false);
-                          setDrawer("ports");
-                          loadPortForwards();
-                        }}
-                      >
-                        <Network size={14.5} strokeWidth={1.7} />
-                        <span>端口映射</span>
-                      </button>
+                        <button
+                          className={`fd-action-btn ${
+                            drawer === "clipboard" ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            setTerminalPopover(false);
+                            setDrawer("clipboard");
+                            loadClipboardDrawer();
+                          }}
+                        >
+                          <ClipboardList size={14.5} strokeWidth={1.7} />
+                          <span>剪贴板历史</span>
+                        </button>
 
-                      {terminalPopover && (
+                        <button
+                          className={`fd-action-btn ${
+                            drawer === "ports" ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            setTerminalPopover(false);
+                            setDrawer("ports");
+                            loadPortForwards();
+                          }}
+                        >
+                          <Network size={14.5} strokeWidth={1.7} />
+                          <span>端口映射</span>
+                        </button>
+                      </div>
+
+                      <div className="fd-dock-status-layer">
+                        <span className="fd-dock-msg">
+                          {connectProbe?.protocol_line || "正在建立低延迟远控会话..."}
+                        </span>
+                        <span className="fd-dock-metrics fd-mono">
+                          {preset === "smooth_low_bandwidth" ? "60Hz" : "120Hz · 4:4:4"} ·{" "}
+                          <strong>{connectProbe?.percent ?? 0}%</strong>
+                          {connectProbe ? ` (${connectProbe.elapsed_ms} ms)` : ""}
+                        </span>
+                      </div>
+
+                      {terminalPopover && !(connecting || probeVisible) && (
                         <div className="fd-terminal-popover">
                           <button
                             className="cc-item"
