@@ -1,5 +1,80 @@
 import Network
 import SwiftUI
+import UIKit
+
+/// Hidden UIKeyInput bridge allowing the native iOS keyboard to stream typed keys,
+/// Backspace, and Return directly over FastDesk's remote input channel.
+private struct RemoteKeyboardProxy: UIViewRepresentable {
+    @Binding var isActive: Bool
+    var onKey: (_ vk: Int16, _ modifiers: UInt8) -> Void
+
+    final class KeyCaptureView: UIView, UIKeyInput {
+        var onKey: ((_ vk: Int16, _ modifiers: UInt8) -> Void)?
+        var onResign: (() -> Void)?
+
+        var hasText: Bool { true }
+        override var canBecomeFirstResponder: Bool { true }
+
+        override func resignFirstResponder() -> Bool {
+            let ok = super.resignFirstResponder()
+            if ok { onResign?() }
+            return ok
+        }
+
+        func insertText(_ text: String) {
+            for scalar in text.unicodeScalars {
+                if let (vk, mods) = Self.mapUnicodeScalar(scalar) {
+                    onKey?(vk, mods)
+                }
+            }
+        }
+
+        func deleteBackward() {
+            onKey?(0x08, 0)
+        }
+
+        private static func mapUnicodeScalar(_ s: UnicodeScalar) -> (Int16, UInt8)? {
+            switch s.value {
+            case 10, 13: return (0x0D, 0)
+            case 9: return (0x09, 0)
+            case 32: return (0x20, 0)
+            case 65...90: return (Int16(s.value), 0x01)
+            case 97...122: return (Int16(s.value - 32), 0)
+            case 48...57: return (Int16(s.value), 0)
+            case 45: return (0xBD, 0)
+            case 95: return (0xBD, 0x01)
+            case 61: return (0xBB, 0)
+            case 43: return (0xBB, 0x01)
+            case 91: return (0xDB, 0)
+            case 93: return (0xDD, 0)
+            case 92: return (0xDC, 0)
+            case 59: return (0xBA, 0)
+            case 58: return (0xBA, 0x01)
+            case 39: return (0xDE, 0)
+            case 44: return (0xBC, 0)
+            case 46: return (0xBE, 0)
+            case 47: return (0xBF, 0)
+            default: return nil
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> KeyCaptureView {
+        let v = KeyCaptureView(frame: .zero)
+        v.onKey = onKey
+        v.onResign = { DispatchQueue.main.async { isActive = false } }
+        return v
+    }
+
+    func updateUIView(_ uiView: KeyCaptureView, context: Context) {
+        uiView.onKey = onKey
+        if isActive && !uiView.isFirstResponder {
+            DispatchQueue.main.async { uiView.becomeFirstResponder() }
+        } else if !isActive && uiView.isFirstResponder {
+            DispatchQueue.main.async { uiView.resignFirstResponder() }
+        }
+    }
+}
 
 /// Lightweight UDP loopback sender forwarding translated `DecodedInputEvent`s
 /// into the Rust core's `local_control_udp_port` (`channel_id = 2` -> iroh datagram).
@@ -68,7 +143,8 @@ struct StreamView: View {
     @State private var currentZoom: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
     @State private var showHUD: Bool = true
-    @State private var showKeyboardBar: Bool = true
+    @State private var showKeyboardBar: Bool = false
+    @State private var systemKeyboardActive: Bool = false
 
     @State private var stickyCtrl: Bool = false
     @State private var stickyAlt: Bool = false
@@ -84,6 +160,16 @@ struct StreamView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+
+            RemoteKeyboardProxy(isActive: $systemKeyboardActive) { vk, mods in
+                let combinedMods = mods | activeStickyMask()
+                controlChannel?.send([
+                    .keyboard(vk: vk, down: true, modifiers: combinedMods),
+                    .keyboard(vk: vk, down: false, modifiers: 0),
+                ])
+            }
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
 
             MetalVideoCanvas(
                 touchMode: options.touchMode,
@@ -264,20 +350,79 @@ struct StreamView: View {
         .foregroundColor(.white)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.45), .white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
+        .shadow(color: .black.opacity(0.32), radius: 16, y: 6)
         .padding(.horizontal, 12)
         .padding(.top, 6)
     }
 
     private var bottomControlPill: some View {
         HStack(spacing: 8) {
-            Picker("触控模式", selection: $options.touchMode) {
-                ForEach(TouchControlMode.allCases, id: \.self) { m in
-                    Text(m.title).tag(m)
+            // Primary clickable Keyboard toggle (opens native iOS keyboard + shortcut tray)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    let next = !(showKeyboardBar || systemKeyboardActive)
+                    showKeyboardBar = next
+                    systemKeyboardActive = next
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "keyboard")
+                        .font(.caption.weight(.semibold))
+                    Text("键盘")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    (showKeyboardBar || systemKeyboardActive)
+                        ? Color.accentColor.opacity(0.90)
+                        : Color.white.opacity(0.14),
+                    in: Capsule()
+                )
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 220)
+
+            // Optional switch between Direct Touch (default) and Trackpad Mouse
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if options.touchMode == .directTouch {
+                        options.touchMode = .trackpadRelative
+                        flash("已切换为触控板鼠标")
+                    } else {
+                        options.touchMode = .directTouch
+                        options.dragLock = false
+                        flash("已恢复触摸控制")
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: options.touchMode == .directTouch ? "hand.point.up.left" : "computermouse")
+                        .font(.caption.weight(.semibold))
+                    Text(options.touchMode.title)
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    options.touchMode == .trackpadRelative
+                        ? Color.accentColor.opacity(0.85)
+                        : Color.white.opacity(0.14),
+                    in: Capsule()
+                )
+            }
 
             if options.touchMode == .trackpadRelative {
                 Button {
@@ -287,38 +432,53 @@ struct StreamView: View {
                     Label("拖拽", systemImage: options.dragLock ? "hand.tap.fill" : "hand.tap")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 7)
                         .background(
-                            options.dragLock ? Color.accentColor : Color.white.opacity(0.15),
+                            options.dragLock ? Color.accentColor : Color.white.opacity(0.14),
                             in: Capsule()
                         )
                         .foregroundColor(.white)
                 }
             }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showKeyboardBar.toggle()
-                }
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(8)
-                    .background(
-                        showKeyboardBar ? Color.accentColor.opacity(0.85) : Color.white.opacity(0.15),
-                        in: Circle()
-                    )
-            }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.45), .white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
+        .shadow(color: .black.opacity(0.32), radius: 18, y: 6)
     }
 
     private var virtualShortcutBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                Button {
+                    systemKeyboardActive.toggle()
+                } label: {
+                    Label(systemKeyboardActive ? "收起系统键盘" : "系统键盘", systemImage: "keyboard.chevron.compact.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            systemKeyboardActive ? Color.accentColor : Color.white.opacity(0.16),
+                            in: Capsule()
+                        )
+                }
+
+                Divider()
+                    .frame(height: 18)
+                    .background(.white.opacity(0.25))
+
                 stickyModButton("Ctrl", active: $stickyCtrl)
                 stickyModButton("Alt", active: $stickyAlt)
                 stickyModButton("Win", active: $stickyWin)
@@ -337,7 +497,19 @@ struct StreamView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.40), .white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 5)
         .padding(.horizontal, 12)
     }
 
@@ -376,11 +548,16 @@ struct StreamView: View {
         flash("已发送 \(label)")
     }
 
-    private func applyStickyModifiers(_ events: [DecodedInputEvent]) -> [DecodedInputEvent] {
+    private func activeStickyMask() -> UInt8 {
         var modMask: UInt8 = 0
         if stickyCtrl { modMask |= 0x02 }
         if stickyAlt { modMask |= 0x04 }
         if stickyWin { modMask |= 0x08 }
+        return modMask
+    }
+
+    private func applyStickyModifiers(_ events: [DecodedInputEvent]) -> [DecodedInputEvent] {
+        let modMask = activeStickyMask()
         guard modMask != 0 else { return events }
         return events.map { ev in
             if case .keyboard(let vk, let down, let mods) = ev {

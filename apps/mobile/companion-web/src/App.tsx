@@ -40,7 +40,7 @@ export default function App() {
     localMuted: false,
     hostMuted: false,
     dpiPercent: 150,
-    touchMode: "trackpad",
+    touchMode: "direct",
     dragLock: false,
   });
 

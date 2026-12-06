@@ -70,7 +70,7 @@
   --btn-ink-bg: #18191e;
   --btn-ink-fg: #ffffff;
   --nav-bg: rgba(255, 255, 255, 0.88);
-  --glass-bg: rgba(244, 245, 248, 0.94);
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(244, 247, 252, 0.74) 100%);
   --frame-shadow: 0 22px 54px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--border-strong);
   --device-shadow: 0 28px 64px rgba(15, 23, 42, 0.16);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -95,7 +95,7 @@
   --btn-ink-bg: #eef0f4;
   --btn-ink-fg: #16181d;
   --nav-bg: rgba(29, 31, 36, 0.88);
-  --glass-bg: rgba(30, 33, 40, 0.94);
+  --glass-bg: linear-gradient(180deg, rgba(44, 48, 58, 0.80) 0%, rgba(28, 31, 38, 0.72) 100%);
   --frame-shadow: 0 24px 56px rgba(0, 0, 0, 0.42), 0 0 0 1px var(--border-strong);
   --device-shadow: 0 28px 64px rgba(0, 0, 0, 0.50);
 }
@@ -961,16 +961,21 @@ select {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 10px;
-  border-radius: 6px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 999px;
   background: var(--glass-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.20);
+  backdrop-filter: blur(32px) saturate(195%);
+  -webkit-backdrop-filter: blur(32px) saturate(195%);
+  border: 0.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.88);
   transform: translateY(-48px);
   opacity: 0;
   transition: transform 200ms var(--ease-out), opacity 180ms ease;
+}
+
+:root[data-theme="dark"] .remote-floating-topbar {
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .remote-topbar-zone:hover .remote-floating-topbar,
@@ -998,16 +1003,24 @@ select {
 .remote-bar-icon-btn,
 .remote-bar-exit {
   height: 26px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: 999px;
+  border: 0.5px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.62);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
   color: var(--text-1);
   font-size: 11.5px;
-  padding: 0 9px;
+  padding: 0 10px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
+}
+
+:root[data-theme="dark"] .remote-bar-btn,
+:root[data-theme="dark"] .remote-bar-icon-btn {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.20);
 }
 
 .remote-bar-icon-btn {
@@ -1020,6 +1033,7 @@ select {
   background: var(--btn-ink-bg);
   color: var(--btn-ink-fg);
   border-color: var(--btn-ink-bg);
+  box-shadow: none;
 }
 
 .remote-bar-exit {
@@ -1031,21 +1045,26 @@ select {
 
 .remote-cc-popover {
   position: absolute;
-  top: 50px;
+  top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(392px, 92%);
+  width: min(396px, 92%);
   background: var(--glass-bg);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.24);
-  padding: 13px 15px;
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  border: 0.5px solid rgba(255, 255, 255, 0.78);
+  border-radius: 14px;
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  padding: 14px 16px;
   z-index: 35;
   display: flex;
   flex-direction: column;
   gap: 11px;
+}
+
+:root[data-theme="dark"] .remote-cc-popover {
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .remote-cc-head {
@@ -1927,6 +1946,12 @@ select {
   color: var(--text-1);
   flex-shrink: 0;
   position: relative;
+  z-index: 5;
+}
+
+.hw-status-bar.on-dark {
+  background: #0b0d12;
+  color: #f3f5f8;
 }
 
 .hw-dynamic-island {
@@ -1950,10 +1975,20 @@ select {
   flex-shrink: 0;
 }
 
+.hw-home-bar.on-dark {
+  background: #ffffff;
+  opacity: 0.28;
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  z-index: 30;
+}
+
 .mob-devices-view {
   flex: 1;
   min-height: 0;
-  padding: 8px 14px;
+  padding: 8px 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1974,24 +2009,27 @@ select {
 }
 
 .mob-device-card {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.72);
   overflow: hidden;
   cursor: pointer;
   padding: 0;
   text-align: left;
-  transition: border-color 120ms ease;
+  transition: transform 130ms ease, border-color 120ms ease;
 }
 
 .mob-device-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--accent);
 }
 
 .mob-card-thumb {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 16 / 10;
   background: #14171d;
 }
 
@@ -2006,15 +2044,17 @@ select {
   position: absolute;
   top: 8px;
   right: 8px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(22, 163, 74, 0.9);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.85);
+  backdrop-filter: blur(10px);
+  border: 0.5px solid rgba(255, 255, 255, 0.35);
   color: #ffffff;
   font-size: 10px;
 }
 
 .mob-card-foot {
-  padding: 9px 11px;
+  padding: 10px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2039,40 +2079,48 @@ select {
 .mob-connect-pill {
   font-size: 11px;
   font-weight: 550;
-  padding: 4px 10px;
-  border-radius: 4px;
+  padding: 4px 12px;
+  border-radius: 999px;
   background: var(--btn-ink-bg);
   color: var(--btn-ink-fg);
   flex-shrink: 0;
 }
 
-/* Mobile Portrait Stream View */
+/* Mobile Portrait Stream View (Full-Viewport Direct Touch + Apple Liquid Glass HUD/Keyboard/Trackpad) */
 .mob-stream-view {
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #14171d;
+  background: #0b0d12;
+  padding-bottom: 18px;
 }
 
-.mob-stream-hud {
-  padding: 6px 8px;
-  background: #1a1d24;
-  color: #eef0f4;
+.mob-glass-hud {
+  margin: 4px 8px 0;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(40, 44, 56, 0.72) 0%, rgba(22, 24, 30, 0.68) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  color: #f3f5f8;
   display: flex;
   align-items: center;
   gap: 5px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  z-index: 12;
 }
 
 .mob-hud-btn {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #eef0f4;
+  border-radius: 999px;
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.10);
+  color: #f3f5f8;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -2081,7 +2129,7 @@ select {
 
 .mob-hud-btn.accent {
   background: #2563eb;
-  border-color: #2563eb;
+  border-color: rgba(255, 255, 255, 0.35);
 }
 
 .mob-hud-meta {
@@ -2090,7 +2138,7 @@ select {
 }
 
 .mob-hud-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -2098,62 +2146,67 @@ select {
 }
 
 .mob-hud-sub {
-  font-size: 9px;
-  color: #9ca3af;
+  font-size: 8.5px;
+  color: #a1a8b5;
+}
+
+.mob-stage-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0;
+  gap: 8px;
 }
 
 .mob-remote-viewport {
   width: 100%;
   aspect-ratio: 16 / 10;
-  flex-shrink: 0;
   position: relative;
-}
-
-.mob-controls-lower {
-  flex: 1;
-  min-height: 0;
-  background: var(--bg-main);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.mob-trackpad {
-  flex: 1;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-subtle);
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   cursor: crosshair;
-  touch-action: none;
 }
 
-.mob-trackpad-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 10px;
-  color: var(--text-3);
-}
-
-.mob-trackpad-state {
-  color: var(--accent);
+.mob-canvas-hint {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.48);
+  text-align: center;
+  padding: 0 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 100%;
 }
 
-.mob-trackpad-hint {
+/* Optional Floating Trackpad Mouse Overlay */
+.mob-glass-trackpad {
+  margin: 0 8px 6px;
+  padding: 9px 10px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(42, 46, 58, 0.78) 0%, rgba(24, 27, 34, 0.72) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: crosshair;
+  touch-action: none;
+  color: #eef0f4;
+  flex-shrink: 0;
+}
+
+.mob-tp-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.68);
   text-align: center;
-  font-size: 11px;
-  color: var(--text-2);
-  margin: auto 0;
+  padding: 6px 0;
 }
 
 .mob-mouse-btns {
@@ -2163,62 +2216,183 @@ select {
 }
 
 .mob-mouse-btns button {
-  height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-surface);
-  font-size: 10.5px;
+  height: 25px;
+  border: 0.5px solid rgba(255, 255, 255, 0.20);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.11);
+  color: #f3f5f8;
+  font-size: 10px;
   cursor: pointer;
 }
 
 .mob-mouse-btns button.active {
-  background: var(--btn-ink-bg);
-  color: var(--btn-ink-fg);
-  border-color: var(--btn-ink-bg);
+  background: #2563eb;
+  border-color: rgba(255, 255, 255, 0.35);
 }
 
-.mob-kbd-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+/* Interactive Apple Liquid Glass Virtual Keyboard */
+.mob-glass-keyboard {
+  margin: 0 6px 6px;
+  padding: 7px 6px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(44, 48, 60, 0.84) 0%, rgba(24, 27, 34, 0.78) 100%);
+  backdrop-filter: blur(32px) saturate(195%);
+  -webkit-backdrop-filter: blur(32px) saturate(195%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  display: flex;
+  flex-direction: column;
   gap: 5px;
   flex-shrink: 0;
 }
 
-.mob-kbd-strip button {
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  font-size: 10.5px;
+.mob-kbd-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.mob-kbd-shortcuts button {
+  height: 22px;
+  border-radius: 7px;
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.10);
+  color: #f3f5f8;
+  font-size: 9.5px;
   font-weight: 550;
   cursor: pointer;
 }
 
-.mob-kbd-strip button.active {
-  background: var(--btn-ink-bg);
-  color: var(--btn-ink-fg);
-  border-color: var(--btn-ink-bg);
+.mob-kbd-shortcuts button.active {
+  background: #2563eb;
+  border-color: rgba(255, 255, 255, 0.35);
 }
 
-/* Slide-up Sheet inside iPhone */
+.mob-kbd-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mob-kbd-row {
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+}
+
+.mob-key {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border-radius: 5px;
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25), inset 0 0.5px 0 rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.mob-key:active {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.mob-key.action {
+  flex: 1.45;
+  font-size: 9.5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.mob-key.space {
+  flex: 2.6;
+  font-size: 9.5px;
+}
+
+.mob-key.return {
+  flex: 1.4;
+  font-size: 9.5px;
+  background: #2563eb;
+}
+
+/* Bottom Liquid Glass Dock */
+.mob-bottom-dock-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
+.mob-glass-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(44, 48, 60, 0.78) 0%, rgba(24, 27, 34, 0.72) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.mob-dock-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 10px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mob-dock-pill.active {
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.35);
+}
+
+.mob-land-kbd-overlay {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: min(296px, 72%);
+  z-index: 22;
+}
+
+/* Slide-up Liquid Glass Sheet inside iPhone */
 .mob-sheet-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(0, 0, 0, 0.48);
   display: flex;
   align-items: flex-end;
-  z-index: 25;
+  z-index: 28;
 }
 
 .mob-sheet-panel {
   width: 100%;
-  background: var(--bg-surface);
-  border-top: 1px solid var(--border-strong);
-  border-radius: 12px 12px 0 0;
-  padding: 10px 14px 16px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(34px) saturate(195%);
+  -webkit-backdrop-filter: blur(34px) saturate(195%);
+  border-top: 0.5px solid rgba(255, 255, 255, 0.72);
+  border-radius: 20px 20px 0 0;
+  padding: 10px 14px 22px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+:root[data-theme="dark"] .mob-sheet-panel {
+  border-top-color: rgba(255, 255, 255, 0.22);
 }
 
 .mob-sheet-handle {

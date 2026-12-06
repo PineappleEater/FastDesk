@@ -161,7 +161,7 @@ final class VideoCanvasUIView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
     let decoder = HardwareSampleVideoDecoder()
 
-    var touchMode: TouchControlMode = .trackpadRelative {
+    var touchMode: TouchControlMode = .directTouch {
         didSet {
             if oldValue != touchMode {
                 translator.setMode(touchMode)
@@ -185,7 +185,7 @@ final class VideoCanvasUIView: UIView {
 
     override init(frame: CGRect) {
         self.translator = TouchTranslatorWrapper(
-            mode: .trackpadRelative,
+            mode: .directTouch,
             viewSize: CGSize(width: max(frame.width, 1), height: max(frame.height, 1)),
             streamSize: CGSize(width: 2560, height: 1600)
         )

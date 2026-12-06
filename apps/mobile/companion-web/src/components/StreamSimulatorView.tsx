@@ -41,7 +41,7 @@ export function StreamSimulatorView({
 }: StreamSimulatorViewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [hudVisible, setHudVisible] = useState(true);
-  const [kbdVisible, setKbdVisible] = useState(true);
+  const [kbdVisible, setKbdVisible] = useState(false);
 
   const [cursorPct, setCursorPct] = useState({ x: 52, y: 44 });
   const [zoom, setZoom] = useState(1);
@@ -422,20 +422,28 @@ export function StreamSimulatorView({
         </div>
       </div>
 
-      {/* Bottom Touch Mode Pill + Virtual Modifier/Shortcut Bar */}
+      {/* Bottom Touch Mode Pill + Clickable Keyboard & Shortcut Bar */}
       <div className="stream-bottom-stack">
         <div className="touch-mode-pill">
           <button
-            className={`touch-pill-btn ${options.touchMode === "trackpad" ? "active" : ""}`}
-            onClick={() => onChangeOptions({ ...options, touchMode: "trackpad" })}
+            className={`touch-pill-btn ${kbdVisible ? "active" : ""}`}
+            onClick={() => setKbdVisible((k) => !k)}
+            title="点击打开/收起键盘"
           >
-            触控板模式
+            <Keyboard size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
+            键盘
           </button>
           <button
-            className={`touch-pill-btn ${options.touchMode === "direct" ? "active" : ""}`}
-            onClick={() => onChangeOptions({ ...options, touchMode: "direct", dragLock: false })}
+            className={`touch-pill-btn ${options.touchMode === "trackpad" ? "active" : ""}`}
+            onClick={() =>
+              onChangeOptions({
+                ...options,
+                touchMode: options.touchMode === "direct" ? "trackpad" : "direct",
+                dragLock: options.touchMode === "direct" ? options.dragLock : false,
+              })
+            }
           >
-            直触模式
+            {options.touchMode === "direct" ? "触摸控制" : "触控板鼠标"}
           </button>
           {options.touchMode === "trackpad" && (
             <button
@@ -445,14 +453,6 @@ export function StreamSimulatorView({
               拖拽
             </button>
           )}
-          <button
-            className={`hud-icon-btn ${kbdVisible ? "accent" : ""}`}
-            style={{ width: 26, height: 26 }}
-            onClick={() => setKbdVisible((k) => !k)}
-            title="显示/隐藏快捷键栏"
-          >
-            <Keyboard size={13} />
-          </button>
         </div>
 
         {kbdVisible && (

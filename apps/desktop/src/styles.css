@@ -22,18 +22,21 @@
   --pill-text: #ffffff;
   --switch-off: #d1d5de;
   --switch-on: #18191e;
-  --topbar-bg: #e7e9ed;
-  --topbar-border: rgba(0, 0, 0, 0.08);
-  --tab-bg: #ffffff;
-  --cc-btn-bg: #d7dae0;
-  --cc-btn-hover: #c9cdd6;
-  --glass-bg: rgba(240, 242, 246, 0.92);
-  --glass-sub-bg: rgba(244, 246, 249, 0.96);
-  --glass-border: rgba(0, 0, 0, 0.09);
-  --glass-inner-hi: rgba(255, 255, 255, 0.72);
-  --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
-  --drawer-bg: rgba(255, 255, 255, 0.96);
-  --scrim: rgba(15, 23, 42, 0.18);
+  --topbar-bg: rgba(242, 244, 248, 0.80);
+  --topbar-border: rgba(15, 23, 42, 0.08);
+  --tab-bg: rgba(255, 255, 255, 0.72);
+  --cc-btn-bg: rgba(255, 255, 255, 0.66);
+  --cc-btn-hover: rgba(255, 255, 255, 0.90);
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(244, 247, 252, 0.74) 100%);
+  --glass-sub-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(246, 248, 253, 0.80) 100%);
+  --glass-border: rgba(255, 255, 255, 0.82);
+  --glass-inner-hi: rgba(255, 255, 255, 0.96);
+  --glass-shadow: 0 20px 50px rgba(15, 23, 42, 0.16), 0 3px 10px rgba(15, 23, 42, 0.06), 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  --liquid-pill-bg: rgba(255, 255, 255, 0.64);
+  --liquid-pill-hover: rgba(255, 255, 255, 0.88);
+  --liquid-well-bg: rgba(15, 23, 42, 0.055);
+  --drawer-bg: rgba(252, 253, 255, 0.82);
+  --scrim: rgba(15, 23, 42, 0.22);
   --hero-fallback: #14161b;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1);
@@ -60,18 +63,21 @@
   --pill-text: #16181d;
   --switch-off: #3c404b;
   --switch-on: #3b82f6;
-  --topbar-bg: #1a1c20;
-  --topbar-border: rgba(255, 255, 255, 0.08);
-  --tab-bg: #262930;
-  --cc-btn-bg: #2c3038;
-  --cc-btn-hover: #363b45;
-  --glass-bg: rgba(30, 33, 40, 0.90);
-  --glass-sub-bg: rgba(34, 37, 45, 0.95);
-  --glass-border: rgba(255, 255, 255, 0.10);
-  --glass-inner-hi: rgba(255, 255, 255, 0.06);
-  --glass-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
-  --drawer-bg: rgba(29, 31, 36, 0.96);
-  --scrim: rgba(0, 0, 0, 0.42);
+  --topbar-bg: rgba(26, 28, 34, 0.80);
+  --topbar-border: rgba(255, 255, 255, 0.09);
+  --tab-bg: rgba(255, 255, 255, 0.08);
+  --cc-btn-bg: rgba(255, 255, 255, 0.10);
+  --cc-btn-hover: rgba(255, 255, 255, 0.17);
+  --glass-bg: linear-gradient(180deg, rgba(44, 48, 58, 0.80) 0%, rgba(28, 31, 38, 0.72) 100%);
+  --glass-sub-bg: linear-gradient(180deg, rgba(52, 57, 68, 0.86) 0%, rgba(32, 35, 43, 0.78) 100%);
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-inner-hi: rgba(255, 255, 255, 0.22);
+  --glass-shadow: 0 22px 54px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --liquid-pill-bg: rgba(255, 255, 255, 0.09);
+  --liquid-pill-hover: rgba(255, 255, 255, 0.16);
+  --liquid-well-bg: rgba(0, 0, 0, 0.26);
+  --drawer-bg: rgba(28, 30, 36, 0.82);
+  --scrim: rgba(0, 0, 0, 0.45);
   --hero-fallback: #111318;
 }
 
@@ -398,16 +404,19 @@ select {
   height: 32px;
   border-radius: 50%;
   border: 1px solid var(--border);
-  background: var(--bg-surface);
+  background: var(--liquid-pill-bg);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  box-shadow: inset 0 0.5px 0 var(--glass-inner-hi), 0 1px 3px rgba(0, 0, 0, 0.04);
   color: var(--text-2);
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 130ms ease, border-color 130ms ease, color 130ms ease, transform 90ms ease;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
 }
 
 .fd-circle-btn:hover {
-  background: var(--bg-hover);
+  background: var(--liquid-pill-hover);
   border-color: var(--border-strong);
   color: var(--text-1);
 }
@@ -454,11 +463,11 @@ select {
 /* ================= HERO CARD + REAL PREVIEW COVER ================= */
 
 .fd-hero-card {
-  border-radius: 8px;
+  border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.05), inset 0 0.5px 0 var(--glass-inner-hi);
 }
 
 .fd-hero-banner {
@@ -777,15 +786,15 @@ select {
   max-width: 90%;
   height: 100%;
   background: var(--drawer-bg);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border-left: 1px solid var(--border);
+  backdrop-filter: blur(34px) saturate(190%);
+  -webkit-backdrop-filter: blur(34px) saturate(190%);
+  border-left: 1px solid var(--glass-border);
+  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.16), inset 1px 0 0 var(--glass-inner-hi);
   padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
-  box-shadow: -10px 0 32px rgba(0, 0, 0, 0.16);
   transform: translateX(100%);
   transition: transform 230ms var(--ease-out);
 }
@@ -1038,26 +1047,29 @@ select {
   height: 38px;
   width: 100%;
   background: var(--topbar-bg);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 10px 0 8px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--topbar-border);
+  box-shadow: inset 0 0.5px 0 var(--glass-inner-hi);
   gap: 8px;
 }
 
 .stream-topbar.fs-capsule {
-  height: 36px;
-  width: min(740px, calc(100vw - 24px));
+  height: 38px;
+  width: min(748px, calc(100vw - 24px));
   margin: 8px auto 0;
-  padding: 0 8px 0 12px;
-  border-radius: 10px;
+  padding: 0 7px 0 14px;
+  border-radius: 999px;
   background: var(--glass-bg);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
   border: 0.5px solid var(--glass-border);
-  box-shadow: var(--glass-shadow), inset 0 0.5px 0 var(--glass-inner-hi);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-inner-hi);
 }
 
 .topbar-left {
@@ -1086,11 +1098,12 @@ select {
 }
 
 .topbar-display-pill {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 0.5px solid var(--border);
+  background: var(--liquid-pill-bg);
+  box-shadow: inset 0 0.5px 0 var(--glass-inner-hi);
   color: var(--text-1);
   font-size: 11.5px;
   font-weight: 500;
@@ -1099,13 +1112,17 @@ select {
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 130ms ease, border-color 130ms ease, transform 90ms ease;
 }
 
 .topbar-display-pill:hover,
 .topbar-display-pill.active {
-  background: var(--bg-hover);
+  background: var(--liquid-pill-hover);
   border-color: var(--border-strong);
+}
+
+.topbar-display-pill:active {
+  transform: scale(0.97);
 }
 
 .topbar-link-pill {
@@ -1199,14 +1216,15 @@ select {
 
 .topbar-cc-btn {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 11px;
   margin-left: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
+  border-radius: 999px;
+  border: 0.5px solid var(--glass-border);
   background: var(--cc-btn-bg);
+  box-shadow: inset 0 0.5px 0 var(--glass-inner-hi), 0 1px 2px rgba(0, 0, 0, 0.05);
   color: var(--text-1);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 550;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1253,36 +1271,36 @@ select {
 }
 
 .cc-menu {
-  width: 224px;
-  padding: 5px;
-  border-radius: 8px;
+  width: 232px;
+  padding: 6px;
+  border-radius: 14px;
   background: var(--glass-bg);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
   border: 0.5px solid var(--glass-border);
-  box-shadow: var(--glass-shadow), inset 0 0.5px 0 var(--glass-inner-hi);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-inner-hi);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 1.5px;
   transform-origin: top right;
   animation: menuPop 145ms var(--ease-spring);
 }
 
 .cc-submenu {
   position: absolute;
-  right: calc(100% + 6px);
+  right: calc(100% + 8px);
   top: var(--sub-top, 0px);
-  width: 256px;
-  padding: 5px;
-  border-radius: 8px;
+  width: 264px;
+  padding: 6px;
+  border-radius: 14px;
   background: var(--glass-sub-bg);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
   border: 0.5px solid var(--glass-border);
-  box-shadow: var(--glass-shadow), inset 0 0.5px 0 var(--glass-inner-hi);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-inner-hi);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 1.5px;
   animation: submenuSlide 125ms var(--ease-out);
 }
 
@@ -1306,7 +1324,10 @@ select {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 3px;
-  padding: 3px 6px 5px;
+  padding: 3px;
+  margin: 2px 6px 6px;
+  border-radius: 8px;
+  background: var(--liquid-well-bg);
 }
 
 .cc-pill-row.cols-3 {
@@ -1315,32 +1336,32 @@ select {
 
 .cc-pill-btn {
   height: 24px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: 6px;
+  border: none;
+  background: transparent;
   color: var(--text-2);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background 110ms ease, color 110ms ease, box-shadow 110ms ease;
 }
 
 .cc-pill-btn:hover {
-  background: var(--bg-hover);
+  background: var(--liquid-pill-bg);
   color: var(--text-1);
 }
 
 .cc-pill-btn.active {
   background: var(--accent);
-  border-color: var(--accent);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.30), inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
   color: #ffffff;
   font-weight: 600;
 }
 
 .cc-item {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 5px;
+  height: 31px;
+  padding: 0 10px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -1352,12 +1373,12 @@ select {
   cursor: pointer;
   width: 100%;
   text-align: left;
-  transition: background 100ms ease;
+  transition: background 110ms ease;
 }
 
 .cc-item:hover,
 .cc-item.active {
-  background: var(--bg-hover);
+  background: var(--liquid-pill-bg);
 }
 
 .cc-item.danger {

@@ -37,6 +37,7 @@ export interface RemoteDesktopCanvasProps {
   interactive?: boolean;
   compact?: boolean;
   scrollOffset?: number;
+  typedCommand?: string;
 }
 
 const CODE_SNIPPETS: Record<
@@ -182,6 +183,7 @@ export function RemoteDesktopCanvas({
   interactive = false,
   compact = false,
   scrollOffset = 0,
+  typedCommand = "",
 }: RemoteDesktopCanvasProps) {
   const c = COPY[lang].canvas;
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -359,7 +361,11 @@ export function RemoteDesktopCanvas({
               </div>
               <div className="rdc-terminal-bar mono">
                 <Terminal size={compact ? 9 : 11} />
-                <span>{snippet.terminal}</span>
+                <span>
+                  {typedCommand
+                    ? `> ${typedCommand}▌`
+                    : snippet.terminal}
+                </span>
               </div>
             </div>
           </div>

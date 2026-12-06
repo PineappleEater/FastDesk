@@ -9,6 +9,12 @@ static const CGFloat kTopBarHeight = 38.0;
 @implementation FastDeskStreamWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    if ((self.styleMask & NSWindowStyleMaskBorderless) != 0) {
+        return frameRect;
+    }
+    return [super constrainFrameRect:frameRect toScreen:screen];
+}
 @end
 
 static double fd_ticks_to_ms(uint64_t ticks) {
@@ -789,18 +795,17 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     if (!_isFullScreen) {
         _savedWindowedFrame = _streamWindow.frame;
         NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
-        NSRect sf = scr.frame;
-        CGFloat notchTop = 0.0;
-        if (@available(macOS 12.0, *)) {
-            notchTop = scr.safeAreaInsets.top;
-        }
-        NSRect fsRect = NSMakeRect(sf.origin.x, sf.origin.y, sf.size.width, sf.size.height - notchTop);
+        NSRect fsRect = scr.frame;
         _isFullScreen = YES;
         _fsTopBarVisible = NO;
         _topbarHovered = NO;
         _menuExpanded = NO;
         _overlayHeight = kTopBarHeight;
         _streamWindow.styleMask = NSWindowStyleMaskBorderless;
+        _streamWindow.backgroundColor = [NSColor blackColor];
+        if (_streamWindow.contentView.layer) {
+            _streamWindow.contentView.layer.backgroundColor = [NSColor blackColor].CGColor;
+        }
         [_streamWindow setFrame:fsRect display:YES animate:NO];
         [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar];
         [_streamWindow makeKeyAndOrderFront:nil];
@@ -840,8 +845,17 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 - (void)layoutViews {
     if (!_streamWindow) return;
     NSRect contentBounds = _streamWindow.contentView.bounds;
+    CGFloat notchTop = 0.0;
+    if (_isFullScreen) {
+        NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
+        if (scr) {
+            if (@available(macOS 12.0, *)) {
+                notchTop = scr.safeAreaInsets.top;
+            }
+        }
+    }
     CGFloat metalH = _isFullScreen
-        ? contentBounds.size.height
+        ? MAX(100.0, contentBounds.size.height - notchTop)
         : MAX(100.0, contentBounds.size.height - kTopBarHeight);
     if (_metalView) {
         _metalView.frame = NSMakeRect(0, 0, contentBounds.size.width, metalH);
@@ -851,10 +865,12 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 
     NSRect screenFrame = _streamWindow.frame;
     if (_isFullScreen) {
+        CGFloat fsTop = screenFrame.origin.y + screenFrame.size.height - notchTop;
         if (_menuExpanded) {
-            CGFloat h = MIN(MAX(620.0, _overlayHeight), screenFrame.size.height);
+            CGFloat availH = MAX(120.0, screenFrame.size.height - notchTop);
+            CGFloat h = MIN(MAX(620.0, _overlayHeight), availH);
             [orb setFrame:NSMakeRect(round(screenFrame.origin.x),
-                                     round(screenFrame.origin.y + screenFrame.size.height - h),
+                                     round(fsTop - h),
                                      round(screenFrame.size.width),
                                      round(h))
                   display:YES animate:NO];
@@ -862,7 +878,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
             CGFloat capW = MIN(760.0, screenFrame.size.width - 24.0);
             CGFloat h = 54.0;
             CGFloat x = screenFrame.origin.x + (screenFrame.size.width - capW) * 0.5;
-            CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
+            CGFloat y = fsTop - h;
             [orb setFrame:NSMakeRect(round(x), round(y), round(capW), round(h)) display:YES animate:NO];
         }
     } else {
@@ -1087,6 +1103,12 @@ void fastdesk_mac_set_appearance(void *handle, int theme_mode) {
     fd_run_on_main(^{
         ctrl->_themeMode = theme_mode;
         fd_apply_window_appearance(ctrl->_streamWindow, theme_mode, YES);
+        if (ctrl->_isFullScreen && ctrl->_streamWindow) {
+            ctrl->_streamWindow.backgroundColor = [NSColor blackColor];
+            if (ctrl->_streamWindow.contentView.layer) {
+                ctrl->_streamWindow.contentView.layer.backgroundColor = [NSColor blackColor].CGColor;
+            }
+        }
     });
 }
 

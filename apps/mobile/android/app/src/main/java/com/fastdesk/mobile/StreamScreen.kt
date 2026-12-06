@@ -5,22 +5,31 @@ import android.media.MediaFormat
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -155,7 +164,11 @@ fun StreamScreen(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var showHud by remember { mutableStateOf(true) }
-    var showKeyboardBar by remember { mutableStateOf(true) }
+    var showKeyboardBar by remember { mutableStateOf(false) }
+    var systemKeyboardActive by remember { mutableStateOf(false) }
+    var kbdTextBuffer by remember { mutableStateOf(" ") }
+    val kbdFocusRequester = remember { FocusRequester() }
+    val softwareKeyboard = LocalSoftwareKeyboardController.current
     var stickyCtrl by remember { mutableStateOf(false) }
     var stickyAlt by remember { mutableStateOf(false) }
     var stickyWin by remember { mutableStateOf(false) }
@@ -217,11 +230,70 @@ fun StreamScreen(
         toastMsg = "已发送 $label"
     }
 
+    fun sendTypedChar(ch: Char) {
+        val (vk, shift) = when (ch) {
+            in 'A'..'Z' -> ch.code to 0x01
+            in 'a'..'z' -> (ch.code - 32) to 0x00
+            in '0'..'9' -> ch.code to 0x00
+            ' ' -> 0x20 to 0x00
+            '\n', '\r' -> 0x0D to 0x00
+            '-' -> 0xBD to 0x00
+            '_' -> 0xBD to 0x01
+            '=' -> 0xBB to 0x00
+            '+' -> 0xBB to 0x01
+            '.' -> 0xBE to 0x00
+            ',' -> 0xBC to 0x00
+            '/' -> 0xBF to 0x00
+            ':' -> 0xBA to 0x01
+            ';' -> 0xBA to 0x00
+            else -> return
+        }
+        val mods = shift or
+            (if (stickyCtrl) 0x02 else 0) or
+            (if (stickyAlt) 0x04 else 0) or
+            (if (stickyWin) 0x08 else 0)
+        val evs = listOf(
+            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
+            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = 0)
+        )
+        scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+    }
+
+    LaunchedEffect(systemKeyboardActive) {
+        if (systemKeyboardActive) {
+            kbdFocusRequester.requestFocus()
+            softwareKeyboard?.show()
+        } else {
+            softwareKeyboard?.hide()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        BasicTextField(
+            value = kbdTextBuffer,
+            onValueChange = { next ->
+                if (next.length < kbdTextBuffer.length) {
+                    val bs = listOf(
+                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = true, modifiers = 0),
+                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = false, modifiers = 0)
+                    )
+                    scope.launch(Dispatchers.IO) { udpSender.sendEvents(bs) }
+                } else if (next.length > kbdTextBuffer.length) {
+                    next.substring(kbdTextBuffer.length).forEach { sendTypedChar(it) }
+                }
+                kbdTextBuffer = " "
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { sendTypedChar('\n') }),
+            modifier = Modifier
+                .size(1.dp)
+                .alpha(0f)
+                .focusRequester(kbdFocusRequester)
+        )
         AndroidView(
             factory = { ctx ->
                 val decoder = MediaCodecVideoDecoder(
@@ -321,11 +393,12 @@ fun StreamScreen(
                 }
         )
 
-        // Top HUD capsule
+        // Top HUD Liquid Glass capsule
         if (showHud) {
             Surface(
-                color = Color(0xCC181A20),
-                shape = RoundedCornerShape(16.dp),
+                color = Color(0xBD1A1D24),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.20f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp, start = 12.dp, end = 12.dp)
@@ -416,7 +489,7 @@ fun StreamScreen(
             }
         }
 
-        // Bottom touch mode pill & virtual shortcut bar
+        // Bottom touch mode pill & virtual shortcut bar (Direct Touch first + clickable Keyboard)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -425,21 +498,42 @@ fun StreamScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                color = Color(0xCC181A20),
-                shape = RoundedCornerShape(999.dp)
+                color = Color(0xBD1A1D24),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TouchControlMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = options.touchMode == mode,
-                            onClick = { options = options.copy(touchMode = mode) },
-                            label = { Text(mode.title, fontSize = 12.sp) }
-                        )
-                    }
+                    FilterChip(
+                        selected = showKeyboardBar || systemKeyboardActive,
+                        onClick = {
+                            val next = !(showKeyboardBar || systemKeyboardActive)
+                            showKeyboardBar = next
+                            systemKeyboardActive = next
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("键盘", fontSize = 12.sp) }
+                    )
+                    FilterChip(
+                        selected = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE,
+                        onClick = {
+                            val nextMode = if (options.touchMode == TouchControlMode.DIRECT_TOUCH) {
+                                TouchControlMode.TRACKPAD_RELATIVE
+                            } else {
+                                TouchControlMode.DIRECT_TOUCH
+                            }
+                            options = options.copy(
+                                touchMode = nextMode,
+                                dragLock = if (nextMode == TouchControlMode.DIRECT_TOUCH) false else options.dragLock
+                            )
+                        },
+                        label = { Text(options.touchMode.title, fontSize = 12.sp) }
+                    )
                     if (options.touchMode == TouchControlMode.TRACKPAD_RELATIVE) {
                         FilterChip(
                             selected = options.dragLock,
@@ -452,19 +546,17 @@ fun StreamScreen(
                                 }.getOrDefault(emptyList())
                                 scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
                             },
-                            label = { Text("拖拽锁", fontSize = 12.sp) }
+                            label = { Text("拖拽", fontSize = 12.sp) }
                         )
-                    }
-                    IconButton(onClick = { showKeyboardBar = !showKeyboardBar }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Keyboard, contentDescription = "快捷键栏", tint = Color.White)
                     }
                 }
             }
 
             if (showKeyboardBar) {
                 Surface(
-                    color = Color(0xCC181A20),
-                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xBD1A1D24),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
                         .fillMaxWidth()
@@ -475,6 +567,10 @@ fun StreamScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        ModifierKeyChip(
+                            if (systemKeyboardActive) "收起键盘" else "系统键盘",
+                            systemKeyboardActive
+                        ) { systemKeyboardActive = !systemKeyboardActive }
                         ModifierKeyChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl }
                         ModifierKeyChip("Alt", stickyAlt) { stickyAlt = !stickyAlt }
                         ModifierKeyChip("Win", stickyWin) { stickyWin = !stickyWin }

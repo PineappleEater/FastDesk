@@ -32,20 +32,20 @@ enum ThemePreference: String, CaseIterable, Codable {
 }
 
 enum TouchControlMode: Int, CaseIterable {
-    case trackpadRelative = 0
     case directTouch = 1
+    case trackpadRelative = 0
 
     var title: String {
         switch self {
-        case .trackpadRelative: return "触控板模式"
-        case .directTouch: return "直触模式"
+        case .directTouch: return "触摸控制"
+        case .trackpadRelative: return "触控板鼠标"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .trackpadRelative: return "触控板"
-        case .directTouch: return "直触"
+        case .directTouch: return "触摸"
+        case .trackpadRelative: return "鼠标"
         }
     }
 }
@@ -252,7 +252,7 @@ struct StreamSessionOptions: Equatable {
     var localAudioMuted: Bool = false
     var hostAudioMuted: Bool = false
     var dpiPercent: UInt32 = 150
-    var touchMode: TouchControlMode = .trackpadRelative
+    var touchMode: TouchControlMode = .directTouch
     var dragLock: Bool = false
 }
 

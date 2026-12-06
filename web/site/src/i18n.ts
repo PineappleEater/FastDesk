@@ -101,6 +101,14 @@ export interface SiteCopy {
     pointerMode: string;
     modeTrackpad: string;
     modeDirect: string;
+    keyboardBtn: string;
+    keyboardHide: string;
+    trackpadToggle: string;
+    spaceKey: string;
+    enterKey: string;
+    clearKey: string;
+    touchTip: string;
+    trackpadTip: string;
     spec1Title: string;
     spec1Desc: string;
     spec2Title: string;
@@ -318,7 +326,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "手机和平板，一样好用",
-      lead: "iOS（SwiftUI + VideoToolbox）与 Android（Kotlin + MediaCodec）共享同一套 Rust P2P 内核。出门在外，也能用虚拟触控板或画面直触流畅操作电脑。",
+      lead: "iOS（SwiftUI + VideoToolbox）与 Android（Kotlin + MediaCodec）默认支持轻触屏幕直达点击，点击底部按钮可调出键盘输入文字与组合键，也可按需切换为触控板鼠标模式。",
       formIphonePortrait: "iPhone 竖屏",
       formIphoneLandscape: "iPhone 横屏",
       formIpad: "iPad Pro",
@@ -326,15 +334,23 @@ export const COPY: Record<Lang, SiteCopy> = {
       currentScreen: "当前页面",
       screenDevices: "设备列表",
       screenStream: "实景远控",
-      pointerMode: "指针方式",
-      modeTrackpad: "虚拟触控板",
-      modeDirect: "画面直触",
-      spec1Title: "单指精确光标与拖拽锁定",
-      spec1Desc: "在右侧手机下方触控板区域滑动即可控制光标，也可直接点按「Win」「任务管理器」操作远端窗口。",
-      spec2Title: "4:4:4 真彩与防窥屏随时开关",
-      spec2Desc: "弱网切 4:2:0 保流畅，办公写代码开 4:4:4 看清每个字符；点击控制中心可实时体验效果。",
-      spec3Title: "横竖屏与大屏平板适配",
-      spec3Desc: "支持切换到 iPhone 横屏 19.5:9 或 iPad 4:3 真实比例界面。",
+      pointerMode: "操作方式",
+      modeTrackpad: "触控板鼠标",
+      modeDirect: "触摸控制",
+      keyboardBtn: "键盘",
+      keyboardHide: "收起",
+      trackpadToggle: "触控板",
+      spaceKey: "空格",
+      enterKey: "换行",
+      clearKey: "退格",
+      touchTip: "直接轻触屏幕任意位置完成点击，不占画面",
+      trackpadTip: "单指滑动光标，双键点击与拖拽锁定",
+      spec1Title: "所触即所得的默认触摸控制",
+      spec1Desc: "画面铺满视口，直接点击屏幕上的图标、标签或代码行就能触发点击；需要精确小目标选中时再按需展开触控板鼠标。",
+      spec2Title: "随时点击唤出键盘与组合键",
+      spec2Desc: "点按右侧手机底部「键盘」试打几个字或按下 Win、任务管理器，键盘上方同时提供 Ctrl / Alt / Win / Esc 快捷条。",
+      spec3Title: "Apple 液态玻璃浮层与真比例适配",
+      spec3Desc: "控制胶囊、键盘与面板采用半透明液态玻璃高光边界，可在 9:19.5、19.5:9 横屏与 iPad 4:3 间实时切换。",
       myDesktops: "我的桌面",
       roomReady: "P2P 房间就绪",
       lanBadge: "局域网 1ms",
@@ -604,7 +620,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "Built for Phone and iPad Too",
-      lead: "Native iOS (SwiftUI + VideoToolbox) and Android (Kotlin + MediaCodec) share the exact same Rust P2P engine. Glide with a trackpad or tap directly anywhere on screen.",
+      lead: "iOS (SwiftUI + VideoToolbox) and Android (Kotlin + MediaCodec) default to direct tap-to-click anywhere on screen. Tap Keyboard to type or send shortcuts, or switch to Trackpad Mouse anytime.",
       formIphonePortrait: "iPhone Portrait",
       formIphoneLandscape: "iPhone Landscape",
       formIpad: "iPad Pro",
@@ -612,14 +628,22 @@ export const COPY: Record<Lang, SiteCopy> = {
       currentScreen: "Active View",
       screenDevices: "Device List",
       screenStream: "Remote Screen",
-      pointerMode: "Pointer Input",
-      modeTrackpad: "Trackpad",
+      pointerMode: "Control Mode",
+      modeTrackpad: "Trackpad Mouse",
       modeDirect: "Direct Touch",
-      spec1Title: "Precision virtual trackpad & drag lock",
-      spec1Desc: "Slide across the phone pad below or press Win / Task Manager keys to move and interact with real desktop windows.",
-      spec2Title: "Live 4:4:4 color & privacy screen toggles",
-      spec2Desc: "Switch between crisp 4:4:4 text rendering and low-bandwidth 4:2:0 from the bottom sheet Control Center.",
-      spec3Title: "True-proportion portrait, landscape & iPad",
+      keyboardBtn: "Keyboard",
+      keyboardHide: "Hide",
+      trackpadToggle: "Trackpad",
+      spaceKey: "space",
+      enterKey: "return",
+      clearKey: "⌫",
+      touchTip: "Tap anywhere on the remote desktop directly",
+      trackpadTip: "Drag to aim cursor, click or lock drag below",
+      spec1Title: "Direct touch first, unobstructed view",
+      spec1Desc: "Tap any window, button, or terminal directly on screen. Need pixel-level dragging? Toggle Trackpad Mouse on demand.",
+      spec2Title: "Clickable on-screen keyboard & shortcuts",
+      spec2Desc: "Tap Keyboard inside the phone mockup to type live commands into the remote terminal or trigger Win / Task Manager.",
+      spec3Title: "Liquid Glass overlays across portrait, landscape & iPad",
       spec3Desc: "Switch hardware form factors above to inspect mobile 9:19.5, 19.5:9, and tablet 4:3 ergonomics.",
       myDesktops: "My Desktops",
       roomReady: "P2P Room Ready",

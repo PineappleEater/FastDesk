@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.provider.Settings
 import android.util.Base64
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -356,8 +357,9 @@ private fun PeerCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 2.dp,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -367,8 +369,8 @@ private fun PeerCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(144.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .aspectRatio(16f / 10f)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF14161B))
             ) {
                 if (previewBitmap != null) {
