@@ -30,12 +30,56 @@ export function primaryDownloadLabel(os: PlatformKind): string {
   }
 }
 
+export function FastDeskMark({ size = 24 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 512 512"
+      fill="none"
+      aria-hidden="true"
+      style={{ display: "block", flexShrink: 0 }}
+    >
+      <defs>
+        <linearGradient id="navFdA" x1="185" y1="60" x2="320" y2="435" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#1D4ED8" />
+        </linearGradient>
+        <linearGradient id="navFdB" x1="56" y1="320" x2="452" y2="210" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#0284C7" />
+        </linearGradient>
+        <linearGradient id="navFdO" x1="180" y1="190" x2="340" y2="340" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1E3A8A" />
+          <stop offset="100%" stopColor="#0369A1" />
+        </linearGradient>
+        <path
+          id="navPlaneA"
+          d="M 196 64 L 336 130 Q 352 138 349 156 L 304 416 Q 301 434 283 438 L 204 452 Q 184 455 184 435 L 176 80 Q 176 58 196 64 Z"
+        />
+        <path
+          id="navPlaneB"
+          d="M 66 244 L 430 184 Q 450 181 452 201 L 456 266 Q 457 284 439 290 L 152 384 Q 132 390 122 372 L 54 270 Q 44 248 66 244 Z"
+        />
+        <clipPath id="navClipA">
+          <use href="#navPlaneA" />
+        </clipPath>
+      </defs>
+      <use href="#navPlaneA" fill="url(#navFdA)" />
+      <use href="#navPlaneB" fill="url(#navFdB)" />
+      <g clipPath="url(#navClipA)">
+        <use href="#navPlaneB" fill="url(#navFdO)" />
+      </g>
+    </svg>
+  );
+}
+
 export function Navbar({ theme, onToggleTheme, detectedOs, downloadHref }: NavbarProps) {
   return (
     <header className="site-nav">
       <div className="site-nav-inner">
         <a href="#top" className="brand-link">
-          <span className="brand-mark mono">F</span>
+          <FastDeskMark size={24} />
           <span>FastDesk</span>
         </a>
 

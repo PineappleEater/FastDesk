@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Host vertical perspective plane: deep sapphire cobalt -->
+    <linearGradient id="fdPlaneA" x1="185" y1="60" x2="320" y2="435" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+
+    <!-- Controller sweeping perspective plane: glacier cyan -->
+    <linearGradient id="fdPlaneB" x1="56" y1="320" x2="452" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+
+    <!-- Optical overlap core where both planes intersect -->
+    <linearGradient id="fdOverlap" x1="180" y1="190" x2="340" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="100%" stop-color="#0369A1" />
+    </linearGradient>
+
+    <!-- Crisp edge highlight along intersecting bevel -->
+    <linearGradient id="fdEdge" x1="170" y1="220" x2="335" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.12" />
+    </linearGradient>
+
+    <path id="planeAShape" d="
+      M 196 64
+      L 336 130
+      Q 352 138 349 156
+      L 304 416
+      Q 301 434 283 438
+      L 204 452
+      Q 184 455 184 435
+      L 176 80
+      Q 176 58 196 64 Z" />
+
+    <path id="planeBShape" d="
+      M 66 244
+      L 430 184
+      Q 450 181 452 201
+      L 456 266
+      Q 457 284 439 290
+      L 152 384
+      Q 132 390 122 372
+      L 54 270
+      Q 44 248 66 244 Z" />
+
+    <clipPath id="clipPlaneA">
+      <use href="#planeAShape" />
+    </clipPath>
+  </defs>
+
+  <use href="#planeAShape" fill="url(#fdPlaneA)" />
+  <use href="#planeBShape" fill="url(#fdPlaneB)" />
+  <g clip-path="url(#clipPlaneA)">
+    <use href="#planeBShape" fill="url(#fdOverlap)" />
+    <use href="#planeBShape" fill="none" stroke="url(#fdEdge)" stroke-width="3.5" />
+  </g>
+</svg>
