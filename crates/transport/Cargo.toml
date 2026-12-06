@@ -1,0 +1,9 @@
+[package]
+name = "fastdesk-transport"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fastdesk-proto = { path = "../proto" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "fastdesk-desktop"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+serde.workspace = true
+serde_json.workspace = true
+fastdesk-proto = { path = "../../../crates/proto" }
+fastdesk-transport = { path = "../../../crates/transport" }
+fastdesk-input-map = { path = "../../../crates/input-map" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fastdesk-render-mac = { path = "../../../crates/render-mac" }

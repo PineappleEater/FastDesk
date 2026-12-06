@@ -1,0 +1,167 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsKind {
+    MacOS,
+    Windows,
+    Linux,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityPreset {
+    /// HEVC 10-bit 4:4:4, 120 FPS, 80 Mbps, SDR Full Range
+    TrueColorOffice,
+    /// HEVC/AV1 4:2:0, 60 FPS, 20 Mbps
+    SmoothLowBandwidth,
+    /// 120 FPS, relative mouse lock, minimal jitter buffer
+    LowLatencyGaming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseMode {
+    /// Absolute desktop pointer: mouse enters/leaves window freely
+    FreeAbsolute,
+    /// Relative locked pointer for 3D games
+    LockedRelative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeymapMode {
+    /// Smart cross-OS office mapping (e.g. Mac Cmd+C -> Win Ctrl+C while preserving terminal Ctrl)
+    OfficeSmart,
+    /// Raw physical key passthrough
+    Passthrough,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub scale_percent: u32,
+    pub is_primary: bool,
+    pub is_virtual: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostCapabilities {
+    pub hevc_444_10bit: bool,
+    pub hevc_444_8bit: bool,
+    pub av1_10bit: bool,
+    pub virtual_display: bool,
+    pub privacy_screen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerDevice {
+    pub id: String,
+    pub name: String,
+    pub os: OsKind,
+    pub ip: String,
+    pub media_port: u16,
+    pub sidecar_port: u16,
+    pub online: bool,
+    pub is_self: bool,
+    pub apollo_ready: bool,
+    pub codec_summary: String,
+    pub transport_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamConfig {
+    pub host_name: String,
+    pub host_ip: String,
+    pub host_os: OsKind,
+    pub media_port: u16,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub preset: QualityPreset,
+    pub mouse_mode: MouseMode,
+    pub keymap_mode: KeymapMode,
+    pub virtual_display: bool,
+    pub privacy_screen: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StreamTelemetry {
+    pub active: bool,
+    pub host_name: String,
+    pub measured_fps: f64,
+    pub frame_time_ms: f64,
+    pub width: u32,
+    pub height: u32,
+    pub chroma: String,
+    pub mouse_inside: bool,
+    pub mouse_norm_x: f64,
+    pub mouse_norm_y: f64,
+    pub last_shortcut: String,
+    pub mouse_mode: String,
+    pub keymap_mode: String,
+    pub privacy_screen: bool,
+    pub virtual_display: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SidecarRequest {
+    Hello {
+        client_id: String,
+        client_os: OsKind,
+    },
+    ListDisplays,
+    SwitchDisplay {
+        target: String,
+        width: Option<u32>,
+        height: Option<u32>,
+        fps: Option<u32>,
+        scale_percent: Option<u32>,
+    },
+    SetPrivacy {
+        enabled: bool,
+        block_local_input: bool,
+    },
+    ClipboardSync {
+        kind: String,
+        mime: String,
+        sha256: String,
+        size: u64,
+    },
+    RecoverHost {
+        action: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_request_roundtrip() {
+        let req = SidecarRequest::SwitchDisplay {
+            target: "virtual".into(),
+            width: Some(2560),
+            height: Some(1600),
+            fps: Some(120),
+            scale_percent: Some(150),
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.contains("\"type\":\"switch_display\""));
+        let parsed: SidecarRequest = serde_json::from_str(&json).unwrap();
+        match parsed {
+            SidecarRequest::SwitchDisplay { width, fps, .. } => {
+                assert_eq!(width, Some(2560));
+                assert_eq!(fps, Some(120));
+            }
+            _ => panic!("unexpected variant"),
+        }
+    }
+}

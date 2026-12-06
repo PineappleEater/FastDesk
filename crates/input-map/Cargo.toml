@@ -1,0 +1,8 @@
+[package]
+name = "fastdesk-input-map"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fastdesk-proto = { path = "../proto" }
+serde.workspace = true

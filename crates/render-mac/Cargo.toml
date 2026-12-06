@@ -1,0 +1,11 @@
+[package]
+name = "fastdesk-render-mac"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fastdesk-proto = { path = "../proto" }
+fastdesk-input-map = { path = "../input-map" }
+
+[build-dependencies]
+cc = "1"
