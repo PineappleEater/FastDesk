@@ -896,6 +896,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     entering={connectPhase === "entering"}
                     onUserActivity={bumpActivity}
                     interactive
+                    compact
                   />
 
                   <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>

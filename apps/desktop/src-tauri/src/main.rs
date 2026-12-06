@@ -854,6 +854,18 @@ async fn open_stream_window(
     state: State<'_, AppState>,
     mut config: StreamConfig,
 ) -> Result<String, String> {
+    let target_ip = config.host_ip.trim();
+    let is_loopback = matches!(target_ip, "127.0.0.1" | "::1" | "localhost");
+    let catalog_is_self = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .map(|cat| cat.values().any(|d| d.is_self && d.ip == target_ip))
+        .unwrap_or(false);
+    if is_loopback || catalog_is_self {
+        return Err("当前为本机，无需远控连接自身".to_string());
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let _op_guard = state.session_op_lock.lock().await;

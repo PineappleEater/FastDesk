@@ -204,14 +204,14 @@ export function RemoteDesktopCanvas({
   const c = COPY[lang].canvas;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [winPos, setWinPos] = useState<{ x: number; y: number }>({
-    x: hostId === "win5090" ? 10.5 : 8,
-    y: hostId === "win5090" ? 8 : 11,
+    x: hostId === "win5090" ? 10.5 : 6.5,
+    y: hostId === "win5090" ? 7.5 : 10.5,
   });
 
   useEffect(() => {
     setWinPos({
-      x: hostId === "win5090" ? 10.5 : 8,
-      y: hostId === "win5090" ? 8 : 11,
+      x: hostId === "win5090" ? 10.5 : 6.5,
+      y: hostId === "win5090" ? 7.5 : 10.5,
     });
   }, [hostId, resetPosKey]);
 
@@ -220,7 +220,7 @@ export function RemoteDesktopCanvas({
     startX: 0,
     startY: 0,
     baseX: 10.5,
-    baseY: 8,
+    baseY: 7.5,
   });
 
   function beginDrag(e: React.PointerEvent<HTMLDivElement>) {
@@ -257,7 +257,9 @@ export function RemoteDesktopCanvas({
 
   const snippet = CODE_SNIPPETS[hostId];
   const scaleMultiplier = scalePct === 100 ? 0.94 : scalePct === 125 ? 1 : 1.09;
-  const visibleLines = snippet.lines.slice(scrollOffset);
+  const visibleLines = compact
+    ? snippet.lines.slice(scrollOffset, scrollOffset + 4)
+    : snippet.lines.slice(scrollOffset);
   const wallpaperSrc = hostId === "win5090" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
 
   return (

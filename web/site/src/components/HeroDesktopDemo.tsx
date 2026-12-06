@@ -229,7 +229,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
         const linkLbl = resolvedHost === "win5090" ? c.hostWinLink : c.hostMacLink;
         const rttStr = resolvedHost === "win5090" ? "1.2" : "3.8";
         flashNotice(
-          c.connectedFlash(linkLbl, rttStr, chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 8-bit 4:2:0"),
+          c.connectedFlash(linkLbl, rttStr, chroma444 ? "4:4:4 10-bit" : "4:2:0"),
           1800,
         );
       }, tEnter),

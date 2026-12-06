@@ -286,8 +286,12 @@ export default function ConsoleView({
       setDevices(list);
       if (net) setNetworkStatus(net);
       if (scr) setScreenPx(scr);
-      if (!selectedId && list.length > 0) {
-        setSelectedId(list[0].id);
+      const preferred =
+        list.find((d) => !d.is_self && d.online) ??
+        list.find((d) => !d.is_self) ??
+        list[0];
+      if (!selectedId && preferred) {
+        setSelectedId(preferred.id);
       }
     } catch (e) {
       showToast(`设备扫描失败: ${String(e)}`);
@@ -457,30 +461,26 @@ export default function ConsoleView({
     return [w || 2560, h || 1600];
   }
 
-  async function launchDesktop(
-    dev: PeerDevice,
-    scene?: "true_color" | "low_bw" | "readonly_mini"
-  ) {
+  async function launchDesktop(dev: PeerDevice) {
+    if (dev.is_self) {
+      showToast("当前为本机，请从左侧选择其他远端设备进行连接");
+      return;
+    }
     if (connecting) return;
     setConnecting(true);
     setTerminalPopover(false);
     const [rw, rh] = parseSelectedDims();
-    const usePreset: QualityPreset =
-      scene === "low_bw"
-        ? "smooth_low_bandwidth"
-        : scene === "true_color"
-        ? "true_color_office"
-        : preset;
+    const usePreset: QualityPreset = preset;
     const useFps = usePreset === "smooth_low_bandwidth" ? 60 : 120;
-    const useBitrate = scene === "low_bw" ? 20000 : bitrateOption;
+    const useBitrate = bitrateOption;
 
     const cfg: StreamConfig = {
       host_name: dev.name,
       host_ip: dev.ip,
       host_os: dev.os,
       media_port: dev.media_port,
-      width: scene ? screenPx[0] : rw,
-      height: scene ? screenPx[1] : rh,
+      width: rw,
+      height: rh,
       fps: useFps,
       bitrate_kbps: useBitrate,
       preset: usePreset,
@@ -500,21 +500,8 @@ export default function ConsoleView({
             percent: dpiOption,
           }).catch(() => {});
         }
-        if (scene === "readonly_mini") {
-          await invoke("update_window_options", {
-            scaleMode: "fit",
-            alwaysOnTop: true,
-            miniMode: true,
-            readOnly: true,
-            fsPinTopbar: false,
-            hostMuted: null,
-            autoLockOnDisconnect: null,
-          });
-          showToast(`已启动只读小窗监控 · ${dev.name}`);
-        } else {
-          const modeLabel = dev.link_mode === "relay" ? "加密中继" : "直连";
-          showToast(`已连接 ${dev.name} · ${useFps}Hz (${modeLabel})`);
-        }
+        const modeLabel = dev.link_mode === "relay" ? "加密中继" : "直连";
+        showToast(`已连接 ${dev.name} · ${useFps}Hz (${modeLabel})`);
       }
     } catch (e) {
       const err = String(e);
@@ -563,13 +550,14 @@ export default function ConsoleView({
   }
 
   // ---- File Transfer Actions ----
-  async function loadRemoteDir(path?: string) {
-    if (!currentDevice || currentDevice.is_self) return;
+  async function loadRemoteDir(path?: string, targetDev?: PeerDevice) {
+    const dev = targetDev ?? currentDevice;
+    if (!dev || dev.is_self) return;
     setFilesLoading(true);
     try {
       const res = await invoke<RemoteDirListing>("list_remote_files", {
-        ip: currentDevice.ip,
-        sidecarPort: currentDevice.sidecar_port,
+        ip: dev.ip,
+        sidecarPort: dev.sidecar_port,
         path: path ?? "::desktop",
       });
       setDirListing(res);
@@ -710,6 +698,39 @@ export default function ConsoleView({
     }
   }
 
+  const sortedDevices = [...devices].sort(
+    (a, b) => Number(a.is_self) - Number(b.is_self) || Number(b.online) - Number(a.online)
+  );
+
+  function resolveRemoteTarget(): PeerDevice | null {
+    if (currentDevice && !currentDevice.is_self) return currentDevice;
+    const peer =
+      devices.find((d) => !d.is_self && d.online) ??
+      devices.find((d) => !d.is_self) ??
+      null;
+    if (peer) {
+      setSelectedId(peer.id);
+      setNavSection("device");
+    }
+    return peer;
+  }
+
+  async function copyPairLinkFromSelf() {
+    try {
+      const uri = wsQrUri || (await invoke<string>("get_workspace_qr"));
+      if (!uri) {
+        showToast("请先生成或配置工作区密钥");
+        setDrawer("workspace");
+        refreshLocalHostStatus();
+        return;
+      }
+      await navigator.clipboard.writeText(uri);
+      showToast("已复制端到端配对链接");
+    } catch (e) {
+      showToast(`复制失败: ${String(e)}`);
+    }
+  }
+
   const activePreview = currentDevice ? previewMap[currentDevice.id] : undefined;
 
   return (
@@ -735,7 +756,7 @@ export default function ConsoleView({
             <div className={`fd-collapse ${myDevOpen ? "" : "closed"}`}>
               <div className="fd-collapse-inner">
                 <div className="fd-nav-items">
-                  {devices.map((dev) => (
+                  {sortedDevices.map((dev) => (
                     <button
                       key={dev.id}
                       className={`fd-nav-row ${
@@ -767,7 +788,11 @@ export default function ConsoleView({
                       <span className="fd-device-label">{dev.name}</span>
                       <span
                         className={`fd-rtt-chip ${
-                          dev.link_mode === "relay" ? "relay" : ""
+                          dev.is_self
+                            ? "self"
+                            : dev.link_mode === "relay"
+                            ? "relay"
+                            : ""
                         }`}
                       >
                         {linkLabel(dev)}
@@ -799,7 +824,7 @@ export default function ConsoleView({
             >
               <span className="fd-group-left">
                 <SlidersHorizontal size={14} strokeWidth={1.7} />
-                <span>快捷场景</span>
+                <span>常用工具</span>
               </span>
               <span className={`fd-chevron ${quickOpen ? "" : "collapsed"}`}>
                 <ChevronUp size={13.5} />
@@ -810,38 +835,71 @@ export default function ConsoleView({
               <div className="fd-collapse-inner">
                 <div className="fd-nav-items">
                   <button
-                    className="fd-nav-row"
-                    onClick={() =>
-                      currentDevice && launchDesktop(currentDevice, "true_color")
-                    }
+                    className={`fd-nav-row ${drawer === "files" ? "active" : ""}`}
+                    onClick={() => {
+                      const target = resolveRemoteTarget();
+                      if (!target) {
+                        showToast("暂未发现可连接的远端主机");
+                        return;
+                      }
+                      setTerminalPopover(false);
+                      setDrawer("files");
+                      loadRemoteDir("::desktop", target);
+                    }}
                   >
                     <span className="fd-icon-slot">
-                      <Monitor size={13.5} />
+                      <FolderUp size={13.5} />
                     </span>
-                    <span className="fd-device-label">真彩文字 120Hz</span>
+                    <span className="fd-device-label">文件快传</span>
                   </button>
                   <button
-                    className="fd-nav-row"
-                    onClick={() =>
-                      currentDevice && launchDesktop(currentDevice, "low_bw")
-                    }
+                    className={`fd-nav-row ${drawer === "clipboard" ? "active" : ""}`}
+                    onClick={() => {
+                      setTerminalPopover(false);
+                      setDrawer("clipboard");
+                      loadClipboardDrawer();
+                    }}
+                  >
+                    <span className="fd-icon-slot">
+                      <ClipboardList size={13.5} />
+                    </span>
+                    <span className="fd-device-label">剪贴板同步</span>
+                    {clipPaused && <span className="fd-rtt-chip">已暂停</span>}
+                  </button>
+                  <button
+                    className={`fd-nav-row ${drawer === "ports" ? "active" : ""}`}
+                    onClick={() => {
+                      const target = resolveRemoteTarget();
+                      if (!target) {
+                        showToast("暂未发现可连接的远端主机");
+                        return;
+                      }
+                      setTerminalPopover(false);
+                      setDrawer("ports");
+                      loadPortForwards();
+                    }}
                   >
                     <span className="fd-icon-slot">
                       <Network size={13.5} />
                     </span>
-                    <span className="fd-device-label">省流中继 60Hz</span>
+                    <span className="fd-device-label">端口映射</span>
+                    {forwards.length > 0 && (
+                      <span className="fd-rtt-chip">{forwards.length}</span>
+                    )}
                   </button>
                   <button
-                    className="fd-nav-row"
-                    onClick={() =>
-                      currentDevice &&
-                      launchDesktop(currentDevice, "readonly_mini")
-                    }
+                    className={`fd-nav-row ${drawer === "workspace" ? "active" : ""}`}
+                    onClick={() => {
+                      setTerminalPopover(false);
+                      setDrawer("workspace");
+                      refreshLocalHostStatus();
+                      if (wsConfig.passphrase) renderWorkspaceQr();
+                    }}
                   >
                     <span className="fd-icon-slot">
-                      <Laptop size={13.5} />
+                      <QrCode size={13.5} />
                     </span>
-                    <span className="fd-device-label">只读置顶小窗</span>
+                    <span className="fd-device-label">添加 / 配对设备</span>
                   </button>
                 </div>
               </div>
@@ -896,7 +954,11 @@ export default function ConsoleView({
                       currentDevice.online ? "online" : "offline"
                     }`}
                   />
-                  {currentDevice.online ? "在线" : "离线"}
+                  {currentDevice.is_self
+                    ? "当前本机"
+                    : currentDevice.online
+                    ? "在线"
+                    : "离线"}
                 </span>
                 <span className="fd-header-title">{currentDevice.name}</span>
                 {currentDevice.online && !currentDevice.is_self && (
@@ -1011,198 +1073,458 @@ export default function ConsoleView({
         <div className="fd-content">
           {navSection === "device" && currentDevice ? (
             <div className="fd-stage" key={currentDevice.id}>
-              {/* Real Live Screenshot / Wallpaper Hero Card */}
-              <section className="fd-hero-card">
-                <div
-                  className="fd-hero-banner"
-                  onClick={() => launchDesktop(currentDevice)}
-                >
-                  {activePreview ? (
-                    <img
-                      src={activePreview.url}
-                      alt={currentDevice.name}
-                      className={`fd-hero-photo ${
-                        currentDevice.online ? "" : "dimmed"
-                      }`}
-                    />
-                  ) : (
-                    <HeroFallbackBackdrop />
-                  )}
-                  <div className="fd-hero-vignette" />
+              {currentDevice.is_self ? (
+                <>
+                  {/* Non-clickable Local Self Hero Card */}
+                  <section className="fd-hero-card">
+                    <div className="fd-self-hero">
+                      <div className="fd-self-toprow">
+                        <div className="fd-self-id-group">
+                          <span className="fd-self-badge">
+                            当前设备（本机）· 不可远控自身
+                          </span>
+                          <span className="fd-mono fd-self-ip">
+                            {currentDevice.ip}
+                          </span>
+                        </div>
+                        <div className="fd-self-host-toggle">
+                          <span>允许其他设备连入本机</span>
+                          <button
+                            className={`fd-switch ${
+                              wsConfig.host_mode_enabled ? "on" : ""
+                            }`}
+                            onClick={() =>
+                              saveWorkspace({
+                                ...wsConfig,
+                                host_mode_enabled: !wsConfig.host_mode_enabled,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
 
-                  <div className={`fd-hero-topmeta ${previewLoading ? "loading" : ""}`}>
-                    <span className="fd-preview-tag">
-                      {!currentDevice.online
-                        ? "离线缓存"
-                        : activePreview?.source === "live"
-                        ? "实时桌面"
-                        : activePreview?.source === "wallpaper"
-                        ? "系统壁纸"
-                        : `${currentDevice.ip}:${currentDevice.media_port}`}
-                    </span>
-                    {currentDevice.online && !currentDevice.is_self && (
+                      <div className="fd-self-copy">
+                        <strong style={{ fontSize: 16 }}>
+                          {currentDevice.name}
+                        </strong>
+                        <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>
+                          从左侧列表选择另一台电脑发起远控，或用手机 / 其他电脑扫码连接当前设备。
+                        </span>
+                      </div>
+
+                      <div className="fd-chip-row">
+                        <span
+                          className={`fd-status-chip ${
+                            hostStatus?.sidecar_ready ? "ok" : ""
+                          }`}
+                        >
+                          Sidecar {hostStatus?.sidecar_ready ? "运行中" : "待启动"}
+                        </span>
+                        <span
+                          className={`fd-status-chip ${
+                            hostStatus?.media_ready ? "ok" : ""
+                          }`}
+                        >
+                          {hostStatus?.media_ready
+                            ? `${hostStatus.media_engine} 就绪 :${hostStatus.media_port}`
+                            : hostStatus?.os === "macos"
+                            ? "需启动 Sunshine 画面端"
+                            : "未检测到 Apollo 画面端"}
+                        </span>
+                        <span className="fd-status-chip ok">
+                          {wsConfig.direct_only
+                            ? "纯 P2P 直连"
+                            : wsConfig.relay_url.trim()
+                            ? "P2P + 私有中继"
+                            : "P2P 直连就绪"}
+                        </span>
+                      </div>
+
+                      <div className="fd-self-actions">
+                        <button
+                          className="fd-btn-primary"
+                          onClick={() => {
+                            setDrawer("workspace");
+                            refreshLocalHostStatus();
+                            if (wsConfig.passphrase) renderWorkspaceQr();
+                          }}
+                        >
+                          <QrCode size={14} />
+                          <span>扫码配对新设备</span>
+                        </button>
+                        <button
+                          className="fd-btn-sm"
+                          onClick={() => copyPairLinkFromSelf()}
+                        >
+                          <Copy size={13.5} />
+                          <span>复制配对链接</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className="fd-action-strip"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
-                        className="fd-preview-refresh"
-                        title="立即刷新远端预览图"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          loadDevicePreview(currentDevice, true);
+                        className={`fd-action-btn ${
+                          drawer === "clipboard" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("clipboard");
+                          loadClipboardDrawer();
                         }}
                       >
-                        <RefreshCw
-                          size={13}
-                          className={previewLoading ? "fd-spin" : ""}
-                        />
+                        <ClipboardList size={14.5} strokeWidth={1.7} />
+                        <span>剪贴板历史</span>
                       </button>
-                    )}
-                  </div>
 
-                  <div className="fd-enter-cta">
-                    <span>{connecting ? "正在连接..." : "进入桌面"}</span>
-                    <span className="fd-enter-arrow">
-                      <ArrowRight size={19} strokeWidth={1.6} />
-                    </span>
-                  </div>
-                </div>
-
-                {/* FastDesk 4 Practical Tools Strip */}
-                <div
-                  className="fd-action-strip"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    className={`fd-action-btn ${
-                      drawer === "files" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      if (currentDevice.is_self) {
-                        showToast("请先选择一台远端主机");
-                        return;
-                      }
-                      setTerminalPopover(false);
-                      setDrawer("files");
-                      loadRemoteDir("::desktop");
-                    }}
-                  >
-                    <FolderUp size={14.5} strokeWidth={1.7} />
-                    <span>文件快传</span>
-                  </button>
-
-                  <button
-                    className={`fd-action-btn ${
-                      terminalPopover ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      if (currentDevice.is_self) {
-                        showToast("请先选择一台远端主机");
-                        return;
-                      }
-                      if (currentDevice.os === "windows") {
-                        setTerminalPopover((v) => !v);
-                      } else {
-                        openTerminalShell("ssh");
-                      }
-                    }}
-                  >
-                    <Terminal size={14.5} strokeWidth={1.7} />
-                    <span>一键终端</span>
-                  </button>
-
-                  <button
-                    className={`fd-action-btn ${
-                      drawer === "clipboard" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setTerminalPopover(false);
-                      setDrawer("clipboard");
-                      loadClipboardDrawer();
-                    }}
-                  >
-                    <ClipboardList size={14.5} strokeWidth={1.7} />
-                    <span>剪贴板历史</span>
-                  </button>
-
-                  <button
-                    className={`fd-action-btn ${
-                      drawer === "ports" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      if (currentDevice.is_self) {
-                        showToast("请先选择一台远端主机");
-                        return;
-                      }
-                      setTerminalPopover(false);
-                      setDrawer("ports");
-                      loadPortForwards();
-                    }}
-                  >
-                    <Network size={14.5} strokeWidth={1.7} />
-                    <span>端口映射</span>
-                  </button>
-
-                  {terminalPopover && (
-                    <div className="fd-terminal-popover">
                       <button
-                        className="cc-item"
-                        onClick={() => openTerminalShell("powershell")}
+                        className={`fd-action-btn ${
+                          drawer === "workspace" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("workspace");
+                          refreshLocalHostStatus();
+                          if (wsConfig.passphrase) renderWorkspaceQr();
+                        }}
                       >
-                        <span className="cc-item-left">
-                          <Terminal size={13.5} />
-                          <span>Windows PowerShell</span>
+                        <ShieldCheck size={14.5} strokeWidth={1.7} />
+                        <span>私密工作区</span>
+                      </button>
+
+                      <button
+                        className={`fd-action-btn ${
+                          drawer === "settings" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("settings");
+                        }}
+                      >
+                        <SlidersHorizontal size={14.5} strokeWidth={1.7} />
+                        <span>默认串流偏好</span>
+                      </button>
+
+                      <button
+                        className={`fd-action-btn ${
+                          drawer === "update" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("update");
+                          if (!updateInstalling) checkAppUpdate(false);
+                        }}
+                      >
+                        <ArrowUpCircle size={14.5} strokeWidth={1.7} />
+                        <span>检查更新</span>
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* Local Self Host Readiness Cards */}
+                  <section>
+                    <div className="fd-section-head">
+                      <div className="fd-section-title">本机被控就绪检查</div>
+                      <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                        {currentDevice.codec_summary}
+                      </span>
+                    </div>
+                    <div className="fd-quick-grid">
+                      <button
+                        className="fd-quick-item"
+                        onClick={async () => {
+                          await Promise.all([
+                            refreshDevices(),
+                            refreshLocalHostStatus(),
+                          ]);
+                          showToast("已刷新节点与本机状态");
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>本机网络与发现</strong>
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                          {currentDevice.ip} ·{" "}
+                          {wsConfig.enable_lan_mdns ? "mDNS 开启" : "mDNS 关闭"} ·
+                          点击刷新
                         </span>
                       </button>
-                      <button
-                        className="cc-item"
-                        onClick={() => openTerminalShell("wsl2")}
+
+                      <div
+                        className="fd-quick-item"
+                        onClick={() => {
+                          setDrawer("workspace");
+                          refreshLocalHostStatus();
+                        }}
                       >
-                        <span className="cc-item-left">
-                          <Terminal size={13.5} />
-                          <span>WSL2 Linux 终端</span>
+                        <strong style={{ fontSize: 13 }}>权限与画面服务</strong>
+                        {hostStatus?.os === "macos" ? (
+                          <div
+                            className="fd-self-perm-row"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              className="fd-btn-sm"
+                              onClick={() =>
+                                invoke("open_system_permission", {
+                                  kind: "screen",
+                                }).catch(() => {})
+                              }
+                            >
+                              屏幕录制
+                            </button>
+                            <button
+                              className="fd-btn-sm"
+                              onClick={() =>
+                                invoke("open_system_permission", {
+                                  kind: "accessibility",
+                                }).catch(() => {})
+                              }
+                            >
+                              辅助功能
+                            </button>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                            {hostStatus?.media_ready
+                              ? `${hostStatus.media_engine} 运行中`
+                              : "前往工作区配置服务"}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        className="fd-quick-item"
+                        onClick={() => {
+                          setDrawer("workspace");
+                          refreshLocalHostStatus();
+                          if (wsConfig.passphrase) renderWorkspaceQr();
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>私密工作区隔离</strong>
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                          {keyStrength
+                            ? `${keyStrength.entropy_bits}-bit 密钥`
+                            : "本地 125-bit 密钥"}{" "}
+                          ·{" "}
+                          {wsConfig.strict_peer_allowlist
+                            ? "白名单严格校验"
+                            : "同组自动互认"}
                         </span>
                       </button>
                     </div>
-                  )}
-                </div>
-              </section>
+                  </section>
+                </>
+              ) : (
+                <>
+                  {/* Real Live Screenshot / Wallpaper Hero Card (Remote Peers Only) */}
+                  <section className="fd-hero-card">
+                    <div
+                      className="fd-hero-banner"
+                      onClick={() => launchDesktop(currentDevice)}
+                    >
+                      {activePreview ? (
+                        <img
+                          src={activePreview.url}
+                          alt={currentDevice.name}
+                          className={`fd-hero-photo ${
+                            currentDevice.online ? "" : "dimmed"
+                          }`}
+                        />
+                      ) : (
+                        <HeroFallbackBackdrop />
+                      )}
+                      <div className="fd-hero-vignette" />
 
-              {/* Quick Launch Cards */}
-              <section>
-                <div className="fd-section-head">
-                  <div className="fd-section-title">快捷启动预设</div>
-                  <span style={{ fontSize: 12, color: "var(--text-3)" }}>
-                    {currentDevice.codec_summary}
-                  </span>
-                </div>
-                <div className="fd-quick-grid">
-                  <button
-                    className="fd-quick-item"
-                    onClick={() => launchDesktop(currentDevice, "true_color")}
-                  >
-                    <strong style={{ fontSize: 13 }}>真彩办公 4:4:4</strong>
-                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
-                      {screenPx[0]}×{screenPx[1]} · 120Hz · 防窥开启
-                    </span>
-                  </button>
-                  <button
-                    className="fd-quick-item"
-                    onClick={() => launchDesktop(currentDevice, "low_bw")}
-                  >
-                    <strong style={{ fontSize: 13 }}>弱网中继省流</strong>
-                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
-                      HEVC 4:2:0 · 60Hz · 20 Mbps 上限
-                    </span>
-                  </button>
-                  <button
-                    className="fd-quick-item"
-                    onClick={() => launchDesktop(currentDevice, "readonly_mini")}
-                  >
-                    <strong style={{ fontSize: 13 }}>只读置顶监控窗</strong>
-                    <span style={{ fontSize: 12, color: "var(--text-2)" }}>
-                      小窗置顶 · 禁用鼠标防误触
-                    </span>
-                  </button>
-                </div>
-              </section>
+                      <div
+                        className={`fd-hero-topmeta ${
+                          previewLoading ? "loading" : ""
+                        }`}
+                      >
+                        <span className="fd-preview-tag">
+                          {!currentDevice.online
+                            ? "离线缓存"
+                            : activePreview?.source === "live"
+                            ? "实时桌面"
+                            : activePreview?.source === "wallpaper"
+                            ? "系统壁纸"
+                            : `${currentDevice.ip}:${currentDevice.media_port}`}
+                        </span>
+                        {currentDevice.online && (
+                          <button
+                            className="fd-preview-refresh"
+                            title="立即刷新远端预览图"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              loadDevicePreview(currentDevice, true);
+                            }}
+                          >
+                            <RefreshCw
+                              size={13}
+                              className={previewLoading ? "fd-spin" : ""}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="fd-enter-cta">
+                        <span>{connecting ? "正在连接..." : "进入桌面"}</span>
+                        <span className="fd-enter-arrow">
+                          <ArrowRight size={19} strokeWidth={1.6} />
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* FastDesk 4 Practical Tools Strip */}
+                    <div
+                      className="fd-action-strip"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        className={`fd-action-btn ${
+                          drawer === "files" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("files");
+                          loadRemoteDir("::desktop");
+                        }}
+                      >
+                        <FolderUp size={14.5} strokeWidth={1.7} />
+                        <span>文件快传</span>
+                      </button>
+
+                      <button
+                        className={`fd-action-btn ${
+                          terminalPopover ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          if (currentDevice.os === "windows") {
+                            setTerminalPopover((v) => !v);
+                          } else {
+                            openTerminalShell("ssh");
+                          }
+                        }}
+                      >
+                        <Terminal size={14.5} strokeWidth={1.7} />
+                        <span>一键终端</span>
+                      </button>
+
+                      <button
+                        className={`fd-action-btn ${
+                          drawer === "clipboard" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("clipboard");
+                          loadClipboardDrawer();
+                        }}
+                      >
+                        <ClipboardList size={14.5} strokeWidth={1.7} />
+                        <span>剪贴板历史</span>
+                      </button>
+
+                      <button
+                        className={`fd-action-btn ${
+                          drawer === "ports" ? "active" : ""
+                        }`}
+                        onClick={() => {
+                          setTerminalPopover(false);
+                          setDrawer("ports");
+                          loadPortForwards();
+                        }}
+                      >
+                        <Network size={14.5} strokeWidth={1.7} />
+                        <span>端口映射</span>
+                      </button>
+
+                      {terminalPopover && (
+                        <div className="fd-terminal-popover">
+                          <button
+                            className="cc-item"
+                            onClick={() => openTerminalShell("powershell")}
+                          >
+                            <span className="cc-item-left">
+                              <Terminal size={13.5} />
+                              <span>Windows PowerShell</span>
+                            </span>
+                          </button>
+                          <button
+                            className="cc-item"
+                            onClick={() => openTerminalShell("wsl2")}
+                          >
+                            <span className="cc-item-left">
+                              <Terminal size={13.5} />
+                              <span>WSL2 Linux 终端</span>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Link Status & Actionable Config Cards */}
+                  <section>
+                    <div className="fd-section-head">
+                      <div className="fd-section-title">链路状态与快捷配置</div>
+                      <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                        {currentDevice.codec_summary}
+                      </span>
+                    </div>
+                    <div className="fd-quick-grid">
+                      <button
+                        className="fd-quick-item"
+                        onClick={async () => {
+                          await refreshDevices();
+                          if (currentDevice.online) {
+                            await loadDevicePreview(currentDevice, true);
+                          }
+                          showToast("已重新探测链路");
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>链路与实时延迟</strong>
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                          {telemetry?.active &&
+                          telemetry.host_name === currentDevice.name
+                            ? `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`
+                            : `${linkLabel(currentDevice)} · ${currentDevice.ip}:${currentDevice.media_port}`}
+                        </span>
+                      </button>
+                      <button
+                        className="fd-quick-item"
+                        onClick={() => setDrawer("settings")}
+                      >
+                        <strong style={{ fontSize: 13 }}>默认画质与防窥</strong>
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                          {resOption === "match"
+                            ? `${screenPx[0]}×${screenPx[1]}`
+                            : resOption}{" "}
+                          ·{" "}
+                          {preset === "smooth_low_bandwidth"
+                            ? "60Hz 4:2:0"
+                            : "120Hz 4:4:4"}{" "}
+                          · {privacyScreen ? "防窥开" : "防窥关"}
+                        </span>
+                      </button>
+                      <button
+                        className="fd-quick-item"
+                        onClick={() => {
+                          setDrawer("ports");
+                          loadPortForwards();
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>开发端口隧道</strong>
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                          {forwards.length > 0
+                            ? `已活跃 ${forwards.length} 条本地转发`
+                            : "一键映射 Jupyter / TensorBoard / SSH"}
+                        </span>
+                      </button>
+                    </div>
+                  </section>
+                </>
+              )}
             </div>
           ) : (
             <section className="fd-stage">
@@ -1210,10 +1532,10 @@ export default function ConsoleView({
                 <div className="fd-section-title">工作区全部设备（局域网 · P2P · 兼容网格）</div>
               </div>
               <div className="fd-all-grid">
-                {devices.map((dev) => (
+                {sortedDevices.map((dev) => (
                   <div
                     key={dev.id}
-                    className="fd-all-card"
+                    className={`fd-all-card ${dev.is_self ? "is-self" : ""}`}
                     onClick={() => {
                       setSelectedId(dev.id);
                       setNavSection("device");
@@ -1236,10 +1558,14 @@ export default function ConsoleView({
                       </div>
                       <span
                         className={`fd-link-badge ${
-                          dev.link_mode === "relay" ? "relay" : ""
+                          dev.is_self
+                            ? "self"
+                            : dev.link_mode === "relay"
+                            ? "relay"
+                            : ""
                         }`}
                       >
-                        {linkLabel(dev)}
+                        {dev.is_self ? "本机 · 当前设备" : linkLabel(dev)}
                       </span>
                     </div>
                     <div

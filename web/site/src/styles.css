@@ -1271,7 +1271,7 @@ select {
   position: relative;
   pointer-events: auto;
   height: 36px;
-  width: min(678px, calc(100% - 24px));
+  width: min(744px, calc(100% - 24px));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1341,7 +1341,7 @@ select {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-1);
-  max-width: 132px;
+  max-width: 158px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1419,7 +1419,7 @@ select {
   border: 0.5px solid var(--border);
   padding: 2px 9px;
   border-radius: 999px;
-  max-width: 240px;
+  max-width: 280px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1569,8 +1569,9 @@ select {
 }
 
 .demo-cc-item {
-  height: 29px;
-  padding: 0 9px;
+  min-height: 29px;
+  height: auto;
+  padding: 5px 9px;
   border-radius: 8px;
   border: none;
   background: transparent;
@@ -1583,6 +1584,7 @@ select {
   cursor: pointer;
   width: 100%;
   text-align: left;
+  white-space: nowrap;
   transition: background 110ms ease;
 }
 
@@ -1789,7 +1791,7 @@ select {
 /* Primary OS App Window */
 .rdc-app-window {
   position: absolute;
-  width: 68%;
+  width: 55%;
   border-radius: 6px;
   overflow: hidden;
   transform: scale(var(--rdc-scale, 1));
@@ -1801,19 +1803,46 @@ select {
 .rdc-root.is-compact .rdc-app-window {
   width: 88%;
   left: 6% !important;
-  top: 4.5% !important;
+  top: 3.5% !important;
 }
 
 .rdc-root.is-compact.is-mac .rdc-app-window {
-  top: 15% !important;
+  top: 12.5% !important;
 }
 
 .hw-land-canvas .rdc-root.is-compact .rdc-app-window {
   top: 20% !important;
+  width: 82%;
+  left: 9% !important;
 }
 
 .hw-land-canvas .rdc-root.is-compact.is-mac .rdc-app-window {
   top: 22% !important;
+}
+
+.hw-ipad-canvas .rdc-root.is-compact .rdc-app-window {
+  width: 84%;
+  left: 8% !important;
+  top: 15% !important;
+}
+
+.hw-ipad-canvas .rdc-root.is-compact.is-mac .rdc-app-window {
+  top: 17% !important;
+}
+
+.hw-ipad-canvas .rdc-win-titlebar {
+  height: 22px;
+  font-size: 9.5px;
+}
+
+.hw-ipad-canvas .rdc-code-lines {
+  font-size: 9px;
+  gap: 2px;
+}
+
+.hw-ipad-canvas .rdc-terminal-bar {
+  font-size: 8px;
+  padding: 4px 6px;
 }
 
 .rdc-app-window.win-dark {
@@ -1942,8 +1971,8 @@ select {
 }
 
 .rdc-root.is-compact .rdc-code-pane {
-  padding: 6px 8px;
-  gap: 4px;
+  padding: 4px 7px;
+  gap: 3px;
 }
 
 .rdc-code-lines {
@@ -2031,15 +2060,26 @@ select {
 
 .rdc-perf-hud.compact {
   right: 5px;
-  bottom: 24px;
-  padding: 3px 5.5px;
+  bottom: 23px;
+  padding: 2.5px 5px;
   border-radius: 5px;
-  font-size: 6.8px;
-  line-height: 1.26;
+  font-size: 6.6px;
+  line-height: 1.22;
 }
 
 .rdc-perf-hud.compact.is-mac {
-  bottom: 7px;
+  bottom: 5px;
+}
+
+.hw-ipad-canvas .rdc-perf-hud.compact {
+  font-size: 8px;
+  padding: 4px 7px;
+  bottom: 28px;
+  right: 8px;
+}
+
+.hw-ipad-canvas .rdc-perf-hud.compact.is-mac {
+  bottom: 10px;
 }
 
 .rdc-hud-head {
@@ -2093,9 +2133,9 @@ select {
 }
 
 .rdc-start-panel {
-  left: 6%;
-  bottom: 42px;
-  width: min(260px, 68%);
+  left: 3.5%;
+  bottom: 40px;
+  width: min(244px, 44%);
 }
 
 .rdc-root.is-compact .rdc-start-panel {
@@ -2134,9 +2174,13 @@ select {
 }
 
 .rdc-taskmgr-panel {
-  right: 7%;
-  top: 16%;
-  width: min(280px, 74%);
+  right: 3%;
+  top: 8%;
+  width: min(244px, 25%);
+}
+
+.rdc-root.is-mac .rdc-taskmgr-panel {
+  right: 11%;
 }
 
 .rdc-taskmgr-head {
@@ -4144,10 +4188,10 @@ select {
   }
 
   .remote-floating-topbar {
-    flex-wrap: wrap;
-    width: 94%;
-    height: auto;
-    padding: 5px 10px;
+    flex-wrap: nowrap;
+    width: calc(100% - 14px);
+    height: 32px;
+    padding: 0 5px 0 9px;
     justify-content: space-between;
   }
 
@@ -4162,16 +4206,26 @@ select {
 
   .demo-cc-menu {
     width: 184px;
+    max-height: calc(100% - 44px);
+    overflow-y: auto;
   }
 
   .demo-cc-submenu {
     right: 0;
     top: calc(100% + 6px);
     width: 210px;
+    max-height: calc(100% - 44px);
+    overflow-y: auto;
   }
 }
 
 @media (max-width: 640px) {
+  .remote-floating-topbar .topbar-display-pill,
+  .remote-floating-topbar .topbar-vdiv,
+  .remote-floating-topbar .remote-bar-mid {
+    display: none;
+  }
+
   .remote-canvas-stage .rdc-win-explorer,
   .remote-canvas-stage .rdc-desktop-icons {
     display: none;
@@ -4182,21 +4236,75 @@ select {
   }
 
   .remote-canvas-stage .rdc-app-window {
-    width: 86%;
-    left: 7% !important;
-    top: 7% !important;
+    width: 84%;
+    left: 8% !important;
+    top: 4.5% !important;
+  }
+
+  .remote-canvas-stage .rdc-win-titlebar {
+    height: 20px;
+    padding: 0 7px;
+    font-size: 8.5px;
+  }
+
+  .remote-canvas-stage .rdc-code-pane {
+    padding: 4px 7px;
+    gap: 3px;
   }
 
   .remote-canvas-stage .rdc-code-lines {
-    font-size: 8.5px;
+    font-size: 7.5px;
+    line-height: 1.35;
+    gap: 1.5px;
+  }
+
+  .remote-canvas-stage .rdc-code-row:nth-child(n+5) {
+    display: none;
+  }
+
+  .remote-canvas-stage .rdc-terminal-bar {
+    font-size: 7px;
+    padding: 2.5px 5px;
+  }
+
+  .remote-canvas-stage .rdc-win-taskbar {
+    height: 22px;
+    padding: 0 8px;
+  }
+
+  .remote-canvas-stage .rdc-tb-btn {
+    width: 18px;
+    height: 18px;
   }
 
   .remote-canvas-stage .rdc-perf-hud {
     right: 6px;
-    bottom: 34px;
-    padding: 4px 6px;
-    font-size: 7.5px;
-    line-height: 1.28;
+    bottom: 25px;
+    padding: 3px 5.5px;
+    font-size: 6.8px;
+    line-height: 1.24;
+  }
+
+  .remote-canvas-stage .rdc-perf-hud.is-mac {
+    bottom: 8px;
+  }
+
+  .remote-canvas-stage .rdc-perf-hud > div:nth-child(n+5) {
+    display: none;
+  }
+
+  .remote-canvas-stage .rdc-start-panel {
+    left: 4%;
+    bottom: 26px;
+    width: min(176px, 56%);
+    padding: 6px 8px;
+  }
+
+  .remote-canvas-stage .rdc-taskmgr-panel {
+    right: 4%;
+    top: 6%;
+    width: min(168px, 52%);
+    padding: 6px 8px;
   }
 }
 
