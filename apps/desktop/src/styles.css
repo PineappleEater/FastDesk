@@ -994,7 +994,7 @@ select {
   color: var(--text-1);
 }
 
-/* ================= STREAM TOP BAR & CASCADING CONTROL CENTER ================= */
+/* ================= STREAM TOP BAR & FULLSCREEN CAPSULE ================= */
 
 .stream-overlay-root {
   width: 100%;
@@ -1005,7 +1005,7 @@ select {
 }
 
 .stream-topbar {
-  height: 40px;
+  height: 38px;
   width: 100%;
   background: var(--topbar-bg);
   display: flex;
@@ -1014,6 +1014,20 @@ select {
   padding: 0 10px 0 8px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--topbar-border);
+  gap: 8px;
+}
+
+.stream-topbar.fs-capsule {
+  height: 36px;
+  width: min(740px, calc(100vw - 24px));
+  margin: 8px auto 0;
+  padding: 0 8px 0 12px;
+  border-radius: 10px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 0.5px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), inset 0 0.5px 0 var(--glass-inner-hi);
 }
 
 .topbar-left {
@@ -1022,6 +1036,13 @@ select {
   height: 100%;
   gap: 7px;
   min-width: 0;
+}
+
+.topbar-vdiv {
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+  flex-shrink: 0;
 }
 
 .topbar-host {
@@ -1034,6 +1055,29 @@ select {
   white-space: nowrap;
 }
 
+.topbar-display-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.topbar-display-pill:hover,
+.topbar-display-pill.active {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .topbar-link-pill {
   font-size: 10.5px;
   font-weight: 550;
@@ -1041,6 +1085,7 @@ select {
   border-radius: 4px;
   background: var(--bg-hover);
   color: var(--text-2);
+  white-space: nowrap;
 }
 
 .topbar-link-pill.relay {
@@ -1049,65 +1094,56 @@ select {
 }
 
 .topbar-link-pill.readonly {
-  background: rgba(37, 99, 235, 0.15);
-  color: var(--accent);
-}
-
-.topbar-shield {
-  color: var(--text-2);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  border: none;
-  background: transparent;
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
-  transition: background 120ms ease, color 120ms ease, transform 90ms ease;
-}
-
-.topbar-shield:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.topbar-shield:active {
-  transform: scale(0.92);
-}
-
-.topbar-shield.active {
-  color: var(--accent);
   background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.topbar-tab {
-  height: 31px;
-  margin-top: 9px;
-  min-width: 184px;
-  padding: 0 8px 0 11px;
-  background: var(--tab-bg);
-  border-radius: 7px 7px 0 0;
+.topbar-drag-fill {
+  flex: 1;
+  height: 100%;
+  cursor: grab;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-1);
-  box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.04);
+  justify-content: center;
+  min-width: 24px;
 }
 
-.topbar-tab-label {
-  display: flex;
+.topbar-drag-fill:active {
+  cursor: grabbing;
+}
+
+.topbar-status-mid {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-2);
   white-space: nowrap;
 }
 
+.topbar-shortcut-flash {
+  font-size: 11px;
+  color: var(--text-1);
+  background: var(--bg-hover);
+  padding: 2px 8px;
+  border-radius: 4px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .topbar-icon-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-2);
@@ -1126,52 +1162,17 @@ select {
   transform: scale(0.92);
 }
 
-.topbar-timer {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-2);
-  margin-left: 2px;
-}
-
-.topbar-drag-fill {
-  flex: 1;
-  height: 100%;
-  cursor: grab;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-}
-
-.topbar-drag-fill:active {
-  cursor: grabbing;
-}
-
-.topbar-shortcut-flash {
-  font-size: 11px;
-  color: var(--text-2);
-  background: var(--bg-hover);
-  padding: 2px 8px;
-  border-radius: 4px;
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.topbar-icon-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .topbar-cc-btn {
   height: 26px;
-  padding: 0 11px;
-  border-radius: 13px;
-  border: none;
+  padding: 0 10px;
+  margin-left: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
   background: var(--cc-btn-bg);
   color: var(--text-1);
   font-size: 12px;
@@ -1192,7 +1193,7 @@ select {
   transform: scale(0.96);
 }
 
-/* Control Center Frosted Popover & Accurately Aligned Submenu */
+/* Control Center Frosted Popover & Submenu */
 .cc-backdrop {
   flex: 1;
   width: 100%;
@@ -1216,6 +1217,11 @@ select {
   right: 10px;
 }
 
+.cc-menu-wrap.fs-wrap {
+  top: 8px;
+  right: max(12px, calc(50% - 370px));
+}
+
 .cc-menu {
   width: 224px;
   padding: 5px;
@@ -1236,7 +1242,7 @@ select {
   position: absolute;
   right: calc(100% + 6px);
   top: var(--sub-top, 0px);
-  width: 242px;
+  width: 256px;
   padding: 5px;
   border-radius: 8px;
   background: var(--glass-sub-bg);
@@ -1250,7 +1256,6 @@ select {
   animation: submenuSlide 125ms var(--ease-out);
 }
 
-/* Invisible hover bridge so moving diagonally from main item to submenu never drops hover */
 .cc-submenu::after {
   content: "";
   position: absolute;
@@ -1265,6 +1270,41 @@ select {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-3);
+}
+
+.cc-pill-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  padding: 3px 6px 5px;
+}
+
+.cc-pill-row.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.cc-pill-btn {
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.cc-pill-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.cc-pill-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
 }
 
 .cc-item {

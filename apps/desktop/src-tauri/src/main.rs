@@ -732,6 +732,40 @@ async fn capture_remote_screenshot(state: State<'_, AppState>) -> Result<String,
 }
 
 #[tauri::command]
+async fn get_remote_display_scale(state: State<'_, AppState>) -> Result<Value, String> {
+    let (ip, sport) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|m| (m.host_ip.clone(), m.sidecar_port)))
+        .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+    sidecar_client::get_display_scale(&ip, sport).await
+}
+
+#[tauri::command]
+async fn set_remote_display_scale(
+    state: State<'_, AppState>,
+    percent: u32,
+) -> Result<Value, String> {
+    let (ip, sport) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|m| (m.host_ip.clone(), m.sidecar_port)))
+        .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+    sidecar_client::set_display_scale(&ip, sport, percent).await
+}
+
+#[tauri::command]
+async fn set_host_display_scale(
+    ip: String,
+    sidecar_port: u16,
+    percent: u32,
+) -> Result<Value, String> {
+    sidecar_client::set_display_scale(&ip, sidecar_port, percent).await
+}
+
+#[tauri::command]
 async fn list_remote_files(
     ip: String,
     sidecar_port: u16,
@@ -1070,6 +1104,9 @@ fn main() {
             update_window_options,
             send_special_combo,
             capture_remote_screenshot,
+            get_remote_display_scale,
+            set_remote_display_scale,
+            set_host_display_scale,
             list_remote_files,
             upload_local_file,
             upload_file_bytes,

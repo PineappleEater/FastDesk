@@ -2,7 +2,14 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach_time.h>
 
-static const CGFloat kTopBarHeight = 40.0;
+static const CGFloat kTopBarHeight = 38.0;
+
+@interface FastDeskStreamWindow : NSWindow
+@end
+@implementation FastDeskStreamWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
 
 static double fd_ticks_to_ms(uint64_t ticks) {
     static mach_timebase_info_data_t info = {0};
@@ -213,6 +220,7 @@ typedef struct {
     BOOL _alwaysOnTop;
     BOOL _miniMode;
     NSRect _savedNormalFrame;
+    NSRect _savedWindowedFrame;
     NSTimer *_fsHideTimer;
     int _themeMode; // 0=system, 1=light, 2=dark
     _Atomic bool _active;
@@ -222,6 +230,7 @@ typedef struct {
 - (void)layoutViews;
 - (void)onPointerDistFromTop:(CGFloat)dist;
 - (void)setTopbarHovered:(BOOL)hovered;
+- (void)toggleCustomFullScreen:(id)sender;
 @end
 
 static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
@@ -568,7 +577,9 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         bool opt  = (f & NSEventModifierFlagOption) != 0;
         bool shift = (f & NSEventModifierFlagShift) != 0;
         if (event.keyCode == 3 && ctrl && cmd && !opt && !shift) { // Ctrl+Cmd+F
-            [self.window toggleFullScreen:nil];
+            if (_controller) {
+                [_controller toggleCustomFullScreen:nil];
+            }
             return YES;
         }
         return [self handleKeyEvent:event isDown:YES];
@@ -771,6 +782,61 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     }
 }
 
+- (void)toggleCustomFullScreen:(id)sender {
+    (void)sender;
+    if (!_streamWindow) return;
+    [self cancelFsHideTimer];
+    if (!_isFullScreen) {
+        _savedWindowedFrame = _streamWindow.frame;
+        NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
+        NSRect sf = scr.frame;
+        CGFloat notchTop = 0.0;
+        if (@available(macOS 12.0, *)) {
+            notchTop = scr.safeAreaInsets.top;
+        }
+        NSRect fsRect = NSMakeRect(sf.origin.x, sf.origin.y, sf.size.width, sf.size.height - notchTop);
+        _isFullScreen = YES;
+        _fsTopBarVisible = NO;
+        _topbarHovered = NO;
+        _menuExpanded = NO;
+        _overlayHeight = kTopBarHeight;
+        _streamWindow.styleMask = NSWindowStyleMaskBorderless;
+        [_streamWindow setFrame:fsRect display:YES animate:NO];
+        [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar];
+        [_streamWindow makeKeyAndOrderFront:nil];
+        if (_metalView) [_streamWindow makeFirstResponder:_metalView];
+        [self layoutViews];
+    } else {
+        _isFullScreen = NO;
+        _fsTopBarVisible = NO;
+        _topbarHovered = NO;
+        _menuExpanded = NO;
+        _overlayHeight = kTopBarHeight;
+        [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        _streamWindow.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                                  NSWindowStyleMaskFullSizeContentView;
+        _streamWindow.titleVisibility = NSWindowTitleHidden;
+        _streamWindow.titlebarAppearsTransparent = YES;
+        _streamWindow.acceptsMouseMovedEvents = YES;
+        NSButton *zoomBtn = [_streamWindow standardWindowButton:NSWindowZoomButton];
+        if (zoomBtn) {
+            zoomBtn.target = self;
+            zoomBtn.action = @selector(toggleCustomFullScreen:);
+        }
+        if (_savedWindowedFrame.size.width > 100.0) {
+            [_streamWindow setFrame:_savedWindowedFrame display:YES animate:NO];
+        }
+        _streamWindow.level = (_alwaysOnTop || _miniMode)
+            ? NSFloatingWindowLevel
+            : NSNormalWindowLevel;
+        fd_apply_window_appearance(_streamWindow, _themeMode, YES);
+        [_streamWindow makeKeyAndOrderFront:nil];
+        if (_metalView) [_streamWindow makeFirstResponder:_metalView];
+        [self layoutViews];
+    }
+}
+
 - (void)layoutViews {
     if (!_streamWindow) return;
     NSRect contentBounds = _streamWindow.contentView.bounds;
@@ -783,13 +849,29 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     NSWindow *orb = _orbWindow;
     if (!orb) return;
 
-    CGFloat leftInset = _isFullScreen ? 0.0 : 74.0;
     NSRect screenFrame = _streamWindow.frame;
-    CGFloat h = _menuExpanded ? MIN(_overlayHeight, screenFrame.size.height) : kTopBarHeight;
-    CGFloat x = screenFrame.origin.x + leftInset;
-    CGFloat w = MAX(320.0, screenFrame.size.width - leftInset);
-    CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
-    [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
+    if (_isFullScreen) {
+        if (_menuExpanded) {
+            CGFloat h = MIN(MAX(620.0, _overlayHeight), screenFrame.size.height);
+            [orb setFrame:NSMakeRect(round(screenFrame.origin.x),
+                                     round(screenFrame.origin.y + screenFrame.size.height - h),
+                                     round(screenFrame.size.width),
+                                     round(h))
+                  display:YES animate:NO];
+        } else {
+            CGFloat capW = MIN(760.0, screenFrame.size.width - 24.0);
+            CGFloat h = 54.0;
+            CGFloat x = screenFrame.origin.x + (screenFrame.size.width - capW) * 0.5;
+            CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
+            [orb setFrame:NSMakeRect(round(x), round(y), round(capW), round(h)) display:YES animate:NO];
+        }
+    } else {
+        CGFloat h = _menuExpanded ? MIN(MAX(620.0, _overlayHeight), screenFrame.size.height) : kTopBarHeight;
+        CGFloat x = screenFrame.origin.x + 74.0;
+        CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
+        CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
+        [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
+    }
 
     BOOL showBar = !_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered;
     orb.ignoresMouseEvents = !showBar;
@@ -805,41 +887,29 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 - (void)windowDidResize:(NSNotification *)n { (void)n; [self layoutViews]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n { (void)n; [self layoutViews]; }
 
-- (void)windowWillEnterFullScreen:(NSNotification *)n {
+- (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
-    _isFullScreen = YES;
-    _fsTopBarVisible = NO;
-    [self cancelFsHideTimer];
-    [self layoutViews];
+    if (_isFullScreen) {
+        [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar];
+    }
 }
 
-- (void)windowDidEnterFullScreen:(NSNotification *)n {
+- (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
-    _isFullScreen = YES;
-    [self layoutViews];
-}
-
-- (void)windowWillExitFullScreen:(NSNotification *)n {
-    (void)n;
-    _isFullScreen = NO;
-    _fsTopBarVisible = NO;
-    _topbarHovered = NO;
-    [self cancelFsHideTimer];
-    [self layoutViews];
-}
-
-- (void)windowDidExitFullScreen:(NSNotification *)n {
-    (void)n;
-    _isFullScreen = NO;
-    _fsTopBarVisible = NO;
-    _topbarHovered = NO;
-    [self cancelFsHideTimer];
-    [self layoutViews];
+    if (_isFullScreen) {
+        BOOL orbKey = (_orbWindow && _orbWindow.isKeyWindow);
+        if (!orbKey) {
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        }
+    }
 }
 
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
     atomic_store(&_active, false);
+    if (_isFullScreen) {
+        [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+    }
     [self cancelFsHideTimer];
     [_metalView stopDisplayLink];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -890,10 +960,10 @@ void *fastdesk_mac_open_stream(const char *title,
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
                                  NSWindowStyleMaskFullSizeContentView;
-        NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
-                                                    styleMask:mask
-                                                      backing:NSBackingStoreBuffered
-                                                        defer:NO];
+        FastDeskStreamWindow *win = [[FastDeskStreamWindow alloc] initWithContentRect:rect
+                                                                        styleMask:mask
+                                                                          backing:NSBackingStoreBuffered
+                                                                            defer:NO];
         win.title = nsTitle;
         win.titleVisibility = NSWindowTitleHidden;
         win.titlebarAppearsTransparent = YES;
@@ -901,9 +971,15 @@ void *fastdesk_mac_open_stream(const char *title,
         win.backgroundColor = [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0];
         win.releasedWhenClosed = NO;
         win.acceptsMouseMovedEvents = YES;
-        win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        win.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
         win.delegate = ctrl;
         [win center];
+
+        NSButton *zoomBtn = [win standardWindowButton:NSWindowZoomButton];
+        if (zoomBtn) {
+            zoomBtn.target = ctrl;
+            zoomBtn.action = @selector(toggleCustomFullScreen:);
+        }
 
         NSView *root = [[NSView alloc] initWithFrame:win.contentView.bounds];
         root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -956,7 +1032,7 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         ctrl->_menuExpanded = expanded ? YES : NO;
-        ctrl->_overlayHeight = expanded ? MAX(560.0, height) : kTopBarHeight;
+        ctrl->_overlayHeight = expanded ? MAX(620.0, height) : kTopBarHeight;
         if (expanded) {
             [ctrl cancelFsHideTimer];
             ctrl->_fsTopBarVisible = YES;
@@ -965,6 +1041,9 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
         if (!expanded && ctrl->_streamWindow && ctrl->_metalView) {
             [ctrl->_streamWindow makeKeyWindow];
             [ctrl->_streamWindow makeFirstResponder:ctrl->_metalView];
+            if (ctrl->_isFullScreen) {
+                [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar];
+            }
             [ctrl scheduleFsHideTimer];
         }
     });
@@ -974,7 +1053,7 @@ void fastdesk_mac_toggle_fullscreen(void *handle) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
-        if (ctrl->_streamWindow) [ctrl->_streamWindow toggleFullScreen:nil];
+        [ctrl toggleCustomFullScreen:nil];
     });
 }
 
@@ -1030,6 +1109,9 @@ void fastdesk_mac_set_window_options(void *handle,
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
+        if (mini_mode && ctrl->_isFullScreen) {
+            [ctrl toggleCustomFullScreen:nil];
+        }
         BOOL oldMini = ctrl->_miniMode;
         ctrl->_alwaysOnTop = always_on_top ? YES : NO;
         ctrl->_miniMode = mini_mode ? YES : NO;
@@ -1100,8 +1182,12 @@ void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {
         NSScreen *scr = [NSScreen mainScreen];
         if (scr) {
             CGFloat s = scr.backingScaleFactor ?: 2.0;
+            CGFloat notchTop = 0.0;
+            if (@available(macOS 12.0, *)) {
+                notchTop = scr.safeAreaInsets.top;
+            }
             pw = (((int)llround(scr.frame.size.width * s)) / 2) * 2;
-            ph = (((int)llround(scr.frame.size.height * s)) / 2) * 2;
+            ph = (((int)llround((scr.frame.size.height - notchTop) * s)) / 2) * 2;
         }
     };
     if ([NSThread isMainThread]) {
@@ -1156,6 +1242,9 @@ void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *c
     });
     fd_run_on_main(^{
         atomic_store(&ctrl->_active, false);
+        if (ctrl->_isFullScreen) {
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        }
         [ctrl cancelFsHideTimer];
         if (ctrl->_metalView) {
             ctrl->_metalView->_keyCb = NULL;

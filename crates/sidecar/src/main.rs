@@ -476,12 +476,224 @@ mod win_native {
         suppress_external_codecs: i32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigPathSourceInfo {
+        adapter_id: Luid,
+        id: u32,
+        mode_info_idx: u32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigPathTargetInfo {
+        adapter_id: Luid,
+        id: u32,
+        mode_info_idx: u32,
+        output_tech: u32,
+        rotation: u32,
+        scaling: u32,
+        refresh_num: u32,
+        refresh_den: u32,
+        scanline_ordering: u32,
+        target_available: i32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigPathInfo {
+        source_info: DisplayConfigPathSourceInfo,
+        target_info: DisplayConfigPathTargetInfo,
+        flags: u32,
+    }
+
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigModeInfo {
+        raw: [u8; 64],
+    }
+
+    #[repr(C)]
+    struct DisplayConfigDeviceInfoHeader {
+        kind: i32,
+        size: u32,
+        adapter_id: Luid,
+        id: u32,
+    }
+
+    #[repr(C)]
+    struct DisplayConfigSourceDpiScaleGet {
+        header: DisplayConfigDeviceInfoHeader,
+        min_scale_rel: i32,
+        cur_scale_rel: i32,
+        max_scale_rel: i32,
+    }
+
+    #[repr(C)]
+    struct DisplayConfigSourceDpiScaleSet {
+        header: DisplayConfigDeviceInfoHeader,
+        scale_rel: i32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn SetProcessDPIAware() -> i32;
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn LockWorkStation() -> i32;
+        fn GetDisplayConfigBufferSizes(flags: u32, num_path: *mut u32, num_mode: *mut u32) -> i32;
+        fn QueryDisplayConfig(
+            flags: u32,
+            num_path: *mut u32,
+            path_arr: *mut DisplayConfigPathInfo,
+            num_mode: *mut u32,
+            mode_arr: *mut DisplayConfigModeInfo,
+            cur_topo: *mut u32,
+        ) -> i32;
+        fn DisplayConfigGetDeviceInfo(req: *mut c_void) -> i32;
+        fn DisplayConfigSetDeviceInfo(req: *const c_void) -> i32;
+    }
+
+    const DPI_VALS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+    fn query_active_sources() -> Result<Vec<(Luid, u32)>, String> {
+        const QDC_ONLY_ACTIVE_PATHS: u32 = 2;
+        unsafe {
+            let mut n_paths = 0u32;
+            let mut n_modes = 0u32;
+            let rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes);
+            if rc != 0 {
+                return Err(format!("GetDisplayConfigBufferSizes err={rc}"));
+            }
+            if n_paths == 0 {
+                return Err("no active display paths".into());
+            }
+            let mut paths = vec![
+                DisplayConfigPathInfo {
+                    source_info: DisplayConfigPathSourceInfo {
+                        adapter_id: Luid { low_part: 0, high_part: 0 },
+                        id: 0,
+                        mode_info_idx: 0,
+                        status_flags: 0,
+                    },
+                    target_info: DisplayConfigPathTargetInfo {
+                        adapter_id: Luid { low_part: 0, high_part: 0 },
+                        id: 0,
+                        mode_info_idx: 0,
+                        output_tech: 0,
+                        rotation: 0,
+                        scaling: 0,
+                        refresh_num: 0,
+                        refresh_den: 0,
+                        scanline_ordering: 0,
+                        target_available: 0,
+                        status_flags: 0,
+                    },
+                    flags: 0,
+                };
+                n_paths as usize
+            ];
+            let mut modes = vec![DisplayConfigModeInfo { raw: [0u8; 64] }; n_modes.max(1) as usize];
+            let rc2 = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut n_paths,
+                paths.as_mut_ptr(),
+                &mut n_modes,
+                modes.as_mut_ptr(),
+                null_mut(),
+            );
+            if rc2 != 0 {
+                return Err(format!("QueryDisplayConfig err={rc2}"));
+            }
+            let mut out: Vec<(Luid, u32)> = Vec::new();
+            for p in paths.into_iter().take(n_paths as usize) {
+                let l = p.source_info.adapter_id;
+                let id = p.source_info.id;
+                if !out.iter().any(|(ol, oid)| ol.low_part == l.low_part && ol.high_part == l.high_part && *oid == id) {
+                    out.push((l, id));
+                }
+            }
+            if out.is_empty() {
+                return Err("no display sources".into());
+            }
+            Ok(out)
+        }
+    }
+
+    pub fn get_primary_dpi_scale() -> Result<(u32, u32, Vec<u32>), String> {
+        let sources = query_active_sources()?;
+        let (adapter_id, id) = sources[0];
+        let mut req = DisplayConfigSourceDpiScaleGet {
+            header: DisplayConfigDeviceInfoHeader {
+                kind: -3,
+                size: std::mem::size_of::<DisplayConfigSourceDpiScaleGet>() as u32,
+                adapter_id,
+                id,
+            },
+            min_scale_rel: 0,
+            cur_scale_rel: 0,
+            max_scale_rel: 0,
+        };
+        let rc = unsafe { DisplayConfigGetDeviceInfo(&mut req as *mut _ as *mut c_void) };
+        if rc != 0 {
+            return Err(format!("DisplayConfigGetDeviceInfo err={rc}"));
+        }
+        let rec_idx = (-req.min_scale_rel).clamp(0, 11) as usize;
+        let cur_idx = (rec_idx as i32 + req.cur_scale_rel).clamp(0, 11) as usize;
+        let max_idx = (rec_idx as i32 + req.max_scale_rel).clamp(0, 11) as usize;
+        let available = DPI_VALS[0..=max_idx].to_vec();
+        Ok((DPI_VALS[cur_idx], DPI_VALS[rec_idx], available))
+    }
+
+    pub fn set_primary_dpi_scale(percent: u32) -> Result<(u32, u32, Vec<u32>), String> {
+        let target_idx = DPI_VALS
+            .iter()
+            .position(|&v| v == percent)
+            .ok_or_else(|| format!("unsupported DPI percentage: {percent}"))?;
+        let sources = query_active_sources()?;
+        for &(adapter_id, id) in &sources {
+            let mut get_req = DisplayConfigSourceDpiScaleGet {
+                header: DisplayConfigDeviceInfoHeader {
+                    kind: -3,
+                    size: std::mem::size_of::<DisplayConfigSourceDpiScaleGet>() as u32,
+                    adapter_id,
+                    id,
+                },
+                min_scale_rel: 0,
+                cur_scale_rel: 0,
+                max_scale_rel: 0,
+            };
+            let rc = unsafe { DisplayConfigGetDeviceInfo(&mut get_req as *mut _ as *mut c_void) };
+            if rc != 0 {
+                continue;
+            }
+            let rec_idx = (-get_req.min_scale_rel) as i32;
+            let new_rel = (target_idx as i32 - rec_idx)
+                .clamp(get_req.min_scale_rel, get_req.max_scale_rel);
+            let set_req = DisplayConfigSourceDpiScaleSet {
+                header: DisplayConfigDeviceInfoHeader {
+                    kind: -4,
+                    size: std::mem::size_of::<DisplayConfigSourceDpiScaleSet>() as u32,
+                    adapter_id,
+                    id,
+                },
+                scale_rel: new_rel,
+            };
+            let rc2 = unsafe { DisplayConfigSetDeviceInfo(&set_req as *const _ as *const c_void) };
+            if rc2 != 0 {
+                return Err(format!("DisplayConfigSetDeviceInfo err={rc2}"));
+            }
+        }
+        get_primary_dpi_scale()
     }
 
     #[link(name = "gdi32")]
@@ -930,6 +1142,67 @@ async fn get_preview(
 }
 
 #[derive(Deserialize)]
+struct SetDpiReq {
+    percent: u32,
+}
+
+async fn get_display_scale(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    #[cfg(target_os = "windows")]
+    {
+        let (percent, recommended, available) = tokio::task::spawn_blocking(win_native::get_primary_dpi_scale)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+            .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
+        Ok(Json(json!({
+            "ok": true,
+            "percent": percent,
+            "recommended": recommended,
+            "available": available,
+        })))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(Json(json!({
+            "ok": true,
+            "percent": 100,
+            "recommended": 100,
+            "available": [100],
+        })))
+    }
+}
+
+async fn set_display_scale(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<SetDpiReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    #[cfg(target_os = "windows")]
+    {
+        let p = req.percent;
+        let (percent, recommended, available) = tokio::task::spawn_blocking(move || win_native::set_primary_dpi_scale(p))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+        Ok(Json(json!({
+            "ok": true,
+            "percent": percent,
+            "recommended": recommended,
+            "available": available,
+        })))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = req.percent;
+        Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "Windows only" }))))
+    }
+}
+
+#[derive(Deserialize)]
 struct SystemActionReq {
     action: String,
     enabled: Option<bool>,
@@ -1232,6 +1505,7 @@ async fn main() {
         .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
         .route("/v1/privacy", post(set_privacy))
         .route("/v1/preview", get(get_preview))
+        .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
         .route("/v1/system-action", post(system_action))
         .route("/v1/files/list", get(list_files))
         .route(

@@ -275,6 +275,51 @@ pub async fn send_system_action(
     Ok(())
 }
 
+pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(5)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("读取远端缩放失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析远端缩放失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("读取缩放失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn set_display_scale(ip: &str, sidecar_port: u16, percent: u32) -> Result<Value, String> {
+    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let client = build_http(5)?;
+    let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "percent": percent }))
+        .send()
+        .await
+        .map_err(|e| format!("修改远端缩放失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析远端缩放响应失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("设置缩放失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
 pub async fn list_remote_files(
     ip: &str,
     sidecar_port: u16,

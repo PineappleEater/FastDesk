@@ -4,15 +4,12 @@ import {
   Shield,
   Monitor,
   X,
-  Plus,
-  MicOff,
-  Mic,
+  Volume2,
+  VolumeX,
   SlidersHorizontal,
   ChevronRight,
-  ArrowLeftRight,
   Image,
   AppWindow,
-  Volume2,
   Gamepad2,
   Wrench,
   Maximize2,
@@ -36,8 +33,8 @@ type SubmenuKey =
   | "tools";
 
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
-  screen: 256,
-  quality: 420,
+  screen: 332,
+  quality: 390,
   window: 340,
   audio: 112,
   security: 146,
@@ -71,10 +68,14 @@ export default function OrbView() {
   const [notice, setNotice] = useState("");
   const [reconfiguring, setReconfiguring] = useState(false);
 
-  const [screenLabel, setScreenLabel] = useState("虚拟屏 1");
+  const [screenLabel, setScreenLabel] = useState("虚拟屏");
   const [resKey, setResKey] = useState<string>("2560x1600");
+  const [dpiPct, setDpiPct] = useState<number>(125);
+  const [dpiAvailable, setDpiAvailable] = useState<number[]>([
+    100, 125, 150, 175, 200,
+  ]);
   const [fps, setFps] = useState<number>(120);
-  const [bitrateKbps, setBitrateKbps] = useState<number>(0); // 0 = auto
+  const [bitrateKbps, setBitrateKbps] = useState<number>(0);
   const [chroma444, setChroma444] = useState(true);
   const [virtualDisplay, setVirtualDisplay] = useState(true);
 
@@ -95,10 +96,29 @@ export default function OrbView() {
 
   const dragOrigin = useRef<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const dpiFetched = useRef(false);
 
   function flashNotice(msg: string) {
     setNotice(msg);
-    setTimeout(() => setNotice((cur) => (cur === msg ? "" : cur)), 2000);
+    setTimeout(() => setNotice((cur) => (cur === msg ? "" : cur)), 2200);
+  }
+
+  async function refreshRemoteDpi() {
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        percent: number;
+        available: number[];
+      }>("get_remote_display_scale");
+      if (res?.ok && res.percent > 0) {
+        setDpiPct(res.percent);
+        if (Array.isArray(res.available) && res.available.length > 0) {
+          setDpiAvailable(res.available.filter((v) => v >= 100 && v <= 200).slice(0, 5));
+        }
+      }
+    } catch {
+      // ignore if sidecar absent
+    }
   }
 
   useEffect(() => {
@@ -109,6 +129,7 @@ export default function OrbView() {
         if (res.active) {
           setPrivacyScreen(res.privacy_screen);
           setVirtualDisplay(res.virtual_display);
+          setScreenLabel(res.virtual_display ? "虚拟屏" : "物理屏");
           setShowHud(res.show_hud);
           setAlwaysOnTop(res.always_on_top);
           setMiniMode(res.mini_mode);
@@ -122,6 +143,12 @@ export default function OrbView() {
             setScaleMode(res.scale_mode);
           }
           if (res.target_fps > 0) setFps(res.target_fps);
+          if (!dpiFetched.current) {
+            dpiFetched.current = true;
+            refreshRemoteDpi();
+          }
+        } else {
+          dpiFetched.current = false;
         }
       } catch {
         // ignore
@@ -130,18 +157,25 @@ export default function OrbView() {
     return () => clearInterval(t);
   }, []);
 
-  async function setControlCenter(open: boolean) {
+  async function setControlCenter(
+    open: boolean,
+    initialSubmenu: SubmenuKey = null
+  ) {
     setMenuOpen(open);
-    if (!open) setSubmenu(null);
+    setSubmenu(open ? initialSubmenu : null);
+    if (open) {
+      setSubmenuTop(0);
+      refreshRemoteDpi();
+    }
     await invoke("set_orb_expanded", {
       expanded: open,
       width: 0,
-      height: open ? 600 : 40,
+      height: open ? 620 : 38,
     });
   }
 
   function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
-    const maxBottom = 550;
+    const maxBottom = 560;
     const h = SUBMENU_HEIGHT[key];
     const desired = Math.max(0, el.offsetTop - 4);
     const clamped = Math.max(0, Math.min(desired, maxBottom - h));
@@ -236,6 +270,7 @@ export default function OrbView() {
     setBitrateKbps(targetBitrate);
     setChroma444(targetChroma);
     setVirtualDisplay(targetVirt);
+    setScreenLabel(targetVirt ? "虚拟屏" : "物理屏");
     setReconfiguring(true);
 
     let w = 0;
@@ -255,7 +290,9 @@ export default function OrbView() {
         chroma444: targetChroma,
         virtualDisplay: targetVirt,
       });
-      flashNotice(`已切换 ${targetRes === "match" ? "本机原生" : targetRes} · ${targetFps}Hz`);
+      flashNotice(
+        `已切换 ${targetRes === "match" ? "本机全屏" : targetRes} · ${targetFps}Hz`
+      );
     } catch (e) {
       flashNotice(`切换失败: ${String(e)}`);
     } finally {
@@ -263,11 +300,20 @@ export default function OrbView() {
     }
   }
 
-  function cycleScreen() {
-    const order = ["虚拟屏 1", "物理屏 1"];
-    const next = order[(order.indexOf(screenLabel) + 1) % order.length];
-    setScreenLabel(next);
-    applyStreamReconfigure({ virt: next.startsWith("虚拟屏") });
+  async function applyRemoteDpi(percent: number) {
+    const prev = dpiPct;
+    setDpiPct(percent);
+    try {
+      const res = await invoke<{ ok: boolean; percent: number }>(
+        "set_remote_display_scale",
+        { percent }
+      );
+      if (res?.percent) setDpiPct(res.percent);
+      flashNotice(`远端缩放已设为 ${percent}%`);
+    } catch (e) {
+      setDpiPct(prev);
+      flashNotice(`缩放修改失败: ${String(e)}`);
+    }
   }
 
   async function disconnect() {
@@ -277,7 +323,7 @@ export default function OrbView() {
   }
 
   function onDragStart(e: React.MouseEvent) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || tel?.is_fullscreen) return;
     dragOrigin.current = { x: e.screenX, y: e.screenY };
     const onMove = (ev: MouseEvent) => {
       if (!dragOrigin.current) return;
@@ -297,6 +343,7 @@ export default function OrbView() {
     window.addEventListener("mouseup", onUp);
   }
 
+  const isFs = Boolean(tel?.is_fullscreen);
   const activeResDisplay =
     tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
   const linkBadge =
@@ -305,110 +352,124 @@ export default function OrbView() {
       : tel?.link_mode === "lan"
       ? "LAN"
       : "直连";
+  const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
 
   return (
     <div className="stream-overlay-root">
-      {/* Top 40px Integrated Tabbed Bar (Auto-hides in Fullscreen until mouse touches top edge) */}
+      {/* Unified 38px Window Toolbar / Centered Floating Fullscreen Capsule */}
       <div
-        className="stream-topbar"
-        onMouseEnter={() => invoke("set_topbar_hover", { hovered: true }).catch(() => {})}
-        onMouseLeave={() => invoke("set_topbar_hover", { hovered: false }).catch(() => {})}
+        className={`stream-topbar ${isFs ? "fs-capsule" : ""}`}
+        onMouseEnter={() =>
+          invoke("set_topbar_hover", { hovered: true }).catch(() => {})
+        }
+        onMouseLeave={() =>
+          invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+        }
       >
         <div className="topbar-left">
           <span className="topbar-host">{tel?.host_name || "LAPTOP"}</span>
 
-          <span
-            className={`topbar-link-pill ${
-              tel?.link_mode === "relay" ? "relay" : ""
+          <div className="topbar-vdiv" />
+
+          <button
+            className={`topbar-display-pill ${
+              menuOpen && submenu === "screen" ? "active" : ""
             }`}
+            title="调整远端分辨率、缩放百分比与输出屏"
+            onClick={() =>
+              menuOpen && submenu === "screen"
+                ? setControlCenter(false)
+                : setControlCenter(true, "screen")
+            }
           >
-            {linkBadge}
-          </span>
-
-          <button
-            className={`topbar-shield ${privacyScreen ? "active" : ""}`}
-            title={privacyScreen ? "防窥隐私屏已开启" : "开启防窥隐私屏"}
-            onClick={() => pushStreamOptions({ privacyScreen: !privacyScreen })}
-          >
-            <Shield size={14} strokeWidth={1.8} />
-          </button>
-
-          <div className="topbar-tab">
-            <span className="topbar-tab-label">
-              <Monitor size={13} strokeWidth={1.8} />
-              <span>{screenLabel}</span>
-              <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                {activeResDisplay}
-              </span>
+            <Monitor size={12.5} strokeWidth={1.75} />
+            <span className="fd-mono">
+              {screenLabel} · {activeResDisplay} · {dpiPct}%
             </span>
-            <button
-              className="topbar-icon-btn"
-              style={{ width: 18, height: 18 }}
-              title="退出远控"
-              onClick={disconnect}
-            >
-              <X size={12} />
-            </button>
-          </div>
-
-          <button
-            className="topbar-icon-btn"
-            title="切换虚拟屏 / 物理屏"
-            onClick={cycleScreen}
-          >
-            <Plus size={14.5} />
           </button>
 
           {readOnly && (
             <button
               className="topbar-link-pill readonly"
               style={{ border: "none", cursor: "pointer" }}
-              title="当前为只读观看模式（点击解除）"
+              title="点击解除只读防误触模式"
               onClick={() => pushWindowOptions({ readOnly: false })}
             >
-              只读防误触
+              只读
             </button>
           )}
-
-          <div className="topbar-timer">
-            <SignalBarsIcon />
-            <span className="fd-mono">{formatDuration(tel?.elapsed_secs ?? 0)}</span>
-          </div>
         </div>
 
         <div className="topbar-drag-fill" onMouseDown={onDragStart}>
-          {(notice || reconfiguring || tel?.last_shortcut) && (
+          {notice || reconfiguring || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {reconfiguring
-                ? "正在切换画面参数..."
+                ? "正在重协商画面..."
                 : notice || tel?.last_shortcut}
             </span>
+          ) : (
+            <div className="topbar-status-mid">
+              <SignalBarsIcon />
+              <span>{linkBadge}</span>
+              <span className="fd-mono">
+                {formatDuration(tel?.elapsed_secs ?? 0)}
+              </span>
+            </div>
           )}
         </div>
 
         <div className="topbar-right">
           <button
-            className="topbar-icon-btn"
-            title={muted ? "取消本地声音静音" : "静音远端回传声音"}
+            className={`topbar-icon-btn ${privacyScreen ? "active" : ""}`}
+            title={privacyScreen ? "防窥隐私屏已开启" : "开启防窥隐私屏"}
+            onClick={() => pushStreamOptions({ privacyScreen: !privacyScreen })}
+          >
+            <Shield size={14} strokeWidth={1.75} />
+          </button>
+
+          <button
+            className={`topbar-icon-btn ${muted ? "active" : ""}`}
+            title={muted ? "取消本地声音静音" : "静音远端输出声音"}
             onClick={() => pushStreamOptions({ audioMuted: !muted })}
           >
-            {muted ? <MicOff size={14.5} /> : <Mic size={14.5} />}
+            {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
+          </button>
+
+          <button
+            className="topbar-icon-btn"
+            title={isFs ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
+            onClick={() => invoke("toggle_fullscreen")}
+          >
+            {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
 
           <button
             className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
             onClick={() => setControlCenter(!menuOpen)}
           >
-            <SlidersHorizontal size={13.5} />
+            <SlidersHorizontal size={13} />
             <span>控制中心</span>
           </button>
+
+          {isFs && (
+            <button
+              className="topbar-icon-btn"
+              title="退出远控"
+              onClick={disconnect}
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Frosted Glass Dropdown Control Center with Item-Aligned Submenus */}
+      {/* Control Center Dropdown Popover */}
       {menuOpen && (
         <div className="cc-backdrop" onClick={() => setControlCenter(false)}>
-          <div className="cc-menu-wrap" onClick={(e) => e.stopPropagation()}>
+          <div
+            className={`cc-menu-wrap ${isFs ? "fs-wrap" : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Left Cascading Submenu anchored accurately to hovered item Y */}
             {submenu === "screen" && (
               <div
@@ -416,31 +477,9 @@ export default function OrbView() {
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 key="screen"
               >
-                <div className="cc-section-label">显示输出</div>
-                <button
-                  className="cc-item"
-                  onClick={() => {
-                    setScreenLabel("虚拟屏 1");
-                    applyStreamReconfigure({ virt: true });
-                  }}
-                >
-                  <span>虚拟超级屏（独立独占）</span>
-                  {virtualDisplay && <Check size={13.5} />}
-                </button>
-                <button
-                  className="cc-item"
-                  onClick={() => {
-                    setScreenLabel("物理屏 1");
-                    applyStreamReconfigure({ virt: false });
-                  }}
-                >
-                  <span>远端物理主屏</span>
-                  {!virtualDisplay && <Check size={13.5} />}
-                </button>
-                <div className="cc-divider" />
                 <div className="cc-section-label">远端分辨率</div>
                 {[
-                  ["match", "匹配本机屏幕比例"],
+                  ["match", "匹配本机全屏 (3024×1890)"],
                   ["3840x2160", "3840×2160 (4K UHD)"],
                   ["2560x1600", "2560×1600 (16:10)"],
                   ["2560x1440", "2560×1440 (2K QHD)"],
@@ -458,6 +497,39 @@ export default function OrbView() {
                     {resKey === val && <Check size={13.5} />}
                   </button>
                 ))}
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">Windows 系统缩放 (DPI)</div>
+                <div className="cc-pill-row">
+                  {scalePills.map((pct) => (
+                    <button
+                      key={pct}
+                      className={`cc-pill-btn fd-mono ${
+                        dpiPct === pct ? "active" : ""
+                      }`}
+                      onClick={() => applyRemoteDpi(pct)}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">显示输出</div>
+                <button
+                  className="cc-item"
+                  onClick={() => applyStreamReconfigure({ virt: true })}
+                >
+                  <span>虚拟超级屏（独立独占）</span>
+                  {virtualDisplay && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() => applyStreamReconfigure({ virt: false })}
+                >
+                  <span>远端物理主屏</span>
+                  {!virtualDisplay && <Check size={13.5} />}
+                </button>
               </div>
             )}
 
@@ -472,29 +544,32 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ chroma: true })}
                 >
-                  <span>真彩 4:4:4 (10-bit · 文字无发虚)</span>
+                  <span>真彩 4:4:4 (10-bit · 文字锐利)</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => applyStreamReconfigure({ chroma: false })}
                 >
-                  <span>流畅 4:2:0 (低带宽省流)</span>
+                  <span>流畅 4:2:0 (省流兼容)</span>
                   {!chroma444 && <Check size={13.5} />}
                 </button>
 
                 <div className="cc-divider" />
                 <div className="cc-section-label">刷新率</div>
-                {[120, 60, 30].map((hz) => (
-                  <button
-                    key={hz}
-                    className="cc-item"
-                    onClick={() => applyStreamReconfigure({ fpsVal: hz })}
-                  >
-                    <span>{hz} Hz{hz === 120 ? " (推荐)" : ""}</span>
-                    {fps === hz && <Check size={13.5} />}
-                  </button>
-                ))}
+                <div className="cc-pill-row cols-3">
+                  {[120, 60, 30].map((hz) => (
+                    <button
+                      key={hz}
+                      className={`cc-pill-btn fd-mono ${
+                        fps === hz ? "active" : ""
+                      }`}
+                      onClick={() => applyStreamReconfigure({ fpsVal: hz })}
+                    >
+                      {hz} Hz
+                    </button>
+                  ))}
+                </div>
 
                 <div className="cc-divider" />
                 <div className="cc-section-label">目标码率上限</div>
@@ -551,7 +626,7 @@ export default function OrbView() {
                     pushWindowOptions({ fsPinTopbar: !fsPinTopbar })
                   }
                 >
-                  <span>全屏时顶栏触顶自动显示</span>
+                  <span>全屏时顶栏触顶自动滑出</span>
                   {!fsPinTopbar && <Check size={13.5} />}
                 </button>
                 <button
@@ -771,27 +846,10 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Monitor size={14.5} strokeWidth={1.7} />
-                  <span>屏幕与分辨率</span>
+                  <span>分辨率与缩放 ({dpiPct}%)</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
-
-              <button
-                className="cc-item"
-                onMouseEnter={() => setSubmenu(null)}
-                onClick={() => {
-                  cycleScreen();
-                  setControlCenter(false);
-                }}
-              >
-                <span className="cc-item-left">
-                  <ArrowLeftRight size={14.5} strokeWidth={1.7} />
-                  <span>切换虚拟/物理屏</span>
-                </span>
-                <span className="cc-hint">⌥⌘N</span>
-              </button>
-
-              <div className="cc-divider" />
 
               <button
                 className={`cc-item ${submenu === "quality" ? "active" : ""}`}
@@ -812,10 +870,12 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <AppWindow size={14.5} strokeWidth={1.7} />
-                  <span>窗口与缩放</span>
+                  <span>窗口与画面比例</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
+
+              <div className="cc-divider" />
 
               <button
                 className={`cc-item ${submenu === "audio" ? "active" : ""}`}
@@ -843,7 +903,9 @@ export default function OrbView() {
 
               <button
                 className={`cc-item ${submenu === "peripheral" ? "active" : ""}`}
-                onMouseEnter={(e) => openSubmenuAt("peripheral", e.currentTarget)}
+                onMouseEnter={(e) =>
+                  openSubmenuAt("peripheral", e.currentTarget)
+                }
                 onClick={(e) => openSubmenuAt("peripheral", e.currentTarget)}
               >
                 <span className="cc-item-left">
@@ -888,12 +950,12 @@ export default function OrbView() {
                 }}
               >
                 <span className="cc-item-left">
-                  {tel?.is_fullscreen ? (
+                  {isFs ? (
                     <Minimize2 size={14.5} strokeWidth={1.7} />
                   ) : (
                     <Maximize2 size={14.5} strokeWidth={1.7} />
                   )}
-                  <span>{tel?.is_fullscreen ? "退出全屏" : "进入全屏"}</span>
+                  <span>{isFs ? "退出全屏" : "进入全屏"}</span>
                 </span>
                 <span className="cc-hint">⌃⌘F</span>
               </button>

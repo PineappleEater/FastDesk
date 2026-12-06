@@ -128,12 +128,13 @@ export default function ConsoleView({
 
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
   const [resOption, setResOption] = useState<string>("2560x1600");
+  const [dpiOption, setDpiOption] = useState<number>(0); // 0 = keep remote current
   const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (80M direct / 20M relay)
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(true);
-  const [screenPx, setScreenPx] = useState<[number, number]>([3024, 1964]);
+  const [screenPx, setScreenPx] = useState<[number, number]>([3024, 1890]);
 
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
     relay_region: "sg-own",
@@ -314,6 +315,13 @@ export default function ConsoleView({
     try {
       const mode = await invoke<string>("open_stream_window", { config: cfg });
       if (mode === "live_stream") {
+        if (dpiOption > 0 && dev.os === "windows") {
+          invoke("set_host_display_scale", {
+            ip: dev.ip,
+            sidecarPort: dev.sidecar_port,
+            percent: dpiOption,
+          }).catch(() => {});
+        }
         if (scene === "readonly_mini") {
           await invoke("update_window_options", {
             scaleMode: "fit",
@@ -1072,6 +1080,22 @@ export default function ConsoleView({
                     <option value="2560x1440">2560×1440 (2K)</option>
                     <option value="3840x2160">3840×2160 (4K)</option>
                     <option value="1920x1080">1920×1080 (FHD)</option>
+                  </select>
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>远端系统缩放 (DPI)</span>
+                  <select
+                    className="fd-select"
+                    value={dpiOption}
+                    onChange={(e) => setDpiOption(Number(e.target.value))}
+                  >
+                    <option value={0}>保持被控端当前</option>
+                    <option value={100}>100% (原生小字体)</option>
+                    <option value={125}>125%</option>
+                    <option value={150}>150% (推荐 Retina 清晰)</option>
+                    <option value={175}>175%</option>
+                    <option value={200}>200%</option>
                   </select>
                 </div>
 
