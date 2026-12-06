@@ -17,10 +17,17 @@ function RenderSplitCodeView({ lang, chroma420 }: { lang: Lang; chroma420?: bool
   return (
     <div className={`cs-editor-surface ${chroma420 ? "is-420" : "is-444"}`}>
       <div className="cs-editor-chrome">
-        <div className="cs-chrome-tabs">
-          <span className="cs-tab active mono">nvenc_444.rs</span>
-          <span className="cs-tab mono">tunnel_quic.rs</span>
-          <span className="cs-tab mono">privacy_screen.mm</span>
+        <div className="cs-chrome-left">
+          <div className="window-dots" aria-hidden="true">
+            <span style={{ background: "#ff5f57" }} />
+            <span style={{ background: "#febc2e" }} />
+            <span style={{ background: "#28c840" }} />
+          </div>
+          <div className="cs-chrome-tabs">
+            <span className="cs-tab active mono">nvenc_444.rs</span>
+            <span className="cs-tab mono">tunnel_quic.rs</span>
+            <span className="cs-tab mono">privacy_screen.mm</span>
+          </div>
         </div>
         <div className="cs-chrome-badges mono">
           <span className="cs-badge red">{c.badgeWarn}</span>

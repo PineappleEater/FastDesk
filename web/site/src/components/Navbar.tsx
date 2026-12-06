@@ -90,9 +90,9 @@ export function Navbar({
 
   return (
     <header className="site-nav">
-      <div className="site-nav-inner">
+      <div className="site-nav-pill">
         <a href="#top" className="brand-link">
-          <FastDeskMark size={22} />
+          <FastDeskMark size={21} />
           <span>FastDesk</span>
         </a>
 

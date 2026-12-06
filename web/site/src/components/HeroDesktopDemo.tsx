@@ -423,6 +423,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
     <section id="top" className="hero-section">
       <div className="site-container">
         <div className="hero-editorial">
+          <div className="hero-eyebrow">{c.heroEyebrow}</div>
           <h1 className="hero-title">{c.title}</h1>
           <p className="hero-sub">{c.sub}</p>
 
@@ -446,64 +447,11 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
               <span>{c.ctaDemo}</span>
             </button>
           </div>
-
-          <div className="hero-spec-line mono">
-            <span>{c.specs[0]}</span>
-            <span className="spec-sep" aria-hidden="true">/</span>
-            <span>{c.specs[1]}</span>
-            <span className="spec-sep" aria-hidden="true">/</span>
-            <span>{c.specs[2]}</span>
-            <span className="spec-sep" aria-hidden="true">/</span>
-            <span>{c.specs[3]}</span>
-          </div>
         </div>
 
         <div id="demo" className="stage-16x10-wrap">
-          <div className="stage-controls-bar">
-            <div className="stage-host-tabs" role="tablist" aria-label="Host selector">
-              {(["win5090", "macm4"] as const).map((id) => {
-                const h = HOSTS[id];
-                const active = hostId === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={`stage-host-tab ${active ? "active" : ""}`}
-                    onClick={() => selectHost(id)}
-                  >
-                    <span className="status-dot-green" />
-                    <span>{h.hostname}</span>
-                    <span className="mono stage-tab-rtt">{h.rttMs}ms</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="stage-mode-switch" role="tablist" aria-label="Demo view mode">
-              <button
-                type="button"
-                className={`stage-mode-btn ${!isStreamActive && phase !== "connecting" ? "active" : ""}`}
-                onClick={disconnectSession}
-              >
-                {c.tabConsole}
-              </button>
-              <button
-                type="button"
-                className={`stage-mode-btn ${isStreamActive || phase === "connecting" ? "active" : ""}`}
-                onClick={() => {
-                  if (!isStreamActive && phase !== "connecting") {
-                    startConnect();
-                  }
-                }}
-              >
-                {c.tabRemote}
-              </button>
-            </div>
-          </div>
-
-          <div className="desktop-frame-16x10">
+          <div className="hero-stage-plinth">
+            <div className="desktop-frame-16x10">
             {!isStreamActive ? (
               <div className="app-console-shell">
                 <div className="app-titlebar">
@@ -1250,6 +1198,53 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                 )}
               </div>
             )}
+          </div>
+          </div>
+
+          <div className="stage-floating-dock">
+            <div className="stage-host-tabs" role="tablist" aria-label="Host selector">
+              {(["win5090", "macm4"] as const).map((id) => {
+                const h = HOSTS[id];
+                const active = hostId === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`stage-host-tab ${active ? "active" : ""}`}
+                    onClick={() => selectHost(id)}
+                  >
+                    <span className="status-dot-green" />
+                    <span>{h.hostname}</span>
+                    <span className="mono stage-tab-rtt">{h.rttMs}ms</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="stage-dock-div" aria-hidden="true" />
+
+            <div className="stage-mode-switch" role="tablist" aria-label="Demo view mode">
+              <button
+                type="button"
+                className={`stage-mode-btn ${!isStreamActive && phase !== "connecting" ? "active" : ""}`}
+                onClick={disconnectSession}
+              >
+                {c.tabConsole}
+              </button>
+              <button
+                type="button"
+                className={`stage-mode-btn ${isStreamActive || phase === "connecting" ? "active" : ""}`}
+                onClick={() => {
+                  if (!isStreamActive && phase !== "connecting") {
+                    startConnect();
+                  }
+                }}
+              >
+                {c.tabRemote}
+              </button>
+            </div>
           </div>
         </div>
       </div>

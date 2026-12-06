@@ -83,7 +83,7 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
   return (
     <section id="advantages" className="section-main">
       <div className="site-container adv-stack">
-        <div className="adv-block">
+        <div className="bento-topo-card">
           <div className="adv-split-head">
             <div>
               <h2 className="section-heading">{c.heading}</h2>
@@ -176,34 +176,6 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
         </div>
 
         <div className="adv-block">
-          <div className="adv-subhead">
-            <h3 className="adv-title">{c.compareHeading}</h3>
-            <span className="mono adv-kicker">{c.compareKicker}</span>
-          </div>
-
-          <div className="compare-table-wrap">
-            <table className="compare-table">
-              <thead>
-                <tr>
-                  <th>{c.compareColMetric}</th>
-                  <th>{c.compareColOurs}</th>
-                  <th>{c.compareColTheirs}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {c.compareRows.map((row) => (
-                  <tr key={row.metric}>
-                    <td className="col-metric">{row.metric}</td>
-                    <td className="col-ours">{row.fastdesk}</td>
-                    <td className="col-theirs">{row.commercial}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="adv-block">
           <div className="adv-two-col">
             <div className="adv-col-panel">
               <div className="panel-title-row">
@@ -252,6 +224,34 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div className="adv-block">
+          <div className="adv-subhead">
+            <h3 className="adv-title">{c.compareHeading}</h3>
+            <span className="mono adv-kicker">{c.compareKicker}</span>
+          </div>
+
+          <div className="compare-table-wrap">
+            <table className="compare-table">
+              <thead>
+                <tr>
+                  <th>{c.compareColMetric}</th>
+                  <th>{c.compareColOurs}</th>
+                  <th>{c.compareColTheirs}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {c.compareRows.map((row) => (
+                  <tr key={row.metric}>
+                    <td className="col-metric">{row.metric}</td>
+                    <td className="col-ours">{row.fastdesk}</td>
+                    <td className="col-theirs">{row.commercial}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       </div>

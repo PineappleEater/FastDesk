@@ -8,6 +8,7 @@ import {
   Hand,
   Keyboard,
   Laptop,
+  Layers,
   Monitor,
   Mouse,
   SlidersHorizontal,
@@ -338,151 +339,33 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
           <h2 className="section-heading">{c.heading}</h2>
           <p className="section-lead">{c.lead}</p>
 
-          <div className="mobile-form-switcher" role="tablist" aria-label="Device form factor">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={formFactor === "iphone-portrait"}
-              className={`hw-tab ${formFactor === "iphone-portrait" ? "active" : ""}`}
-              onClick={() => setFormFactor("iphone-portrait")}
-            >
-              <Smartphone size={13} />
-              <span>{c.formIphonePortrait}</span>
-              <span className="mono hw-ratio">9:19.5</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={formFactor === "iphone-landscape"}
-              className={`hw-tab ${formFactor === "iphone-landscape" ? "active" : ""}`}
-              onClick={() => {
-                setFormFactor("iphone-landscape");
-                setScreen("stream");
-                setSheet(null);
-              }}
-            >
-              <Smartphone size={13} style={{ transform: "rotate(90deg)" }} />
-              <span>{c.formIphoneLandscape}</span>
-              <span className="mono hw-ratio">19.5:9</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={formFactor === "ipad-landscape"}
-              className={`hw-tab ${formFactor === "ipad-landscape" ? "active" : ""}`}
-              onClick={() => {
-                setFormFactor("ipad-landscape");
-                setScreen("stream");
-                setSheet(null);
-              }}
-            >
-              <Tablet size={13} />
-              <span>{c.formIpad}</span>
-              <span className="mono hw-ratio">4:3</span>
-            </button>
-          </div>
-
-          <div className="mobile-sync-panel">
-            <div className="sync-row">
-              <span className="sync-label">{c.targetHost}</span>
-              <div className="sync-segs">
-                <button
-                  type="button"
-                  className={`sync-seg ${hostId === "win5090" ? "active" : ""}`}
-                  onClick={() => {
-                    if (screen === "stream" && hostId !== "win5090") {
-                      connectMobileHost("win5090");
-                    } else {
-                      setHostId("win5090");
-                    }
-                  }}
-                >
-                  RTX-5090
-                </button>
-                <button
-                  type="button"
-                  className={`sync-seg ${hostId === "macm4" ? "active" : ""}`}
-                  onClick={() => {
-                    if (screen === "stream" && hostId !== "macm4") {
-                      connectMobileHost("macm4");
-                    } else {
-                      setHostId("macm4");
-                    }
-                  }}
-                >
-                  MacBook Pro
-                </button>
-              </div>
-            </div>
-
-            {formFactor === "iphone-portrait" && (
-              <div className="sync-row">
-                <span className="sync-label">{c.currentScreen}</span>
-                <div className="sync-segs">
-                  <button
-                    type="button"
-                    className={`sync-seg ${screen === "devices" ? "active" : ""}`}
-                    onClick={() => {
-                      clearMobTimers();
-                      setSheet(null);
-                      setKeyboardOpen(false);
-                      setConnectPhase("idle");
-                      setScreen("devices");
-                    }}
-                  >
-                    {c.screenDevices}
-                  </button>
-                  <button
-                    type="button"
-                    className={`sync-seg ${screen === "stream" ? "active" : ""}`}
-                    onClick={() => {
-                      if (screen !== "stream") {
-                        connectMobileHost();
-                      }
-                    }}
-                  >
-                    {c.screenStream}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="sync-row">
-              <span className="sync-label">{c.pointerMode}</span>
-              <div className="sync-segs">
-                <button
-                  type="button"
-                  className={`sync-seg ${touchMode === "direct" ? "active" : ""}`}
-                  onClick={() => {
-                    setTouchMode("direct");
-                    setDragLock(false);
-                  }}
-                >
-                  {c.modeDirect}
-                </button>
-                <button
-                  type="button"
-                  className={`sync-seg ${touchMode === "trackpad" ? "active" : ""}`}
-                  onClick={() => setTouchMode("trackpad")}
-                >
-                  {c.modeTrackpad}
-                </button>
-              </div>
-            </div>
-          </div>
-
           <div className="mobile-spec-notes">
             <div className="spec-note-row">
-              <strong>{c.spec1Title}</strong>
-              <span>{c.spec1Desc}</span>
+              <div className="spec-note-icon">
+                <Hand size={15} />
+              </div>
+              <div className="spec-note-copy">
+                <strong>{c.spec1Title}</strong>
+                <span>{c.spec1Desc}</span>
+              </div>
             </div>
             <div className="spec-note-row">
-              <strong>{c.spec2Title}</strong>
-              <span>{c.spec2Desc}</span>
+              <div className="spec-note-icon">
+                <Keyboard size={15} />
+              </div>
+              <div className="spec-note-copy">
+                <strong>{c.spec2Title}</strong>
+                <span>{c.spec2Desc}</span>
+              </div>
             </div>
             <div className="spec-note-row">
-              <strong>{c.spec3Title}</strong>
-              <span>{c.spec3Desc}</span>
+              <div className="spec-note-icon">
+                <Layers size={15} />
+              </div>
+              <div className="spec-note-copy">
+                <strong>{c.spec3Title}</strong>
+                <span>{c.spec3Desc}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -949,6 +832,110 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
               </div>
             </div>
           )}
+
+          {/* Compact Apple Liquid Glass Gallery Dock below Device */}
+          <div className="mob-stage-dock">
+            <div className="mob-form-pill-row" role="tablist" aria-label="Device form factor">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={formFactor === "iphone-portrait"}
+                className={`hw-tab ${formFactor === "iphone-portrait" ? "active" : ""}`}
+                onClick={() => setFormFactor("iphone-portrait")}
+              >
+                <Smartphone size={12.5} />
+                <span>{c.formIphonePortrait}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={formFactor === "iphone-landscape"}
+                className={`hw-tab ${formFactor === "iphone-landscape" ? "active" : ""}`}
+                onClick={() => {
+                  setFormFactor("iphone-landscape");
+                  setScreen("stream");
+                  setSheet(null);
+                }}
+              >
+                <Smartphone size={12.5} style={{ transform: "rotate(90deg)" }} />
+                <span>{c.formIphoneLandscape}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={formFactor === "ipad-landscape"}
+                className={`hw-tab ${formFactor === "ipad-landscape" ? "active" : ""}`}
+                onClick={() => {
+                  setFormFactor("ipad-landscape");
+                  setScreen("stream");
+                  setSheet(null);
+                }}
+              >
+                <Tablet size={12.5} />
+                <span>{c.formIpad}</span>
+              </button>
+            </div>
+
+            <div className="mob-quick-pills-row">
+              <div className="sync-segs">
+                <button
+                  type="button"
+                  className={`sync-seg ${hostId === "win5090" ? "active" : ""}`}
+                  onClick={() => {
+                    if (screen === "stream" && hostId !== "win5090") {
+                      connectMobileHost("win5090");
+                    } else {
+                      setHostId("win5090");
+                    }
+                  }}
+                >
+                  RTX-5090
+                </button>
+                <button
+                  type="button"
+                  className={`sync-seg ${hostId === "macm4" ? "active" : ""}`}
+                  onClick={() => {
+                    if (screen === "stream" && hostId !== "macm4") {
+                      connectMobileHost("macm4");
+                    } else {
+                      setHostId("macm4");
+                    }
+                  }}
+                >
+                  MacBook Pro
+                </button>
+              </div>
+
+              {formFactor === "iphone-portrait" && (
+                <div className="sync-segs">
+                  <button
+                    type="button"
+                    className={`sync-seg ${screen === "devices" ? "active" : ""}`}
+                    onClick={() => {
+                      clearMobTimers();
+                      setSheet(null);
+                      setKeyboardOpen(false);
+                      setConnectPhase("idle");
+                      setScreen("devices");
+                    }}
+                  >
+                    {c.screenDevices}
+                  </button>
+                  <button
+                    type="button"
+                    className={`sync-seg ${screen === "stream" ? "active" : ""}`}
+                    onClick={() => {
+                      if (screen !== "stream") {
+                        connectMobileHost();
+                      }
+                    }}
+                  >
+                    {c.screenStream}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </section>
