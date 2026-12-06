@@ -1,0 +1,644 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const BUTTON_ACTION_PRESS: u8 = 0x07;
+pub const BUTTON_ACTION_RELEASE: u8 = 0x08;
+pub const BUTTON_LEFT: u8 = 0x01;
+pub const BUTTON_MIDDLE: u8 = 0x02;
+pub const BUTTON_RIGHT: u8 = 0x03;
+
+pub const MOD_SHIFT: u8 = 0x01;
+pub const MOD_CTRL: u8 = 0x02;
+pub const MOD_ALT: u8 = 0x04;
+pub const MOD_META: u8 = 0x08;
+pub const MOD_EXTENDED: u8 = 0x10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum TouchMode {
+    TrackpadRelative = 0,
+    DirectTouch = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum TouchPhase {
+    Began = 0,
+    Moved = 1,
+    Ended = 2,
+    Cancelled = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TouchPoint {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub phase: TouchPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MoonlightInputEvent {
+    MouseMoveRel { dx: i16, dy: i16 },
+    MouseMoveAbs { x: i16, y: i16, ref_w: i16, ref_h: i16 },
+    MouseButton { action: u8, button: u8 },
+    HighResScroll { delta_v: i16, delta_h: i16 },
+    Keyboard { vk: i16, down: bool, modifiers: u8 },
+    ViewportChanged { zoom: f32, pan_x: f32, pan_y: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MobileShortcut {
+    Ctrl,
+    Alt,
+    Win,
+    Esc,
+    Tab,
+    Del,
+    Copy,
+    Paste,
+    TaskMgr,
+    CtrlAltDel,
+    WinD,
+    WinL,
+}
+
+pub fn shortcut_to_events(shortcut: MobileShortcut) -> Vec<MoonlightInputEvent> {
+    match shortcut {
+        MobileShortcut::Ctrl => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Alt => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA4, down: true, modifiers: MOD_ALT },
+            MoonlightInputEvent::Keyboard { vk: 0xA4, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Win => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: true, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Esc => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x1B, down: true, modifiers: 0 },
+            MoonlightInputEvent::Keyboard { vk: 0x1B, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Tab => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x09, down: true, modifiers: 0 },
+            MoonlightInputEvent::Keyboard { vk: 0x09, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Del => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x2E, down: true, modifiers: MOD_EXTENDED },
+            MoonlightInputEvent::Keyboard { vk: 0x2E, down: false, modifiers: MOD_EXTENDED },
+        ],
+        MobileShortcut::Copy => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0x43, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0x43, down: false, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::Paste => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0x56, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0x56, down: false, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::TaskMgr => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA0, down: true, modifiers: MOD_CTRL | MOD_SHIFT },
+            MoonlightInputEvent::Keyboard { vk: 0x1B, down: true, modifiers: MOD_CTRL | MOD_SHIFT },
+            MoonlightInputEvent::Keyboard { vk: 0x1B, down: false, modifiers: MOD_CTRL | MOD_SHIFT },
+            MoonlightInputEvent::Keyboard { vk: 0xA0, down: false, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::CtrlAltDel => vec![
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: true, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA4, down: true, modifiers: MOD_CTRL | MOD_ALT },
+            MoonlightInputEvent::Keyboard { vk: 0x2E, down: true, modifiers: MOD_CTRL | MOD_ALT },
+            MoonlightInputEvent::Keyboard { vk: 0x2E, down: false, modifiers: MOD_CTRL | MOD_ALT },
+            MoonlightInputEvent::Keyboard { vk: 0xA4, down: false, modifiers: MOD_CTRL },
+            MoonlightInputEvent::Keyboard { vk: 0xA2, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::WinD => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: true, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x44, down: true, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x44, down: false, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: false, modifiers: 0 },
+        ],
+        MobileShortcut::WinL => vec![
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: true, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x4C, down: true, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x4C, down: false, modifiers: MOD_META },
+            MoonlightInputEvent::Keyboard { vk: 0x5B, down: false, modifiers: 0 },
+        ],
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TrackedFinger {
+    start_x: f32,
+    start_y: f32,
+    last_x: f32,
+    last_y: f32,
+    down_ms: u64,
+    moved_beyond_tap: bool,
+    long_press_fired: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TouchInputTranslator {
+    pub mode: TouchMode,
+    pub view_w: f32,
+    pub view_h: f32,
+    pub stream_w: u16,
+    pub stream_h: u16,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub trackpad_sensitivity: f32,
+    pub scroll_sensitivity: f32,
+    pub drag_lock_active: bool,
+
+    fingers: HashMap<u32, TrackedFinger>,
+    max_fingers_in_gesture: usize,
+    two_finger_moved: bool,
+    last_two_finger_dist: Option<f32>,
+    last_two_finger_mid: Option<(f32, f32)>,
+    last_tap_up_ms: Option<u64>,
+    double_tap_drag_holding: bool,
+    direct_dragging: bool,
+    accum_dx: f32,
+    accum_dy: f32,
+    accum_scroll_v: f32,
+    accum_scroll_h: f32,
+}
+
+impl TouchInputTranslator {
+    pub fn new(mode: TouchMode, view_w: f32, view_h: f32, stream_w: u16, stream_h: u16) -> Self {
+        Self {
+            mode,
+            view_w: view_w.max(1.0),
+            view_h: view_h.max(1.0),
+            stream_w: stream_w.max(1),
+            stream_h: stream_h.max(1),
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            trackpad_sensitivity: 1.45,
+            scroll_sensitivity: 2.4,
+            drag_lock_active: false,
+            fingers: HashMap::new(),
+            max_fingers_in_gesture: 0,
+            two_finger_moved: false,
+            last_two_finger_dist: None,
+            last_two_finger_mid: None,
+            last_tap_up_ms: None,
+            double_tap_drag_holding: false,
+            direct_dragging: false,
+            accum_dx: 0.0,
+            accum_dy: 0.0,
+            accum_scroll_v: 0.0,
+            accum_scroll_h: 0.0,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: TouchMode) {
+        self.mode = mode;
+        self.reset_gesture_state();
+    }
+
+    pub fn set_viewport(&mut self, view_w: f32, view_h: f32, stream_w: u16, stream_h: u16) {
+        self.view_w = view_w.max(1.0);
+        self.view_h = view_h.max(1.0);
+        self.stream_w = stream_w.max(1);
+        self.stream_h = stream_h.max(1);
+        self.clamp_viewport();
+    }
+
+    pub fn set_drag_lock(&mut self, enabled: bool) -> Vec<MoonlightInputEvent> {
+        let mut out = Vec::new();
+        if self.drag_lock_active != enabled {
+            self.drag_lock_active = enabled;
+            out.push(MoonlightInputEvent::MouseButton {
+                action: if enabled {
+                    BUTTON_ACTION_PRESS
+                } else {
+                    BUTTON_ACTION_RELEASE
+                },
+                button: BUTTON_LEFT,
+            });
+        }
+        out
+    }
+
+    pub fn reset_zoom(&mut self) -> MoonlightInputEvent {
+        self.zoom = 1.0;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        MoonlightInputEvent::ViewportChanged {
+            zoom: self.zoom,
+            pan_x: self.pan_x,
+            pan_y: self.pan_y,
+        }
+    }
+
+    fn reset_gesture_state(&mut self) {
+        self.fingers.clear();
+        self.max_fingers_in_gesture = 0;
+        self.two_finger_moved = false;
+        self.last_two_finger_dist = None;
+        self.last_two_finger_mid = None;
+        self.double_tap_drag_holding = false;
+        self.direct_dragging = false;
+        self.accum_dx = 0.0;
+        self.accum_dy = 0.0;
+        self.accum_scroll_v = 0.0;
+        self.accum_scroll_h = 0.0;
+    }
+
+    fn fit_rect(&self) -> (f32, f32, f32, f32) {
+        let sw = self.stream_w as f32;
+        let sh = self.stream_h as f32;
+        let scale = (self.view_w / sw).min(self.view_h / sh);
+        let fit_w = sw * scale;
+        let fit_h = sh * scale;
+        let fit_x = (self.view_w - fit_w) * 0.5;
+        let fit_y = (self.view_h - fit_h) * 0.5;
+        (fit_x, fit_y, fit_w, fit_h)
+    }
+
+    fn clamp_viewport(&mut self) {
+        self.zoom = self.zoom.clamp(1.0, 5.0);
+        if (self.zoom - 1.0).abs() < 0.005 {
+            self.zoom = 1.0;
+            self.pan_x = 0.0;
+            self.pan_y = 0.0;
+            return;
+        }
+        let (_, _, fit_w, fit_h) = self.fit_rect();
+        let scaled_w = fit_w * self.zoom;
+        let scaled_h = fit_h * self.zoom;
+        let max_pan_x = ((scaled_w - self.view_w.min(scaled_w)) * 0.5).max(0.0);
+        let max_pan_y = ((scaled_h - self.view_h.min(scaled_h)) * 0.5).max(0.0);
+        self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
+        self.pan_y = self.pan_y.clamp(-max_pan_y, max_pan_y);
+    }
+
+    pub fn view_to_stream_coords(&self, view_x: f32, view_y: f32) -> (i16, i16) {
+        let (fit_x, fit_y, fit_w, fit_h) = self.fit_rect();
+        let cx = self.view_w * 0.5;
+        let cy = self.view_h * 0.5;
+        let ux = cx + (view_x - self.pan_x - cx) / self.zoom;
+        let uy = cy + (view_y - self.pan_y - cy) / self.zoom;
+        let u = ((ux - fit_x) / fit_w).clamp(0.0, 1.0);
+        let v = ((uy - fit_y) / fit_h).clamp(0.0, 1.0);
+        let rx = (u * self.stream_w as f32).round().clamp(0.0, self.stream_w as f32) as i16;
+        let ry = (v * self.stream_h as f32).round().clamp(0.0, self.stream_h as f32) as i16;
+        (rx, ry)
+    }
+
+    pub fn apply_pinch_pan(&mut self, scale_delta: f32, pan_dx: f32, pan_dy: f32) -> MoonlightInputEvent {
+        self.zoom *= scale_delta.clamp(0.5, 2.0);
+        self.pan_x += pan_dx;
+        self.pan_y += pan_y_adjust(pan_dy);
+        self.clamp_viewport();
+        MoonlightInputEvent::ViewportChanged {
+            zoom: self.zoom,
+            pan_x: self.pan_x,
+            pan_y: self.pan_y,
+        }
+    }
+
+    pub fn tick_long_press(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {
+        let mut out = Vec::new();
+        if self.fingers.len() != 1 || self.max_fingers_in_gesture != 1 {
+            return out;
+        }
+        let Some((&id, finger)) = self.fingers.iter().next() else {
+            return out;
+        };
+        if finger.moved_beyond_tap || finger.long_press_fired || self.double_tap_drag_holding {
+            return out;
+        }
+        if now_ms.saturating_sub(finger.down_ms) >= 480 {
+            let fx = finger.last_x;
+            let fy = finger.last_y;
+            if let Some(f) = self.fingers.get_mut(&id) {
+                f.long_press_fired = true;
+            }
+            if self.mode == TouchMode::DirectTouch {
+                let (sx, sy) = self.view_to_stream_coords(fx, fy);
+                out.push(MoonlightInputEvent::MouseMoveAbs {
+                    x: sx,
+                    y: sy,
+                    ref_w: self.stream_w as i16,
+                    ref_h: self.stream_h as i16,
+                });
+            }
+            out.push(MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_PRESS,
+                button: BUTTON_RIGHT,
+            });
+            out.push(MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_RIGHT,
+            });
+        }
+        out
+    }
+
+    pub fn process_touches(
+        &mut self,
+        points: &[TouchPoint],
+        now_ms: u64,
+    ) -> Vec<MoonlightInputEvent> {
+        let mut out = Vec::new();
+        let tap_slop_sq = 10.0_f32 * 10.0_f32;
+
+        // Track deltas per incoming frame
+        let mut moved_single: Option<(f32, f32, f32, f32)> = None;
+
+        for pt in points {
+            match pt.phase {
+                TouchPhase::Began => {
+                    if self.fingers.is_empty() {
+                        self.max_fingers_in_gesture = 1;
+                        self.two_finger_moved = false;
+                        self.last_two_finger_dist = None;
+                        self.last_two_finger_mid = None;
+                        if self.mode == TouchMode::TrackpadRelative {
+                            if let Some(prev_up) = self.last_tap_up_ms {
+                                if now_ms.saturating_sub(prev_up) <= 300 {
+                                    self.double_tap_drag_holding = true;
+                                }
+                            }
+                        }
+                    }
+                    self.fingers.insert(
+                        pt.id,
+                        TrackedFinger {
+                            start_x: pt.x,
+                            start_y: pt.y,
+                            last_x: pt.x,
+                            last_y: pt.y,
+                            down_ms: now_ms,
+                            moved_beyond_tap: false,
+                            long_press_fired: false,
+                        },
+                    );
+                    self.max_fingers_in_gesture =
+                        self.max_fingers_in_gesture.max(self.fingers.len());
+                    if self.fingers.len() == 2 {
+                        let vals: Vec<&TrackedFinger> = self.fingers.values().collect();
+                        let dx = vals[0].last_x - vals[1].last_x;
+                        let dy = vals[0].last_y - vals[1].last_y;
+                        self.last_two_finger_dist = Some((dx * dx + dy * dy).sqrt());
+                        self.last_two_finger_mid = Some((
+                            (vals[0].last_x + vals[1].last_x) * 0.5,
+                            (vals[0].last_y + vals[1].last_y) * 0.5,
+                        ));
+                        // If a second finger lands during double-tap drag, release drag
+                        if self.double_tap_drag_holding && !self.drag_lock_active {
+                            self.double_tap_drag_holding = false;
+                        }
+                        if self.direct_dragging {
+                            self.direct_dragging = false;
+                            out.push(MoonlightInputEvent::MouseButton {
+                                action: BUTTON_ACTION_RELEASE,
+                                button: BUTTON_LEFT,
+                            });
+                        }
+                    }
+                }
+                TouchPhase::Moved => {
+                    if let Some(f) = self.fingers.get_mut(&pt.id) {
+                        let dx = pt.x - f.last_x;
+                        let dy = pt.y - f.last_y;
+                        f.last_x = pt.x;
+                        f.last_y = pt.y;
+                        let dist_sq = (pt.x - f.start_x).powi(2) + (pt.y - f.start_y).powi(2);
+                        if dist_sq > tap_slop_sq {
+                            f.moved_beyond_tap = true;
+                        }
+                        if self.fingers.len() == 1 && self.max_fingers_in_gesture == 1 {
+                            moved_single = Some((dx, dy, pt.x, pt.y));
+                        }
+                    }
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    let removed = self.fingers.remove(&pt.id);
+                    if let Some(f) = removed {
+                        if pt.phase == TouchPhase::Ended && self.fingers.is_empty() {
+                            if self.max_fingers_in_gesture == 1 {
+                                if self.direct_dragging {
+                                    self.direct_dragging = false;
+                                    self.double_tap_drag_holding = false;
+                                    if self.mode == TouchMode::DirectTouch {
+                                        let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
+                                        out.push(MoonlightInputEvent::MouseMoveAbs {
+                                            x: sx,
+                                            y: sy,
+                                            ref_w: self.stream_w as i16,
+                                            ref_h: self.stream_h as i16,
+                                        });
+                                    }
+                                    if !self.drag_lock_active {
+                                        out.push(MoonlightInputEvent::MouseButton {
+                                            action: BUTTON_ACTION_RELEASE,
+                                            button: BUTTON_LEFT,
+                                        });
+                                    }
+                                } else if !f.moved_beyond_tap
+                                    && !f.long_press_fired
+                                    && now_ms.saturating_sub(f.down_ms) <= 260
+                                {
+                                    self.double_tap_drag_holding = false;
+                                    if self.mode == TouchMode::DirectTouch {
+                                        let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
+                                        out.push(MoonlightInputEvent::MouseMoveAbs {
+                                            x: sx,
+                                            y: sy,
+                                            ref_w: self.stream_w as i16,
+                                            ref_h: self.stream_h as i16,
+                                        });
+                                    }
+                                    out.push(MoonlightInputEvent::MouseButton {
+                                        action: BUTTON_ACTION_PRESS,
+                                        button: BUTTON_LEFT,
+                                    });
+                                    out.push(MoonlightInputEvent::MouseButton {
+                                        action: BUTTON_ACTION_RELEASE,
+                                        button: BUTTON_LEFT,
+                                    });
+                                    self.last_tap_up_ms = Some(now_ms);
+                                } else {
+                                    self.double_tap_drag_holding = false;
+                                }
+                            } else if self.max_fingers_in_gesture == 2
+                                && !self.two_finger_moved
+                                && now_ms.saturating_sub(f.down_ms) <= 320
+                            {
+                                if self.mode == TouchMode::DirectTouch {
+                                    let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
+                                    out.push(MoonlightInputEvent::MouseMoveAbs {
+                                        x: sx,
+                                        y: sy,
+                                        ref_w: self.stream_w as i16,
+                                        ref_h: self.stream_h as i16,
+                                    });
+                                }
+                                out.push(MoonlightInputEvent::MouseButton {
+                                    action: BUTTON_ACTION_PRESS,
+                                    button: BUTTON_RIGHT,
+                                });
+                                out.push(MoonlightInputEvent::MouseButton {
+                                    action: BUTTON_ACTION_RELEASE,
+                                    button: BUTTON_RIGHT,
+                                });
+                            }
+                            self.max_fingers_in_gesture = 0;
+                            self.two_finger_moved = false;
+                            self.last_two_finger_dist = None;
+                            self.last_two_finger_mid = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Single-finger movement handling
+        if let Some((dx, dy, cur_x, cur_y)) = moved_single {
+            if self.fingers.len() == 1 {
+                let f_moved = self
+                    .fingers
+                    .values()
+                    .next()
+                    .is_some_and(|f| f.moved_beyond_tap && !f.long_press_fired);
+                match self.mode {
+                    TouchMode::TrackpadRelative => {
+                        if self.double_tap_drag_holding && f_moved && !self.drag_lock_active {
+                            // Emit initial left-press once drag actually moves past tap slop
+                            // Tracked via accum check or direct flag; avoid duplicate press:
+                            // We convert double_tap_drag_holding into active press via drag_lock_active?
+                            // Better: use `direct_dragging` as "left button currently held for drag".
+                            if !self.direct_dragging {
+                                self.direct_dragging = true;
+                                out.push(MoonlightInputEvent::MouseButton {
+                                    action: BUTTON_ACTION_PRESS,
+                                    button: BUTTON_LEFT,
+                                });
+                            }
+                        }
+                        self.accum_dx += dx * self.trackpad_sensitivity;
+                        self.accum_dy += dy * self.trackpad_sensitivity;
+                        let ix = self.accum_dx.trunc() as i16;
+                        let iy = self.accum_dy.trunc() as i16;
+                        if ix != 0 || iy != 0 {
+                            self.accum_dx -= ix as f32;
+                            self.accum_dy -= iy as f32;
+                            out.push(MoonlightInputEvent::MouseMoveRel { dx: ix, dy: iy });
+                        }
+                    }
+                    TouchMode::DirectTouch => {
+                        let (sx, sy) = self.view_to_stream_coords(cur_x, cur_y);
+                        if f_moved && !self.direct_dragging {
+                            self.direct_dragging = true;
+                            out.push(MoonlightInputEvent::MouseMoveAbs {
+                                x: sx,
+                                y: sy,
+                                ref_w: self.stream_w as i16,
+                                ref_h: self.stream_h as i16,
+                            });
+                            out.push(MoonlightInputEvent::MouseButton {
+                                action: BUTTON_ACTION_PRESS,
+                                button: BUTTON_LEFT,
+                            });
+                        } else if self.direct_dragging {
+                            out.push(MoonlightInputEvent::MouseMoveAbs {
+                                x: sx,
+                                y: sy,
+                                ref_w: self.stream_w as i16,
+                                ref_h: self.stream_h as i16,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Two-finger gesture handling (Pinch-zoom / Pan / Scroll)
+        if self.fingers.len() == 2 {
+            let vals: Vec<&TrackedFinger> = self.fingers.values().collect();
+            let dist = {
+                let ddx = vals[0].last_x - vals[1].last_x;
+                let ddy = vals[0].last_y - vals[1].last_y;
+                (ddx * ddx + ddy * ddy).sqrt()
+            };
+            let mid = (
+                (vals[0].last_x + vals[1].last_x) * 0.5,
+                (vals[0].last_y + vals[1].last_y) * 0.5,
+            );
+            if let (Some(prev_dist), Some((pmx, pmy))) =
+                (self.last_two_finger_dist, self.last_two_finger_mid)
+            {
+                let pan_dx = mid.0 - pmx;
+                let pan_dy = mid.1 - pmy;
+                let dist_delta = dist - prev_dist;
+                let scale_ratio = if prev_dist > 12.0 { dist / prev_dist } else { 1.0 };
+
+                if dist_delta.abs() > 2.0 || pan_dx.hypot(pan_dy) > 2.0 {
+                    self.two_finger_moved = true;
+                }
+
+                let is_pinch = (scale_ratio - 1.0).abs() > 0.035;
+                if is_pinch {
+                    out.push(self.apply_pinch_pan(scale_ratio, pan_dx, pan_dy));
+                } else if pan_dx.hypot(pan_dy) > 0.25 {
+                    match self.mode {
+                        TouchMode::TrackpadRelative => {
+                            self.accum_scroll_v += pan_dy * self.scroll_sensitivity;
+                            self.accum_scroll_h += pan_dx * self.scroll_sensitivity;
+                            let sv = self.accum_scroll_v.trunc() as i16;
+                            let sh = self.accum_scroll_h.trunc() as i16;
+                            if sv != 0 || sh != 0 {
+                                self.accum_scroll_v -= sv as f32;
+                                self.accum_scroll_h -= sh as f32;
+                                out.push(MoonlightInputEvent::HighResScroll {
+                                    delta_v: sv,
+                                    delta_h: sh,
+                                });
+                            }
+                        }
+                        TouchMode::DirectTouch => {
+                            if self.zoom > 1.01 {
+                                out.push(self.apply_pinch_pan(1.0, pan_dx, pan_dy));
+                            } else {
+                                self.accum_scroll_v += pan_dy * self.scroll_sensitivity;
+                                self.accum_scroll_h += pan_dx * self.scroll_sensitivity;
+                                let sv = self.accum_scroll_v.trunc() as i16;
+                                let sh = self.accum_scroll_h.trunc() as i16;
+                                if sv != 0 || sh != 0 {
+                                    self.accum_scroll_v -= sv as f32;
+                                    self.accum_scroll_h -= sh as f32;
+                                    out.push(MoonlightInputEvent::HighResScroll {
+                                        delta_v: sv,
+                                        delta_h: sh,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.last_two_finger_dist = Some(dist);
+            self.last_two_finger_mid = Some(mid);
+        }
+
+        out
+    }
+}
+
+#[inline]
+fn pan_y_adjust(v: f32) -> f32 {
+    v
+}

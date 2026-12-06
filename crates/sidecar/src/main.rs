@@ -9,6 +9,11 @@ use axum::{
 #[cfg(target_os = "windows")]
 use base64::Engine;
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
+use fastdesk_p2p::crypto::derive_workspace_keys;
+use fastdesk_p2p::lan::LanBeacon;
+use fastdesk_p2p::rendezvous::announce_self;
+use fastdesk_p2p::tunnel::{spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode};
+use fastdesk_proto::{DeviceAnnouncement, OsKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[cfg(target_os = "windows")]
@@ -33,6 +38,25 @@ struct SidecarConfig {
     apollo_user: String,
     #[serde(default)]
     apollo_pass: String,
+    #[serde(default)]
+    workspace_passphrase: String,
+    #[serde(default)]
+    rendezvous_url: String,
+    #[serde(default)]
+    relay_url: String,
+    #[serde(default)]
+    invite_code: String,
+    #[serde(default = "default_media_port")]
+    media_port: u16,
+    #[serde(default = "default_true_flag")]
+    enable_lan_mdns: bool,
+}
+
+fn default_media_port() -> u16 {
+    27989
+}
+fn default_true_flag() -> bool {
+    true
 }
 
 fn default_listen() -> String {
@@ -1483,6 +1507,7 @@ async fn main() {
     });
 
     let listen_addr: SocketAddr = cfg.listen.parse().expect("invalid listen address");
+    let cfg_p2p = cfg.clone();
     let http = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .no_proxy()
@@ -1497,6 +1522,10 @@ async fn main() {
         apollo_cookie: tokio::sync::Mutex::new(None),
         preview_cache: tokio::sync::Mutex::new(None),
     });
+
+    if !cfg_p2p.workspace_passphrase.trim().is_empty() {
+        tokio::spawn(run_sidecar_zk_p2p(cfg_p2p, listen_addr.port()));
+    }
 
     let app = Router::new()
         .route("/v1/health", get(health))
@@ -1520,4 +1549,92 @@ async fn main() {
         .await
         .expect("bind sidecar port");
     axum::serve(listener, app).await.expect("serve sidecar");
+}
+
+async fn run_sidecar_zk_p2p(cfg: SidecarConfig, sidecar_port: u16) {
+    let Ok(keys) = derive_workspace_keys(&cfg.workspace_passphrase) else {
+        eprintln!("Sidecar P2P skipped: invalid workspace_passphrase");
+        return;
+    };
+    let relay_opt = if cfg.relay_url.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.relay_url.trim().to_string())
+    };
+    let node = match P2pNode::bind(NodeOptions {
+        relay_url: relay_opt.clone(),
+        invite_code: if cfg.invite_code.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.invite_code.trim().to_string())
+        },
+        insecure_relay_tls: false,
+        key_path: None,
+        ephemeral_key: false,
+    })
+    .await
+    {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("Sidecar P2P bind failed: {e}");
+            return;
+        }
+    };
+
+    let host_cfg = HostTunnelConfig::for_apollo_and_sidecar(
+        keys.auth_key,
+        cfg.media_port,
+        sidecar_port,
+        Some(cfg.trust_token.clone()),
+    );
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let _acceptor = spawn_host_acceptor(node.endpoint.clone(), slot);
+
+    let host_name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "FastDesk-Host".into());
+    let ep_id = node.endpoint_id().to_string();
+    let ann = DeviceAnnouncement {
+        device_id: ep_id.clone(),
+        hostname: host_name,
+        os: if cfg!(target_os = "windows") {
+            OsKind::Windows
+        } else {
+            OsKind::MacOS
+        },
+        endpoint_id: ep_id.clone(),
+        direct_addrs: node.direct_addrs(),
+        relay_url: relay_opt.clone(),
+        media_port: cfg.media_port,
+        sidecar_port,
+        codec_summary: "HEVC 10-bit 4:4:4 (ZK-P2P)".into(),
+        ssh_user: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok(),
+        updated_at: 0,
+    };
+
+    let _beacon = if cfg.enable_lan_mdns {
+        LanBeacon::start(&keys, Some(&ann)).ok()
+    } else {
+        None
+    };
+
+    println!("FastDesk Sidecar ZK-P2P active: endpoint={ep_id}");
+    loop {
+        if !cfg.rendezvous_url.trim().is_empty() {
+            let mut latest = ann.clone();
+            latest.direct_addrs = node.direct_addrs();
+            if let Err(e) = announce_self(
+                &cfg.rendezvous_url,
+                &cfg.invite_code,
+                &keys,
+                &latest,
+                90,
+            )
+            .await
+            {
+                eprintln!("Sidecar announce error: {e}");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    }
 }

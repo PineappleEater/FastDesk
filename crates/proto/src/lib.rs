@@ -78,6 +78,69 @@ pub struct PeerDevice {
     pub relay_region: String,
     #[serde(default)]
     pub rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub ssh_user: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceConfig {
+    pub passphrase: String,
+    pub rendezvous_url: String,
+    pub relay_url: String,
+    pub invite_code: String,
+    pub device_name: String,
+    pub enable_lan_mdns: bool,
+    pub enable_tailscale_fallback: bool,
+    pub host_mode_enabled: bool,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            passphrase: String::new(),
+            rendezvous_url: "http://52.220.1.233:3341".into(),
+            relay_url: "http://52.220.1.233:3340".into(),
+            invite_code: String::new(),
+            device_name: default_device_name(),
+            enable_lan_mdns: true,
+            enable_tailscale_fallback: true,
+            host_mode_enabled: false,
+        }
+    }
+}
+
+fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "FastDesk-Device".into())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceAnnouncement {
+    pub device_id: String,
+    pub hostname: String,
+    pub os: OsKind,
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    pub media_port: u16,
+    pub sidecar_port: u16,
+    #[serde(default)]
+    pub codec_summary: String,
+    #[serde(default)]
+    pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

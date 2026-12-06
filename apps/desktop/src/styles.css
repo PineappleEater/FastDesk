@@ -1365,6 +1365,40 @@ select {
   font-weight: 550;
 }
 
+.fd-zk-note {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.fd-field-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.fd-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.fd-qr-svg {
+  padding: 8px;
+  border-radius: 6px;
+  background: #ffffff;
+  line-height: 0;
+}
+
 .cc-item.danger:hover {
   background: rgba(220, 38, 38, 0.12);
 }

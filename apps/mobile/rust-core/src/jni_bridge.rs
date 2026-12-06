@@ -1,0 +1,585 @@
+#![cfg(target_os = "android")]
+
+use crate::crypto::{build_qr_uri, generate_passphrase, parse_qr_uri, DeviceAnnouncement, QrPairingPayload, WorkspaceKeys};
+use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
+use crate::sidecar::{
+    build_text_clipboard_payload, download_remote_file, fetch_preview, get_clipboard,
+    get_display_scale, list_remote_files, push_clipboard, send_system_action, set_display_scale,
+    set_privacy_screen, upload_remote_file,
+};
+use crate::touch::{
+    shortcut_to_events, MobileShortcut, TouchInputTranslator, TouchMode, TouchPoint,
+};
+use crate::{shared_runtime, tunnel_registry};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use serde_json::{json, Value};
+
+fn get_str(env: &mut JNIEnv, s: &JString) -> String {
+    env.get_string(s)
+        .map(|js| js.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn ret_str(env: &mut JNIEnv, val: String) -> jstring {
+    env.new_string(val)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn json_err(env: &mut JNIEnv, err: impl std::fmt::Display) -> jstring {
+    ret_str(
+        env,
+        json!({ "ok": false, "error": err.to_string() }).to_string(),
+    )
+}
+
+fn json_ok(env: &mut JNIEnv, val: Value) -> jstring {
+    ret_str(env, val.to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+) -> jstring {
+    let pass = get_str(&mut env, &passphrase);
+    match WorkspaceKeys::from_passphrase(&pass) {
+        Ok(k) => json_ok(
+            &mut env,
+            json!({
+                "ok": true,
+                "namespace_id": k.namespace_id(),
+                "meta_key_hex": hex::encode(k.meta_key()),
+                "auth_key_hex": hex::encode(k.auth_key()),
+            }),
+        ),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_generatePassphrase(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    ret_str(&mut env, generate_passphrase())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_parseQrUri(
+    mut env: JNIEnv,
+    _cls: JClass,
+    uri: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &uri);
+    match parse_qr_uri(&raw) {
+        Ok(p) => json_ok(
+            &mut env,
+            json!({
+                "ok": true,
+                "v": p.v,
+                "passphrase": p.passphrase,
+                "rendezvous_url": p.rendezvous_url,
+                "relay_url": p.relay_url,
+                "invite_code": p.invite_code,
+            }),
+        ),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_buildQrUri(
+    mut env: JNIEnv,
+    _cls: JClass,
+    payload_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &payload_json);
+    let payload: QrPairingPayload = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => return json_err(&mut env, e),
+    };
+    match build_qr_uri(&payload) {
+        Ok(uri) => json_ok(&mut env, json!({ "ok": true, "uri": uri })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    announcement_json: JString,
+    ttl_secs: jlong,
+) -> jstring {
+    let rv_url = get_str(&mut env, &rendezvous_url);
+    let invite = get_str(&mut env, &invite_code);
+    let pass = get_str(&mut env, &passphrase);
+    let ann_raw = get_str(&mut env, &announcement_json);
+    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+        Ok(k) => k,
+        Err(e) => return json_err(&mut env, e),
+    };
+    let ann: DeviceAnnouncement = match serde_json::from_str(&ann_raw) {
+        Ok(v) => v,
+        Err(e) => return json_err(&mut env, e),
+    };
+    let ttl = if ttl_secs <= 0 { None } else { Some(ttl_secs as u64) };
+    match shared_runtime().block_on(announce_self(&rv_url, &invite, &keys, &ann, ttl)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeers(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    self_device_id: JString,
+) -> jstring {
+    let rv_url = get_str(&mut env, &rendezvous_url);
+    let invite = get_str(&mut env, &invite_code);
+    let pass = get_str(&mut env, &passphrase);
+    let self_id = get_str(&mut env, &self_device_id);
+    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+        Ok(k) => k,
+        Err(e) => return json_err(&mut env, e),
+    };
+    let self_opt = if self_id.is_empty() { None } else { Some(self_id.as_str()) };
+    match shared_runtime().block_on(fetch_peers(&rv_url, &invite, &keys, self_opt)) {
+        Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    peer_json: JString,
+) -> jstring {
+    let pass = get_str(&mut env, &passphrase);
+    let peer_raw = get_str(&mut env, &peer_json);
+    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+        Ok(k) => k,
+        Err(e) => return json_err(&mut env, e),
+    };
+    let peer: DiscoveredPeer = match serde_json::from_str(&peer_raw) {
+        Ok(p) => p,
+        Err(e) => return json_err(&mut env, e),
+    };
+    match shared_runtime().block_on(tunnel_registry().connect_peer(&keys, &peer)) {
+        Ok(res) => match serde_json::to_value(&res) {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("ok".into(), Value::Bool(true));
+                }
+                json_ok(&mut env, val)
+            }
+            Err(e) => json_err(&mut env, e),
+        },
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_tunnelStatus(
+    mut env: JNIEnv,
+    _cls: JClass,
+    session_id: jlong,
+) -> jstring {
+    match tunnel_registry().status(session_id.max(0) as u64) {
+        Some(status) => json_ok(&mut env, json!({ "ok": true, "status": status })),
+        None => json_err(&mut env, "tunnel session not found"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_disconnectPeer(
+    _env: JNIEnv,
+    _cls: JClass,
+    session_id: jlong,
+) -> jboolean {
+    let ok = shared_runtime().block_on(tunnel_registry().disconnect(session_id.max(0) as u64));
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarPreview(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    refresh: jboolean,
+    max_width: jint,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let w = if max_width <= 0 { 640 } else { max_width as u32 };
+    match shared_runtime().block_on(fetch_preview(&base, &tok, refresh == JNI_TRUE, w)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarGetClipboard(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    since_sha: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let since = get_str(&mut env, &since_sha);
+    let since_opt = if since.is_empty() { None } else { Some(since.as_str()) };
+    match shared_runtime().block_on(get_clipboard(&base, &tok, since_opt)) {
+        Ok(res) => json_ok(&mut env, json!({ "ok": true, "changed": res.changed, "payload": res.payload })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarPushClipboardText(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    text: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let txt = get_str(&mut env, &text);
+    let payload = build_text_clipboard_payload(&txt);
+    match shared_runtime().block_on(push_clipboard(&base, &tok, &payload)) {
+        Ok(sha) => json_ok(&mut env, json!({ "ok": true, "sha256": sha })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarListFiles(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    path: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let p = get_str(&mut env, &path);
+    let p_opt = if p.is_empty() { None } else { Some(p.as_str()) };
+    match shared_runtime().block_on(list_remote_files(&base, &tok, p_opt)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarUploadFile(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    remote_dir: JString,
+    filename: JString,
+    bytes: JByteArray,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let dir = get_str(&mut env, &remote_dir);
+    let name = get_str(&mut env, &filename);
+    let data = env.convert_byte_array(&bytes).unwrap_or_default();
+    match shared_runtime().block_on(upload_remote_file(&base, &tok, &dir, &name, data)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarDownloadFile(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    remote_path: JString,
+) -> jni::sys::jbyteArray {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let rpath = get_str(&mut env, &remote_path);
+    let data = shared_runtime()
+        .block_on(download_remote_file(&base, &tok, &rpath))
+        .unwrap_or_default();
+    env.byte_array_from_slice(&data)
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarSystemAction(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    action: JString,
+    enabled_tri: jint,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let act = get_str(&mut env, &action);
+    let en = match enabled_tri {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    match shared_runtime().block_on(send_system_action(&base, &tok, &act, en)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "action": act })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarSetPrivacy(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    enabled: jboolean,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let en = enabled == JNI_TRUE;
+    match shared_runtime().block_on(set_privacy_screen(&base, &tok, en)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "enabled": en })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarGetDisplayScale(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    match shared_runtime().block_on(get_display_scale(&base, &tok)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarSetDisplayScale(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    percent: jint,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    match shared_runtime().block_on(set_display_scale(&base, &tok, percent.max(100) as u32)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
+    _env: JNIEnv,
+    _cls: JClass,
+    mode: jint,
+    view_w: jfloat,
+    view_h: jfloat,
+    stream_w: jint,
+    stream_h: jint,
+) -> jlong {
+    let m = if mode == 1 {
+        TouchMode::DirectTouch
+    } else {
+        TouchMode::TrackpadRelative
+    };
+    let t = TouchInputTranslator::new(
+        m,
+        view_w,
+        view_h,
+        stream_w.max(1) as u16,
+        stream_h.max(1) as u16,
+    );
+    Box::into_raw(Box::new(t)) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchDestroy(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        unsafe {
+            let _ = Box::from_raw(handle as *mut TouchInputTranslator);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetMode(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    mode: jint,
+) {
+    if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.set_mode(if mode == 1 {
+            TouchMode::DirectTouch
+        } else {
+            TouchMode::TrackpadRelative
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetViewport(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    view_w: jfloat,
+    view_h: jfloat,
+    stream_w: jint,
+    stream_h: jint,
+) {
+    if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.set_viewport(view_w, view_h, stream_w.max(1) as u16, stream_h.max(1) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchProcessJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    points_json: JString,
+    now_ms: jlong,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "[]".into());
+    };
+    let raw = get_str(&mut env, &points_json);
+    let pts: Vec<TouchPoint> = serde_json::from_str(&raw).unwrap_or_default();
+    let events = t.process_touches(&pts, now_ms.max(0) as u64);
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchTickLongPressJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    now_ms: jlong,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "[]".into());
+    };
+    let events = t.tick_long_press(now_ms.max(0) as u64);
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetDragLockJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    enabled: jboolean,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "[]".into());
+    };
+    let events = t.set_drag_lock(enabled == JNI_TRUE);
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchApplyPinchPanJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    scale_delta: jfloat,
+    pan_dx: jfloat,
+    pan_dy: jfloat,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "{}".into());
+    };
+    let ev = t.apply_pinch_pan(scale_delta, pan_dx, pan_dy);
+    ret_str(
+        &mut env,
+        serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into()),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchResetZoomJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "{}".into());
+    };
+    let ev = t.reset_zoom();
+    ret_str(
+        &mut env,
+        serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into()),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_shortcutEventsJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    shortcut_name: JString,
+) -> jstring {
+    let name = get_str(&mut env, &shortcut_name);
+    let sc = match name.trim().to_ascii_lowercase().as_str() {
+        "ctrl" => Some(MobileShortcut::Ctrl),
+        "alt" => Some(MobileShortcut::Alt),
+        "win" => Some(MobileShortcut::Win),
+        "esc" => Some(MobileShortcut::Esc),
+        "tab" => Some(MobileShortcut::Tab),
+        "del" => Some(MobileShortcut::Del),
+        "copy" => Some(MobileShortcut::Copy),
+        "paste" => Some(MobileShortcut::Paste),
+        "taskmgr" => Some(MobileShortcut::TaskMgr),
+        "ctrl_alt_del" => Some(MobileShortcut::CtrlAltDel),
+        "win_d" => Some(MobileShortcut::WinD),
+        "win_l" => Some(MobileShortcut::WinL),
+        _ => None,
+    };
+    let events = sc.map(shortcut_to_events).unwrap_or_default();
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
+}

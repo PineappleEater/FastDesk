@@ -7,15 +7,23 @@ use fastdesk_moonlight_client::{
     cancel_session, fetch_server_info, generate_pin, launch_desktop_session, pair_with_host,
     HostServerInfo,
 };
+use fastdesk_p2p::crypto::{generate_random_passphrase, QrPairingPayload};
+use fastdesk_p2p::rendezvous::verify_invite_and_quota;
+use fastdesk_p2p::tunnel::TunnelBridge;
+use fastdesk_p2p::P2pRuntime;
 use fastdesk_proto::{
     KeymapMode, MouseMode, OsKind, PeerDevice, QualityPreset, StreamConfig, StreamTelemetry,
+    WorkspaceConfig,
 };
-use fastdesk_transport::{discover_tailscale_peers, get_tailscale_relay_summary};
+use fastdesk_transport::{
+    discover_tailscale_peers, get_tailscale_relay_summary, merge_discovered_peers,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sidecar_client::ClipHistoryEntry;
 use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +33,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "macos")]
 use fastdesk_render_mac::{
-    get_main_screen_pixels, send_special_combo as mac_send_special_combo, set_nswindow_appearance,
-    stop_moonlight_sync, MacStreamHandle,
+    get_main_screen_pixels, send_special_combo as native_send_special_combo,
+    set_nswindow_appearance as set_native_window_appearance, stop_moonlight_sync,
+    MacStreamHandle as NativeStreamHandle,
+};
+
+#[cfg(target_os = "windows")]
+use fastdesk_render_win::{
+    get_main_screen_pixels, send_special_combo as native_send_special_combo,
+    set_native_window_appearance, stop_moonlight_sync, WinStreamHandle as NativeStreamHandle,
 };
 
 struct ActiveSessionMeta {
@@ -37,6 +52,7 @@ struct ActiveSessionMeta {
     current_config: StreamConfig,
     link_mode: String,
     _relay_region: String,
+    _bridge: Option<Arc<TunnelBridge>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -54,11 +70,14 @@ struct PortForwardProc {
 }
 
 struct AppState {
-    #[cfg(target_os = "macos")]
-    stream: Mutex<Option<MacStreamHandle>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    stream: Mutex<Option<NativeStreamHandle>>,
     session_op_lock: tauri::async_runtime::Mutex<()>,
     meta: Mutex<Option<ActiveSessionMeta>>,
     peer_links: Mutex<HashMap<String, (String, String)>>,
+    peer_catalog: Mutex<HashMap<String, PeerDevice>>,
+    workspace_cfg: Mutex<WorkspaceConfig>,
+    p2p: tokio::sync::Mutex<Option<Arc<P2pRuntime>>>,
     theme_mode: Mutex<i32>,
     clip_paused: Arc<AtomicBool>,
     clip_history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
@@ -90,6 +109,32 @@ impl Drop for AppState {
     }
 }
 
+fn workspace_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("FastDesk")
+        .join("workspace.json")
+}
+
+fn load_workspace_config() -> WorkspaceConfig {
+    let p = workspace_config_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(cfg) = serde_json::from_str::<WorkspaceConfig>(&raw) {
+            return cfg;
+        }
+    }
+    WorkspaceConfig::default()
+}
+
+fn persist_workspace_config(cfg: &WorkspaceConfig) -> Result<(), String> {
+    let p = workspace_config_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&p, json).map_err(|e| format!("save workspace.json: {e}"))
+}
+
 fn parse_theme_int(theme: &str) -> i32 {
     match theme.trim().to_lowercase().as_str() {
         "light" => 1,
@@ -98,36 +143,230 @@ fn parse_theme_int(theme: &str) -> i32 {
     }
 }
 
-fn default_ssh_target(ip: &str, os: Option<OsKind>) -> String {
-    let user = match os {
-        Some(OsKind::Windows) => "Alex".to_string(),
-        _ => {
-            if ip == "100.126.239.125" {
-                "Alex".to_string()
-            } else {
-                std::env::var("USER").unwrap_or_else(|_| "Alex".into())
+fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String> {
+    if ip_or_ep.parse::<IpAddr>().is_ok() {
+        let user = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|m| m.get(ip_or_ep).and_then(|d| d.ssh_user.clone()))
+            .or_else(|| std::env::var("USER").ok())
+            .or_else(|| std::env::var("USERNAME").ok())
+            .unwrap_or_else(|| "admin".into());
+        return Ok(format!("{user}@{ip_or_ep}"));
+    }
+    if let Ok(map) = state.peer_catalog.lock() {
+        if let Some(dev) = map.get(ip_or_ep) {
+            for addr in &dev.direct_addrs {
+                let host_ip = addr.split(':').next().unwrap_or("").trim();
+                if let Ok(IpAddr::V4(v4)) = host_ip.parse::<IpAddr>() {
+                    if v4.is_private() {
+                        let user = dev
+                            .ssh_user
+                            .clone()
+                            .or_else(|| std::env::var("USER").ok())
+                            .unwrap_or_else(|| "admin".into());
+                        return Ok(format!("{user}@{v4}"));
+                    }
+                }
             }
         }
+    }
+    Err("该主机当前通过加密 P2P 隧道连接且无直连局域网 IP；直连 SSH 请在同局域网/校园网下使用，或直接进入桌面使用内置终端".into())
+}
+
+async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String> {
+    let mut guard = state.p2p.lock().await;
+    if let Some(rt) = guard.as_ref() {
+        return Ok(Arc::clone(rt));
+    }
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let rt = P2pRuntime::start(cfg).await?;
+    *guard = Some(Arc::clone(&rt));
+    Ok(rt)
+}
+
+/// Resolve either a direct IP/Tailscale peer or an iroh `EndpointId` to `(effective_ip, sidecar_port, media_port, link_mode, bridge)`.
+async fn resolve_peer_endpoint(
+    state: &AppState,
+    target: &str,
+    media_port: u16,
+    sidecar_port: u16,
+) -> Result<(String, u16, u16, String, Option<Arc<TunnelBridge>>), String> {
+    if target.parse::<IpAddr>().is_ok() {
+        let link = state
+            .peer_links
+            .lock()
+            .ok()
+            .and_then(|m| m.get(target).map(|(lm, _)| lm.clone()))
+            .unwrap_or_else(|| "direct".into());
+        return Ok((target.to_string(), sidecar_port, media_port, link, None));
+    }
+
+    let rt = ensure_p2p_runtime(state).await?;
+    let (local_ip, link_mode, rtt_ms, bridge) = rt
+        .ensure_tunnel_for_peer(target, media_port, sidecar_port)
+        .await?;
+    let eff_sport = bridge.local_tcp_port(sidecar_port);
+    let eff_mport = bridge.local_tcp_port(media_port);
+    if let Ok(mut map) = state.peer_links.lock() {
+        map.insert(target.to_string(), (link_mode.clone(), "sg-own".into()));
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        if let Some(dev) = cat.get_mut(target) {
+            dev.link_mode = link_mode.clone();
+            dev.rtt_ms = rtt_ms;
+        }
+    }
+    Ok((local_ip, eff_sport, eff_mport, link_mode, Some(bridge)))
+}
+
+#[tauri::command]
+fn get_workspace_config(state: State<'_, AppState>) -> WorkspaceConfig {
+    state.workspace_cfg.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn save_workspace_config(
+    state: State<'_, AppState>,
+    config: WorkspaceConfig,
+) -> Result<WorkspaceConfig, String> {
+    persist_workspace_config(&config)?;
+    *state.workspace_cfg.lock().unwrap() = config.clone();
+
+    let mut p2p_guard = state.p2p.lock().await;
+    if let Some(rt) = p2p_guard.as_ref() {
+        let prev_relay = rt.cfg.lock().await.relay_url.clone();
+        if prev_relay != config.relay_url {
+            *p2p_guard = Some(P2pRuntime::start(config.clone()).await?);
+        } else {
+            rt.apply_config(config.clone()).await?;
+        }
+    } else if !config.passphrase.trim().is_empty() {
+        *p2p_guard = Some(P2pRuntime::start(config.clone()).await?);
+    }
+
+    Ok(config)
+}
+
+#[tauri::command]
+fn generate_workspace_passphrase() -> String {
+    generate_random_passphrase()
+}
+
+#[tauri::command]
+fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    if cfg.passphrase.trim().is_empty() {
+        return Err("请先设置或生成工作区口令".into());
+    }
+    let payload = QrPairingPayload {
+        v: 1,
+        passphrase: cfg.passphrase,
+        rendezvous_url: cfg.rendezvous_url,
+        relay_url: cfg.relay_url,
+        invite_code: cfg.invite_code,
     };
-    format!("{user}@{ip}")
+    payload.encode_uri()
+}
+
+#[tauri::command]
+async fn import_workspace_qr(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<WorkspaceConfig, String> {
+    let parsed = QrPairingPayload::decode_uri_or_json(&uri)?;
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.passphrase = parsed.passphrase;
+    if !parsed.rendezvous_url.trim().is_empty() {
+        cfg.rendezvous_url = parsed.rendezvous_url;
+    }
+    if !parsed.relay_url.trim().is_empty() {
+        cfg.relay_url = parsed.relay_url;
+    }
+    if !parsed.invite_code.trim().is_empty() {
+        cfg.invite_code = parsed.invite_code;
+    }
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn verify_server_invite(
+    rendezvous_url: String,
+    invite_code: String,
+) -> Result<Value, String> {
+    let st = verify_invite_and_quota(&rendezvous_url, &invite_code).await?;
+    Ok(serde_json::to_value(st).map_err(|e| e.to_string())?)
+}
+
+#[tauri::command]
+async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let has_passphrase = !cfg.passphrase.trim().is_empty();
+    let rt_opt = state.p2p.lock().await.clone();
+    let (endpoint_id, direct_addrs, relay_url) = if let Some(rt) = rt_opt {
+        (
+            Some(rt.node.endpoint_id().to_string()),
+            rt.node.direct_addrs(),
+            rt.node.relay_url.as_ref().map(|u| u.to_string()),
+        )
+    } else {
+        (None, Vec::new(), None)
+    };
+    Ok(json!({
+        "configured": has_passphrase,
+        "endpoint_id": endpoint_id,
+        "direct_addrs": direct_addrs,
+        "relay_url": relay_url.unwrap_or(cfg.relay_url),
+        "rendezvous_url": cfg.rendezvous_url,
+        "enable_lan_mdns": cfg.enable_lan_mdns,
+        "enable_tailscale_fallback": cfg.enable_tailscale_fallback,
+    }))
 }
 
 #[tauri::command]
 async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
-    let list = tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
-        .await
-        .unwrap_or_default();
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+
+    let mut p2p_peers = Vec::new();
+    if !cfg.passphrase.trim().is_empty() {
+        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+            let _ = rt.announce_controller_presence(&cfg.device_name).await;
+            p2p_peers = rt.discover_workspace_peers().await;
+        }
+    }
+
+    let ts_peers = if cfg.enable_tailscale_fallback {
+        tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let list = merge_discovered_peers(p2p_peers, ts_peers);
     if let Ok(mut map) = state.peer_links.lock() {
         for d in &list {
             map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
+        }
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        for d in &list {
+            cat.insert(d.ip.clone(), d.clone());
         }
     }
     Ok(list)
 }
 
 #[tauri::command]
-async fn check_host_status(ip: String, media_port: u16) -> Result<HostServerInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip, media_port))
+async fn check_host_status(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+) -> Result<HostServerInfo, String> {
+    let (eff_ip, _, eff_mport, _, _bridge) =
+        resolve_peer_endpoint(&state, &ip, media_port, 27995).await?;
+    tauri::async_runtime::spawn_blocking(move || fetch_server_info(&eff_ip, eff_mport))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -138,8 +377,15 @@ fn generate_pair_pin() -> String {
 }
 
 #[tauri::command]
-async fn pair_host(ip: String, media_port: u16, pin: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || pair_with_host(&ip, media_port, &pin))
+async fn pair_host(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+    pin: String,
+) -> Result<String, String> {
+    let (eff_ip, _, eff_mport, _, _bridge) =
+        resolve_peer_endpoint(&state, &ip, media_port, 27995).await?;
+    tauri::async_runtime::spawn_blocking(move || pair_with_host(&eff_ip, eff_mport, &pin))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -158,7 +404,20 @@ async fn set_app_theme(
     {
         if let Some(main_win) = app.get_webview_window("main") {
             if let Ok(ns) = main_win.ns_window() {
-                set_nswindow_appearance(ns, mode);
+                set_native_window_appearance(ns, mode);
+            }
+        }
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                handle.set_appearance(mode);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(hwnd) = main_win.hwnd() {
+                set_native_window_appearance(hwnd.0 as *mut std::ffi::c_void, mode);
             }
         }
         if let Ok(slot) = state.stream.lock() {
@@ -173,36 +432,56 @@ async fn set_app_theme(
 
 #[tauri::command]
 fn get_screen_resolution() -> (u32, u32) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         get_main_screen_pixels()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         (2560, 1600)
     }
 }
 
 #[tauri::command]
-async fn get_network_status() -> Value {
+async fn get_network_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let p2p_online = state.p2p.lock().await.is_some();
+    if !cfg.passphrase.trim().is_empty() && !cfg.relay_url.trim().is_empty() {
+        return Ok(json!({
+            "relay_region": "sg-own",
+            "relay_label": format!("ZK-Relay ({})", cfg.relay_url),
+            "relay_ip": cfg.relay_url,
+            "active": p2p_online || !cfg.rendezvous_url.is_empty(),
+            "mode": "zk-p2p",
+        }));
+    }
     let (region, active) = tauri::async_runtime::spawn_blocking(get_tailscale_relay_summary)
         .await
         .unwrap_or_else(|_| ("sg-own".into(), false));
-    json!({
+    Ok(json!({
         "relay_region": region,
-        "relay_label": if region == "sg-own" { "Singapore (sg-own)" } else { "Tailscale Relay" },
-        "relay_ip": "52.220.1.233",
+        "relay_label": if region == "sg-own" { "Singapore (sg-own)" } else { "P2P / Relay" },
+        "relay_ip": cfg.relay_url,
         "active": active,
-    })
+        "mode": "tailscale",
+    }))
 }
 
 #[tauri::command]
 async fn fetch_host_preview(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     refresh: Option<bool>,
 ) -> Result<Value, String> {
-    sidecar_client::fetch_preview(&ip, sidecar_port, refresh.unwrap_or(false), 960).await
+    let (eff_ip, eff_sport, _, _, _bridge) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::fetch_preview(&eff_ip, eff_sport, refresh.unwrap_or(false), 960).await
+}
+
+fn parse_rtsp_port(url: &str) -> Option<u16> {
+    let tail = url.rsplit(':').next()?;
+    tail.split('/').next()?.parse::<u16>().ok()
 }
 
 #[tauri::command]
@@ -211,7 +490,7 @@ async fn open_stream_window(
     state: State<'_, AppState>,
     mut config: StreamConfig,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let _op_guard = state.session_op_lock.lock().await;
         let _ = state.take_stop_meta();
@@ -241,18 +520,18 @@ async fn open_stream_window(
             config.height = sh;
         }
         let chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
-        let ip = config.host_ip.clone();
-        let port = config.media_port;
         let sidecar_port = 27995u16;
-
-        let (link_mode, relay_region) = state
+        let raw_target = config.host_ip.clone();
+        let (eff_ip, eff_sport, eff_mport, link_mode, bridge_opt) =
+            resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await?;
+        let relay_region = state
             .peer_links
             .lock()
             .ok()
-            .and_then(|m| m.get(&ip).cloned())
-            .unwrap_or_else(|| ("direct".into(), "sg-own".into()));
+            .and_then(|m| m.get(&raw_target).map(|(_, rr)| rr.clone()))
+            .unwrap_or_else(|| "sg-own".into());
 
-        // Auto bitrate adapts to direct vs Singapore relay so relay stays smooth and frugal
+        // Auto bitrate adapts to direct vs relay so relay stays smooth and frugal
         let effective_bitrate = if config.bitrate_kbps == 0 {
             if link_mode == "relay" {
                 20_000
@@ -270,29 +549,41 @@ async fn open_stream_window(
         let fps = config.fps;
         let vd = config.virtual_display;
 
-        let ip_chk = ip.clone();
-        let info_opt = tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip_chk, port))
+        let ip_chk = eff_ip.clone();
+        let info_opt = tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip_chk, eff_mport))
             .await
             .map_err(|e| e.to_string())?
             .ok();
 
+        let local_dev_name = state
+            .workspace_cfg
+            .lock()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_else(|_| "FastDesk-Client".into());
+
         let launch_res = if let Some(info) = info_opt {
             if !info.paired {
-                if sidecar_client::is_sidecar_managed(&ip, sidecar_port).await {
-                    sidecar_client::auto_pair_via_sidecar(&ip, port, sidecar_port, "FastDesk-Mac")
+                if sidecar_client::is_sidecar_managed(&eff_ip, eff_sport).await {
+                    sidecar_client::auto_pair_via_sidecar(&eff_ip, eff_mport, eff_sport, &local_dev_name)
                         .await?;
                 } else {
                     return Err("NOT_PAIRED".to_string());
                 }
             }
-            sidecar_client::set_remote_privacy(&ip, sidecar_port, config.privacy_screen).await;
+            sidecar_client::set_remote_privacy(&eff_ip, eff_sport, config.privacy_screen).await;
 
-            let ip_launch = ip.clone();
+            let ip_launch = eff_ip.clone();
             let launched = tauri::async_runtime::spawn_blocking(move || {
-                launch_desktop_session(&ip_launch, port, w, h, fps, effective_bitrate, vd)
+                launch_desktop_session(&ip_launch, eff_mport, w, h, fps, effective_bitrate, vd)
             })
             .await
             .map_err(|e| e.to_string())??;
+
+            if let Some(ref br) = bridge_opt {
+                if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+                    let _ = br.ensure_tcp_port(rtsp_p).await;
+                }
+            }
             Some(launched)
         } else {
             None
@@ -301,14 +592,19 @@ async fn open_stream_window(
         let orb_win = app
             .get_webview_window("orb")
             .ok_or_else(|| "orb window not found".to_string())?;
-        let orb_ns = orb_win
+        #[cfg(target_os = "macos")]
+        let orb_native = orb_win
             .ns_window()
             .map_err(|e| format!("failed to get orb ns_window: {e}"))?;
+        #[cfg(target_os = "windows")]
+        let orb_native = orb_win
+            .hwnd()
+            .map(|h| h.0 as *mut std::ffi::c_void)
+            .map_err(|e| format!("failed to get orb hwnd: {e}"))?;
 
         let title = format!("FastDesk · {}", config.host_name);
         let theme_mode = state.theme_mode.lock().map(|g| *g).unwrap_or(0);
 
-        let _ = state.take_stop_meta();
         if let Ok(mut g) = state.host_muted.lock() {
             *g = false;
         }
@@ -318,15 +614,13 @@ async fn open_stream_window(
 
         {
             let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
-            slot.take();
-
-            let handle = MacStreamHandle::open(
+            let handle = NativeStreamHandle::open(
                 &title,
                 config.host_name.clone(),
                 config.host_os,
                 1280.0,
                 820.0,
-                orb_ns,
+                orb_native,
                 config.keymap_mode,
                 config.mouse_mode,
                 config.privacy_screen,
@@ -342,24 +636,28 @@ async fn open_stream_window(
             *slot = Some(handle);
         }
 
-        if launch_res.is_some() && sidecar_client::is_sidecar_managed(&ip, sidecar_port).await {
+        if launch_res.is_some() && sidecar_client::is_sidecar_managed(&eff_ip, eff_sport).await {
             let stop_flag = Arc::new(AtomicBool::new(false));
             sidecar_client::spawn_clipboard_sync(
-                ip.clone(),
-                sidecar_port,
+                eff_ip.clone(),
+                eff_sport,
                 Arc::clone(&stop_flag),
                 Arc::clone(&state.clip_paused),
                 Arc::clone(&state.clip_history),
             );
+            let mut stored_cfg = config;
+            stored_cfg.host_ip = eff_ip.clone();
+            stored_cfg.media_port = eff_mport;
             if let Ok(mut g) = state.meta.lock() {
                 *g = Some(ActiveSessionMeta {
-                    host_ip: ip,
-                    sidecar_port,
+                    host_ip: eff_ip,
+                    sidecar_port: eff_sport,
                     clip_stop: stop_flag,
-                    last_privacy: config.privacy_screen,
-                    current_config: config,
+                    last_privacy: stored_cfg.privacy_screen,
+                    current_config: stored_cfg,
                     link_mode,
                     _relay_region: relay_region,
+                    _bridge: bridge_opt,
                 });
             }
         }
@@ -370,10 +668,10 @@ async fn open_stream_window(
             "local_metal".into()
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, state, config);
-        Err("Windows native D3D11 stream window will be added in Stage 2".into())
+        Err("Desktop stream window supported on macOS and Windows".into())
     }
 }
 
@@ -387,13 +685,18 @@ async fn reconfigure_stream(
     chroma444: bool,
     virtual_display: bool,
 ) -> Result<Value, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let _op_guard = state.session_op_lock.lock().await;
-        let (mut cfg, link_mode, sidecar_port) = {
+        let (mut cfg, link_mode, sidecar_port, br_opt) = {
             let g = state.meta.lock().map_err(|e| e.to_string())?;
             let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
-            (m.current_config.clone(), m.link_mode.clone(), m.sidecar_port)
+            (
+                m.current_config.clone(),
+                m.link_mode.clone(),
+                m.sidecar_port,
+                m._bridge.clone(),
+            )
         };
 
         let (tw, th) = if width == 0 || height == 0 {
@@ -423,6 +726,12 @@ async fn reconfigure_stream(
         })
         .await
         .map_err(|e| e.to_string())??;
+
+        if let Some(ref br) = br_opt {
+            if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+                let _ = br.ensure_tcp_port(rtsp_p).await;
+            }
+        }
 
         cfg.width = tw;
         cfg.height = th;
@@ -457,10 +766,10 @@ async fn reconfigure_stream(
             "virtual_display": virtual_display,
         }))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (state, width, height, fps, bitrate_kbps, chroma444, virtual_display);
-        Err("macOS only".into())
+        Err("Desktop only".into())
     }
 }
 
@@ -479,7 +788,7 @@ async fn close_stream_window(state: State<'_, AppState>) -> Result<(), String> {
         })
         .unwrap_or(false);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let prev_cancel = {
             let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
@@ -518,7 +827,7 @@ fn set_orb_expanded(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -530,7 +839,7 @@ fn set_orb_expanded(
 
 #[tauri::command]
 fn toggle_fullscreen(state: State<'_, AppState>) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -542,7 +851,7 @@ fn toggle_fullscreen(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -554,7 +863,7 @@ fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<()
 
 #[tauri::command]
 fn set_topbar_hover(state: State<'_, AppState>, hovered: bool) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -575,7 +884,7 @@ async fn update_stream_options(
     show_hud: bool,
     audio_muted: Option<bool>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -621,7 +930,7 @@ async fn update_window_options(
         "fill" => 2,
         _ => 0,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let slot = state.stream.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = slot.as_ref() {
@@ -678,8 +987,8 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
 
     match combo.as_str() {
         "cad" => {
-            #[cfg(target_os = "macos")]
-            mac_send_special_combo(0);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(0);
             Ok(())
         }
         "taskmgr" => {
@@ -691,13 +1000,13 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
                     return Ok(());
                 }
             }
-            #[cfg(target_os = "macos")]
-            mac_send_special_combo(1);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(1);
             Ok(())
         }
         "show_desktop" => {
-            #[cfg(target_os = "macos")]
-            mac_send_special_combo(2);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(2);
             Ok(())
         }
         "lock" => {
@@ -709,8 +1018,8 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
                     return Ok(());
                 }
             }
-            #[cfg(target_os = "macos")]
-            mac_send_special_combo(3);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(3);
             Ok(())
         }
         other => Err(format!("未知快捷键动作: {other}")),
@@ -799,24 +1108,31 @@ async fn set_remote_display_scale(
 
 #[tauri::command]
 async fn set_host_display_scale(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     percent: u32,
 ) -> Result<Value, String> {
-    sidecar_client::set_display_scale(&ip, sidecar_port, percent).await
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::set_display_scale(&eff_ip, eff_sport, percent).await
 }
 
 #[tauri::command]
 async fn list_remote_files(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     path: Option<String>,
 ) -> Result<Value, String> {
-    sidecar_client::list_remote_files(&ip, sidecar_port, path).await
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::list_remote_files(&eff_ip, eff_sport, path).await
 }
 
 #[tauri::command]
 async fn upload_local_file(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     remote_dir: String,
@@ -832,22 +1148,28 @@ async fn upload_local_file(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("读取本地文件失败: {e}"))?;
-    sidecar_client::upload_remote_file(&ip, sidecar_port, &remote_dir, &fname, bytes).await
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &fname, bytes).await
 }
 
 #[tauri::command]
 async fn upload_file_bytes(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     remote_dir: String,
     filename: String,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
-    sidecar_client::upload_remote_file(&ip, sidecar_port, &remote_dir, &filename, bytes).await
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &filename, bytes).await
 }
 
 #[tauri::command]
 async fn download_remote_file(
+    state: State<'_, AppState>,
     ip: String,
     sidecar_port: u16,
     remote_path: String,
@@ -876,13 +1198,20 @@ async fn download_remote_file(
             .unwrap_or(0);
         dest = downloads.join(format!("{stem}_{ts}{ext}"));
     }
-    sidecar_client::download_remote_file(&ip, sidecar_port, &remote_path, &dest).await?;
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::download_remote_file(&eff_ip, eff_sport, &remote_path, &dest).await?;
     Ok(dest.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-fn open_remote_terminal(ip: String, host_os: OsKind, shell: String) -> Result<(), String> {
-    let target = default_ssh_target(&ip, Some(host_os));
+fn open_remote_terminal(
+    state: State<'_, AppState>,
+    ip: String,
+    host_os: OsKind,
+    shell: String,
+) -> Result<(), String> {
+    let target = resolve_ssh_target(&state, &ip)?;
     let cmd = match (host_os, shell.as_str()) {
         (OsKind::Windows, "wsl2") => format!("ssh -t -o ConnectTimeout=5 {target} wsl"),
         (OsKind::Windows, "powershell") => {
@@ -907,10 +1236,18 @@ fn open_remote_terminal(ip: String, host_os: OsKind, shell: String) -> Result<()
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "cmd", "/K", &cmd])
+            .spawn()
+            .map_err(|e| format!("拉起终端失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = cmd;
-        Err("macOS only".into())
+        Err("Desktop only".into())
     }
 }
 
@@ -948,46 +1285,38 @@ async fn push_clipboard_item(
                 .and_then(|item| item.full_payload.clone())
         })
         .ok_or_else(|| "未找到该条剪贴板历史".to_string())?;
-    sidecar_client::push_clipboard_payload(&ip, sidecar_port, &payload).await
+    let (eff_ip, eff_sport, _, _, _br) =
+        resolve_peer_endpoint(&state, &ip, 27989, sidecar_port).await?;
+    sidecar_client::push_clipboard_payload(&eff_ip, eff_sport, &payload).await
 }
 
 #[tauri::command]
 fn list_port_forwards(state: State<'_, AppState>) -> Vec<PortForwardInfo> {
-    let Ok(mut map) = state.port_forwards.lock() else {
-        return Vec::new();
-    };
-    map.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
-    let mut out: Vec<PortForwardInfo> = map.values().map(|p| p.info.clone()).collect();
-    out.sort_by_key(|p| p.local_port);
-    out
+    state
+        .port_forwards
+        .lock()
+        .map(|m| m.values().map(|p| p.info.clone()).collect())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
 async fn start_port_forward(
     state: State<'_, AppState>,
     ip: String,
-    remote_port: u16,
     local_port: u16,
+    remote_port: u16,
 ) -> Result<PortForwardInfo, String> {
-    if local_port == 0 || remote_port == 0 {
-        return Err("端口号必须在 1..65535 之间".into());
-    }
     {
-        let mut map = state.port_forwards.lock().map_err(|e| e.to_string())?;
-        map.retain(|_, p| matches!(p.child.try_wait(), Ok(None)));
+        let map = state.port_forwards.lock().map_err(|e| e.to_string())?;
         if map.contains_key(&local_port) {
-            return Err(format!("本地端口 {local_port} 已在转发中"));
+            return Err(format!("本地端口 {local_port} 已被占用"));
         }
     }
-
-    let target = default_ssh_target(&ip, Some(OsKind::Windows));
-    let spec = format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}");
+    let target = resolve_ssh_target(&state, &ip)?;
+    let spec = format!("{local_port}:127.0.0.1:{remote_port}");
     let mut child = Command::new("ssh")
         .args([
             "-N",
-            "-T",
-            "-o",
-            "BatchMode=yes",
             "-o",
             "ConnectTimeout=5",
             "-o",
@@ -1014,10 +1343,7 @@ async fn start_port_forward(
                 use std::io::Read;
                 let _ = se.read_to_string(&mut err_msg);
             }
-            return Err(format!(
-                "端口转发退出 ({status}): {}",
-                err_msg.trim()
-            ));
+            return Err(format!("端口转发退出 ({status}): {}", err_msg.trim()));
         }
         Ok(None) => {}
         Err(e) => return Err(format!("检查隧道状态失败: {e}")),
@@ -1066,16 +1392,24 @@ fn open_external_url(url: String) -> Result<(), String> {
             .map_err(|e| format!("打开浏览器失败: {e}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = url;
-        Err("macOS only".into())
+        Err("Desktop only".into())
     }
 }
 
 #[tauri::command]
 fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if let Ok(slot) = state.stream.lock() {
             if let Some(handle) = slot.as_ref() {
@@ -1112,13 +1446,17 @@ fn local_os() -> OsKind {
 }
 
 fn main() {
+    let initial_ws = load_workspace_config();
     tauri::Builder::default()
         .manage(AppState {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             stream: Mutex::new(None),
             session_op_lock: tauri::async_runtime::Mutex::new(()),
             meta: Mutex::new(None),
             peer_links: Mutex::new(HashMap::new()),
+            peer_catalog: Mutex::new(HashMap::new()),
+            workspace_cfg: Mutex::new(initial_ws),
+            p2p: tokio::sync::Mutex::new(None),
             theme_mode: Mutex::new(0),
             clip_paused: Arc::new(AtomicBool::new(false)),
             clip_history: Arc::new(Mutex::new(Vec::new())),
@@ -1127,6 +1465,13 @@ fn main() {
             port_forwards: Mutex::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
+            get_workspace_config,
+            save_workspace_config,
+            generate_workspace_passphrase,
+            get_workspace_qr,
+            import_workspace_qr,
+            verify_server_invite,
+            get_p2p_status,
             discover_devices,
             check_host_status,
             generate_pair_pin,

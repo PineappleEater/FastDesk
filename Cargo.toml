@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/proto",
+    "crates/p2p",
+    "crates/relay-server",
     "crates/transport",
     "crates/input-map",
     "crates/clipboard",
@@ -9,6 +11,7 @@ members = [
     "crates/moonlight-sys",
     "crates/moonlight-client",
     "crates/render-mac",
+    "crates/render-win",
     "apps/desktop/src-tauri",
 ]
 

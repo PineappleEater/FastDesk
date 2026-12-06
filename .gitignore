@@ -24,6 +24,9 @@ probes/**/out/
 # Third-party source checkouts (fetched via scripts/setup-deps.sh)
 third_party/
 
+# Release & installer outputs
+dist-release/
+
 # Secrets / local config
 *.pem
 *.key

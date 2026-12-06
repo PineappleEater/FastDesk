@@ -1,0 +1,122 @@
+# FastDesk Mobile Suite (`apps/mobile/`)
+
+Zero-knowledge encrypted, peer-to-peer QUIC (`iroh 1.6.0`) mobile clients and companion UI simulator for FastDesk, built to match FastDesk Desktop & Server byte-for-byte while staying decoupled from the root Cargo workspace.
+
+## Directory Structure
+
+```text
+apps/mobile/
+├── README.md
+├── rust-core/                 # Independent Cargo [workspace] (staticlib, cdylib, rlib)
+│   ├── Cargo.toml
+│   ├── include/
+│   │   └── fastdesk_mobile.h  # C ABI for iOS / Swift & native consumers
+│   └── src/
+│       ├── lib.rs             # Shared Tokio runtime, TunnelRegistry, full unit & e2e tests
+│       ├── crypto.rs          # PBKDF2-HMAC-SHA256 + BLAKE3 + ChaCha20Poly1305 + QR + Tunnel HMAC
+│       ├── rendezvous.rs      # Blinded Rendezvous HTTP API (/v1/rooms/{ns}/announce|peers)
+│       ├── tunnel.rs          # iroh 1.6.0 ALPN + Stream #0 auth + TCP/UDP loopback proxies
+│       ├── sidecar.rs         # Sidecar :27995 REST client (preview, clipboard, files, DPI, actions)
+│       ├── touch.rs           # TrackpadRelative / DirectTouch / PinchZoomPan / Shortcut translator
+│       ├── ffi.rs             # extern "C" exports matching fastdesk_mobile.h
+│       └── jni_bridge.rs      # #[cfg(target_os = "android")] JNI exports for com.fastdesk.mobile
+├── ios/                       # SwiftUI + AVSampleBufferDisplayLayer iOS 16+ project
+│   ├── project.yml            # XcodeGen specification
+│   └── FastDeskMobile/
+│       ├── Bridging-Header.h
+│       ├── Info.plist
+│       └── Sources/
+├── android/                   # Jetpack Compose + MediaCodec + CameraX/MLKit Android project
+│   ├── settings.gradle.kts
+│   ├── build.gradle.kts
+│   ├── gradle.properties
+│   └── app/
+└── companion-web/             # Interactive Vite + React iPhone simulator & WebCrypto companion
+    ├── package.json
+    ├── index.html
+    └── src/
+```
+
+## Frozen Protocol Contract
+
+- **Workspace KDF**: `PBKDF2-HMAC-SHA256` (`100,000` iterations, salt `fastdesk-zk-workspace-v1`) -> `64-byte` master key.
+- **BLAKE3 Domain Separation**:
+  - `namespace_id`: lowercase hex of `blake3::derive_key("fastdesk/v1/namespace", &master)` (32 bytes = 64 hex chars).
+  - `meta_key`: `blake3::derive_key("fastdesk/v1/meta", &master)` (encrypts `DeviceAnnouncement` JSON using `ChaCha20Poly1305` with `[12B random nonce || ciphertext+tag]`, base64 standard encoded).
+  - `auth_key`: `blake3::derive_key("fastdesk/v1/tunnel-auth", &master)` (HMAC-SHA256 over `client_endpoint_id (32B) || host_endpoint_id (32B) || (unix_secs / 60).to_be_bytes() (8B)`, accepting `±1` minute skew).
+- **QR Pairing URI**: `fastdesk://join?data=<base64url_nopad_json>` encoding `{"v":1,"passphrase","rendezvous_url","relay_url","invite_code"}`.
+- **Blinded Rendezvous HTTP API**:
+  - `POST /v1/rooms/{namespace_id}/announce` (`X-Invite-Code` header, JSON `{"device_id","ciphertext_b64","ttl_secs":90}`)
+  - `GET /v1/rooms/{namespace_id}/peers` (`X-Invite-Code` header)
+- **`iroh 1.6.0` Tunnel Protocol**:
+  - ALPN: `fastdesk/tunnel/1`
+  - Stream #0 (BiStream): `[0xFD, 0x00, 8B BE unix_secs, 32B HMAC-SHA256]` -> Host replies `[0xFD, 0x01]` or `[0xFD, 0xFF]`.
+  - TCP Proxy BiStream: `[0xFD, 0x01, port_hi, port_lo]` followed by bidirectional TCP stream (`27995` Sidecar, `27984/27989/28010` Apollo).
+  - UDP Datagram framing: `[channel_id, port_hi, port_lo, ...payload]` (`1 = video`, `2 = control`, `3 = audio`).
+
+## Build & Verification Commands
+
+### 1. Rust Core (`rust-core/`)
+
+Run all unit, HTTP integration, and end-to-end `iroh` loopback tunnel tests:
+
+```bash
+cd apps/mobile/rust-core
+RUSTFLAGS="-D warnings" cargo test --all-targets
+cargo build --release
+```
+
+### 2. iOS (`ios/`)
+
+Build static libraries for device & Apple Silicon simulator, combine or link via XcodeGen:
+
+```bash
+# Install Rust iOS targets if needed
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+
+cd apps/mobile/rust-core
+cargo build --release --target aarch64-apple-ios
+cargo build --release --target aarch64-apple-ios-sim
+cargo build --release --target x86_64-apple-ios
+
+# Optional universal simulator fat library
+mkdir -p target/universal-ios/release
+lipo -create \
+  target/aarch64-apple-ios-sim/release/libfastdesk_mobile_core.a \
+  target/x86_64-apple-ios/release/libfastdesk_mobile_core.a \
+  -output target/universal-ios/release/libfastdesk_mobile_core.a
+
+# Generate Xcode project & open
+cd ../ios
+xcodegen generate
+open FastDeskMobile.xcodeproj
+```
+
+### 3. Android (`android/`)
+
+Build JNI `.so` libraries with `cargo-ndk` into `android/app/src/main/jniLibs/` and build the APK:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+
+cd apps/mobile/rust-core
+cargo ndk \
+  -t arm64-v8a \
+  -t armeabi-v7a \
+  -t x86_64 \
+  -o ../android/app/src/main/jniLibs \
+  build --release
+
+cd ../android
+./gradlew assembleDebug
+```
+
+### 4. Mobile Companion Web Simulator (`companion-web/`)
+
+```bash
+cd apps/mobile/companion-web
+npm install
+npm run dev      # Local interactive iPhone & responsive simulator (http://localhost:5178)
+npm run build    # Type-check & production bundle verification
+```

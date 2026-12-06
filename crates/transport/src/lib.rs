@@ -232,6 +232,10 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
             link_mode,
             relay_region,
             rtt_ms,
+            endpoint_id: None,
+            direct_addrs: Vec::new(),
+            relay_url: None,
+            ssh_user: None,
         });
     };
 
@@ -263,6 +267,42 @@ pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
     devices
 }
 
+/// Merge zero-knowledge P2P / LAN discovered peers with optional Tailscale peers.
+/// Deduplicates by device ID or hostname and prefers active P2P/LAN paths.
+pub fn merge_discovered_peers(
+    p2p_peers: Vec<PeerDevice>,
+    tailscale_peers: Vec<PeerDevice>,
+) -> Vec<PeerDevice> {
+    let mut out = p2p_peers;
+    let mut seen_names: std::collections::HashSet<String> =
+        out.iter().map(|d| d.name.to_lowercase()).collect();
+
+    for ts in tailscale_peers {
+        let norm = ts.name.to_lowercase();
+        if !ts.is_self && seen_names.contains(&norm) {
+            continue;
+        }
+        seen_names.insert(norm);
+        out.push(ts);
+    }
+
+    out.sort_by(|a, b| {
+        let rank = |d: &PeerDevice| -> u8 {
+            if !d.is_self && d.apollo_ready {
+                0
+            } else if !d.is_self && d.online {
+                1
+            } else if d.is_self {
+                2
+            } else {
+                3
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +321,52 @@ mod tests {
         assert_eq!(classify_link_mode(true, false, Some("192.168.1.20:41641"), Some("sg-own")), "lan");
         assert_eq!(classify_link_mode(true, false, Some("143.89.147.100:41641"), Some("sg-own")), "direct");
         assert_eq!(classify_link_mode(true, false, None, Some("sg-own")), "relay");
+    }
+
+    #[test]
+    fn merge_prefers_p2p_over_tailscale_duplicate() {
+        let p2p = vec![PeerDevice {
+            id: "ep123".into(),
+            name: "laptop-rog".into(),
+            os: OsKind::Windows,
+            ip: "ep123".into(),
+            media_port: 27989,
+            sidecar_port: 27995,
+            online: true,
+            is_self: false,
+            apollo_ready: true,
+            codec_summary: "HEVC 10-bit 4:4:4".into(),
+            transport_kind: "P2P".into(),
+            link_mode: "lan".into(),
+            relay_region: "sg-own".into(),
+            rtt_ms: Some(1),
+            endpoint_id: Some("ep123".into()),
+            direct_addrs: vec![],
+            relay_url: None,
+            ssh_user: None,
+        }];
+        let ts = vec![PeerDevice {
+            id: "ts1".into(),
+            name: "LAPTOP-ROG".into(),
+            os: OsKind::Windows,
+            ip: "100.1.2.3".into(),
+            media_port: 27989,
+            sidecar_port: 27995,
+            online: true,
+            is_self: false,
+            apollo_ready: true,
+            codec_summary: "HEVC".into(),
+            transport_kind: "Tailscale".into(),
+            link_mode: "direct".into(),
+            relay_region: "sg-own".into(),
+            rtt_ms: Some(12),
+            endpoint_id: None,
+            direct_addrs: vec![],
+            relay_url: None,
+            ssh_user: None,
+        }];
+        let merged = merge_discovered_peers(p2p, ts);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].transport_kind, "P2P");
     }
 }

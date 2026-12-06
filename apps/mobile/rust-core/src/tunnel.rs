@@ -1,0 +1,744 @@
+use crate::crypto::{
+    WorkspaceKeys, FRAME_AUTH_DENIED, FRAME_AUTH_OK, FRAME_MAGIC, FRAME_TCP_PROXY,
+};
+use crate::rendezvous::DiscoveredPeer;
+use bytes::{BufMut, Bytes, BytesMut};
+use iroh::endpoint::{presets, Connection};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Notify;
+
+pub const FASTDESK_TUNNEL_ALPN: &[u8] = b"fastdesk/tunnel/1";
+
+pub const CHANNEL_VIDEO: u8 = 1;
+pub const CHANNEL_CONTROL: u8 = 2;
+pub const CHANNEL_AUDIO: u8 = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TunnelConnectResult {
+    pub session_id: u64,
+    pub peer_endpoint_id: String,
+    pub link_mode: String,
+    pub rtt_ms: u32,
+    pub local_sidecar_port: u16,
+    pub local_media_http_port: u16,
+    pub local_media_https_port: u16,
+    pub local_rtsp_port: u16,
+    pub local_video_udp_port: u16,
+    pub local_control_udp_port: u16,
+    pub local_audio_udp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TunnelStatus {
+    pub session_id: u64,
+    pub connected: bool,
+    pub peer_endpoint_id: String,
+    pub link_mode: String,
+    pub rtt_ms: u32,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub local_sidecar_port: u16,
+    pub local_media_http_port: u16,
+    pub local_media_https_port: u16,
+    pub local_rtsp_port: u16,
+    pub local_video_udp_port: u16,
+    pub local_control_udp_port: u16,
+    pub local_audio_udp_port: u16,
+}
+
+pub fn encode_tcp_proxy_header(remote_port: u16) -> [u8; 4] {
+    let [hi, lo] = remote_port.to_be_bytes();
+    [FRAME_MAGIC, FRAME_TCP_PROXY, hi, lo]
+}
+
+pub fn decode_tcp_proxy_header(header: &[u8; 4]) -> Result<u16, String> {
+    if header[0] != FRAME_MAGIC || header[1] != FRAME_TCP_PROXY {
+        return Err(format!(
+            "invalid TCP proxy header [{:#04x}, {:#04x}]",
+            header[0], header[1]
+        ));
+    }
+    Ok(u16::from_be_bytes([header[2], header[3]]))
+}
+
+pub fn encode_udp_datagram_frame(channel_id: u8, remote_port: u16, payload: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(3 + payload.len());
+    let [hi, lo] = remote_port.to_be_bytes();
+    buf.put_u8(channel_id);
+    buf.put_u8(hi);
+    buf.put_u8(lo);
+    buf.extend_from_slice(payload);
+    buf.freeze()
+}
+
+pub fn decode_udp_datagram_frame(frame: &[u8]) -> Result<(u8, u16, &[u8]), String> {
+    if frame.len() < 3 {
+        return Err("UDP datagram frame too short (< 3 bytes)".into());
+    }
+    let channel_id = frame[0];
+    if !matches!(channel_id, CHANNEL_VIDEO | CHANNEL_CONTROL | CHANNEL_AUDIO) {
+        return Err(format!("unknown UDP channel_id: {channel_id}"));
+    }
+    let port = u16::from_be_bytes([frame[1], frame[2]]);
+    Ok((channel_id, port, &frame[3..]))
+}
+
+pub fn parse_relay_url(raw: &str) -> Result<Option<RelayUrl>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let url = RelayUrl::from_str(trimmed).map_err(|e| format!("invalid relay_url '{trimmed}': {e}"))?;
+    Ok(Some(url))
+}
+
+pub async fn build_iroh_endpoint(
+    relay_url: Option<&str>,
+    listen_alpn: bool,
+) -> Result<Endpoint, String> {
+    let mut builder = Endpoint::builder(presets::N0);
+    if listen_alpn {
+        builder = builder.alpns(vec![FASTDESK_TUNNEL_ALPN.to_vec()]);
+    }
+    if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(url) = parse_relay_url(raw_relay)? {
+            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from_iter([url])));
+        }
+    }
+    builder
+        .bind()
+        .await
+        .map_err(|e| format!("iroh endpoint bind failed: {e}"))
+}
+
+pub fn build_endpoint_addr(
+    endpoint_id_str: &str,
+    direct_addrs: &[String],
+    relay_url: Option<&str>,
+) -> Result<EndpointAddr, String> {
+    let id = EndpointId::from_str(endpoint_id_str.trim())
+        .map_err(|e| format!("invalid peer endpoint_id: {e}"))?;
+    let mut addrs: Vec<TransportAddr> = Vec::new();
+    for raw in direct_addrs {
+        if let Ok(sa) = raw.trim().parse::<SocketAddr>() {
+            addrs.push(TransportAddr::Ip(sa));
+        }
+    }
+    if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(url) = parse_relay_url(raw_relay)? {
+            addrs.push(TransportAddr::Relay(url));
+        }
+    }
+    Ok(EndpointAddr::from_parts(id, addrs))
+}
+
+pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
+    let paths = conn.paths();
+    if let Some(p) = paths.iter().find(|p| p.is_selected()) {
+        let rtt_ms = p.rtt().as_millis().max(1) as u32;
+        if p.is_relay() {
+            return ("relay".into(), rtt_ms);
+        }
+        if let TransportAddr::Ip(sa) = p.remote_addr() {
+            match sa.ip() {
+                IpAddr::V4(v4) => {
+                    if v4.is_private() || v4.is_loopback() || v4.is_link_local() {
+                        return ("lan".into(), rtt_ms);
+                    }
+                    let octets = v4.octets();
+                    if octets[0] == 143 && octets[1] == 89 {
+                        return ("campus".into(), rtt_ms);
+                    }
+                }
+                IpAddr::V6(v6) => {
+                    if v6.is_loopback() {
+                        return ("lan".into(), rtt_ms);
+                    }
+                }
+            }
+            return ("direct".into(), rtt_ms);
+        }
+        return ("direct".into(), rtt_ms);
+    }
+    ("direct".into(), 1)
+}
+
+fn unix_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub async fn authenticate_client_connection(
+    endpoint: &Endpoint,
+    conn: &Connection,
+    keys: &WorkspaceKeys,
+    host_endpoint_id: EndpointId,
+) -> Result<(), String> {
+    let client_bytes: [u8; 32] = *endpoint.id().as_bytes();
+    let host_bytes: [u8; 32] = *host_endpoint_id.as_bytes();
+    let auth_frame = keys.build_tunnel_auth_frame(&client_bytes, &host_bytes, unix_secs_now());
+
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("open auth stream #0: {e}"))?;
+    send.write_all(&auth_frame)
+        .await
+        .map_err(|e| format!("write auth frame: {e}"))?;
+    send.finish()
+        .map_err(|e| format!("finish auth stream: {e}"))?;
+
+    let mut reply = [0u8; 2];
+    tokio::time::timeout(Duration::from_secs(8), recv.read_exact(&mut reply))
+        .await
+        .map_err(|_| "tunnel auth reply timeout".to_string())?
+        .map_err(|e| format!("read auth reply: {e}"))?;
+
+    if reply == [FRAME_MAGIC, FRAME_AUTH_OK] {
+        Ok(())
+    } else if reply == [FRAME_MAGIC, FRAME_AUTH_DENIED] {
+        Err("tunnel auth denied: invalid workspace passphrase or expired clock".into())
+    } else {
+        Err(format!("unexpected auth reply: {reply:?}"))
+    }
+}
+
+pub async fn verify_incoming_tunnel_auth(
+    endpoint: &Endpoint,
+    conn: &Connection,
+    keys: &WorkspaceKeys,
+) -> Result<(), String> {
+    let (mut send, mut recv) = conn
+        .accept_bi()
+        .await
+        .map_err(|e| format!("accept auth stream #0: {e}"))?;
+    let mut frame = [0u8; 42];
+    recv.read_exact(&mut frame)
+        .await
+        .map_err(|e| format!("read auth frame: {e}"))?;
+
+    let client_bytes: [u8; 32] = *conn.remote_id().as_bytes();
+    let host_bytes: [u8; 32] = *endpoint.id().as_bytes();
+    let ok = keys.verify_tunnel_auth_frame(&client_bytes, &host_bytes, &frame, unix_secs_now());
+    let reply = if ok {
+        [FRAME_MAGIC, FRAME_AUTH_OK]
+    } else {
+        [FRAME_MAGIC, FRAME_AUTH_DENIED]
+    };
+    let _ = send.write_all(&reply).await;
+    let _ = send.finish();
+    if ok {
+        Ok(())
+    } else {
+        conn.close(1u32.into(), b"auth denied");
+        Err("incoming tunnel auth denied".into())
+    }
+}
+
+pub struct TunnelSession {
+    pub session_id: u64,
+    pub peer_endpoint_id: String,
+    pub endpoint: Endpoint,
+    pub conn: Connection,
+    pub closed: Arc<AtomicBool>,
+    pub shutdown: Arc<Notify>,
+    pub tx_bytes: Arc<AtomicU64>,
+    pub rx_bytes: Arc<AtomicU64>,
+    pub local_sidecar_port: u16,
+    pub local_media_http_port: u16,
+    pub local_media_https_port: u16,
+    pub local_rtsp_port: u16,
+    pub local_video_udp_port: u16,
+    pub local_control_udp_port: u16,
+    pub local_audio_udp_port: u16,
+}
+
+impl TunnelSession {
+    pub fn status(&self) -> TunnelStatus {
+        let connected = !self.closed.load(Ordering::Relaxed) && self.conn.close_reason().is_none();
+        let (link_mode, rtt_ms) = if connected {
+            classify_connection_path(&self.conn)
+        } else {
+            ("offline".into(), 0)
+        };
+        TunnelStatus {
+            session_id: self.session_id,
+            connected,
+            peer_endpoint_id: self.peer_endpoint_id.clone(),
+            link_mode,
+            rtt_ms,
+            tx_bytes: self.tx_bytes.load(Ordering::Relaxed),
+            rx_bytes: self.rx_bytes.load(Ordering::Relaxed),
+            local_sidecar_port: self.local_sidecar_port,
+            local_media_http_port: self.local_media_http_port,
+            local_media_https_port: self.local_media_https_port,
+            local_rtsp_port: self.local_rtsp_port,
+            local_video_udp_port: self.local_video_udp_port,
+            local_control_udp_port: self.local_control_udp_port,
+            local_audio_udp_port: self.local_audio_udp_port,
+        }
+    }
+
+    pub async fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.shutdown.notify_waiters();
+        self.conn.close(0u32.into(), b"client disconnect");
+        self.endpoint.close().await;
+    }
+}
+
+async fn spawn_tcp_forwarder(
+    remote_port: u16,
+    conn: Connection,
+    closed: Arc<AtomicBool>,
+    shutdown: Arc<Notify>,
+    tx_bytes: Arc<AtomicU64>,
+    rx_bytes: Arc<AtomicU64>,
+) -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("bind tcp loopback for port {remote_port}: {e}"))?;
+    let local_port = listener
+        .local_addr()
+        .map_err(|e| format!("tcp local_addr: {e}"))?
+        .port();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                res = listener.accept() => {
+                    let Ok((stream, _)) = res else { break; };
+                    if closed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let conn = conn.clone();
+                    let tx = tx_bytes.clone();
+                    let rx = rx_bytes.clone();
+                    tokio::spawn(async move {
+                        let _ = handle_tcp_stream(stream, remote_port, conn, tx, rx).await;
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(local_port)
+}
+
+async fn handle_tcp_stream(
+    stream: TcpStream,
+    remote_port: u16,
+    conn: Connection,
+    tx_bytes: Arc<AtomicU64>,
+    rx_bytes: Arc<AtomicU64>,
+) -> Result<(), String> {
+    let _ = stream.set_nodelay(true);
+    let (mut q_send, mut q_recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("open_bi for tcp port {remote_port}: {e}"))?;
+    let hdr = encode_tcp_proxy_header(remote_port);
+    q_send
+        .write_all(&hdr)
+        .await
+        .map_err(|e| format!("write tcp proxy header: {e}"))?;
+
+    let (mut tcp_r, mut tcp_w) = stream.into_split();
+
+    let up = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match tcp_r.read(&mut buf).await {
+                Ok(0) => {
+                    let _ = q_send.finish();
+                    break;
+                }
+                Ok(n) => {
+                    if q_send.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let down = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match q_recv.read(&mut buf).await {
+                Ok(None) | Ok(Some(0)) => break,
+                Ok(Some(n)) => {
+                    if tcp_w.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tcp_w.shutdown().await;
+    });
+
+    let _ = tokio::join!(up, down);
+    Ok(())
+}
+
+struct UdpChannelSlot {
+    socket: Arc<UdpSocket>,
+    remote_port: u16,
+    peer_addr: Mutex<Option<SocketAddr>>,
+}
+
+async fn bind_udp_slot(remote_port: u16) -> Result<(u16, Arc<UdpChannelSlot>), String> {
+    let sock = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("bind udp loopback for {remote_port}: {e}"))?;
+    let port = sock
+        .local_addr()
+        .map_err(|e| format!("udp local_addr: {e}"))?
+        .port();
+    Ok((
+        port,
+        Arc::new(UdpChannelSlot {
+            socket: Arc::new(sock),
+            remote_port,
+            peer_addr: Mutex::new(None),
+        }),
+    ))
+}
+
+fn spawn_udp_uplink(
+    channel_id: u8,
+    slot: Arc<UdpChannelSlot>,
+    conn: Connection,
+    shutdown: Arc<Notify>,
+    tx_bytes: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        loop {
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                res = slot.socket.recv_from(&mut buf) => {
+                    let Ok((n, src)) = res else { break; };
+                    if let Ok(mut guard) = slot.peer_addr.lock() {
+                        *guard = Some(src);
+                    }
+                    let frame = encode_udp_datagram_frame(channel_id, slot.remote_port, &buf[..n]);
+                    if conn.send_datagram(frame).is_ok() {
+                        tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn spawn_udp_downlink(
+    conn: Connection,
+    video_slot: Arc<UdpChannelSlot>,
+    control_slot: Arc<UdpChannelSlot>,
+    audio_slot: Arc<UdpChannelSlot>,
+    shutdown: Arc<Notify>,
+    rx_bytes: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                res = conn.read_datagram() => {
+                    let Ok(bytes) = res else { break; };
+                    let Ok((channel_id, _port, payload)) = decode_udp_datagram_frame(&bytes) else {
+                        continue;
+                    };
+                    let target_slot = match channel_id {
+                        CHANNEL_VIDEO => &video_slot,
+                        CHANNEL_CONTROL => &control_slot,
+                        CHANNEL_AUDIO => &audio_slot,
+                        _ => continue,
+                    };
+                    let peer_opt = target_slot.peer_addr.lock().ok().and_then(|g| *g);
+                    if let Some(peer) = peer_opt {
+                        if target_slot.socket.send_to(payload, peer).await.is_ok() {
+                            rx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+pub struct TunnelRegistry {
+    next_id: AtomicU64,
+    sessions: Mutex<HashMap<u64, Arc<TunnelSession>>>,
+}
+
+impl Default for TunnelRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TunnelRegistry {
+    pub fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn connect_peer(
+        &self,
+        keys: &WorkspaceKeys,
+        peer: &DiscoveredPeer,
+    ) -> Result<TunnelConnectResult, String> {
+        let relay_opt = if peer.relay_url.trim().is_empty() {
+            None
+        } else {
+            Some(peer.relay_url.as_str())
+        };
+        let endpoint = build_iroh_endpoint(relay_opt, false).await?;
+        let addr = build_endpoint_addr(&peer.endpoint_id, &peer.direct_addrs, relay_opt)?;
+        let host_id = addr.id;
+
+        let conn = tokio::time::timeout(
+            Duration::from_secs(12),
+            endpoint.connect(addr, FASTDESK_TUNNEL_ALPN),
+        )
+        .await
+        .map_err(|_| "iroh connect timed out".to_string())?
+        .map_err(|e| format!("iroh connect failed: {e}"))?;
+
+        if let Err(e) = authenticate_client_connection(&endpoint, &conn, keys, host_id).await {
+            conn.close(1u32.into(), b"auth failed");
+            endpoint.close().await;
+            return Err(e);
+        }
+
+        let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let closed = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(Notify::new());
+        let tx_bytes = Arc::new(AtomicU64::new(0));
+        let rx_bytes = Arc::new(AtomicU64::new(0));
+
+        let sidecar_port = if peer.sidecar_port == 0 { 27995 } else { peer.sidecar_port };
+        let media_http_port = if peer.media_port == 0 { 27989 } else { peer.media_port };
+        let media_https_port = media_http_port.saturating_sub(5);
+        let rtsp_port = media_http_port.saturating_add(21);
+
+        let local_sidecar_port = spawn_tcp_forwarder(
+            sidecar_port,
+            conn.clone(),
+            closed.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+            rx_bytes.clone(),
+        )
+        .await?;
+        let local_media_http_port = spawn_tcp_forwarder(
+            media_http_port,
+            conn.clone(),
+            closed.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+            rx_bytes.clone(),
+        )
+        .await?;
+        let local_media_https_port = spawn_tcp_forwarder(
+            media_https_port,
+            conn.clone(),
+            closed.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+            rx_bytes.clone(),
+        )
+        .await?;
+        let local_rtsp_port = spawn_tcp_forwarder(
+            rtsp_port,
+            conn.clone(),
+            closed.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+            rx_bytes.clone(),
+        )
+        .await?;
+
+        let (local_video_udp_port, video_slot) =
+            bind_udp_slot(media_http_port.saturating_add(9)).await?;
+        let (local_control_udp_port, control_slot) =
+            bind_udp_slot(media_http_port.saturating_add(10)).await?;
+        let (local_audio_udp_port, audio_slot) =
+            bind_udp_slot(media_http_port.saturating_add(11)).await?;
+
+        spawn_udp_uplink(
+            CHANNEL_VIDEO,
+            video_slot.clone(),
+            conn.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+        );
+        spawn_udp_uplink(
+            CHANNEL_CONTROL,
+            control_slot.clone(),
+            conn.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+        );
+        spawn_udp_uplink(
+            CHANNEL_AUDIO,
+            audio_slot.clone(),
+            conn.clone(),
+            shutdown.clone(),
+            tx_bytes.clone(),
+        );
+        spawn_udp_downlink(
+            conn.clone(),
+            video_slot,
+            control_slot,
+            audio_slot,
+            shutdown.clone(),
+            rx_bytes.clone(),
+        );
+
+        let (link_mode, rtt_ms) = classify_connection_path(&conn);
+        let session = Arc::new(TunnelSession {
+            session_id,
+            peer_endpoint_id: peer.endpoint_id.clone(),
+            endpoint,
+            conn,
+            closed,
+            shutdown,
+            tx_bytes,
+            rx_bytes,
+            local_sidecar_port,
+            local_media_http_port,
+            local_media_https_port,
+            local_rtsp_port,
+            local_video_udp_port,
+            local_control_udp_port,
+            local_audio_udp_port,
+        });
+
+        self.sessions
+            .lock()
+            .expect("tunnel registry lock")
+            .insert(session_id, session);
+
+        Ok(TunnelConnectResult {
+            session_id,
+            peer_endpoint_id: peer.endpoint_id.clone(),
+            link_mode,
+            rtt_ms,
+            local_sidecar_port,
+            local_media_http_port,
+            local_media_https_port,
+            local_rtsp_port,
+            local_video_udp_port,
+            local_control_udp_port,
+            local_audio_udp_port,
+        })
+    }
+
+    pub fn status(&self, session_id: u64) -> Option<TunnelStatus> {
+        self.sessions
+            .lock()
+            .expect("tunnel registry lock")
+            .get(&session_id)
+            .map(|s| s.status())
+    }
+
+    pub async fn disconnect(&self, session_id: u64) -> bool {
+        let removed = self
+            .sessions
+            .lock()
+            .expect("tunnel registry lock")
+            .remove(&session_id);
+        if let Some(sess) = removed {
+            sess.close().await;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Host-side handler helper (used in integration tests and host verification)
+/// that verifies Stream #0 HMAC auth, proxies TCP BiStreams (`[0xFD, 0x01, port_hi, port_lo]`),
+/// and echoes or forwards UDP datagrams (`[channel_id, port_hi, port_lo, ...payload]`).
+pub async fn serve_test_host_connection(
+    endpoint: Endpoint,
+    conn: Connection,
+    keys: WorkspaceKeys,
+    tcp_target_override: Option<SocketAddr>,
+    udp_echo: bool,
+) -> Result<(), String> {
+    verify_incoming_tunnel_auth(&endpoint, &conn, &keys).await?;
+
+    let conn_for_udp = conn.clone();
+    let udp_task = tokio::spawn(async move {
+        while let Ok(bytes) = conn_for_udp.read_datagram().await {
+            if let Ok((channel_id, port, payload)) = decode_udp_datagram_frame(&bytes) {
+                if udp_echo {
+                    let reply = encode_udp_datagram_frame(channel_id, port, payload);
+                    let _ = conn_for_udp.send_datagram(reply);
+                }
+            }
+        }
+    });
+
+    while let Ok((mut q_send, mut q_recv)) = conn.accept_bi().await {
+        let target_override = tcp_target_override;
+        tokio::spawn(async move {
+            let mut hdr = [0u8; 4];
+            if q_recv.read_exact(&mut hdr).await.is_err() {
+                return;
+            }
+            let Ok(port) = decode_tcp_proxy_header(&hdr) else {
+                return;
+            };
+            let target = target_override
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
+            let Ok(stream) = TcpStream::connect(target).await else {
+                return;
+            };
+            let (mut tcp_r, mut tcp_w) = stream.into_split();
+            let up = tokio::spawn(async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                while let Ok(Some(n)) = q_recv.read(&mut buf).await {
+                    if n == 0 || tcp_w.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = tcp_w.shutdown().await;
+            });
+            let down = tokio::spawn(async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                while let Ok(n) = tcp_r.read(&mut buf).await {
+                    if n == 0 || q_send.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = q_send.finish();
+            });
+            let _ = tokio::join!(up, down);
+        });
+    }
+
+    udp_task.abort();
+    Ok(())
+}

@@ -17,9 +17,24 @@ export interface PeerDevice {
   apollo_ready: boolean;
   codec_summary: string;
   transport_kind: string;
-  link_mode: string; // "lan" | "direct" | "relay" | "local" | "offline"
+  link_mode: string; // "lan" | "campus" | "direct" | "relay" | "local" | "offline"
   relay_region: string;
   rtt_ms: number | null;
+  endpoint_id?: string | null;
+  direct_addrs?: string[];
+  relay_url?: string | null;
+  ssh_user?: string | null;
+}
+
+export interface WorkspaceConfig {
+  passphrase: string;
+  rendezvous_url: string;
+  relay_url: string;
+  invite_code: string;
+  device_name: string;
+  enable_lan_mdns: boolean;
+  enable_tailscale_fallback: boolean;
+  host_mode_enabled: boolean;
 }
 
 export interface StreamConfig {

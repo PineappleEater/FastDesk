@@ -1,0 +1,24 @@
+# FastDesk Zero-Knowledge Rendezvous & Invite-Gated iroh Relay Configuration
+# Server admin CANNOT decrypt friend room hostnames, IPs, screenshots, or video/clipboard traffic.
+
+relay_bind = "0.0.0.0:3340"
+rendezvous_bind = "0.0.0.0:3341"
+# Set to your server's public IP or HTTPS domain:
+public_relay_url = "http://52.220.1.233:3340"
+region_label = "sg-own"
+
+# Set require_invite = true and populate invite_codes to protect your AWS bandwidth bill!
+require_invite = true
+invite_codes = [
+  "FASTDESK-OWN-ADMIN",
+  "FRIEND-ALPHA-2026",
+  "FRIEND-BETA-2026"
+]
+
+# Cap relayed traffic per client (Mbps). Direct LAN/Campus/NAT-punched P2P is ALWAYS uncapped.
+relay_client_max_mbps = 25
+
+# Monthly relay quota per invite code in GB (AWS Lightsail Singapore protection)
+monthly_quota_gb = 30
+max_peers_per_room = 32
+max_rooms = 4096

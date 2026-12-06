@@ -17,6 +17,12 @@ pub fn load_trust_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn load_trust_token_or_placeholder() -> String {
+    // When running via zero-knowledge P2P tunnel, the host sidecar process injects its own
+    // local X-FastDesk-Token after validating Stream #0 Workspace HMAC.
+    load_trust_token().unwrap_or_else(|| "workspace-tunneled".to_string())
+}
+
 fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
@@ -47,8 +53,7 @@ pub async fn auto_pair_via_sidecar(
     sidecar_port: u16,
     device_name: &str,
 ) -> Result<(), String> {
-    let token = load_trust_token()
-        .ok_or_else(|| "本机缺少 FastDesk trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(15)?;
 
     let pin = generate_pin();
@@ -120,9 +125,7 @@ pub async fn auto_pair_via_sidecar(
 }
 
 pub async fn set_remote_privacy(ip: &str, sidecar_port: u16, enabled: bool) {
-    let Some(token) = load_trust_token() else {
-        return;
-    };
+    let token = load_trust_token_or_placeholder();
     let Ok(client) = build_http(3) else {
         return;
     };
@@ -202,7 +205,7 @@ pub async fn push_clipboard_payload(
     sidecar_port: u16,
     payload: &ClipboardPayload,
 ) -> Result<(), String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(8)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/clipboard");
     let resp = client
@@ -224,7 +227,7 @@ pub async fn fetch_preview(
     refresh: bool,
     max_width: u32,
 ) -> Result<Value, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(10)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/preview");
     let resp = client
@@ -258,7 +261,7 @@ pub async fn send_system_action(
     action: &str,
     enabled: Option<bool>,
 ) -> Result<(), String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/system-action");
     let resp = client
@@ -276,7 +279,7 @@ pub async fn send_system_action(
 }
 
 pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
     let resp = client
@@ -298,7 +301,7 @@ pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, Str
 }
 
 pub async fn set_display_scale(ip: &str, sidecar_port: u16, percent: u32) -> Result<Value, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
     let resp = client
@@ -325,7 +328,7 @@ pub async fn list_remote_files(
     sidecar_port: u16,
     path: Option<String>,
 ) -> Result<Value, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(8)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/files/list");
     let mut req = client.get(&url).bearer_auth(&token);
@@ -355,7 +358,7 @@ pub async fn upload_remote_file(
     filename: &str,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(120)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/files/upload");
     let resp = client
@@ -384,7 +387,7 @@ pub async fn download_remote_file(
     remote_path: &str,
     local_save_path: &Path,
 ) -> Result<u64, String> {
-    let token = load_trust_token().ok_or_else(|| "缺少 trust_token.txt".to_string())?;
+    let token = load_trust_token_or_placeholder();
     let client = build_http(120)?;
     let url = format!("http://{ip}:{sidecar_port}/v1/files/download");
     let resp = client
@@ -419,9 +422,7 @@ pub fn spawn_clipboard_sync(
     paused: Arc<AtomicBool>,
     history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
 ) {
-    let Some(token) = load_trust_token() else {
-        return;
-    };
+    let token = load_trust_token_or_placeholder();
     let Ok(client) = build_http(4) else {
         return;
     };

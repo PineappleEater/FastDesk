@@ -17,3 +17,5 @@ base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 fastdesk-clipboard = { path = "../clipboard" }
+fastdesk-p2p = { path = "../p2p" }
+fastdesk-proto = { path = "../proto" }

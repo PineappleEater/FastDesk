@@ -1,0 +1,487 @@
+import Foundation
+
+enum RustBridgeError: LocalizedError {
+    case message(String)
+    case decodeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let m): return m
+        case .decodeFailed(let m): return "数据解析失败: \(m)"
+        }
+    }
+}
+
+private struct GenericOkResp: Codable {
+    var ok: Bool
+    var error: String?
+}
+
+private struct DeriveResp: Codable {
+    var ok: Bool
+    var namespace_id: String?
+    var meta_key_hex: String?
+    var auth_key_hex: String?
+    var error: String?
+}
+
+private struct ParseQrResp: Codable {
+    var ok: Bool
+    var v: Int?
+    var passphrase: String?
+    var rendezvous_url: String?
+    var relay_url: String?
+    var invite_code: String?
+    var error: String?
+}
+
+private struct BuildQrResp: Codable {
+    var ok: Bool
+    var uri: String?
+    var error: String?
+}
+
+private struct PeersResp: Codable {
+    var ok: Bool
+    var peers: [PeerDevice]?
+    var error: String?
+}
+
+private struct ConnectResp: Codable {
+    var ok: Bool
+    var session_id: UInt64?
+    var peer_endpoint_id: String?
+    var link_mode: String?
+    var rtt_ms: UInt32?
+    var local_sidecar_port: UInt16?
+    var local_media_http_port: UInt16?
+    var local_media_https_port: UInt16?
+    var local_rtsp_port: UInt16?
+    var local_video_udp_port: UInt16?
+    var local_control_udp_port: UInt16?
+    var local_audio_udp_port: UInt16?
+    var error: String?
+}
+
+enum RustCoreBridge {
+    private static func consumeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
+        guard let ptr else { return "" }
+        defer { fastdesk_mobile_free_string(ptr) }
+        return String(cString: ptr)
+    }
+
+    private static func decodeJSON<T: Decodable>(_ raw: String, as type: T.Type) throws -> T {
+        guard let data = raw.data(using: .utf8) else {
+            throw RustBridgeError.decodeFailed("invalid utf-8")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func generatePassphrase() -> String {
+        consumeString(fastdesk_mobile_generate_passphrase())
+    }
+
+    static func deriveNamespaceId(passphrase: String) throws -> String {
+        let raw = passphrase.withCString { cPass in
+            consumeString(fastdesk_mobile_derive_workspace_json(cPass))
+        }
+        let resp = try decodeJSON(raw, as: DeriveResp.self)
+        guard resp.ok, let ns = resp.namespace_id else {
+            throw RustBridgeError.message(resp.error ?? "derive failed")
+        }
+        return ns
+    }
+
+    static func parseQrURI(_ uri: String) throws -> QrPayloadModel {
+        let raw = uri.withCString { cUri in
+            consumeString(fastdesk_mobile_parse_qr_uri(cUri))
+        }
+        let resp = try decodeJSON(raw, as: ParseQrResp.self)
+        guard resp.ok, let pass = resp.passphrase else {
+            throw RustBridgeError.message(resp.error ?? "二维码解析失败")
+        }
+        return QrPayloadModel(
+            v: resp.v ?? 1,
+            passphrase: pass,
+            rendezvous_url: resp.rendezvous_url ?? "",
+            relay_url: resp.relay_url ?? "",
+            invite_code: resp.invite_code ?? ""
+        )
+    }
+
+    static func buildQrURI(_ payload: QrPayloadModel) throws -> String {
+        let encoded = try JSONEncoder().encode(payload)
+        guard let jsonStr = String(data: encoded, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode qr json")
+        }
+        let raw = jsonStr.withCString { cJson in
+            consumeString(fastdesk_mobile_build_qr_uri(cJson))
+        }
+        let resp = try decodeJSON(raw, as: BuildQrResp.self)
+        guard resp.ok, let uri = resp.uri else {
+            throw RustBridgeError.message(resp.error ?? "生成二维码失败")
+        }
+        return uri
+    }
+
+    static func fetchPeers(config: WorkspaceConfig, selfDeviceId: String) async throws -> [PeerDevice] {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = config.rendezvousURL.withCString { cRv in
+                config.inviteCode.withCString { cInv in
+                    config.passphrase.withCString { cPass in
+                        selfDeviceId.withCString { cSelf in
+                            consumeString(fastdesk_mobile_rendezvous_peers(cRv, cInv, cPass, cSelf))
+                        }
+                    }
+                }
+            }
+            let resp = try decodeJSON(raw, as: PeersResp.self)
+            guard resp.ok else {
+                throw RustBridgeError.message(resp.error ?? "获取设备列表失败")
+            }
+            return resp.peers ?? []
+        }.value
+    }
+
+    static func connectPeer(passphrase: String, peer: PeerDevice) async throws -> TunnelConnectionInfo {
+        let peerData = try JSONEncoder().encode(peer)
+        guard let peerJson = String(data: peerData, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode peer")
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            let raw = passphrase.withCString { cPass in
+                peerJson.withCString { cPeer in
+                    consumeString(fastdesk_mobile_connect_peer(cPass, cPeer))
+                }
+            }
+            let resp = try decodeJSON(raw, as: ConnectResp.self)
+            guard resp.ok,
+                  let sid = resp.session_id,
+                  let ep = resp.peer_endpoint_id,
+                  let lm = resp.link_mode,
+                  let sidecar = resp.local_sidecar_port,
+                  let httpPort = resp.local_media_http_port,
+                  let httpsPort = resp.local_media_https_port,
+                  let rtspPort = resp.local_rtsp_port,
+                  let vPort = resp.local_video_udp_port,
+                  let cPort = resp.local_control_udp_port,
+                  let aPort = resp.local_audio_udp_port
+            else {
+                throw RustBridgeError.message(resp.error ?? "隧道握手失败")
+            }
+            return TunnelConnectionInfo(
+                session_id: sid,
+                peer_endpoint_id: ep,
+                link_mode: lm,
+                rtt_ms: resp.rtt_ms ?? 0,
+                local_sidecar_port: sidecar,
+                local_media_http_port: httpPort,
+                local_media_https_port: httpsPort,
+                local_rtsp_port: rtspPort,
+                local_video_udp_port: vPort,
+                local_control_udp_port: cPort,
+                local_audio_udp_port: aPort
+            )
+        }.value
+    }
+
+    static func disconnectPeer(sessionId: UInt64) {
+        Task.detached(priority: .utility) {
+            _ = fastdesk_mobile_disconnect_peer(sessionId)
+        }
+    }
+
+    static func fetchPreview(baseURL: String, trustToken: String, refresh: Bool, maxWidth: UInt32 = 640) async throws -> PreviewPayload {
+        try await Task.detached(priority: .utility) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_sidecar_preview(cBase, cTok, refresh, maxWidth))
+                }
+            }
+            let res = try decodeJSON(raw, as: PreviewPayload.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "获取预览图失败")
+            }
+            return res
+        }.value
+    }
+
+    static func getClipboard(baseURL: String, trustToken: String, sinceSha: String) async throws -> ClipboardFetchResponse {
+        try await Task.detached(priority: .utility) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    sinceSha.withCString { cSha in
+                        consumeString(fastdesk_mobile_sidecar_get_clipboard(cBase, cTok, cSha))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: ClipboardFetchResponse.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "读取远端剪贴板失败")
+            }
+            return res
+        }.value
+    }
+
+    static func pushClipboardText(baseURL: String, trustToken: String, text: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    text.withCString { cTxt in
+                        consumeString(fastdesk_mobile_sidecar_push_clipboard_text(cBase, cTok, cTxt))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "推送文本剪贴板失败")
+            }
+        }.value
+    }
+
+    static func pushClipboardPNG(baseURL: String, trustToken: String, data: Data) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = data.withUnsafeBytes { rawBuf in
+                baseURL.withCString { cBase in
+                    trustToken.withCString { cTok in
+                        let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress
+                        return consumeString(
+                            fastdesk_mobile_sidecar_push_clipboard_png(cBase, cTok, ptr, data.count)
+                        )
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "推送图片剪贴板失败")
+            }
+        }.value
+    }
+
+    static func listFiles(baseURL: String, trustToken: String, path: String) async throws -> RemoteDirListing {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    path.withCString { cPath in
+                        consumeString(fastdesk_mobile_sidecar_list_files(cBase, cTok, cPath))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: RemoteDirListing.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "列远端目录失败")
+            }
+            return res
+        }.value
+    }
+
+    static func uploadFile(baseURL: String, trustToken: String, remoteDir: String, filename: String, data: Data) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = data.withUnsafeBytes { rawBuf in
+                baseURL.withCString { cBase in
+                    trustToken.withCString { cTok in
+                        remoteDir.withCString { cDir in
+                            filename.withCString { cName in
+                                let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress
+                                return consumeString(
+                                    fastdesk_mobile_sidecar_upload_file(cBase, cTok, cDir, cName, ptr, data.count)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "上传文件失败")
+            }
+        }.value
+    }
+
+    static func downloadFile(baseURL: String, trustToken: String, remotePath: String) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let buf = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    remotePath.withCString { cPath in
+                        fastdesk_mobile_sidecar_download_file(cBase, cTok, cPath)
+                    }
+                }
+            }
+            defer { fastdesk_mobile_free_bytes(buf) }
+            if let errPtr = buf.error {
+                throw RustBridgeError.message(String(cString: errPtr))
+            }
+            guard let ptr = buf.ptr, buf.len > 0 else {
+                return Data()
+            }
+            return Data(bytes: ptr, count: buf.len)
+        }.value
+    }
+
+    static func setPrivacy(baseURL: String, trustToken: String, enabled: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_sidecar_set_privacy(cBase, cTok, enabled))
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "隐私屏设置失败")
+            }
+        }.value
+    }
+
+    static func sendSystemAction(baseURL: String, trustToken: String, action: String, enabled: Bool?) async throws {
+        let tri: Int32 = enabled.map { $0 ? 1 : 0 } ?? -1
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    action.withCString { cAct in
+                        consumeString(fastdesk_mobile_sidecar_system_action(cBase, cTok, cAct, tri))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "系统指令失败")
+            }
+        }.value
+    }
+
+    static func getDisplayScale(baseURL: String, trustToken: String) async throws -> DisplayScaleInfo {
+        try await Task.detached(priority: .utility) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_sidecar_get_display_scale(cBase, cTok))
+                }
+            }
+            let res = try decodeJSON(raw, as: DisplayScaleInfo.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "读取远端缩放失败")
+            }
+            return res
+        }.value
+    }
+
+    static func setDisplayScale(baseURL: String, trustToken: String, percent: UInt32) async throws -> DisplayScaleInfo {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_sidecar_set_display_scale(cBase, cTok, percent))
+                }
+            }
+            let res = try decodeJSON(raw, as: DisplayScaleInfo.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "设置远端缩放失败")
+            }
+            return res
+        }.value
+    }
+
+    static func shortcutEvents(name: String) -> [DecodedInputEvent] {
+        var buffer = Array(repeating: FdInputEvent(), count: 12)
+        let count = name.withCString { cName in
+            buffer.withUnsafeMutableBufferPointer { ptr in
+                fastdesk_mobile_shortcut_events(cName, ptr.baseAddress, ptr.count)
+            }
+        }
+        return buffer.prefix(count).compactMap(decodeCEvent)
+    }
+
+    static func decodeCEvent(_ ev: FdInputEvent) -> DecodedInputEvent? {
+        switch ev.kind {
+        case UInt8(FD_INPUT_MOUSE_MOVE_REL):
+            return .mouseMoveRel(dx: ev.a, dy: ev.b)
+        case UInt8(FD_INPUT_MOUSE_MOVE_ABS):
+            return .mouseMoveAbs(x: ev.a, y: ev.b, refW: ev.c, refH: ev.d)
+        case UInt8(FD_INPUT_MOUSE_BUTTON):
+            return .mouseButton(pressed: ev.u8_a == 0x07, button: ev.u8_b)
+        case UInt8(FD_INPUT_HIGH_RES_SCROLL):
+            return .highResScroll(deltaV: ev.a, deltaH: ev.b)
+        case UInt8(FD_INPUT_KEYBOARD):
+            return .keyboard(vk: ev.a, down: ev.u8_a != 0, modifiers: ev.u8_b)
+        case UInt8(FD_INPUT_VIEWPORT_CHANGED):
+            return .viewportChanged(zoom: ev.f_a, panX: ev.f_b, panY: ev.f_c)
+        default:
+            return nil
+        }
+    }
+}
+
+final class TouchTranslatorWrapper {
+    private var handle: OpaquePointer?
+
+    init(mode: TouchControlMode, viewSize: CGSize, streamSize: CGSize) {
+        self.handle = fastdesk_mobile_touch_create(
+            UInt8(mode.rawValue),
+            Float(max(viewSize.width, 1)),
+            Float(max(viewSize.height, 1)),
+            UInt16(max(streamSize.width, 1)),
+            UInt16(max(streamSize.height, 1))
+        )
+    }
+
+    deinit {
+        if let handle {
+            fastdesk_mobile_touch_destroy(handle)
+        }
+    }
+
+    func setMode(_ mode: TouchControlMode) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_set_mode(handle, UInt8(mode.rawValue))
+    }
+
+    func setViewport(viewSize: CGSize, streamSize: CGSize) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_set_viewport(
+            handle,
+            Float(max(viewSize.width, 1)),
+            Float(max(viewSize.height, 1)),
+            UInt16(max(streamSize.width, 1)),
+            UInt16(max(streamSize.height, 1))
+        )
+    }
+
+    func process(points: [FdTouchPoint], nowMs: UInt64) -> [DecodedInputEvent] {
+        guard let handle else { return [] }
+        var out = Array(repeating: FdInputEvent(), count: 32)
+        let count = points.withUnsafeBufferPointer { ptBuf in
+            out.withUnsafeMutableBufferPointer { outBuf in
+                fastdesk_mobile_touch_process(
+                    handle,
+                    ptBuf.baseAddress,
+                    ptBuf.count,
+                    nowMs,
+                    outBuf.baseAddress,
+                    outBuf.count
+                )
+            }
+        }
+        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    func tickLongPress(nowMs: UInt64) -> [DecodedInputEvent] {
+        guard let handle else { return [] }
+        var out = Array(repeating: FdInputEvent(), count: 8)
+        let count = out.withUnsafeMutableBufferPointer { outBuf in
+            fastdesk_mobile_touch_tick_long_press(handle, nowMs, outBuf.baseAddress, outBuf.count)
+        }
+        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    func setDragLock(_ enabled: Bool) -> [DecodedInputEvent] {
+        guard let handle else { return [] }
+        var out = Array(repeating: FdInputEvent(), count: 4)
+        let count = out.withUnsafeMutableBufferPointer { outBuf in
+            fastdesk_mobile_touch_set_drag_lock(handle, enabled, outBuf.baseAddress, outBuf.count)
+        }
+        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    func resetZoom() -> DecodedInputEvent? {
+        guard let handle else { return nil }
+        return RustCoreBridge.decodeCEvent(fastdesk_mobile_touch_reset_zoom(handle))
+    }
+}

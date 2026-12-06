@@ -1,0 +1,24 @@
+[package]
+name = "fastdesk-relay-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "fastdesk-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+dashmap = "6"
+iroh-base = { version = "1.6.0", default-features = false, features = ["key", "relay"] }
+iroh-relay = { version = "1.6.0", features = ["server"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

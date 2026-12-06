@@ -1,0 +1,203 @@
+use fastdesk_p2p::crypto::{decrypt_meta, derive_workspace_keys, encrypt_meta};
+use fastdesk_p2p::rendezvous::{announce_self, fetch_workspace_peers};
+use fastdesk_p2p::tunnel::{
+    spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge,
+};
+use fastdesk_proto::{DeviceAnnouncement, OsKind};
+use fastdesk_relay_server::{start_fastdesk_server, RelayServerSettings};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
+
+#[tokio::test]
+async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
+    // 1. Boot self-hosted FastDesk blinded rendezvous + iroh relay with invite gating
+    let srv = start_fastdesk_server(RelayServerSettings {
+        relay_bind: "127.0.0.1:0".into(),
+        rendezvous_bind: "127.0.0.1:0".into(),
+        require_invite: true,
+        invite_codes: vec!["INV-TEST-2026".into()],
+        relay_client_max_mbps: 0,
+        monthly_quota_gb: 5,
+        ..Default::default()
+    })
+    .await
+    .expect("start fastdesk server");
+
+    let relay_url = srv.relay_url.to_string();
+    let rv_url = srv.rendezvous_url.clone();
+
+    let friend_keys = derive_workspace_keys("friend-passphrase-123").unwrap();
+    let admin_wrong_keys = derive_workspace_keys("admin-own-passphrase-999").unwrap();
+
+    // 2. Bind two iroh nodes (Friend Host & Friend Client) backed by self-hosted relay
+    let host_node = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        invite_code: Some("INV-TEST-2026".into()),
+        insecure_relay_tls: false,
+        key_path: None,
+        ephemeral_key: true,
+    })
+    .await
+    .expect("bind host iroh node");
+
+    let client_node = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        invite_code: Some("INV-TEST-2026".into()),
+        insecure_relay_tls: false,
+        key_path: None,
+        ephemeral_key: true,
+    })
+    .await
+    .expect("bind client iroh node");
+
+    // 3. Spin up local echo TCP + UDP servers simulating Sidecar/Apollo on host
+    let echo_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sidecar_port = echo_tcp.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = echo_tcp.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+
+    // Pick a free base port `media_port` such that media_port + 9 is unused on localhost
+    let udp_mock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_port = udp_mock.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        while let Ok((n, src)) = udp_mock.recv_from(&mut buf).await {
+            let mut reply = b"ACK:".to_vec();
+            reply.extend_from_slice(&buf[..n]);
+            let _ = udp_mock.send_to(&reply, src).await;
+        }
+    });
+    let fake_media_port = udp_port.saturating_sub(9);
+
+    let mut host_cfg = HostTunnelConfig::for_apollo_and_sidecar(
+        friend_keys.auth_key,
+        27989,
+        sidecar_port,
+        Some("LOCAL-SECRET-XYZ".into()),
+    );
+    host_cfg.allowed_udp_ports.insert(udp_port);
+    let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let _accept = spawn_host_acceptor(host_node.endpoint.clone(), slot);
+
+    // 4. Friend Host announces encrypted metadata to server; verify Server Admin CANNOT decrypt it!
+    let ann = DeviceAnnouncement {
+        device_id: host_node.endpoint_id().to_string(),
+        hostname: "Friends-Secret-PC".into(),
+        os: OsKind::Windows,
+        endpoint_id: host_node.endpoint_id().to_string(),
+        direct_addrs: host_node.direct_addrs(),
+        relay_url: Some(relay_url.clone()),
+        media_port: fake_media_port,
+        sidecar_port,
+        codec_summary: "HEVC 10-bit 4:4:4".into(),
+        ssh_user: None,
+        updated_at: 0,
+    };
+    announce_self(&rv_url, "INV-TEST-2026", &friend_keys, &ann, 90)
+        .await
+        .expect("announce failed");
+
+    // Server room only holds ciphertext; wrong passphrase yields 0 peers!
+    let admin_view = fetch_workspace_peers(&rv_url, "INV-TEST-2026", &admin_wrong_keys)
+        .await
+        .expect("fetch peers");
+    assert!(admin_view.is_empty());
+
+    // Ensure raw server store cannot be decrypted with wrong key
+    {
+        let room = srv.state.rooms.get(&friend_keys.namespace_id).unwrap();
+        let stored = room.get(&ann.device_id).unwrap();
+        assert!(!stored.ciphertext_b64.contains("Friends-Secret-PC"));
+        assert!(decrypt_meta::<DeviceAnnouncement>(&admin_wrong_keys.meta_key, &stored.ciphertext_b64).is_err());
+    }
+
+    // Friend fetches & decrypts cleanly
+    let peers = fetch_workspace_peers(&rv_url, "INV-TEST-2026", &friend_keys)
+        .await
+        .expect("friend fetch peers");
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].hostname, "Friends-Secret-PC");
+
+    // 5. Unauthorized client with wrong auth_key MUST be rejected at Stream #0
+    let bad_dial = TunnelBridge::connect(
+        &client_node,
+        &ann.endpoint_id,
+        &ann.direct_addrs,
+        ann.relay_url.as_deref(),
+        &admin_wrong_keys.auth_key,
+        fake_media_port,
+        sidecar_port,
+    )
+    .await;
+    assert!(bad_dial.is_err());
+
+    // 6. Authorized client dials host & exchanges TCP HTTP (with sidecar token injection) + UDP bursts
+    let bridge = TunnelBridge::connect(
+        &client_node,
+        &ann.endpoint_id,
+        &ann.direct_addrs,
+        ann.relay_url.as_deref(),
+        &friend_keys.auth_key,
+        fake_media_port,
+        sidecar_port,
+    )
+    .await
+    .expect("authorized bridge connect");
+
+    // Verify TCP forwarding & automatic X-FastDesk-Token injection
+    let local_tcp = bridge.local_tcp_port(sidecar_port);
+    let mut tcp = tokio::net::TcpStream::connect(format!("{}:{local_tcp}", bridge.local_ip))
+        .await
+        .expect("connect bridged tcp");
+    tcp.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = vec![0u8; 1024];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), tcp.read(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
+    let resp_str = String::from_utf8_lossy(&resp[..n]);
+    assert!(resp_str.contains("X-FastDesk-Token: LOCAL-SECRET-XYZ"));
+
+    // Verify 25 x 1024-byte UDP datagrams roundtrip cleanly through iroh datagram tunnel
+    let local_udp = bridge.local_udp_port(udp_port);
+    let cli_udp = UdpSocket::bind(format!("{}:0", bridge.local_ip))
+        .await
+        .unwrap();
+    cli_udp
+        .connect(format!("{}:{local_udp}", bridge.local_ip))
+        .await
+        .unwrap();
+    let mut ok_count = 0usize;
+    let payload = vec![0xABu8; 1024];
+    for seq in 0u8..25 {
+        let mut msg = vec![seq];
+        msg.extend_from_slice(&payload[..1000]);
+        cli_udp.send(&msg).await.unwrap();
+        let mut rbuf = vec![0u8; 1500];
+        if let Ok(Ok(rn)) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cli_udp.recv(&mut rbuf),
+        )
+        .await
+        {
+            if &rbuf[..4] == b"ACK:" && rbuf[4] == seq && rn == 4 + 1001 {
+                ok_count += 1;
+            }
+        }
+    }
+    assert!(ok_count >= 20, "expected >=20 UDP echoed datagrams, got {ok_count}");
+
+    let _unused = encrypt_meta(&friend_keys.meta_key, &ann);
+    drop(bridge);
+    srv.shutdown().await;
+}

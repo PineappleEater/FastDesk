@@ -19,6 +19,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1", features = ["time"] }
 dirs = "6"
 fastdesk-proto = { path = "../../../crates/proto" }
+fastdesk-p2p = { path = "../../../crates/p2p" }
 fastdesk-transport = { path = "../../../crates/transport" }
 fastdesk-input-map = { path = "../../../crates/input-map" }
 fastdesk-clipboard = { path = "../../../crates/clipboard" }
@@ -26,3 +27,6 @@ fastdesk-moonlight-client = { path = "../../../crates/moonlight-client" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fastdesk-render-mac = { path = "../../../crates/render-mac" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+fastdesk-render-win = { path = "../../../crates/render-win" }

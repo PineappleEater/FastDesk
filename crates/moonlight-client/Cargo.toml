@@ -3,6 +3,10 @@ name = "fastdesk-moonlight-client"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+vendored-openssl = ["openssl/vendored"]
+
 [dependencies]
 serde.workspace = true
 openssl = "0.10"

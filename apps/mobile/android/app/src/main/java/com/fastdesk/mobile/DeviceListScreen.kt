@@ -1,0 +1,508 @@
+package com.fastdesk.mobile
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.provider.Settings
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DeviceListScreen(
+    config: WorkspaceConfig,
+    namespaceId: String,
+    themePreference: ThemePreference,
+    onThemeCycle: () -> Unit,
+    onEditWorkspace: () -> Unit,
+    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val selfDeviceId = remember {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-mobile"
+    }
+
+    var peers by remember { mutableStateOf<List<PeerDevice>>(emptyList()) }
+    var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var refreshing by remember { mutableStateOf(false) }
+    var connectingId by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showQrDialog by remember { mutableStateOf(false) }
+
+    var utilityPeer by remember { mutableStateOf<PeerDevice?>(null) }
+    var utilityTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
+    var showFilesSheet by remember { mutableStateOf(false) }
+    var showClipboardSheet by remember { mutableStateOf(false) }
+
+    fun refreshPeers() {
+        scope.launch {
+            refreshing = true
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.rendezvousPeers(
+                    config.rendezvousUrl,
+                    config.inviteCode,
+                    config.passphrase,
+                    selfDeviceId
+                )
+            }
+            val parsed = runCatching {
+                NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
+            }.getOrNull()
+            if (parsed?.ok == true) {
+                peers = parsed.peers
+                errorMsg = null
+            } else {
+                errorMsg = parsed?.error ?: "发现设备失败"
+            }
+            refreshing = false
+        }
+    }
+
+    LaunchedEffect(namespaceId) {
+        refreshPeers()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("我的桌面", fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    IconButton(onClick = { showQrDialog = true }) {
+                        Icon(Icons.Outlined.QrCode2, contentDescription = "分享二维码")
+                    }
+                    IconButton(onClick = onThemeCycle) {
+                        Icon(
+                            imageVector = when (themePreference) {
+                                ThemePreference.LIGHT -> Icons.Outlined.LightMode
+                                ThemePreference.DARK -> Icons.Outlined.DarkMode
+                                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
+                            },
+                            contentDescription = "切换主题"
+                        )
+                    }
+                    IconButton(onClick = { refreshPeers() }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
+                    }
+                    IconButton(onClick = onEditWorkspace) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "工作区设置")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16A34A))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "端到端空间 ${namespaceId.take(8)}…${namespaceId.takeLast(6)}",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                config.relayUrl.ifBlank { "iroh 默认中继" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        if (refreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
+            }
+
+            if (errorMsg != null) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            errorMsg ?: "",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            if (peers.isEmpty() && !refreshing) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.DesktopWindows,
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text("暂未发现同工作区在线桌面", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "请确保被控桌面已使用相同密语加入同一房间。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FilledTonalButton(onClick = { refreshPeers() }) {
+                                Text("重新扫描")
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(peers, key = { it.device_id }) { peer ->
+                PeerCard(
+                    peer = peer,
+                    previewBitmap = previews[peer.device_id],
+                    connecting = connectingId == peer.device_id,
+                    busy = connectingId != null,
+                    onConnect = {
+                        scope.launch {
+                            connectingId = peer.device_id
+                            val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
+                            val raw = withContext(Dispatchers.IO) {
+                                NativeCore.connectPeer(config.passphrase, peerJson)
+                            }
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+                            }.getOrNull()
+                            connectingId = null
+                            if (res?.ok == true) {
+                                onConnectPeer(peer, res)
+                            } else {
+                                errorMsg = res?.error ?: "连接失败"
+                            }
+                        }
+                    },
+                    onOpenFiles = {
+                        scope.launch {
+                            connectingId = peer.device_id
+                            val tun = ensureUtilityTunnel(config.passphrase, peer, utilityPeer, utilityTunnel)
+                            connectingId = null
+                            if (tun != null) {
+                                utilityPeer = peer
+                                utilityTunnel = tun
+                                showFilesSheet = true
+                            } else {
+                                errorMsg = "文件侧通道握手失败"
+                            }
+                        }
+                    },
+                    onOpenClipboard = {
+                        scope.launch {
+                            connectingId = peer.device_id
+                            val tun = ensureUtilityTunnel(config.passphrase, peer, utilityPeer, utilityTunnel)
+                            connectingId = null
+                            if (tun != null) {
+                                utilityPeer = peer
+                                utilityTunnel = tun
+                                showClipboardSheet = true
+                            } else {
+                                errorMsg = "剪贴板侧通道握手失败"
+                            }
+                        }
+                    },
+                    onRefreshPreview = {
+                        scope.launch {
+                            val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
+                            val bmp = withContext(Dispatchers.IO) {
+                                val connRaw = NativeCore.connectPeer(config.passphrase, peerJson)
+                                val tun = runCatching {
+                                    NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
+                                }.getOrNull() ?: return@withContext null
+                                try {
+                                    val prevRaw = NativeCore.sidecarPreview(
+                                        tun.sidecarBaseUrl(),
+                                        config.trustToken,
+                                        true,
+                                        640
+                                    )
+                                    val prev = runCatching {
+                                        NativeCore.json.decodeFromString(PreviewResp.serializer(), prevRaw)
+                                    }.getOrNull()
+                                    val b64 = prev?.data_base64 ?: return@withContext null
+                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                } finally {
+                                    NativeCore.disconnectPeer(tun.session_id)
+                                }
+                            }
+                            if (bmp != null) {
+                                previews = previews + (peer.device_id to bmp)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    if (showQrDialog) {
+        QrGeneratorDialog(config = config, onDismiss = { showQrDialog = false })
+    }
+
+    if (showFilesSheet && utilityPeer != null && utilityTunnel != null) {
+        FileTransferSheet(
+            hostName = utilityPeer!!.hostname,
+            baseUrl = utilityTunnel!!.sidecarBaseUrl(),
+            trustToken = config.trustToken,
+            onDismiss = { showFilesSheet = false }
+        )
+    }
+
+    if (showClipboardSheet && utilityPeer != null && utilityTunnel != null) {
+        ClipboardSyncSheet(
+            hostName = utilityPeer!!.hostname,
+            baseUrl = utilityTunnel!!.sidecarBaseUrl(),
+            trustToken = config.trustToken,
+            onDismiss = { showClipboardSheet = false }
+        )
+    }
+}
+
+private suspend fun ensureUtilityTunnel(
+    passphrase: String,
+    peer: PeerDevice,
+    currentPeer: PeerDevice?,
+    currentTunnel: TunnelConnectResp?
+): TunnelConnectResp? {
+    if (currentTunnel != null && currentPeer?.device_id == peer.device_id) {
+        return currentTunnel
+    }
+    val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
+    val raw = withContext(Dispatchers.IO) {
+        NativeCore.connectPeer(passphrase, peerJson)
+    }
+    return runCatching {
+        NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+    }.getOrNull()?.takeIf { it.ok }
+}
+
+@Composable
+private fun PeerCard(
+    peer: PeerDevice,
+    previewBitmap: Bitmap?,
+    connecting: Boolean,
+    busy: Boolean,
+    onConnect: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenClipboard: () -> Unit,
+    onRefreshPreview: () -> Unit
+) {
+    val badgeColor = when {
+        !peer.online -> Color(0xFF6B7280)
+        peer.link_mode == "lan" || peer.link_mode == "campus" -> Color(0xFF16A34A)
+        peer.link_mode == "relay" -> Color(0xFFD97706)
+        else -> Color(0xFF2563EB)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(144.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF14161B))
+            ) {
+                if (previewBitmap != null) {
+                    Image(
+                        bitmap = previewBitmap.asImageBitmap(),
+                        contentDescription = peer.hostname,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.5f),
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            if (peer.online) peer.codec_summary.ifBlank { "HEVC 10-bit 4:4:4" } else "主机离线",
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (peer.online) Color(0xFF22C55E) else Color.Gray)
+                            )
+                            Text(
+                                if (peer.online) "在线" else "离线",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            peer.linkBadgeText(),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text(
+                        "${peer.os} · ${peer.codec_summary.ifBlank { "H.264 / HEVC" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onConnect,
+                    enabled = peer.online && !busy
+                ) {
+                    if (connecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text("连接桌面")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenFiles,
+                    enabled = peer.online && !busy,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("文件传输", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenClipboard,
+                    enabled = peer.online && !busy,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("剪贴板", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onRefreshPreview,
+                    enabled = peer.online && !busy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}

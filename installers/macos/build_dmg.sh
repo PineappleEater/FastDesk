@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT_DIR="$ROOT_DIR/dist-release"
+APP_NAME="FastDesk.app"
+APP_DIR="$OUT_DIR/$APP_NAME"
+DMG_STAGING="$OUT_DIR/dmg-root"
+ARCH="$(uname -m)"
+VERSION="0.1.0"
+DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
+
+echo "[1/5] Building FastDesk frontend assets..."
+cd "$ROOT_DIR/apps/desktop"
+npm ci --prefer-offline >/dev/null 2>&1 || npm install
+npm run build
+
+echo "[2/5] Building static-linked release binary (zero Homebrew dylibs)..."
+OPENSSL_PREFIX="${OPENSSL_DIR:-$(brew --prefix openssl@3)}"
+OPUS_PREFIX="${OPUS_ROOT_DIR:-$(brew --prefix opus)}"
+if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
+  echo "ERROR: static archives missing (expected libcrypto.a in $OPENSSL_PREFIX/lib and libopus.a in $OPUS_PREFIX/lib)"
+  exit 1
+fi
+
+cd "$ROOT_DIR"
+OPENSSL_STATIC=1 \
+OPENSSL_DIR="$OPENSSL_PREFIX" \
+OPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+OPUS_ROOT_DIR="$OPUS_PREFIX" \
+cargo build --release -p fastdesk-desktop
+
+BIN_PATH="$ROOT_DIR/target/release/fastdesk-desktop"
+if [ ! -x "$BIN_PATH" ]; then
+  echo "ERROR: release binary missing at $BIN_PATH"
+  exit 1
+fi
+
+echo "[3/5] Running zero-Homebrew dynamic library audit (otool -L)..."
+OTOOL_OUT="$(otool -L "$BIN_PATH")"
+echo "$OTOOL_OUT"
+if echo "$OTOOL_OUT" | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' >/dev/null; then
+  echo "ERROR: Binary still references external Homebrew/local dylibs! Refusing to package."
+  exit 1
+fi
+
+echo "[4/5] Assembling $APP_NAME and ad-hoc signing..."
+rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGING"
+
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/fastdesk-desktop"
+cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
+printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
+
+cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>FastDesk</string>
+  <key>CFBundleExecutable</key>
+  <string>fastdesk-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.fastdesk.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>FastDesk</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>FastDesk Pairing Link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>fastdesk</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
+
+echo "[5/5] Creating compressed DMG installer..."
+cp -R "$APP_DIR" "$DMG_STAGING/"
+ln -s /Applications "$DMG_STAGING/Applications"
+hdiutil create \
+  -volname "FastDesk" \
+  -srcfolder "$DMG_STAGING" \
+  -ov -format UDZO \
+  "$DMG_PATH" >/dev/null
+rm -rf "$DMG_STAGING"
+
+ls -lh "$DMG_PATH"
+echo "DONE: $DMG_PATH"

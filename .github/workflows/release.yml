@@ -1,0 +1,133 @@
+name: FastDesk Multi-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  macos-dmg:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: bash scripts/setup-deps.sh || git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install OpenSSL 3 & Opus static libs
+        run: brew install openssl@3 opus
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build & verify static macOS DMG
+        run: bash installers/macos/build_dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-macos
+          path: dist-release/*.dmg
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        shell: bash
+        run: git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install OpenSSL & Opus via vcpkg
+        shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows-static-md opus:x64-windows-static-md
+          echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+          echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+          echo "OPUS_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+          echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build desktop & sidecar release
+        shell: pwsh
+        run: |
+          cd apps/desktop
+          npm install
+          npm run build
+          cd ../..
+          cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installers\windows\FastDesk-Setup.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-windows
+          path: dist-release/*.exe
+
+  linux-relay-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build fastdesk-server
+        run: cargo build --release -p fastdesk-relay-server
+      - name: Package fastdesk-server
+        run: |
+          mkdir -p dist-release
+          cp target/release/fastdesk-server dist-release/fastdesk-server-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-server
+          path: dist-release/fastdesk-server-linux-x64
+
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Build Rust Android NDK libs
+        run: |
+          cargo install cargo-ndk
+          cd apps/mobile/rust-core
+          cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
+      - name: Build Android APK
+        run: |
+          cd apps/mobile/android
+          chmod +x gradlew || gradle wrapper
+          ./gradlew assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-android
+          path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+
+  ios-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Build Rust iOS staticlib
+        run: |
+          cd apps/mobile/rust-core
+          cargo build --release --target aarch64-apple-ios
+      - name: Generate Xcode project and package unsigned IPA
+        run: |
+          cd apps/mobile/ios
+          xcodegen generate
+          xcodebuild -project FastDeskMobile.xcodeproj -scheme FastDeskMobile -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR=build clean build
+          mkdir -p Payload ../../../dist-release
+          cp -R build/FastDeskMobile.app Payload/
+          zip -qry ../../../dist-release/FastDesk-iOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-ios
+          path: dist-release/FastDesk-iOS.ipa

@@ -1,0 +1,57 @@
+name: FastDeskMobile
+options:
+  bundleIdPrefix: com.fastdesk
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    PRODUCT_NAME: FastDeskMobile
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    SWIFT_OBJC_BRIDGING_HEADER: FastDeskMobile/Bridging-Header.h
+    HEADER_SEARCH_PATHS:
+      - "$(SRCROOT)/../rust-core/include"
+    LIBRARY_SEARCH_PATHS:
+      - "$(SRCROOT)/../rust-core/target/aarch64-apple-ios/release"
+      - "$(SRCROOT)/../rust-core/target/aarch64-apple-ios-sim/release"
+      - "$(SRCROOT)/../rust-core/target/universal-ios/release"
+    OTHER_LDFLAGS:
+      - "-lfastdesk_mobile_core"
+      - "-framework"
+      - "AVFoundation"
+      - "-framework"
+      - "CoreMedia"
+      - "-framework"
+      - "CoreVideo"
+      - "-framework"
+      - "VideoToolbox"
+      - "-framework"
+      - "CoreImage"
+      - "-framework"
+      - "Metal"
+      - "-framework"
+      - "SystemConfiguration"
+      - "-framework"
+      - "Security"
+      - "-resolv"
+
+targets:
+  FastDeskMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: FastDeskMobile/Sources
+    info:
+      path: FastDeskMobile/Info.plist
+    settings:
+      base:
+        INFOPLIST_FILE: FastDeskMobile/Info.plist
+        DEVELOPMENT_ASSET_PATHS: ""
+        ENABLE_BITCODE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
