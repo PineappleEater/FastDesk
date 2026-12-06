@@ -680,6 +680,41 @@ body.orb-mode {
   animation: toastSlideUp 180ms var(--ease-out);
 }
 
+.uu-modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.22);
+  backdrop-filter: blur(4px);
+  z-index: 45;
+  display: grid;
+  place-items: center;
+  animation: contentFadeIn 150ms ease;
+}
+
+.uu-modal {
+  width: 340px;
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e6e8ec;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.uu-pin-code {
+  text-align: center;
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  padding: 12px 0;
+  border-radius: 6px;
+  background: #f5f6f8;
+  color: #1a1b1e;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ================= STREAM TOP BAR & CONTROL CENTER (TIGHT MACOS RADII + MOTION) ================= */
 
 .stream-overlay-root {

@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 fastdesk-proto = { path = "../proto" }
 fastdesk-input-map = { path = "../input-map" }
+fastdesk-moonlight-sys = { path = "../moonlight-sys" }
+fastdesk-moonlight-client = { path = "../moonlight-client" }
 
 [build-dependencies]
 cc = "1"

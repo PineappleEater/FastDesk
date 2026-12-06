@@ -1,0 +1,8 @@
+[package]
+name = "fastdesk-moonlight-sys"
+version.workspace = true
+edition.workspace = true
+links = "moonlight-common-c"
+
+[build-dependencies]
+cmake = "0.1"

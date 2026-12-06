@@ -4,6 +4,8 @@ members = [
     "crates/proto",
     "crates/transport",
     "crates/input-map",
+    "crates/moonlight-sys",
+    "crates/moonlight-client",
     "crates/render-mac",
     "apps/desktop/src-tauri",
 ]

@@ -1,0 +1,11 @@
+[package]
+name = "fastdesk-moonlight-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+openssl = "0.10"
+dirs = "6"
+rand = "0.8"
+hex = "0.4"

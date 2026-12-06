@@ -155,6 +155,13 @@ export default function ConsoleView() {
   const [quickItems, setQuickItems] = useState<QuickPreset[]>([]);
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const [toast, setToast] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [pairModal, setPairModal] = useState<{
+    dev: PeerDevice;
+    pin: string;
+    webUrl: string;
+    status: string;
+  } | null>(null);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -190,6 +197,8 @@ export default function ConsoleView() {
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
 
   async function launchDesktop(dev: PeerDevice, override?: Partial<QuickPreset>) {
+    if (connecting) return;
+    setConnecting(true);
     const usePreset = override?.preset ?? preset;
     const cfg: StreamConfig = {
       host_name: dev.name,
@@ -207,9 +216,41 @@ export default function ConsoleView() {
       privacy_screen: override?.privacy ?? privacyScreen,
     };
     try {
-      await invoke("open_stream_window", { config: cfg });
+      const mode = await invoke<string>("open_stream_window", { config: cfg });
+      if (mode === "live_stream") {
+        showToast(`已连接 ${dev.name} · 120Hz 4:4:4`);
+      }
     } catch (e) {
-      showToast(`连接失败: ${String(e)}`);
+      const err = String(e);
+      if (err.includes("NOT_PAIRED")) {
+        const pin = await invoke<string>("generate_pair_pin");
+        const webUrl = `https://${dev.ip}:${dev.media_port + 1}/pin`;
+        setPairModal({
+          dev,
+          pin,
+          webUrl,
+          status: "等待在被控端 Apollo 网页输入下方 4 位 PIN...",
+        });
+        invoke<string>("pair_host", {
+          ip: dev.ip,
+          mediaPort: dev.media_port,
+          pin,
+        })
+          .then(async () => {
+            setPairModal(null);
+            showToast("配对成功，正在进入桌面...");
+            await invoke("open_stream_window", { config: cfg });
+          })
+          .catch((pe) => {
+            setPairModal((cur) =>
+              cur ? { ...cur, status: `配对失败：${String(pe)}` } : null
+            );
+          });
+      } else {
+        showToast(`连接失败: ${err}`);
+      }
+    } finally {
+      setConnecting(false);
     }
   }
 
@@ -606,6 +647,24 @@ export default function ConsoleView() {
             </div>
           </div>
         </div>
+
+        {pairModal && (
+          <div className="uu-modal-mask" onClick={() => setPairModal(null)}>
+            <div className="uu-modal" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>首次配对 {pairModal.dev.name}</span>
+                <button className="uu-dots-btn" onClick={() => setPairModal(null)}>
+                  <X size={15} />
+                </button>
+              </div>
+              <div className="uu-pin-code">{pairModal.pin}</div>
+              <div style={{ fontSize: 12.5, color: "#5c606a", lineHeight: 1.6 }}>
+                请在浏览器打开 <code style={{ userSelect: "text", color: "#1a1b1e" }}>{pairModal.webUrl}</code>，填入上方 4 位 PIN 并提交，完成后将自动进入桌面。
+              </div>
+              <div style={{ fontSize: 12, color: "#7c818c" }}>{pairModal.status}</div>
+            </div>
+          </div>
+        )}
 
         {toast && <div className="uu-toast">{toast}</div>}
       </main>

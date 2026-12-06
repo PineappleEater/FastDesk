@@ -17,6 +17,7 @@ serde_json.workspace = true
 fastdesk-proto = { path = "../../../crates/proto" }
 fastdesk-transport = { path = "../../../crates/transport" }
 fastdesk-input-map = { path = "../../../crates/input-map" }
+fastdesk-moonlight-client = { path = "../../../crates/moonlight-client" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fastdesk-render-mac = { path = "../../../crates/render-mac" }

@@ -1,20 +1,72 @@
 use fastdesk_input_map::{KeyAction, Modifiers, ShortcutMapper};
+use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::{KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 
+// Ensure static moonlight-common-c crate is linked
+#[allow(unused_imports)]
+use fastdesk_moonlight_sys::MOONLIGHT_LINKED;
+
 #[repr(C)]
 #[derive(Default)]
+struct FastDeskMappedKey {
+    forward: bool,
+    vk_code: u16,
+    modifiers: u8,
+}
+
+#[repr(C)]
 struct FastDeskMacStats {
     active: bool,
+    stream_connected: bool,
     measured_fps: f64,
     frame_time_ms: f64,
+    bitrate_mbps: f64,
     width: u32,
     height: u32,
     mouse_inside: bool,
     mouse_norm_x: f64,
     mouse_norm_y: f64,
     elapsed_secs: u64,
+    status_text: [c_char; 128],
+    codec_label: [c_char; 64],
+}
+
+impl Default for FastDeskMacStats {
+    fn default() -> Self {
+        Self {
+            active: false,
+            stream_connected: false,
+            measured_fps: 0.0,
+            frame_time_ms: 0.0,
+            bitrate_mbps: 0.0,
+            width: 0,
+            height: 0,
+            mouse_inside: false,
+            mouse_norm_x: 0.0,
+            mouse_norm_y: 0.0,
+            elapsed_secs: 0,
+            status_text: [0; 128],
+            codec_label: [0; 64],
+        }
+    }
+}
+
+#[repr(C)]
+struct FastDeskMoonlightParams {
+    address: *const c_char,
+    app_version: *const c_char,
+    gfe_version: *const c_char,
+    rtsp_session_url: *const c_char,
+    codec_mask: i32,
+    width: i32,
+    height: i32,
+    fps: i32,
+    bitrate_kbps: i32,
+    chroma444: bool,
+    rikey: [u8; 16],
+    rikey_id: u32,
 }
 
 #[cfg(target_os = "macos")]
@@ -24,7 +76,8 @@ extern "C" {
         width: f64,
         height: f64,
         orb_ns_window: *mut c_void,
-        key_cb: extern "C" fn(*mut c_void, *const c_char, bool, bool, bool, bool),
+        ml_params: *const FastDeskMoonlightParams,
+        key_cb: extern "C" fn(*mut c_void, *const c_char, u16, bool, bool, bool, bool, bool) -> FastDeskMappedKey,
         closed_cb: extern "C" fn(*mut c_void),
         cb_ctx: *mut c_void,
     ) -> *mut c_void;
@@ -36,6 +89,7 @@ extern "C" {
         privacy: bool,
         chroma444: bool,
         show_hud: bool,
+        audio_muted: bool,
     );
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
@@ -47,6 +101,8 @@ extern "C" {
 
 struct SharedCallbackState {
     host_name: String,
+    host_ip: String,
+    https_port: u16,
     host_os: OsKind,
     keymap_mode: KeymapMode,
     mouse_mode: MouseMode,
@@ -54,20 +110,40 @@ struct SharedCallbackState {
     virtual_display: bool,
     chroma444: bool,
     show_hud: bool,
+    audio_muted: bool,
     last_shortcut: String,
     closed: bool,
+}
+
+fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
+    let mut out = 0u8;
+    if m.shift {
+        out |= 0x01; // MODIFIER_SHIFT
+    }
+    if m.ctrl {
+        out |= 0x02; // MODIFIER_CTRL
+    }
+    if m.alt_or_opt {
+        out |= 0x04; // MODIFIER_ALT
+    }
+    if m.meta_or_cmd {
+        out |= 0x08; // MODIFIER_META
+    }
+    out
 }
 
 extern "C" fn on_native_key(
     ctx: *mut c_void,
     key: *const c_char,
+    default_vk: u16,
+    is_down: bool,
     shift: bool,
     ctrl: bool,
     opt: bool,
     cmd: bool,
-) {
+) -> FastDeskMappedKey {
     if ctx.is_null() || key.is_null() {
-        return;
+        return FastDeskMappedKey::default();
     }
     let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
     let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
@@ -79,10 +155,35 @@ extern "C" fn on_native_key(
             alt_or_opt: opt,
             meta_or_cmd: cmd,
         };
-        guard.last_shortcut = match mapper.map_key(&key_str, mods) {
-            KeyAction::LocalGuard { reason } => format!("[本地保护] {reason}"),
-            KeyAction::Forward { label, .. } => format!("[远端转发] {label}"),
-        };
+        match mapper.map_key(&key_str, mods) {
+            KeyAction::LocalGuard { reason } => {
+                if is_down {
+                    guard.last_shortcut = format!("[本地保护] {reason}");
+                }
+                return FastDeskMappedKey {
+                    forward: false,
+                    vk_code: 0,
+                    modifiers: 0,
+                };
+            }
+            KeyAction::Forward {
+                modifiers, label, ..
+            } => {
+                if is_down && (shift || ctrl || opt || cmd) {
+                    guard.last_shortcut = label;
+                }
+                return FastDeskMappedKey {
+                    forward: true,
+                    vk_code: default_vk,
+                    modifiers: modifiers_to_moonlight_mask(modifiers),
+                };
+            }
+        }
+    }
+    FastDeskMappedKey {
+        forward: true,
+        vk_code: default_vk,
+        modifiers: 0,
     }
 }
 
@@ -91,8 +192,20 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
         return;
     }
     let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
-    if let Ok(mut guard) = state.lock() {
+    let cancel_target = if let Ok(mut guard) = state.lock() {
         guard.closed = true;
+        if !guard.host_ip.is_empty() && guard.https_port > 0 {
+            Some((guard.host_ip.clone(), guard.https_port))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((ip, https_port)) = cancel_target {
+        std::thread::spawn(move || {
+            let _ = cancel_session(&ip, https_port);
+        });
     }
 }
 
@@ -115,6 +228,7 @@ unsafe impl Sync for MacStreamHandle {}
 
 impl MacStreamHandle {
     #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         title: &str,
         host_name: String,
@@ -127,9 +241,16 @@ impl MacStreamHandle {
         privacy_screen: bool,
         virtual_display: bool,
         chroma444: bool,
+        launch: Option<&LaunchSessionInfo>,
     ) -> Self {
+        let (host_ip, https_port) = launch
+            .map(|l| (l.ip.clone(), l.https_port))
+            .unwrap_or_default();
+
         let cb_state = Arc::new(Mutex::new(SharedCallbackState {
             host_name,
+            host_ip,
+            https_port,
             host_os,
             keymap_mode,
             mouse_mode,
@@ -137,23 +258,60 @@ impl MacStreamHandle {
             virtual_display,
             chroma444,
             show_hud: true,
+            audio_muted: false,
             last_shortcut: String::new(),
             closed: false,
         }));
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_state));
         let c_title = CString::new(title).unwrap_or_else(|_| CString::new("FastDesk").unwrap());
-        let raw = unsafe {
-            fastdesk_mac_open_stream(
-                c_title.as_ptr(),
-                width,
-                height,
-                orb_ns_window,
-                on_native_key,
-                on_native_closed,
-                cb_state_ptr as *mut c_void,
-            )
+
+        let raw = if let Some(l) = launch {
+            let c_addr = CString::new(l.ip.as_str()).unwrap();
+            let c_app = CString::new(l.app_version.as_str()).unwrap();
+            let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
+            let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+            let ml_params = FastDeskMoonlightParams {
+                address: c_addr.as_ptr(),
+                app_version: c_app.as_ptr(),
+                gfe_version: c_gfe.as_ptr(),
+                rtsp_session_url: c_rtsp.as_ptr(),
+                codec_mask: l.codec_mask as i32,
+                width: l.width as i32,
+                height: l.height as i32,
+                fps: l.fps as i32,
+                bitrate_kbps: l.bitrate_kbps as i32,
+                chroma444,
+                rikey: l.rikey,
+                rikey_id: l.rikey_id,
+            };
+            unsafe {
+                fastdesk_mac_open_stream(
+                    c_title.as_ptr(),
+                    width,
+                    height,
+                    orb_ns_window,
+                    &ml_params,
+                    on_native_key,
+                    on_native_closed,
+                    cb_state_ptr as *mut c_void,
+                )
+            }
+        } else {
+            unsafe {
+                fastdesk_mac_open_stream(
+                    c_title.as_ptr(),
+                    width,
+                    height,
+                    orb_ns_window,
+                    std::ptr::null(),
+                    on_native_key,
+                    on_native_closed,
+                    cb_state_ptr as *mut c_void,
+                )
+            }
         };
-        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true) };
+
+        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false) };
         Self {
             raw,
             cb_state,
@@ -190,6 +348,7 @@ impl MacStreamHandle {
         virtual_display: bool,
         chroma444: bool,
         show_hud: bool,
+        audio_muted: bool,
     ) {
         if let Ok(mut g) = self.cb_state.lock() {
             g.keymap_mode = keymap_mode;
@@ -198,10 +357,11 @@ impl MacStreamHandle {
             g.virtual_display = virtual_display;
             g.chroma444 = chroma444;
             g.show_hud = show_hud;
+            g.audio_muted = audio_muted;
         }
         #[cfg(target_os = "macos")]
         unsafe {
-            fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444, show_hud);
+            fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444, show_hud, audio_muted);
         }
     }
 
@@ -211,6 +371,9 @@ impl MacStreamHandle {
         unsafe {
             fastdesk_mac_get_stats(self.raw, &mut stats);
         }
+        let codec_str = unsafe { CStr::from_ptr(stats.codec_label.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
         let g = self.cb_state.lock().unwrap();
         StreamTelemetry {
             active: stats.active && !g.closed,
@@ -219,7 +382,9 @@ impl MacStreamHandle {
             frame_time_ms: (stats.frame_time_ms * 100.0).round() / 100.0,
             width: stats.width,
             height: stats.height,
-            chroma: if g.chroma444 {
+            chroma: if !codec_str.is_empty() {
+                codec_str
+            } else if g.chroma444 {
                 "HEVC 10-bit 4:4:4".into()
             } else {
                 "HEVC 4:2:0".into()
@@ -240,6 +405,20 @@ impl MacStreamHandle {
 
 impl Drop for MacStreamHandle {
     fn drop(&mut self) {
+        let cancel_target = if let Ok(g) = self.cb_state.lock() {
+            if !g.host_ip.is_empty() && g.https_port > 0 {
+                Some((g.host_ip.clone(), g.https_port))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((ip, https_port)) = cancel_target {
+            std::thread::spawn(move || {
+                let _ = cancel_session(&ip, https_port);
+            });
+        }
         #[cfg(target_os = "macos")]
         if !self.raw.is_null() {
             let raw = self.raw;

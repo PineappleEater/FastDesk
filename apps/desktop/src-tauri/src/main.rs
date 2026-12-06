@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use fastdesk_moonlight_client::{
+    fetch_server_info, generate_pin, launch_desktop_session, pair_with_host, HostServerInfo,
+};
 use fastdesk_proto::{
     KeymapMode, MouseMode, OsKind, PeerDevice, QualityPreset, StreamConfig, StreamTelemetry,
 };
@@ -16,18 +19,65 @@ struct AppState {
 }
 
 #[tauri::command]
-fn discover_devices() -> Vec<PeerDevice> {
-    discover_tailscale_peers()
+async fn discover_devices() -> Vec<PeerDevice> {
+    tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn open_stream_window(
+async fn check_host_status(ip: String, media_port: u16) -> Result<HostServerInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_server_info(&ip, media_port))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn generate_pair_pin() -> String {
+    generate_pin()
+}
+
+#[tauri::command]
+async fn pair_host(ip: String, media_port: u16, pin: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pair_with_host(&ip, media_port, &pin))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_stream_window(
     app: AppHandle,
     state: State<'_, AppState>,
     config: StreamConfig,
 ) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
+        let chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
+
+        // Try launching real Apollo/Sunshine session on remote hosts
+        let ip = config.host_ip.clone();
+        let port = config.media_port;
+        let w = config.width;
+        let h = config.height;
+        let fps = config.fps;
+        let br = config.bitrate_kbps;
+        let vd = config.virtual_display;
+
+        let launch_res = tauri::async_runtime::spawn_blocking(move || {
+            match fetch_server_info(&ip, port) {
+                Ok(info) => {
+                    if !info.paired {
+                        return Err("NOT_PAIRED".to_string());
+                    }
+                    launch_desktop_session(&ip, port, w, h, fps, br, vd).map(Some)
+                }
+                // Host has no Apollo server running (e.g. local self test) -> open local 120Hz Metal window
+                Err(_) => Ok(None),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
         let orb_win = app
             .get_webview_window("orb")
             .ok_or_else(|| "orb window not found".to_string())?;
@@ -35,7 +85,6 @@ fn open_stream_window(
             .ns_window()
             .map_err(|e| format!("failed to get orb ns_window: {e}"))?;
 
-        let chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
         let title = format!("FastDesk · {}", config.host_name);
 
         let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
@@ -53,9 +102,14 @@ fn open_stream_window(
             config.privacy_screen,
             config.virtual_display,
             chroma444,
+            launch_res.as_ref(),
         );
         *slot = Some(handle);
-        Ok("opened".into())
+        Ok(if launch_res.is_some() {
+            "live_stream".into()
+        } else {
+            "local_metal".into()
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -124,6 +178,7 @@ fn update_stream_options(
     virtual_display: bool,
     chroma444: bool,
     show_hud: bool,
+    audio_muted: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -136,6 +191,7 @@ fn update_stream_options(
                 virtual_display,
                 chroma444,
                 show_hud,
+                audio_muted.unwrap_or(false),
             );
         }
     }
@@ -187,6 +243,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             discover_devices,
+            check_host_status,
+            generate_pair_pin,
+            pair_host,
             open_stream_window,
             close_stream_window,
             set_orb_expanded,

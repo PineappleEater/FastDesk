@@ -61,7 +61,7 @@ export default function OrbView() {
   const [virtualDisplay, setVirtualDisplay] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(false);
   const [showHud, setShowHud] = useState(true);
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(false);
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
 
@@ -94,6 +94,7 @@ export default function OrbView() {
     virtualDisplay?: boolean;
     privacyScreen?: boolean;
     showHud?: boolean;
+    audioMuted?: boolean;
     mouseMode?: MouseMode;
     keymapMode?: KeymapMode;
   }) {
@@ -101,12 +102,14 @@ export default function OrbView() {
     const nextV = patch.virtualDisplay ?? virtualDisplay;
     const nextP = patch.privacyScreen ?? privacyScreen;
     const nextHud = patch.showHud ?? showHud;
+    const nextMuted = patch.audioMuted ?? muted;
     const nextM = patch.mouseMode ?? mouseMode;
     const nextK = patch.keymapMode ?? keymapMode;
     setChroma444(nextChroma);
     setVirtualDisplay(nextV);
     setPrivacyScreen(nextP);
     setShowHud(nextHud);
+    setMuted(nextMuted);
     setMouseMode(nextM);
     setKeymapMode(nextK);
     await invoke("update_stream_options", {
@@ -116,6 +119,7 @@ export default function OrbView() {
       virtualDisplay: nextV,
       chroma444: nextChroma,
       showHud: nextHud,
+      audioMuted: nextMuted,
     });
   }
 
@@ -206,8 +210,8 @@ export default function OrbView() {
         <div className="topbar-right">
           <button
             className="topbar-icon-btn"
-            title={muted ? "取消麦克风静音" : "静音麦克风"}
-            onClick={() => setMuted((m) => !m)}
+            title={muted ? "取消远端声音静音" : "静音远端声音"}
+            onClick={() => pushOptions({ audioMuted: !muted })}
           >
             {muted ? <MicOff size={15} /> : <Mic size={15} />}
           </button>
@@ -286,8 +290,8 @@ export default function OrbView() {
 
             {submenu === "audio" && (
               <div className="cc-submenu" key="audio">
-                <button className="cc-item" onClick={() => setMuted((m) => !m)}>
-                  <span>麦克风静音</span>
+                <button className="cc-item" onClick={() => pushOptions({ audioMuted: !muted })}>
+                  <span>远端声音静音</span>
                   {muted && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>

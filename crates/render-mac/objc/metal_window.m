@@ -1,24 +1,6 @@
-#import <AppKit/AppKit.h>
+#import "fastdesk_mac_internal.h"
 #import <QuartzCore/QuartzCore.h>
-#import <Metal/Metal.h>
-#import <CoreVideo/CoreVideo.h>
 #import <mach/mach_time.h>
-#import <stdatomic.h>
-
-typedef void (*FastDeskKeyCallback)(void *ctx, const char *key, bool shift, bool ctrl, bool opt, bool cmd);
-typedef void (*FastDeskClosedCallback)(void *ctx);
-
-typedef struct {
-    bool active;
-    double measured_fps;
-    double frame_time_ms;
-    uint32_t width;
-    uint32_t height;
-    bool mouse_inside;
-    double mouse_norm_x;
-    double mouse_norm_y;
-    uint64_t elapsed_secs;
-} FastDeskMacStats;
 
 static const CGFloat kTopBarHeight = 40.0;
 
@@ -33,6 +15,87 @@ static void fd_run_on_main(dispatch_block_t block) {
         block();
     } else {
         dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
+// Complete macOS CGKeyCode -> Windows Virtual-Key (VK_*) mapping table
+static uint16_t mac_keycode_to_vk(unsigned short kc) {
+    switch (kc) {
+        case 0x00: return 0x41; // A
+        case 0x0B: return 0x42; // B
+        case 0x08: return 0x43; // C
+        case 0x02: return 0x44; // D
+        case 0x0E: return 0x45; // E
+        case 0x03: return 0x46; // F
+        case 0x05: return 0x47; // G
+        case 0x04: return 0x48; // H
+        case 0x22: return 0x49; // I
+        case 0x26: return 0x4A; // J
+        case 0x28: return 0x4B; // K
+        case 0x25: return 0x4C; // L
+        case 0x2E: return 0x4D; // M
+        case 0x2D: return 0x4E; // N
+        case 0x1F: return 0x4F; // O
+        case 0x23: return 0x50; // P
+        case 0x0C: return 0x51; // Q
+        case 0x0F: return 0x52; // R
+        case 0x01: return 0x53; // S
+        case 0x11: return 0x54; // T
+        case 0x20: return 0x55; // U
+        case 0x09: return 0x56; // V
+        case 0x0D: return 0x57; // W
+        case 0x07: return 0x58; // X
+        case 0x10: return 0x59; // Y
+        case 0x06: return 0x5A; // Z
+        case 0x1D: return 0x30; // 0
+        case 0x12: return 0x31; // 1
+        case 0x13: return 0x32; // 2
+        case 0x14: return 0x33; // 3
+        case 0x15: return 0x34; // 4
+        case 0x17: return 0x35; // 5
+        case 0x16: return 0x36; // 6
+        case 0x1A: return 0x37; // 7
+        case 0x1C: return 0x38; // 8
+        case 0x19: return 0x39; // 9
+        case 0x24: return 0x0D; // Return
+        case 0x30: return 0x09; // Tab
+        case 0x31: return 0x20; // Space
+        case 0x33: return 0x08; // Backspace
+        case 0x35: return 0x1B; // Escape
+        case 0x75: return 0x2E; // Forward Delete
+        case 0x7B: return 0x25; // Left
+        case 0x7C: return 0x27; // Right
+        case 0x7D: return 0x28; // Down
+        case 0x7E: return 0x26; // Up
+        case 0x73: return 0x24; // Home
+        case 0x77: return 0x23; // End
+        case 0x74: return 0x21; // Page Up
+        case 0x79: return 0x22; // Page Down
+        case 0x7A: return 0x70; // F1
+        case 0x78: return 0x71; // F2
+        case 0x63: return 0x72; // F3
+        case 0x76: return 0x73; // F4
+        case 0x60: return 0x74; // F5
+        case 0x61: return 0x75; // F6
+        case 0x62: return 0x76; // F7
+        case 0x64: return 0x77; // F8
+        case 0x65: return 0x78; // F9
+        case 0x6D: return 0x79; // F10
+        case 0x67: return 0x7A; // F11
+        case 0x6F: return 0x7B; // F12
+        case 0x1B: return 0xBD; // -
+        case 0x18: return 0xBB; // =
+        case 0x21: return 0xDB; // [
+        case 0x1E: return 0xDD; // ]
+        case 0x2A: return 0xDC; // backslash
+        case 0x29: return 0xBA; // ;
+        case 0x27: return 0xDE; // '
+        case 0x2B: return 0xBC; // ,
+        case 0x2F: return 0xBE; // .
+        case 0x2C: return 0xBF; // /
+        case 0x32: return 0xC0; // `
+        case 0x39: return 0x14; // Caps Lock
+        default:   return 0;
     }
 }
 
@@ -59,34 +122,19 @@ static NSString *const kFastDeskMSL = @""
 "}\n"
 "fragment float4 fs_main(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {\n"
 "    float2 px = in.uv * float2(u.width, u.height);\n"
-"    // Restrained matte graphite backdrop\n"
 "    float3 bg = mix(float3(0.085, 0.090, 0.102), float3(0.062, 0.066, 0.076), in.uv.y);\n"
 "    float gx = step(0.990, fract(px.x / 72.0));\n"
 "    float gy = step(0.990, fract(px.y / 72.0));\n"
 "    bg += float3(0.022, 0.024, 0.028) * max(gx, gy);\n"
-"    // Clean 120Hz ProMotion reference line\n"
 "    float sweepX = fract(u.time * 0.24);\n"
 "    float bar = exp(-abs(in.uv.x - sweepX) * 220.0);\n"
 "    float3 accent = (u.chroma444 > 0.5) ? float3(0.76, 0.80, 0.86) : float3(0.86, 0.68, 0.42);\n"
 "    bg += accent * bar * 0.16;\n"
-"    // Minimal 1px red/blue 4:4:4 sharpness reference swatch at bottom-left\n"
-"    if (px.x > 28.0 && px.x < 188.0 && px.y > u.height - 64.0 && px.y < u.height - 28.0) {\n"
-"        float stripe = fmod(floor(px.x), 2.0);\n"
-"        float row = fmod(floor(px.y), 4.0);\n"
-"        bg = (row < 2.0) ? ((stripe < 1.0) ? float3(0.82, 0.22, 0.24) : float3(0.07, 0.075, 0.085))\n"
-"                         : ((stripe < 1.0) ? float3(0.24, 0.50, 0.88) : float3(0.07, 0.075, 0.085));\n"
-"    }\n"
-"    // Subtle precision cursor reticle (free absolute mouse)\n"
 "    if (u.mouseInside > 0.5) {\n"
 "        float2 mpx = float2(u.mouseX * u.width, u.mouseY * u.height);\n"
 "        float d = length(px - mpx);\n"
 "        float ring = smoothstep(14.5, 13.5, d) * smoothstep(11.8, 12.8, d);\n"
-"        float chx = (abs(px.x - mpx.x) < 0.8 && abs(px.y - mpx.y) < 18.0) ? 0.35 : 0.0;\n"
-"        float chy = (abs(px.y - mpx.y) < 0.8 && abs(px.x - mpx.x) < 18.0) ? 0.35 : 0.0;\n"
-"        bg += float3(0.85, 0.88, 0.94) * (ring * 0.7 + max(chx, chy));\n"
-"    }\n"
-"    if (u.privacy > 0.5 && px.y < 2.0) {\n"
-"        bg = float3(0.45, 0.48, 0.56);\n"
+"        bg += float3(0.85, 0.88, 0.94) * (ring * 0.65);\n"
 "    }\n"
 "    return float4(bg, 1.0);\n"
 "}\n";
@@ -102,18 +150,18 @@ typedef struct {
     float chroma444;
 } MetalUniforms;
 
-// Click-through native HUD container so it never intercepts mouse clicks on remote taskbar
 @interface FastDeskPassThroughView : NSView
 @end
 @implementation FastDeskPassThroughView
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
-@interface FastDeskMetalView : NSView {
+@interface FastDeskMetalView : NSView <FastDeskVideoTarget> {
 @public
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
+    AVSampleBufferDisplayLayer *_videoLayer;
     CVDisplayLinkRef _displayLink;
     uint64_t _startTick;
     uint64_t _lastFrameTick;
@@ -127,8 +175,12 @@ typedef struct {
     _Atomic bool _privacy;
     _Atomic bool _chroma444;
     _Atomic bool _showHud;
+    _Atomic bool _liveVideo;
+    _Atomic uint32_t _videoW;
+    _Atomic uint32_t _videoH;
     _Atomic uint32_t _drawableW;
     _Atomic uint32_t _drawableH;
+    NSEventModifierFlags _lastModFlags;
     FastDeskKeyCallback _keyCb;
     void *_cbCtx;
     NSTrackingArea *_trackingArea;
@@ -149,7 +201,9 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     (void)dl; (void)now; (void)outputTime; (void)flagsIn; (void)flagsOut;
     @autoreleasepool {
         FastDeskMetalView *view = (__bridge FastDeskMetalView *)ctx;
-        [view renderFrame];
+        if (!atomic_load(&view->_liveVideo)) {
+            [view renderFrame];
+        }
     }
     return kCVReturnSuccess;
 }
@@ -160,6 +214,19 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+
+- (AVSampleBufferDisplayLayer *)videoDisplayLayer { return _videoLayer; }
+
+- (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h {
+    atomic_store(&_liveVideo, active ? true : false);
+    atomic_store(&_videoW, w);
+    atomic_store(&_videoH, h);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _videoLayer.hidden = !active;
+    _videoLayer.frame = self.bounds;
+    [CATransaction commit];
+}
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
@@ -180,6 +247,14 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         ml.displaySyncEnabled = YES;
         ml.maximumDrawableCount = 3;
 
+        // Zero-copy Apple Silicon hardware video layer (HEVC 10-bit 4:4:4 / 4:2:0 / H.264)
+        _videoLayer = [[AVSampleBufferDisplayLayer alloc] init];
+        _videoLayer.frame = self.bounds;
+        _videoLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _videoLayer.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1.0].CGColor;
+        _videoLayer.hidden = YES;
+        [ml addSublayer:_videoLayer];
+
         NSError *err = nil;
         id<MTLLibrary> lib = [_device newLibraryWithSource:kFastDeskMSL options:nil error:&err];
         if (lib) {
@@ -191,14 +266,15 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         }
 
         // Bottom-right UU-style click-through monospace HUD (tight 4px radius)
-        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 134, 12, 122, 122)];
+        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 144, 12, 132, 126)];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         _hudBox.wantsLayer = YES;
         _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.74].CGColor;
         _hudBox.layer.cornerRadius = 4.0;
+        _hudBox.layer.zPosition = 100.0;
 
-        _hudLabel = [NSTextField labelWithString:@"00:00:00\nUDP P2P\n120 fps\n80.0 Mbps\n8.3 ms frm.\n0.0% loss\n4:4:4 10bit"];
-        _hudLabel.frame = NSMakeRect(9, 5, 108, 112);
+        _hudLabel = [NSTextField labelWithString:@"00:00:00\n连接中..."];
+        _hudLabel.frame = NSMakeRect(9, 5, 116, 116);
         _hudLabel.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
         _hudLabel.textColor = [NSColor colorWithWhite:0.96 alpha:0.95];
         _hudLabel.backgroundColor = [NSColor clearColor];
@@ -216,18 +292,31 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             bool visible = atomic_load(&s->_showHud);
             s->_hudBox.hidden = !visible;
             if (!visible) return;
+
             uint64_t secs = (uint64_t)(fd_ticks_to_ms(mach_absolute_time() - s->_startTick) / 1000.0);
             uint64_t hh = secs / 3600, mm = (secs % 3600) / 60, ss = secs % 60;
-            double fps = atomic_load(&s->_measuredFps);
-            double frm = atomic_load(&s->_frameTimeMs);
-            uint32_t dw = atomic_load(&s->_drawableW);
-            uint32_t dh = atomic_load(&s->_drawableH);
-            bool c444 = atomic_load(&s->_chroma444);
-            s->_hudLabel.stringValue = [NSString stringWithFormat:
-                @"%02llu:%02llu:%02llu\nUDP P2P\n%.0f fps\n%s\n%.1f ms frm.\n0.0%% loss\n%ux%u",
-                hh, mm, ss, fps > 0 ? fps : 120.0,
-                c444 ? "4:4:4 10bit" : "4:2:0 8bit",
-                frm > 0 ? frm : 8.3, dw, dh];
+
+            bool mlConn = false;
+            double mlFps = 0, mlFrm = 0, mlMbps = 0;
+            uint32_t vw = 0, vh = 0;
+            char statusBuf[128] = {0}, codecBuf[64] = {0};
+            fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
+                                   statusBuf, sizeof(statusBuf), codecBuf, sizeof(codecBuf));
+
+            if (mlConn && vw > 0) {
+                s->_hudLabel.stringValue = [NSString stringWithFormat:
+                    @"%02llu:%02llu:%02llu\nUDP P2P\n%.0f fps\n%.1f Mbps\n%.1f ms frm.\n%s\n%ux%u",
+                    hh, mm, ss, mlFps, mlMbps, mlFrm, codecBuf, vw, vh];
+            } else {
+                double fps = atomic_load(&s->_measuredFps);
+                double frm = atomic_load(&s->_frameTimeMs);
+                uint32_t dw = atomic_load(&s->_drawableW);
+                uint32_t dh = atomic_load(&s->_drawableH);
+                s->_hudLabel.stringValue = [NSString stringWithFormat:
+                    @"%02llu:%02llu:%02llu\n%s\n%.0f fps\n%.1f ms frm.\n%ux%u",
+                    hh, mm, ss, statusBuf[0] ? statusBuf : "本地 120Hz",
+                    fps > 0 ? fps : 120.0, frm > 0 ? frm : 8.3, dw, dh];
+            }
         }];
 
         [self updateDrawableSize];
@@ -247,6 +336,12 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     ml.drawableSize = sz;
     atomic_store(&_drawableW, (uint32_t)sz.width);
     atomic_store(&_drawableH, (uint32_t)sz.height);
+    if (_videoLayer) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _videoLayer.frame = self.bounds;
+        [CATransaction commit];
+    }
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -268,47 +363,142 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     [self addTrackingArea:_trackingArea];
 }
 
-- (void)updateMouseFromEvent:(NSEvent *)event inside:(BOOL)inside {
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    CGFloat w = MAX(1.0, self.bounds.size.width);
-    CGFloat h = MAX(1.0, self.bounds.size.height);
-    atomic_store(&_mouseX, fmin(fmax(p.x / w, 0.0), 1.0));
-    atomic_store(&_mouseY, fmin(fmax(1.0 - (p.y / h), 0.0), 1.0));
-    atomic_store(&_mouseInside, inside);
+// Compute exact aspect-fit video rect inside view bounds so mouse clicks are 1:1 pixel accurate
+- (NSRect)videoContentRect {
+    NSRect b = self.bounds;
+    uint32_t vw = atomic_load(&_videoW);
+    uint32_t vh = atomic_load(&_videoH);
+    if (vw == 0 || vh == 0 || b.size.width <= 0 || b.size.height <= 0) return b;
+    double viewAspect = b.size.width / b.size.height;
+    double vidAspect = (double)vw / (double)vh;
+    if (viewAspect > vidAspect) {
+        CGFloat w = b.size.height * vidAspect;
+        return NSMakeRect((b.size.width - w) * 0.5, 0, w, b.size.height);
+    } else {
+        CGFloat h = b.size.width / vidAspect;
+        return NSMakeRect(0, (b.size.height - h) * 0.5, b.size.width, h);
+    }
 }
 
-- (void)mouseEntered:(NSEvent *)event { [self updateMouseFromEvent:event inside:YES]; }
-- (void)mouseMoved:(NSEvent *)event   { [self updateMouseFromEvent:event inside:YES]; }
-- (void)mouseExited:(NSEvent *)event  { atomic_store(&_mouseInside, false); }
-- (void)mouseDown:(NSEvent *)event    {
+- (void)sendAbsolutePointer:(NSEvent *)event inside:(BOOL)inside {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect vr = [self videoContentRect];
+    CGFloat w = MAX(1.0, vr.size.width);
+    CGFloat h = MAX(1.0, vr.size.height);
+    double nx = fmin(fmax((p.x - vr.origin.x) / w, 0.0), 1.0);
+    double ny = fmin(fmax(1.0 - ((p.y - vr.origin.y) / h), 0.0), 1.0);
+    atomic_store(&_mouseX, nx);
+    atomic_store(&_mouseY, ny);
+    atomic_store(&_mouseInside, inside);
+
+    if (inside) {
+        uint32_t vw = atomic_load(&_videoW);
+        uint32_t vh = atomic_load(&_videoH);
+        short refW = (short)(vw > 0 ? vw : 1920);
+        short refH = (short)(vh > 0 ? vh : 1080);
+        short sx = (short)llround(nx * (double)refW);
+        short sy = (short)llround(ny * (double)refH);
+        fd_ml_send_mouse_pos(sx, sy, refW, refH);
+    }
+}
+
+- (void)mouseEntered:(NSEvent *)event     { [self sendAbsolutePointer:event inside:YES]; }
+- (void)mouseMoved:(NSEvent *)event       { [self sendAbsolutePointer:event inside:YES]; }
+- (void)mouseDragged:(NSEvent *)event     { [self sendAbsolutePointer:event inside:YES]; }
+- (void)rightMouseDragged:(NSEvent *)event{ [self sendAbsolutePointer:event inside:YES]; }
+- (void)otherMouseDragged:(NSEvent *)event{ [self sendAbsolutePointer:event inside:YES]; }
+- (void)mouseExited:(NSEvent *)event      { (void)event; atomic_store(&_mouseInside, false); }
+
+- (void)mouseDown:(NSEvent *)event {
+    [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
-    [self updateMouseFromEvent:event inside:YES];
+    [self sendAbsolutePointer:event inside:YES];
+    fd_ml_send_mouse_btn(true, 1); // BUTTON_LEFT
+}
+- (void)mouseUp:(NSEvent *)event {
+    [self sendAbsolutePointer:event inside:YES];
+    fd_ml_send_mouse_btn(false, 1);
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [self.window makeFirstResponder:self];
+    [self sendAbsolutePointer:event inside:YES];
+    fd_ml_send_mouse_btn(true, 3); // BUTTON_RIGHT
+}
+- (void)rightMouseUp:(NSEvent *)event {
+    [self sendAbsolutePointer:event inside:YES];
+    fd_ml_send_mouse_btn(false, 3);
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    [self sendAbsolutePointer:event inside:YES];
+    int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
+    fd_ml_send_mouse_btn(true, btn);
+}
+- (void)otherMouseUp:(NSEvent *)event {
+    [self sendAbsolutePointer:event inside:YES];
+    int btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
+    fd_ml_send_mouse_btn(false, btn);
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    // High-res scroll: 120 units = 1 standard mouse wheel detent
+    double mult = event.hasPreciseScrollingDeltas ? 3.5 : 40.0;
+    short dy = (short)fmax(-1200.0, fmin(1200.0, event.scrollingDeltaY * mult));
+    short dx = (short)fmax(-1200.0, fmin(1200.0, -event.scrollingDeltaX * mult));
+    fd_ml_send_scroll(dy, dx);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.window.isKeyWindow && event.type == NSEventTypeKeyDown) {
-        [self dispatchKeyEvent:event];
-        return YES;
+        return [self handleKeyEvent:event isDown:YES];
     }
     return [super performKeyEquivalent:event];
 }
 
-- (void)keyDown:(NSEvent *)event { [self dispatchKeyEvent:event]; }
+- (void)keyDown:(NSEvent *)event { [self handleKeyEvent:event isDown:YES]; }
+- (void)keyUp:(NSEvent *)event   { [self handleKeyEvent:event isDown:NO]; }
 
-- (void)dispatchKeyEvent:(NSEvent *)event {
-    if (!_keyCb) return;
+- (void)flagsChanged:(NSEvent *)event {
+    NSEventModifierFlags cur = event.modifierFlags;
+    NSEventModifierFlags diff = cur ^ _lastModFlags;
+    _lastModFlags = cur;
+
+    if (diff & NSEventModifierFlagShift) {
+        fd_ml_send_key(0xA0, (cur & NSEventModifierFlagShift) != 0, 0); // VK_LSHIFT
+    }
+    if (diff & NSEventModifierFlagControl) {
+        fd_ml_send_key(0xA2, (cur & NSEventModifierFlagControl) != 0, 0); // VK_LCONTROL
+    }
+    if (diff & NSEventModifierFlagOption) {
+        fd_ml_send_key(0xA4, (cur & NSEventModifierFlagOption) != 0, 0); // VK_LMENU (Alt)
+    }
+}
+
+- (BOOL)handleKeyEvent:(NSEvent *)event isDown:(BOOL)isDown {
+    if (!_keyCb) return NO;
     NSEventModifierFlags f = event.modifierFlags;
     bool shift = (f & NSEventModifierFlagShift) != 0;
     bool ctrl  = (f & NSEventModifierFlagControl) != 0;
     bool opt   = (f & NSEventModifierFlagOption) != 0;
     bool cmd   = (f & NSEventModifierFlagCommand) != 0;
+
+    uint16_t vk = mac_keycode_to_vk(event.keyCode);
     NSString *chars = event.charactersIgnoringModifiers;
     if (event.keyCode == 48) chars = @"TAB";
     else if (event.keyCode == 53) chars = @"ESC";
     else if (event.keyCode == 36) chars = @"ENTER";
     else if (event.keyCode == 49) chars = @"SPACE";
-    if (chars.length == 0) return;
-    _keyCb(_cbCtx, chars.UTF8String, shift, ctrl, opt, cmd);
+    else if (event.keyCode == 51) chars = @"BACKSPACE";
+    if (!chars || chars.length == 0) chars = @"KEY";
+
+    FastDeskMappedKey mapped = _keyCb(_cbCtx, chars.UTF8String, vk, isDown, shift, ctrl, opt, cmd);
+    if (!mapped.forward) {
+        // Return NO on Cmd+Tab so macOS handles it natively, YES on guarded Cmd+Q/H to swallow accidental quit
+        return (event.keyCode == 48) ? NO : YES;
+    }
+    if (mapped.vk_code != 0) {
+        fd_ml_send_key((short)mapped.vk_code, isDown, (char)mapped.modifiers);
+    }
+    return YES;
 }
 
 - (void)renderFrame {
@@ -358,10 +548,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 }
 
 - (void)stopDisplayLink {
-    if (_hudTimer) {
-        [_hudTimer invalidate];
-        _hudTimer = nil;
-    }
+    if (_hudTimer) { [_hudTimer invalidate]; _hudTimer = nil; }
     if (_displayLink) {
         CVDisplayLinkStop(_displayLink);
         CVDisplayLinkRelease(_displayLink);
@@ -397,7 +584,6 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     }
     NSWindow *orb = _orbWindow;
     if (!orb) return;
-    // Leave left 74pt uncovered in the titlebar so native macOS traffic lights stay 100% interactive!
     CGFloat trafficLeft = 74.0;
     NSRect screenFrame = _streamWindow.frame;
     CGFloat h = _menuExpanded ? MIN(_overlayHeight, screenFrame.size.height) : kTopBarHeight;
@@ -407,20 +593,16 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
 }
 
-- (void)windowDidResize:(NSNotification *)notification {
-    (void)notification;
-    [self layoutViews];
-}
+- (void)windowDidResize:(NSNotification *)n { (void)n; [self layoutViews]; }
+- (void)windowDidEndLiveResize:(NSNotification *)n { (void)n; [self layoutViews]; }
 
-- (void)windowDidEndLiveResize:(NSNotification *)notification {
-    (void)notification;
-    [self layoutViews];
-}
-
-- (void)windowWillClose:(NSNotification *)notification {
-    (void)notification;
+- (void)windowWillClose:(NSNotification *)n {
+    (void)n;
     atomic_store(&_active, false);
     [_metalView stopDisplayLink];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        fd_ml_stop();
+    });
     NSWindow *orb = _orbWindow;
     if (orb) {
         [_streamWindow removeChildWindow:orb];
@@ -428,13 +610,13 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     }
     if (_closedCb) _closedCb(_cbCtx);
 }
-
 @end
 
 void *fastdesk_mac_open_stream(const char *title,
                                double width,
                                double height,
                                void *orb_ns_window,
+                               const FastDeskMoonlightParams *ml_params,
                                FastDeskKeyCallback key_cb,
                                FastDeskClosedCallback closed_cb,
                                void *cb_ctx) {
@@ -447,6 +629,17 @@ void *fastdesk_mac_open_stream(const char *title,
 
     NSString *nsTitle = title ? [NSString stringWithUTF8String:title] : @"FastDesk";
     NSWindow *orbWin = (__bridge NSWindow *)orb_ns_window;
+
+    BOOL hasML = (ml_params != NULL);
+    FastDeskMoonlightParams mlCopy = {0};
+    NSString *sAddr = nil, *sAppVer = nil, *sGfeVer = nil, *sRtsp = nil;
+    if (hasML) {
+        mlCopy = *ml_params;
+        sAddr = [NSString stringWithUTF8String:ml_params->address ?: ""];
+        sAppVer = [NSString stringWithUTF8String:ml_params->app_version ?: ""];
+        sGfeVer = [NSString stringWithUTF8String:ml_params->gfe_version ?: ""];
+        sRtsp = [NSString stringWithUTF8String:ml_params->rtsp_session_url ?: ""];
+    }
 
     fd_run_on_main(^{
         NSRect rect = NSMakeRect(0, 0, MAX(860.0, width), MAX(540.0, height));
@@ -497,6 +690,15 @@ void *fastdesk_mac_open_stream(const char *title,
             [win addChildWindow:orbWin ordered:NSWindowAbove];
             [orbWin orderFront:nil];
         }
+
+        if (hasML) {
+            FastDeskMoonlightParams p = mlCopy;
+            p.address = sAddr.UTF8String;
+            p.app_version = sAppVer.UTF8String;
+            p.gfe_version = sGfeVer.UTF8String;
+            p.rtsp_session_url = sRtsp.UTF8String;
+            fd_ml_start_async(mv, &p);
+        }
     });
     return (__bridge_retained void *)ctrl;
 }
@@ -520,9 +722,7 @@ void fastdesk_mac_toggle_fullscreen(void *handle) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
-        if (ctrl->_streamWindow) {
-            [ctrl->_streamWindow toggleFullScreen:nil];
-        }
+        if (ctrl->_streamWindow) [ctrl->_streamWindow toggleFullScreen:nil];
     });
 }
 
@@ -533,13 +733,14 @@ void fastdesk_mac_move_stream_by(void *handle, double dx, double dy) {
         if (ctrl->_streamWindow) {
             NSRect f = ctrl->_streamWindow.frame;
             f.origin.x += dx;
-            f.origin.y -= dy; // macOS screen Y is bottom-up
+            f.origin.y -= dy;
             [ctrl->_streamWindow setFrameOrigin:f.origin];
         }
     });
 }
 
-void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444, bool show_hud) {
+void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444, bool show_hud, bool audio_muted) {
+    fd_ml_set_audio_muted(audio_muted);
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     if (ctrl->_metalView) {
@@ -556,10 +757,18 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     out->active = atomic_load(&ctrl->_active);
     if (ctrl->_metalView) {
-        out->measured_fps = atomic_load(&ctrl->_metalView->_measuredFps);
-        out->frame_time_ms = atomic_load(&ctrl->_metalView->_frameTimeMs);
-        out->width = atomic_load(&ctrl->_metalView->_drawableW);
-        out->height = atomic_load(&ctrl->_metalView->_drawableH);
+        bool mlConn = false;
+        double mlFps = 0, mlFrm = 0, mlMbps = 0;
+        uint32_t vw = 0, vh = 0;
+        fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
+                               out->status_text, sizeof(out->status_text),
+                               out->codec_label, sizeof(out->codec_label));
+        out->stream_connected = mlConn;
+        out->measured_fps = mlConn ? mlFps : atomic_load(&ctrl->_metalView->_measuredFps);
+        out->frame_time_ms = mlConn ? mlFrm : atomic_load(&ctrl->_metalView->_frameTimeMs);
+        out->bitrate_mbps = mlMbps;
+        out->width = (mlConn && vw > 0) ? vw : atomic_load(&ctrl->_metalView->_drawableW);
+        out->height = (mlConn && vh > 0) ? vh : atomic_load(&ctrl->_metalView->_drawableH);
         out->mouse_inside = atomic_load(&ctrl->_metalView->_mouseInside);
         out->mouse_norm_x = atomic_load(&ctrl->_metalView->_mouseX);
         out->mouse_norm_y = atomic_load(&ctrl->_metalView->_mouseY);
@@ -573,6 +782,9 @@ void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *c
         return;
     }
     FastDeskWindowController *ctrl = (__bridge_transfer FastDeskWindowController *)handle;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        fd_ml_stop();
+    });
     fd_run_on_main(^{
         atomic_store(&ctrl->_active, false);
         if (ctrl->_metalView) {

@@ -2,11 +2,27 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rerun-if-changed=objc/metal_window.m");
-        cc::Build::new()
+        println!("cargo:rerun-if-changed=objc/moonlight_engine.m");
+        println!("cargo:rerun-if-changed=objc/fastdesk_mac_internal.h");
+
+        let mut build = cc::Build::new();
+        build
             .file("objc/metal_window.m")
+            .file("objc/moonlight_engine.m")
+            .include("objc")
             .flag("-fobjc-arc")
-            .flag("-Wno-deprecated-declarations")
-            .compile("fastdesk_render_mac");
+            .flag("-Wno-deprecated-declarations");
+
+        if let Ok(inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_INCLUDE") {
+            build.include(inc);
+        }
+        if let Ok(opus_inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_OPUS_INCLUDE") {
+            build.include(opus_inc);
+        } else {
+            build.include("/opt/homebrew/opt/opus/include");
+        }
+
+        build.compile("fastdesk_render_mac");
 
         for fw in [
             "AppKit",
@@ -14,6 +30,10 @@ fn main() {
             "QuartzCore",
             "Metal",
             "CoreVideo",
+            "CoreMedia",
+            "VideoToolbox",
+            "AVFoundation",
+            "AudioToolbox",
             "CoreGraphics",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");
