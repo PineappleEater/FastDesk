@@ -212,6 +212,18 @@ export interface SiteCopy {
     stat3Label: string;
   };
   adv: {
+    pipelineHeading: string;
+    pipelineLead: string;
+    pipelineFastLabel: string;
+    pipelineFastBadge: string;
+    pipelineFastSteps: [string, string, string, string];
+    pipelineLegacyLabel: string;
+    pipelineLegacyBadge: string;
+    pipelineLegacySteps: [string, string, string, string];
+    pillars: {
+      title: string;
+      desc: string;
+    }[];
     heading: string;
     lead: string;
     flipDirection: string;
@@ -230,10 +242,12 @@ export interface SiteCopy {
     compareKicker: string;
     compareColMetric: string;
     compareColOurs: string;
+    compareColOss: string;
     compareColTheirs: string;
     compareRows: {
       metric: string;
       fastdesk: string;
+      oss: string;
       commercial: string;
     }[];
     secHeading: string;
@@ -292,7 +306,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     hero: {
       heroEyebrow: "FastDesk 0.2.1 · macOS · Windows · iOS · Android",
       title: "120Hz 真彩，点对点直连",
-      sub: "HEVC 10-bit 4:4:4 不压缩文字色彩、默认 P2P 直接握手建连；每台电脑装完即可互相控制。",
+      sub: "完全免费开源，不限帧率与画质。采用显存零拷贝硬件管线与 HEVC 10-bit 4:4:4，跨网默认 P2P 直连，装完即可双向互控。",
       ctaDemo: "试玩交互桌面",
       specs: ["v0.2.1", "macOS · Windows · iOS · Android", "默认零中继 P2P", "开源构建"],
       tabConsole: "控制台",
@@ -488,6 +502,39 @@ export const COPY: Record<Lang, SiteCopy> = {
       stat3Label: "真彩和 120Hz 是远程桌面的基础体验，安装就能直接打开。",
     },
     adv: {
+      pipelineHeading: "为什么更快、更流畅，而且完全免费",
+      pipelineLead:
+        "把游戏串流级的 120Hz 零拷贝硬件管线装进现代远程桌面，默认两台设备点对点直连——不烧官方中继带宽，自然没有会员墙与限速。",
+      pipelineFastLabel: "FastDesk",
+      pipelineFastBadge: "120Hz · 显存零拷贝",
+      pipelineFastSteps: [
+        "DXGI / ScreenCaptureKit 显存直采",
+        "NVENC / VideoToolbox 10-bit 4:4:4 硬编",
+        "UDP + FEC / Iroh QUIC 点对点直连",
+        "Metal / D3D11 显存直出（不进 WebView）",
+      ],
+      pipelineLegacyLabel: "常规远控 / RustDesk 等",
+      pipelineLegacyBadge: "30–60Hz · 通用办公路径",
+      pipelineLegacySteps: [
+        "常规抓屏与色彩转换",
+        "4:2:0 压缩或保守档硬编",
+        "官方中继限流或流式等待重传",
+        "回拷内存交 UI 框架二次合成",
+      ],
+      pillars: [
+        {
+          title: "不烧官方带宽，无需会员墙",
+          desc: "局域网 mDNS 与跨网 QUIC 打洞默认两台设备直连，不依赖高价厂商中继机房，因此不必靠锁 60Hz、砍 4:4:4 或限速回本。",
+        },
+        {
+          title: "UDP + FEC / RFI，丢包不冻屏",
+          desc: "底层采用游戏串流级前向纠错（FEC）与参考帧失效（RFI），网络轻抖直接补包不卡帧；剪贴板与文件走独立 Sidecar 通道，不抢画面带宽。",
+        },
+        {
+          title: "显存零拷贝，帧永不进 WebView",
+          desc: "主界面用轻量 Tauri，视频渲染独占原生 Metal / DXGI 交换链；M4 Pro 实测 2560×1600 10-bit 4:4:4 硬编仅占 3.4% 单核 CPU、硬解 4.5–7 ms。",
+        },
+      ],
       heading: "不经过第三方服务器，两台电脑直接连",
       lead: "安装时已经同时带上控制端与 Sidecar 被控服务，不用另下“被控端”；默认从最近的网络路径点对点直连。",
       flipDirection: "调换主控与被控方向",
@@ -522,36 +569,48 @@ export const COPY: Record<Lang, SiteCopy> = {
           desc: "遇到严格企业防火墙无法直连时，才经过你自己的 Linux 云主机转发密文，中继看不到画面与密码。",
         },
       ],
-      compareHeading: "和常见商业远控有什么不同",
-      compareKicker: "真实能力对比",
-      compareColMetric: "对比项",
-      compareColOurs: "FastDesk（默认直连 · 开源）",
-      compareColTheirs: "常见商业远控（账号 + 中继订阅）",
+      compareHeading: "和 RustDesk 及商业远控的架构差异",
+      compareKicker: "架构事实对比",
+      compareColMetric: "对比维度",
+      compareColOurs: "FastDesk（开源 · 零拷贝 P2P）",
+      compareColOss: "RustDesk 等传统开源远控",
+      compareColTheirs: "ToDesk / 向日葵 / UU 等商业远控",
       compareRows: [
         {
-          metric: "画质与帧率",
-          fastdesk: "自带 HEVC 10-bit 4:4:4 与 120Hz，免费可用",
-          commercial: "免费版常限 30/60fps 4:2:0，真彩与高刷多为会员权益",
+          metric: "费用与功能限制",
+          fastdesk: "完全免费开源；120Hz、10-bit 4:4:4、虚拟屏与隐私屏全部内置无付费墙",
+          oss: "开源免费，但部分高阶管理能力需付费版或自行二次部署",
+          commercial: "免费版常限 30/60fps 与码率；高刷、真彩与虚拟屏多为会员收费项",
         },
         {
-          metric: "网络路径",
-          fastdesk: "同局域网 / 校园网 / 跨网默认 P2P 点对点直连",
-          commercial: "强绑定官方服务器，中继带宽与节点地区常受限",
+          metric: "视频管线与流畅度",
+          fastdesk: "显存内零拷贝直出（原生 Metal / D3D11 窗，永不进 WebView），原生 120Hz",
+          oss: "通用办公抓屏与跨端 UI 框架渲染，2.5K/4K 高刷场景下延迟与 CPU 拷贝开销更高",
+          commercial: "多数免费档偏办公级 30–60fps，高刷模式通常需额外付费解锁",
         },
         {
-          metric: "电脑角色",
-          fastdesk: "Mac 与 Windows 装完均能互为主被控端",
-          commercial: "部分产品将控制与被控拆分，或限制免费设备台数",
+          metric: "文字与代码画质",
+          fastdesk: "默认 HEVC 10-bit 4:4:4 Full Range，深色编辑器红字与细笔画中文边缘锐利",
+          oss: "默认多走 4:2:0 抽样，深色主题红字与小号高亮容易出现色度发虚",
+          commercial: "免费版普遍固定 4:2:0，真彩 4:4:4 常作为高阶会员权益",
         },
         {
-          metric: "隐私与隔离",
-          fastdesk: "125-bit 本地口令 + Ed25519 公钥白名单，同中继也不串台",
-          commercial: "设备列表和登录态托管在厂商云端账号下",
+          metric: "跨网传输与抗抖动",
+          fastdesk: "UDP + FEC 前向纠错 + RFI 参考帧失效；局域网 / 跨网 QUIC 默认直连，轻抖不冻屏",
+          oss: "支持打洞与自建 hbbs/hbbr，但缺少游戏串流级 FEC/RFI，高码率弱网下易掉帧",
+          commercial: "强绑定官方云中继与账号，高峰期节点带宽与线路易受限",
         },
         {
-          metric: "私有中继",
-          fastdesk: "附带 fastdesk-relay-setup 一键脚本，自建无门槛",
-          commercial: "私有化部署一般面向高价企业方案",
+          metric: "虚拟屏与办公体验",
+          fastdesk: "内置自适应虚拟主屏（SudoVDA / CGVirtualDisplay）、物理防窥黑屏、2×2 互控与智能快捷键",
+          oss: "偏传统远程协助，无内置自适应高刷虚拟主屏与跨系统终端快捷键保护",
+          commercial: "虚拟屏、隐私屏、多屏切换与免费设备数常被拆分为分级权益",
+        },
+        {
+          metric: "隐私隔离与自建中继",
+          fastdesk: "125-bit 高熵本地口令 + Ed25519 公钥白名单，无云端账号；一行命令自建零知识盲中继",
+          oss: "支持自建 hbbs/hbbr，但短数字 ID 在公开节点下需自行额外配置访问控制",
+          commercial: "设备目录与登录态托管在厂商云端，私有化部署通常面向高价企业方案",
         },
       ],
       secHeading: "125-bit 随机口令，不怕扫号撞车",
@@ -626,7 +685,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     hero: {
       heroEyebrow: "FastDesk 0.2.1 · macOS · Windows · iOS · Android",
       title: "120Hz True Color, Direct P2P",
-      sub: "HEVC 10-bit 4:4:4 keeps code and fine typography razor crisp. Direct P2P by default, and every desktop acts as both controller and host.",
+      sub: "Free and open source with no FPS or chroma paywalls. Built on a zero-copy GPU pipeline, HEVC 10-bit 4:4:4, and direct P2P networking—every desktop works as both controller and host.",
       ctaDemo: "Try Interactive Desktop",
       specs: ["v0.2.1", "macOS · Windows · iOS · Android", "Zero-Relay P2P Default", "Open Source"],
       tabConsole: "Console",
@@ -822,6 +881,39 @@ export const COPY: Record<Lang, SiteCopy> = {
       stat3Label: "120Hz and true color are built-in defaults rather than subscription tiers.",
     },
     adv: {
+      pipelineHeading: "Why It Is Faster, Smoother, and Completely Free",
+      pipelineLead:
+        "FastDesk puts a game-streaming 120Hz zero-copy GPU pipeline inside a cross-platform remote desktop with peer-to-peer QUIC by default—zero vendor relay bills means zero paywalls or FPS caps.",
+      pipelineFastLabel: "FastDesk",
+      pipelineFastBadge: "120Hz · Zero-Copy GPU",
+      pipelineFastSteps: [
+        "DXGI / ScreenCaptureKit GPU Capture",
+        "NVENC / VideoToolbox 10-bit 4:4:4",
+        "UDP + FEC / Direct Iroh QUIC P2P",
+        "Native Metal / D3D11 (No WebView)",
+      ],
+      pipelineLegacyLabel: "Conventional / RustDesk-Class Tools",
+      pipelineLegacyBadge: "30–60Hz · Office Pipeline",
+      pipelineLegacySteps: [
+        "Generic screen capture & CPU conversion",
+        "4:2:0 subsampling or capped bitrate",
+        "Shared relay throttling or head-of-line stalls",
+        "CPU copy into UI toolkit compositing",
+      ],
+      pillars: [
+        {
+          title: "No Vendor Relay Bills, No Paywalls",
+          desc: "LAN mDNS and cross-carrier QUIC hole-punching connect machines directly without commercial relay fleets—so we never need 60Hz caps or chroma tiers to cover bandwidth.",
+        },
+        {
+          title: "UDP + FEC & RFI Prevents Stalls",
+          desc: "Game-streaming forward error correction (FEC) and reference-frame invalidation (RFI) recover minor packet loss without freezing; files and clipboard stay isolated on the Sidecar channel.",
+        },
+        {
+          title: "Zero-Copy GPU Frames Stay Out of WebView",
+          desc: "Tauri handles controls while native Metal / DXGI swapchains present video directly from VRAM. Measured on M4 Pro at 2560×1600 10-bit 4:4:4: 3.4% single-core CPU encode, 4.5–7 ms decode.",
+        },
+      ],
       heading: "Direct Between Devices, Both Ways",
       lead: "No separate host-only installer and no mandatory relay servers. Every Mac and Windows machine you set up can both control and accept incoming sessions over the shortest P2P path.",
       flipDirection: "Reverse Control Direction",
@@ -856,36 +948,48 @@ export const COPY: Record<Lang, SiteCopy> = {
           desc: "Only strict symmetric NATs fall back to your own Linux VPS blind relay—which only sees encrypted QUIC packets.",
         },
       ],
-      compareHeading: "How FastDesk Compares",
+      compareHeading: "Architecture vs. RustDesk & Commercial Tools",
       compareKicker: "Architecture",
       compareColMetric: "Dimension",
-      compareColOurs: "FastDesk (Direct P2P · Open Source)",
-      compareColTheirs: "Commercial Relay Tools (Subscription)",
+      compareColOurs: "FastDesk (Open · Zero-Copy P2P)",
+      compareColOss: "Traditional OSS (e.g. RustDesk)",
+      compareColTheirs: "Commercial Relay Tools (Paid Tiers)",
       compareRows: [
         {
-          metric: "Chroma & Refresh Rate",
-          fastdesk: "HEVC 10-bit 4:4:4 & 120Hz included free",
-          commercial: "Free tiers often cap at 30/60fps 4:2:0",
+          metric: "Cost & Feature Caps",
+          fastdesk: "100% free & open source; 120Hz, 10-bit 4:4:4, virtual display, and privacy mode unlocked",
+          oss: "Open source core, though several fleet/management features require paid server editions",
+          commercial: "Free tiers throttle bitrate and cap 30/60fps; high refresh & true color stay paywalled",
         },
         {
-          metric: "Connection Path",
-          fastdesk: "Direct P2P over LAN, campus, and WAN by default",
-          commercial: "Bound to vendor login and commercial relay limits",
+          metric: "Video Pipeline & Smoothness",
+          fastdesk: "Zero-copy VRAM presentation via native Metal / D3D11 windows (frames never touch WebView)",
+          oss: "General-purpose capture & cross-platform UI compositing with higher copy overhead at 2.5K/120Hz",
+          commercial: "Free modes favor office 30–60fps; smooth high-refresh streaming typically needs subscriptions",
         },
         {
-          metric: "Host / Controller Roles",
-          fastdesk: "Single install handles both sending and receiving sessions",
-          commercial: "Often split or device-capped behind account plans",
+          metric: "Code & Fine Typography",
+          fastdesk: "Native HEVC 10-bit 4:4:4 Full Range preserves sharp red keywords and fine CJK strokes",
+          oss: "Defaults to 4:2:0 chroma subsampling, leaving dark-theme red text and thin glyphs soft",
+          commercial: "Locked to 4:2:0 on free tiers; 4:4:4 true color sits behind Pro/Gaming plans",
         },
         {
-          metric: "Privacy & Isolation",
-          fastdesk: "125-bit local secret + Ed25519 peer allowlist",
-          commercial: "Device directory tied to central cloud account state",
+          metric: "Loss Recovery & P2P Path",
+          fastdesk: "UDP + FEC + RFI resilience over direct LAN mDNS or QUIC hole-punched tunnels by default",
+          oss: "Supports hole-punching and self-hosted hbbs/hbbr without game-streaming FEC/RFI recovery",
+          commercial: "Tied to central vendor relays and accounts with peak-hour bandwidth & region throttling",
         },
         {
-          metric: "Custom Relay",
-          fastdesk: "One-command Linux setup script, fastdesk:// URI import",
-          commercial: "Self-hosted relay restricted to enterprise licensing",
+          metric: "Virtual Display & Workflow",
+          fastdesk: "Built-in adaptive virtual primary (SudoVDA / CGVirtualDisplay), privacy blackout, and 2×2 keymaps",
+          oss: "Focused on support sessions without adaptive high-refresh virtual primary displays",
+          commercial: "Virtual screens, privacy blackout, and device counts are gated per subscription tier",
+        },
+        {
+          metric: "Isolation & Private Relay",
+          fastdesk: "125-bit passphrase + Ed25519 allowlist with zero accounts; one-command blind VPS relay",
+          oss: "Supports self-hosted hbbs/hbbr, while short numeric IDs require manual ACL hardening",
+          commercial: "Device directory tied to vendor cloud login; private relays restricted to enterprise licenses",
         },
       ],
       secHeading: "125-bit Keys & Device Allowlists",

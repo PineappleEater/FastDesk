@@ -1,5 +1,18 @@
-import { useEffect, useState } from "react";
-import { ArrowLeftRight, Check, Copy, Laptop, Monitor, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Laptop,
+  Layers,
+  Monitor,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Zap,
+} from "lucide-react";
 import { COPY, type Lang } from "../i18n";
 
 type HopKind = "lan" | "campus" | "quic" | "selfhost";
@@ -83,6 +96,71 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
   return (
     <section id="advantages" className="section-main">
       <div className="site-container adv-stack">
+        <div className="bento-pipeline-card">
+          <div className="adv-split-head">
+            <div>
+              <h2 className="section-heading">{c.pipelineHeading}</h2>
+              <p className="section-lead">{c.pipelineLead}</p>
+            </div>
+          </div>
+
+          <div className="pipeline-compare">
+            <div className="pipeline-row is-ours">
+              <div className="pipeline-row-head">
+                <strong>{c.pipelineFastLabel}</strong>
+                <span className="pipeline-badge mono">{c.pipelineFastBadge}</span>
+              </div>
+              <div className="pipeline-steps">
+                {c.pipelineFastSteps.map((step, idx) => (
+                  <Fragment key={step}>
+                    <div className="pipeline-step-chip">
+                      <span className="pipeline-step-num mono">0{idx + 1}</span>
+                      <span>{step}</span>
+                    </div>
+                    {idx < c.pipelineFastSteps.length - 1 ? (
+                      <ChevronRight size={14} className="pipeline-arrow" aria-hidden="true" />
+                    ) : null}
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+
+            <div className="pipeline-row is-legacy">
+              <div className="pipeline-row-head">
+                <strong>{c.pipelineLegacyLabel}</strong>
+                <span className="pipeline-badge mono">{c.pipelineLegacyBadge}</span>
+              </div>
+              <div className="pipeline-steps">
+                {c.pipelineLegacySteps.map((step, idx) => (
+                  <Fragment key={step}>
+                    <div className="pipeline-step-chip">
+                      <span className="pipeline-step-num mono">0{idx + 1}</span>
+                      <span>{step}</span>
+                    </div>
+                    {idx < c.pipelineLegacySteps.length - 1 ? (
+                      <ChevronRight size={14} className="pipeline-arrow" aria-hidden="true" />
+                    ) : null}
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="pipeline-pillars">
+            {c.pillars.map((pillar, idx) => (
+              <div key={pillar.title} className="pipeline-pillar">
+                <div className="pipeline-pillar-icon" aria-hidden="true">
+                  {idx === 0 ? <Zap size={16} /> : idx === 1 ? <Layers size={16} /> : <Cpu size={16} />}
+                </div>
+                <div className="pipeline-pillar-body">
+                  <h3>{pillar.title}</h3>
+                  <p>{pillar.desc}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div className="bento-topo-card">
           <div className="adv-split-head">
             <div>
@@ -238,7 +316,8 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
               <thead>
                 <tr>
                   <th>{c.compareColMetric}</th>
-                  <th>{c.compareColOurs}</th>
+                  <th className="col-ours-head">{c.compareColOurs}</th>
+                  <th>{c.compareColOss}</th>
                   <th>{c.compareColTheirs}</th>
                 </tr>
               </thead>
@@ -247,6 +326,7 @@ export function AdvantagesSection({ lang }: { lang: Lang }) {
                   <tr key={row.metric}>
                     <td className="col-metric">{row.metric}</td>
                     <td className="col-ours">{row.fastdesk}</td>
+                    <td className="col-oss">{row.oss}</td>
                     <td className="col-theirs">{row.commercial}</td>
                   </tr>
                 ))}
