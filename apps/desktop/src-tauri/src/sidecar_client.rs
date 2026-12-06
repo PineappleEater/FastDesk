@@ -31,6 +31,20 @@ fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client: {e}"))
 }
 
+pub async fn is_sidecar_online(ip: &str, sidecar_port: u16) -> bool {
+    let Ok(client) = build_http(2) else {
+        return false;
+    };
+    let url = format!("http://{ip}:{sidecar_port}/v1/health");
+    let Ok(resp) = client.get(&url).send().await else {
+        return false;
+    };
+    let Ok(val) = resp.json::<Value>().await else {
+        return false;
+    };
+    val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+}
+
 pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
     let Ok(client) = build_http(2) else {
         return false;

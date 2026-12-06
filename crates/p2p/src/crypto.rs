@@ -70,6 +70,140 @@ pub fn generate_random_passphrase() -> String {
     out
 }
 
+pub fn generate_hex_secret(bytes_len: usize) -> String {
+    let mut buf = vec![0u8; bytes_len.max(16)];
+    rand::thread_rng().fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PassphraseStrength {
+    pub entropy_bits: u32,
+    pub level: String, // "weak" | "moderate" | "strong"
+    pub collision_safe: bool,
+    pub warning: Option<String>,
+}
+
+/// Evaluate workspace passphrase entropy to prevent accidental namespace collisions from weak manual inputs.
+pub fn assess_passphrase_strength(passphrase: &str) -> PassphraseStrength {
+    let trimmed = passphrase.trim();
+    if trimmed.is_empty() {
+        return PassphraseStrength {
+            entropy_bits: 0,
+            level: "weak".into(),
+            collision_safe: false,
+            warning: Some("尚未设置工作区密钥，请点击随机生成 125-bit 高强度密钥".into()),
+        };
+    }
+
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .collect();
+    let len = compact.len();
+    let lower_all = compact.to_ascii_lowercase();
+    let common_weak = [
+        "123456",
+        "12345678",
+        "123456789",
+        "password",
+        "fastdesk",
+        "test",
+        "admin",
+        "000000",
+        "qwerty",
+        "abc123",
+    ];
+
+    let mut unique_chars: Vec<char> = compact.chars().collect();
+    unique_chars.sort_unstable();
+    unique_chars.dedup();
+
+    if common_weak.iter().any(|w| lower_all == *w) || unique_chars.len() <= 2 {
+        return PassphraseStrength {
+            entropy_bits: 16,
+            level: "weak".into(),
+            collision_safe: false,
+            warning: Some("常见或重复口令极易与陌生人撞车，强烈建议点击「生成」使用 125-bit 随机密钥".into()),
+        };
+    }
+
+    let mut has_digit = false;
+    let mut has_lower = false;
+    let mut has_upper = false;
+    let mut has_symbol = false;
+    let mut all_base32_upper = true;
+    const BASE32_SET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+    for c in compact.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if c.is_ascii_lowercase() {
+            has_lower = true;
+        } else if c.is_ascii_uppercase() {
+            has_upper = true;
+        } else {
+            has_symbol = true;
+        }
+        if !BASE32_SET.contains(c) {
+            all_base32_upper = false;
+        }
+    }
+
+    let bits_per_char = if all_base32_upper && len >= 20 {
+        5.0f64
+    } else {
+        let mut pool = 0u32;
+        if has_digit {
+            pool += 10;
+        }
+        if has_lower {
+            pool += 26;
+        }
+        if has_upper {
+            pool += 26;
+        }
+        if has_symbol {
+            pool += 32;
+        }
+        (pool.max(2) as f64).log2()
+    };
+
+    let raw_bits = (len as f64 * bits_per_char).round() as u32;
+    let capped_bits = if unique_chars.len() < 6 {
+        raw_bits.min(36)
+    } else {
+        raw_bits
+    };
+
+    if capped_bits < 64 || len < 12 {
+        PassphraseStrength {
+            entropy_bits: capped_bits,
+            level: "weak".into(),
+            collision_safe: false,
+            warning: Some(format!(
+                "当前仅约 {capped_bits}-bit 熵，手动短口令存在撞车风险；建议至少 12 位混合字符或随机生成"
+            )),
+        }
+    } else if capped_bits < 96 {
+        PassphraseStrength {
+            entropy_bits: capped_bits,
+            level: "moderate".into(),
+            collision_safe: false,
+            warning: Some(format!(
+                "当前约 {capped_bits}-bit 熵（中等），日常可用；追求零撞车建议使用随机 125-bit 密钥"
+            )),
+        }
+    } else {
+        PassphraseStrength {
+            entropy_bits: capped_bits,
+            level: "strong".into(),
+            collision_safe: true,
+            warning: None,
+        }
+    }
+}
+
 /// Encrypt any JSON-serializable metadata blob with ChaCha20Poly1305:
 /// base64([12-byte random nonce || ciphertext + Poly1305 tag]).
 pub fn encrypt_meta<T: Serialize>(meta_key: &[u8; 32], value: &T) -> Result<String, String> {
@@ -149,14 +283,68 @@ pub fn verify_tunnel_hmac(
     false
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct QrPairingPayload {
     pub v: u8,
     pub passphrase: String,
+    #[serde(default)]
     pub rendezvous_url: String,
+    #[serde(default)]
     pub relay_url: String,
     #[serde(default)]
     pub invite_code: String,
+    #[serde(default)]
+    pub peer_endpoint_id: String,
+    #[serde(default)]
+    pub peer_name: String,
+    #[serde(default)]
+    pub peer_os: String,
+    #[serde(default)]
+    pub peer_direct_addrs: Vec<String>,
+    #[serde(default)]
+    pub peer_media_port: u16,
+    #[serde(default)]
+    pub peer_sidecar_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RelayConfigPayload {
+    pub v: u8,
+    pub relay_url: String,
+    #[serde(default)]
+    pub rendezvous_url: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub region_label: String,
+}
+
+impl RelayConfigPayload {
+    pub fn encode_uri(&self) -> Result<String, String> {
+        let json = serde_json::to_vec(self).map_err(|e| format!("encode relay payload: {e}"))?;
+        let b64 = B64_URL.encode(json);
+        Ok(format!("fastdesk://relay?data={b64}"))
+    }
+
+    pub fn decode_uri_or_json(input: &str) -> Result<Self, String> {
+        let trimmed = input.trim();
+        if let Some(rest) = trimmed.strip_prefix("fastdesk://relay") {
+            let query = rest.split_once('?').map(|(_, q)| q).unwrap_or(rest);
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "data" {
+                        let raw = B64_URL
+                            .decode(v.trim())
+                            .map_err(|e| format!("decode relay base64url: {e}"))?;
+                        return serde_json::from_slice(&raw)
+                            .map_err(|e| format!("parse relay json: {e}"));
+                    }
+                }
+            }
+            return Err("missing data query param in fastdesk://relay URI".into());
+        }
+        serde_json::from_str(trimmed).map_err(|e| format!("parse relay payload: {e}"))
+    }
 }
 
 impl QrPairingPayload {
@@ -222,14 +410,50 @@ mod tests {
     fn qr_uri_roundtrip() {
         let p = QrPairingPayload {
             v: 1,
-            passphrase: "ABCDE-FGHIJ".into(),
-            rendezvous_url: "http://52.220.1.233:3341".into(),
-            relay_url: "http://52.220.1.233:3340".into(),
-            invite_code: "FRIEND-1".into(),
+            passphrase: "ABCDE-FGHIJ-KLMNP-QRSTU-VWXYZ".into(),
+            rendezvous_url: "https://rv.example.com".into(),
+            relay_url: "https://relay.example.com".into(),
+            invite_code: "TOKEN-1".into(),
+            peer_endpoint_id: "ep123".into(),
+            peer_name: "MyMac".into(),
+            peer_os: "macos".into(),
+            peer_direct_addrs: vec!["192.168.1.10:27989".into()],
+            peer_media_port: 47989,
+            peer_sidecar_port: 27995,
         };
         let uri = p.encode_uri().unwrap();
         assert!(uri.starts_with("fastdesk://join?data="));
         let parsed = QrPairingPayload::decode_uri_or_json(&uri).unwrap();
         assert_eq!(parsed, p);
+    }
+
+    #[test]
+    fn passphrase_strength_catches_weak_and_accepts_generated() {
+        let weak = assess_passphrase_strength("123456");
+        assert_eq!(weak.level, "weak");
+        assert!(!weak.collision_safe);
+        assert!(weak.warning.is_some());
+
+        let gen = generate_random_passphrase();
+        let strong = assess_passphrase_strength(&gen);
+        assert_eq!(strong.level, "strong");
+        assert!(strong.collision_safe);
+        assert_eq!(strong.entropy_bits, 125);
+        assert!(strong.warning.is_none());
+    }
+
+    #[test]
+    fn relay_uri_roundtrip() {
+        let r = RelayConfigPayload {
+            v: 1,
+            relay_url: "https://relay.example.com".into(),
+            rendezvous_url: "https://rv.example.com".into(),
+            access_token: "PRIV-TOKEN".into(),
+            region_label: "tokyo".into(),
+        };
+        let uri = r.encode_uri().unwrap();
+        assert!(uri.starts_with("fastdesk://relay?data="));
+        let parsed = RelayConfigPayload::decode_uri_or_json(&uri).unwrap();
+        assert_eq!(parsed, r);
     }
 }

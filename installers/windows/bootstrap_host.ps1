@@ -26,8 +26,8 @@ if (-not (Test-Path $CfgPath)) {
         apollo_user = "fastdesk"
         apollo_pass = $ApolloPass
         workspace_passphrase = ""
-        rendezvous_url = "http://52.220.1.233:3341"
-        relay_url = "http://52.220.1.233:3340"
+        rendezvous_url = ""
+        relay_url = ""
         invite_code = ""
         media_port = 27989
         enable_lan_mdns = $true

@@ -6,7 +6,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-#[cfg(target_os = "windows")]
 use base64::Engine;
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
 use fastdesk_p2p::crypto::derive_workspace_keys;
@@ -16,7 +15,6 @@ use fastdesk_p2p::tunnel::{spawn_host_acceptor, HostTunnelConfig, NodeOptions, P
 use fastdesk_proto::{DeviceAnnouncement, OsKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-#[cfg(target_os = "windows")]
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::net::SocketAddr;
@@ -187,20 +185,42 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+fn detect_local_media_backend(configured_port: u16) -> (bool, &'static str, u16) {
+    let candidates = [
+        (configured_port, "apollo"),
+        (27989u16, "apollo"),
+        (47989u16, "sunshine"),
+    ];
+    for (port, engine) in candidates {
+        if port == 0 {
+            continue;
+        }
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            let resolved_engine = if port == 47989 { "sunshine" } else { engine };
+            return (true, resolved_engine, port);
+        }
+    }
+    (false, "none", configured_port)
+}
+
 fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCode, Json<Value>)> {
-    let Some(val) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
-        return Err((
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|val| val.strip_prefix("Bearer "));
+    let x_token = headers
+        .get("x-fastdesk-token")
+        .and_then(|v| v.to_str().ok());
+
+    let provided = bearer.or(x_token).ok_or_else(|| {
+        (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "missing Authorization header" })),
-        ));
-    };
-    let Some(tok) = val.strip_prefix("Bearer ") else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "expected Bearer token" })),
-        ));
-    };
-    if !constant_time_eq(tok.trim().as_bytes(), expected_token.trim().as_bytes()) {
+            Json(json!({ "error": "missing Authorization Bearer or X-FastDesk-Token header" })),
+        )
+    })?;
+
+    if !constant_time_eq(provided.trim().as_bytes(), expected_token.trim().as_bytes()) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "invalid trust token" })),
@@ -213,12 +233,21 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
     let hostname = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "FastDeskHost".into());
+    let configured_port = st.cfg.media_port;
+    let (media_ready, media_engine, active_media_port) =
+        tokio::task::spawn_blocking(move || detect_local_media_backend(configured_port))
+            .await
+            .unwrap_or((false, "none", configured_port));
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "hostname": hostname,
         "apollo_managed": !st.cfg.apollo_pass.is_empty(),
+        "host_mode": true,
+        "media_ready": media_ready,
+        "media_engine": media_engine,
+        "media_port": active_media_port,
     }))
 }
 
@@ -1100,33 +1129,222 @@ mod win_native {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod mac_native {
+    use std::ffi::c_void;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsWide(display: u32) -> usize;
+        fn CGDisplayCopyDisplayMode(display: u32) -> *mut c_void;
+        fn CGDisplayModeGetPixelWidth(mode: *mut c_void) -> usize;
+        fn CGDisplayModeRelease(mode: *mut c_void);
+    }
+
+    struct TempFileGuard(Vec<PathBuf>);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    pub fn get_primary_display_scale() -> (u32, u32, Vec<u32>) {
+        unsafe {
+            let did = CGMainDisplayID();
+            let logical_w = CGDisplayPixelsWide(did);
+            let mode = CGDisplayCopyDisplayMode(did);
+            let pixel_w = if !mode.is_null() {
+                let w = CGDisplayModeGetPixelWidth(mode);
+                CGDisplayModeRelease(mode);
+                w
+            } else {
+                logical_w
+            };
+            let percent = if logical_w > 0 && pixel_w >= logical_w {
+                let ratio = ((pixel_w as f64 / logical_w as f64) * 100.0).round() as u32;
+                ratio.clamp(100, 200)
+            } else {
+                100
+            };
+            (percent, percent, vec![100, 150, 200])
+        }
+    }
+
+    fn sips_resize_to_jpeg(src: &Path, dst: &Path, max_width: u32) -> bool {
+        let ok = Command::new("/usr/bin/sips")
+            .args([
+                "--resampleWidth",
+                &max_width.to_string(),
+                "-s",
+                "format",
+                "jpeg",
+                "-s",
+                "formatOptions",
+                "78",
+                &src.to_string_lossy(),
+                "--out",
+                &dst.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        ok && dst.metadata().map(|m| m.len() > 1024).unwrap_or(false)
+    }
+
+    fn find_macos_wallpaper() -> Option<PathBuf> {
+        if let Ok(out) = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "tell application \"System Events\" to get picture of current desktop",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let p = PathBuf::from(&raw);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        let defaults = [
+            "/System/Library/Desktop Pictures/Sequoia.heic",
+            "/System/Library/Desktop Pictures/Sonoma.heic",
+            "/System/Library/Desktop Pictures/Ventura.heic",
+            "/System/Library/Desktop Pictures/Monterey Graphic.heic",
+        ];
+        for cand in defaults {
+            let p = PathBuf::from(cand);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Ok(rd) = fs::read_dir("/System/Library/Desktop Pictures") {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if matches!(ext.to_ascii_lowercase().as_str(), "heic" | "jpg" | "jpeg" | "png") {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn capture_preview_jpeg(max_width: u32) -> Result<(String, Vec<u8>), String> {
+        let clamped_w = max_width.clamp(320, 2560);
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir();
+        let raw_cap = tmp.join(format!("fastdesk-cap-{pid}-{nanos}.jpg"));
+        let out_jpg = tmp.join(format!("fastdesk-out-{pid}-{nanos}.jpg"));
+        let _guard = TempFileGuard(vec![raw_cap.clone(), out_jpg.clone()]);
+
+        if let Ok(st) = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-t", "jpg", &raw_cap.to_string_lossy()])
+            .status()
+        {
+            if st.success() && raw_cap.metadata().map(|m| m.len() > 4096).unwrap_or(false) {
+                if sips_resize_to_jpeg(&raw_cap, &out_jpg, clamped_w) {
+                    if let Ok(bytes) = fs::read(&out_jpg) {
+                        return Ok(("live".into(), bytes));
+                    }
+                } else if let Ok(bytes) = fs::read(&raw_cap) {
+                    return Ok(("live".into(), bytes));
+                }
+            }
+        }
+
+        if let Some(wp) = find_macos_wallpaper() {
+            if sips_resize_to_jpeg(&wp, &out_jpg, clamped_w) {
+                if let Ok(bytes) = fs::read(&out_jpg) {
+                    return Ok(("wallpaper".into(), bytes));
+                }
+            }
+        }
+
+        Err("no live macOS desktop or wallpaper frame available".into())
+    }
+
+    pub fn execute_system_action(action: &str, enabled: Option<bool>) -> Result<(), String> {
+        match action {
+            "lock" => {
+                let st = Command::new("/usr/bin/pmset")
+                    .arg("displaysleepnow")
+                    .status()
+                    .map_err(|e| format!("pmset failed: {e}"))?;
+                if !st.success() {
+                    return Err("pmset displaysleepnow failed".into());
+                }
+                Ok(())
+            }
+            "taskmgr" => {
+                let st = Command::new("/usr/bin/open")
+                    .args(["-a", "Activity Monitor"])
+                    .status()
+                    .map_err(|e| format!("open Activity Monitor failed: {e}"))?;
+                if !st.success() {
+                    return Err("failed to launch Activity Monitor".into());
+                }
+                Ok(())
+            }
+            "mute_host" => {
+                let flag = if enabled.unwrap_or(true) { "true" } else { "false" };
+                let script = format!("set volume output muted {flag}");
+                let st = Command::new("/usr/bin/osascript")
+                    .args(["-e", &script])
+                    .status()
+                    .map_err(|e| format!("osascript mute failed: {e}"))?;
+                if !st.success() {
+                    return Err("osascript mute command failed".into());
+                }
+                Ok(())
+            }
+            other => Err(format!("unknown macOS system action: {other}")),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct PreviewQuery {
     refresh: Option<String>,
     max_width: Option<u32>,
 }
 
-fn capture_windows_preview(max_width: u32) -> Result<PreviewResp, String> {
+fn capture_host_preview(max_width: u32) -> Result<PreviewResp, String> {
     #[cfg(target_os = "windows")]
-    {
-        let (source, jpeg) = win_native::capture_preview_jpeg(max_width)?;
-        let mut h = Sha256::new();
-        h.update(&jpeg);
-        let sha256 = hex::encode(h.finalize());
-        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-        Ok(PreviewResp {
-            ok: true,
-            source,
-            mime: "image/jpeg".into(),
-            data_base64,
-            sha256,
-        })
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+    let pair = win_native::capture_preview_jpeg(max_width)?;
+    #[cfg(target_os = "macos")]
+    let pair = mac_native::capture_preview_jpeg(max_width)?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let pair: (String, Vec<u8>) = {
         let _ = max_width;
-        Err("Windows-only helper".into())
-    }
+        return Err("Preview capture requires macOS or Windows desktop".into());
+    };
+
+    let (source, jpeg) = pair;
+    let mut h = Sha256::new();
+    h.update(&jpeg);
+    let sha256 = hex::encode(h.finalize());
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    Ok(PreviewResp {
+        ok: true,
+        source,
+        mime: "image/jpeg".into(),
+        data_base64,
+        sha256,
+    })
 }
 
 async fn get_preview(
@@ -1149,7 +1367,7 @@ async fn get_preview(
         }
     }
 
-    let resp = tokio::task::spawn_blocking(move || capture_windows_preview(max_width))
+    let resp = tokio::task::spawn_blocking(move || capture_host_preview(max_width))
         .await
         .map_err(|e| {
             (
@@ -1188,7 +1406,20 @@ async fn get_display_scale(
             "available": available,
         })))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let (percent, recommended, available) =
+            tokio::task::spawn_blocking(mac_native::get_primary_display_scale)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        Ok(Json(json!({
+            "ok": true,
+            "percent": percent,
+            "recommended": recommended,
+            "available": available,
+        })))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         Ok(Json(json!({
             "ok": true,
@@ -1222,7 +1453,7 @@ async fn set_display_scale(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = req.percent;
-        Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "Windows only" }))))
+        Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "Dynamic DPI scaling supported on Windows host" }))))
     }
 }
 
@@ -1232,7 +1463,7 @@ struct SystemActionReq {
     enabled: Option<bool>,
 }
 
-fn execute_windows_system_action(action: &str, enabled: Option<bool>) -> Result<(), String> {
+fn execute_host_system_action(action: &str, enabled: Option<bool>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -1251,10 +1482,14 @@ fn execute_windows_system_action(action: &str, enabled: Option<bool>) -> Result<
             other => Err(format!("unknown system action: {other}")),
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_native::execute_system_action(action, enabled)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (action, enabled);
-        Err("Windows-only action".into())
+        Err("System action supported on macOS and Windows".into())
     }
 }
 
@@ -1266,7 +1501,7 @@ async fn system_action(
     check_auth(&headers, &st.cfg.trust_token)?;
     let act = req.action.clone();
     let en = req.enabled;
-    tokio::task::spawn_blocking(move || execute_windows_system_action(&act, en))
+    tokio::task::spawn_blocking(move || execute_host_system_action(&act, en))
         .await
         .map_err(|e| {
             (
@@ -1568,6 +1803,7 @@ async fn run_sidecar_zk_p2p(cfg: SidecarConfig, sidecar_port: u16) {
         } else {
             Some(cfg.invite_code.trim().to_string())
         },
+        direct_only: false,
         insecure_relay_tls: false,
         key_path: None,
         ephemeral_key: false,
@@ -1636,5 +1872,33 @@ async fn run_sidecar_zk_p2p(cfg: SidecarConfig, sidecar_port: u16) {
             }
         }
         tokio::time::sleep(Duration::from_secs(20)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn check_auth_accepts_bearer_and_x_fastdesk_token() {
+        let mut h_bearer = HeaderMap::new();
+        h_bearer.insert("authorization", HeaderValue::from_static("Bearer sec-123"));
+        assert!(check_auth(&h_bearer, "sec-123").is_ok());
+        assert!(check_auth(&h_bearer, "wrong").is_err());
+
+        let mut h_x = HeaderMap::new();
+        h_x.insert("x-fastdesk-token", HeaderValue::from_static("sec-123"));
+        assert!(check_auth(&h_x, "sec-123").is_ok());
+
+        let empty = HeaderMap::new();
+        assert!(check_auth(&empty, "sec-123").is_err());
+    }
+
+    #[test]
+    fn media_probe_does_not_panic_when_idle() {
+        let (_ready, engine, port) = detect_local_media_backend(47989);
+        assert!(port > 0);
+        assert!(!engine.is_empty());
     }
 }

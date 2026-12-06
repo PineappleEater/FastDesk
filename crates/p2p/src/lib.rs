@@ -1,8 +1,10 @@
 use crate::crypto::{derive_workspace_keys, WorkspaceKeys};
+use crate::lan::LanBeacon;
 use crate::rendezvous::{announce_self, fetch_workspace_peers};
 use crate::tunnel::{spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge};
 use fastdesk_proto::{DeviceAnnouncement, OsKind, PeerDevice, WorkspaceConfig};
 use std::collections::{HashMap, HashSet};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
@@ -12,22 +14,55 @@ pub mod lan;
 pub mod rendezvous;
 pub mod tunnel;
 
+/// Probe local loopback for active host encoder (`27989` Apollo/FastDesk or `47989` Sunshine).
+pub fn detect_local_media_port() -> u16 {
+    for port in [27989u16, 47989u16] {
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+            return port;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        27989
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        47989
+    }
+}
+
+fn relay_region_from_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        "p2p-direct".into()
+    } else {
+        "custom-relay".into()
+    }
+}
+
 /// Shared desktop P2P coordinator managing the persistent `iroh` node, workspace keys,
-/// cached peer tunnels (`TunnelBridge`), and optional local host acceptor + announce loop.
+/// cached peer tunnels (`TunnelBridge`), persistent LAN mDNS beacon, and optional local host acceptor.
 pub struct P2pRuntime {
     pub node: P2pNode,
     pub cfg: AsyncMutex<WorkspaceConfig>,
     pub host_cfg_slot: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
     pub tunnels: AsyncMutex<HashMap<String, Arc<TunnelBridge>>>,
     pub cached_peers: AsyncMutex<Vec<(DeviceAnnouncement, Instant)>>,
+    pub lan_beacon: AsyncMutex<Option<LanBeacon>>,
+    pub local_sidecar_token: AsyncMutex<Option<String>>,
+    pub local_media_port: AsyncMutex<u16>,
     _accept_task: tokio::task::JoinHandle<()>,
 }
 
 impl P2pRuntime {
-    pub async fn start(cfg: WorkspaceConfig) -> Result<Arc<Self>, String> {
+    pub async fn start_with_sidecar(
+        cfg: WorkspaceConfig,
+        sidecar_token: Option<String>,
+    ) -> Result<Arc<Self>, String> {
         let relay = cfg.relay_url.trim();
         let node = P2pNode::bind(NodeOptions {
-            relay_url: if relay.is_empty() {
+            relay_url: if cfg.direct_only || relay.is_empty() {
                 None
             } else {
                 Some(relay.to_string())
@@ -37,7 +72,8 @@ impl P2pRuntime {
             } else {
                 Some(cfg.invite_code.clone())
             },
-            insecure_relay_tls: relay.starts_with("https://") && relay.contains("52.220.1.233"),
+            direct_only: cfg.direct_only,
+            insecure_relay_tls: false,
             key_path: None,
             ephemeral_key: false,
         })
@@ -52,6 +88,9 @@ impl P2pRuntime {
             host_cfg_slot: host_slot,
             tunnels: AsyncMutex::new(HashMap::new()),
             cached_peers: AsyncMutex::new(Vec::new()),
+            lan_beacon: AsyncMutex::new(None),
+            local_sidecar_token: AsyncMutex::new(sidecar_token),
+            local_media_port: AsyncMutex::new(detect_local_media_port()),
             _accept_task: accept_task,
         });
 
@@ -59,17 +98,92 @@ impl P2pRuntime {
         Ok(rt)
     }
 
+    pub async fn start(cfg: WorkspaceConfig) -> Result<Arc<Self>, String> {
+        Self::start_with_sidecar(cfg, None).await
+    }
+
+    pub async fn set_local_sidecar_token(&self, token: Option<String>) {
+        *self.local_sidecar_token.lock().await = token;
+    }
+
+    pub async fn refresh_local_media_port(&self) -> u16 {
+        let port = detect_local_media_port();
+        *self.local_media_port.lock().await = port;
+        port
+    }
+
+    fn build_announcement(&self, cfg: &WorkspaceConfig, media_port: u16) -> DeviceAnnouncement {
+        let ep = self.node.endpoint_id().to_string();
+        let default_name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "FastDesk-Device".into());
+        DeviceAnnouncement {
+            device_id: ep.clone(),
+            hostname: if cfg.device_name.trim().is_empty() {
+                default_name
+            } else {
+                cfg.device_name.clone()
+            },
+            os: Self::local_os(),
+            endpoint_id: ep,
+            direct_addrs: self.node.direct_addrs(),
+            relay_url: if cfg.direct_only {
+                None
+            } else {
+                Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty())
+            },
+            media_port,
+            sidecar_port: 27995,
+            codec_summary: "HEVC 10-bit 4:4:4 · 双向终端".into(),
+            ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
+            updated_at: 0,
+        }
+    }
+
+    pub async fn local_announcement(&self) -> DeviceAnnouncement {
+        let cfg = self.cfg.lock().await.clone();
+        let media_port = self.refresh_local_media_port().await;
+        self.build_announcement(&cfg, media_port)
+    }
+
     pub async fn apply_config(&self, cfg: WorkspaceConfig) -> Result<(), String> {
         *self.cfg.lock().await = cfg.clone();
         self.tunnels.lock().await.clear();
 
+        let media_port = self.refresh_local_media_port().await;
+        let sidecar_tok = self.local_sidecar_token.lock().await.clone();
+
         if cfg.host_mode_enabled && !cfg.passphrase.trim().is_empty() {
             let keys = derive_workspace_keys(&cfg.passphrase)?;
-            let hcfg = HostTunnelConfig::for_apollo_and_sidecar(keys.auth_key, 27989, 27995, None);
+            let mut hcfg =
+                HostTunnelConfig::for_apollo_and_sidecar(keys.auth_key, media_port, 27995, sidecar_tok);
+            hcfg.allowed_endpoint_ids = if cfg.strict_peer_allowlist {
+                Some(cfg.trusted_endpoint_ids.iter().cloned().collect())
+            } else {
+                None
+            };
             *self.host_cfg_slot.lock().await = Some(hcfg);
         } else {
             *self.host_cfg_slot.lock().await = None;
         }
+
+        // Restart persistent encrypted LAN mDNS beacon & browser
+        let mut beacon_guard = self.lan_beacon.lock().await;
+        *beacon_guard = None;
+        if cfg.enable_lan_mdns && !cfg.passphrase.trim().is_empty() {
+            if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
+                let self_ann = if cfg.host_mode_enabled {
+                    Some(self.build_announcement(&cfg, media_port))
+                } else {
+                    None
+                };
+                if let Ok(beacon) = LanBeacon::start(&keys, self_ann.as_ref()) {
+                    *beacon_guard = Some(beacon);
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -102,22 +216,54 @@ impl P2pRuntime {
         let my_ep = self.node.endpoint_id().to_string();
         let mut by_id: HashMap<String, (DeviceAnnouncement, String)> = HashMap::new();
 
-        // 1. Blinded rendezvous peers
+        // 1. Peers added directly via QR / pairing link (works across internet with ZERO server)
+        for kp in &cfg.known_peers {
+            if kp.endpoint_id.trim().is_empty() || kp.endpoint_id == my_ep {
+                continue;
+            }
+            let ann = DeviceAnnouncement {
+                device_id: kp.endpoint_id.clone(),
+                hostname: kp.name.clone(),
+                os: kp.os,
+                endpoint_id: kp.endpoint_id.clone(),
+                direct_addrs: kp.direct_addrs.clone(),
+                relay_url: if cfg.direct_only {
+                    None
+                } else {
+                    kp.relay_url.clone()
+                },
+                media_port: kp.media_port,
+                sidecar_port: kp.sidecar_port,
+                codec_summary: "HEVC 10-bit 4:4:4 · P2P 直连".into(),
+                ssh_user: None,
+                updated_at: 0,
+            };
+            by_id.insert(ann.device_id.clone(), (ann, "P2P 直连".into()));
+        }
+
+        // 2. Optional blinded rendezvous peers (if user configured a custom server)
         if !cfg.rendezvous_url.trim().is_empty() {
             if let Ok(list) =
                 fetch_workspace_peers(&cfg.rendezvous_url, &cfg.invite_code, &keys).await
             {
                 for ann in list {
                     if ann.endpoint_id != my_ep {
-                        by_id.insert(ann.device_id.clone(), (ann, "P2P 自动寻径".into()));
+                        by_id.insert(ann.device_id.clone(), (ann, "私有信令".into()));
                     }
                 }
             }
         }
 
-        // 2. LAN mDNS encrypted peers (works even with no internet!)
+        // 3. LAN mDNS encrypted peers (works with zero internet & zero relay!)
         if cfg.enable_lan_mdns {
-            let lan_list = lan::scan_lan_once(&keys, Duration::from_millis(320));
+            let lan_list = {
+                let guard = self.lan_beacon.lock().await;
+                if let Some(ref b) = *guard {
+                    b.snapshot(Duration::from_secs(60))
+                } else {
+                    lan::scan_lan_once(&keys, Duration::from_millis(280))
+                }
+            };
             for mut ann in lan_list {
                 if ann.endpoint_id == my_ep {
                     continue;
@@ -132,7 +278,10 @@ impl P2pRuntime {
                                 existing.direct_addrs.push(a);
                             }
                         }
-                        *label = "局域网 + P2P".into();
+                        if existing.hostname.is_empty() {
+                            existing.hostname = ann.hostname.clone();
+                        }
+                        *label = "局域网直连".into();
                     })
                     .or_insert((ann, "局域网直连".into()));
             }
@@ -149,6 +298,7 @@ impl P2pRuntime {
             }
         }
 
+        let region = relay_region_from_url(&cfg.relay_url);
         let tunnels_guard = self.tunnels.lock().await;
         for (_, (ann, transport_label)) in by_id {
             let tunnel_st = tunnels_guard.get(&ann.endpoint_id).map(|b| b.path_status());
@@ -181,17 +331,17 @@ impl P2pRuntime {
                 is_self: false,
                 apollo_ready: true,
                 codec_summary: if ann.codec_summary.is_empty() {
-                    "HEVC 10-bit 4:4:4 (ZK-P2P)".into()
+                    "HEVC 10-bit 4:4:4 · P2P".into()
                 } else {
                     ann.codec_summary.clone()
                 },
                 transport_kind: transport_label,
                 link_mode,
-                relay_region: "sg-own".into(),
+                relay_region: region.clone(),
                 rtt_ms,
                 endpoint_id: Some(ann.endpoint_id),
                 direct_addrs: ann.direct_addrs,
-                relay_url: ann.relay_url,
+                relay_url: if cfg.direct_only { None } else { ann.relay_url },
                 ssh_user: ann.ssh_user,
             });
         }
@@ -217,7 +367,6 @@ impl P2pRuntime {
                     Arc::clone(existing),
                 ));
             }
-            // Release lock before connecting
             let _ = &mut guard;
         }
 
@@ -237,7 +386,11 @@ impl P2pRuntime {
             &self.node,
             endpoint_id,
             &direct_addrs,
-            relay_url.as_deref(),
+            if cfg.direct_only {
+                None
+            } else {
+                relay_url.as_deref()
+            },
             &keys.auth_key,
             media_port,
             sidecar_port,
@@ -263,24 +416,11 @@ impl P2pRuntime {
         if cfg.rendezvous_url.trim().is_empty() {
             return Ok(());
         }
-        let ep = self.node.endpoint_id().to_string();
-        let ann = DeviceAnnouncement {
-            device_id: ep.clone(),
-            hostname: if cfg.device_name.trim().is_empty() {
-                local_name.to_string()
-            } else {
-                cfg.device_name.clone()
-            },
-            os: Self::local_os(),
-            endpoint_id: ep,
-            direct_addrs: self.node.direct_addrs(),
-            relay_url: Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()),
-            media_port: 27989,
-            sidecar_port: 27995,
-            codec_summary: "FastDesk 终端".into(),
-            ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
-            updated_at: 0,
-        };
+        let media_port = *self.local_media_port.lock().await;
+        let mut ann = self.build_announcement(&cfg, media_port);
+        if cfg.device_name.trim().is_empty() && !local_name.trim().is_empty() {
+            ann.hostname = local_name.to_string();
+        }
         announce_self(&cfg.rendezvous_url, &cfg.invite_code, &keys, &ann, 90).await
     }
 }

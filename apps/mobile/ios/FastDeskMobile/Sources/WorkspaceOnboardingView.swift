@@ -77,19 +77,19 @@ struct WorkspaceOnboardingView: View {
                             .foregroundColor(.secondary)
                     }
 
-                    TextField("邀请码 (X-Invite-Code，可选)", text: $config.inviteCode)
+                    TextField("私有中继访问令牌（仅自建中继需要，留空默认直连）", text: $config.inviteCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
 
-                Section("发现与中继节点") {
-                    TextField("Rendezvous 服务地址", text: $config.rendezvousURL)
+                Section("P2P 与可选自建中继") {
+                    TextField("Rendezvous 服务地址（留空使用局域网与 P2P 直连）", text: $config.rendezvousURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.subheadline, design: .monospaced))
 
-                    TextField("iroh Relay 地址 (可选)", text: $config.relayURL)
+                    TextField("私有中继 Relay 地址（可选）", text: $config.relayURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -119,7 +119,7 @@ struct WorkspaceOnboardingView: View {
                             Spacer()
                         }
                     }
-                    .disabled(config.passphrase.isEmpty || config.rendezvousURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(config.passphrase.isEmpty)
 
                     Button {
                         showScanner = true

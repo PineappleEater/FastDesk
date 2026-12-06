@@ -176,8 +176,11 @@ pub struct DeviceAnnouncement {
 pub struct QrPairingPayload {
     pub v: u32,
     pub passphrase: String,
+    #[serde(default)]
     pub rendezvous_url: String,
+    #[serde(default)]
     pub relay_url: String,
+    #[serde(default)]
     pub invite_code: String,
 }
 

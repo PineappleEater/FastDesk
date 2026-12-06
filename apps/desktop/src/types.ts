@@ -26,6 +26,16 @@ export interface PeerDevice {
   ssh_user?: string | null;
 }
 
+export interface KnownPeer {
+  endpoint_id: string;
+  name: string;
+  os: OsKind;
+  direct_addrs: string[];
+  relay_url?: string | null;
+  media_port: number;
+  sidecar_port: number;
+}
+
 export interface WorkspaceConfig {
   passphrase: string;
   rendezvous_url: string;
@@ -35,6 +45,29 @@ export interface WorkspaceConfig {
   enable_lan_mdns: boolean;
   enable_tailscale_fallback: boolean;
   host_mode_enabled: boolean;
+  direct_only: boolean;
+  strict_peer_allowlist: boolean;
+  trusted_endpoint_ids: string[];
+  known_peers: KnownPeer[];
+}
+
+export interface PassphraseStrength {
+  entropy_bits: number;
+  level: "weak" | "moderate" | "strong" | string;
+  collision_safe: boolean;
+  warning: string | null;
+}
+
+export interface LocalHostStatus {
+  host_mode_enabled: boolean;
+  os: string;
+  endpoint_id: string | null;
+  direct_addrs: string[];
+  sidecar_ready: boolean;
+  media_ready: boolean;
+  media_engine: string;
+  media_port: number;
+  sunshine_installed: boolean;
 }
 
 export interface StreamConfig {

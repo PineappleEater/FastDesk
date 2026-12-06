@@ -169,7 +169,7 @@ fun OnboardingScreen(
             OutlinedTextField(
                 value = config.inviteCode,
                 onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
-                label = { Text("邀请码 (X-Invite-Code，可选)") },
+                label = { Text("私有中继访问令牌（仅自建中继需要，留空默认直连）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -177,7 +177,7 @@ fun OnboardingScreen(
             OutlinedTextField(
                 value = config.rendezvousUrl,
                 onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
-                label = { Text("Rendezvous 服务地址") },
+                label = { Text("Rendezvous 服务地址（可选，留空默认直连）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -185,7 +185,7 @@ fun OnboardingScreen(
             OutlinedTextField(
                 value = config.relayUrl,
                 onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
-                label = { Text("iroh Relay 地址 (可选)") },
+                label = { Text("私有中继 Relay 地址（可选）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

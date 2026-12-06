@@ -15,7 +15,7 @@ cd "$ROOT_DIR/apps/desktop"
 npm ci --prefer-offline >/dev/null 2>&1 || npm install
 npm run build
 
-echo "[2/5] Building static-linked release binary (zero Homebrew dylibs)..."
+echo "[2/5] Building static-linked release binaries (desktop + sidecar, zero Homebrew dylibs)..."
 OPENSSL_PREFIX="${OPENSSL_DIR:-$(brew --prefix openssl@3)}"
 OPUS_PREFIX="${OPUS_ROOT_DIR:-$(brew --prefix opus)}"
 if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
@@ -28,27 +28,32 @@ OPENSSL_STATIC=1 \
 OPENSSL_DIR="$OPENSSL_PREFIX" \
 OPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
 OPUS_ROOT_DIR="$OPUS_PREFIX" \
-cargo build --release -p fastdesk-desktop
+cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
 
 BIN_PATH="$ROOT_DIR/target/release/fastdesk-desktop"
-if [ ! -x "$BIN_PATH" ]; then
-  echo "ERROR: release binary missing at $BIN_PATH"
+SIDECAR_PATH="$ROOT_DIR/target/release/fastdesk-sidecar"
+if [ ! -x "$BIN_PATH" ] || [ ! -x "$SIDECAR_PATH" ]; then
+  echo "ERROR: release binary missing ($BIN_PATH or $SIDECAR_PATH)"
   exit 1
 fi
 
 echo "[3/5] Running zero-Homebrew dynamic library audit (otool -L)..."
-OTOOL_OUT="$(otool -L "$BIN_PATH")"
-echo "$OTOOL_OUT"
-if echo "$OTOOL_OUT" | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' >/dev/null; then
-  echo "ERROR: Binary still references external Homebrew/local dylibs! Refusing to package."
-  exit 1
-fi
+for check_bin in "$BIN_PATH" "$SIDECAR_PATH"; do
+  echo "--- otool -L $(basename "$check_bin") ---"
+  OTOOL_OUT="$(otool -L "$check_bin")"
+  echo "$OTOOL_OUT"
+  if echo "$OTOOL_OUT" | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' >/dev/null; then
+    echo "ERROR: $check_bin still references external Homebrew/local dylibs! Refusing to package."
+    exit 1
+  fi
+done
 
 echo "[4/5] Assembling $APP_NAME and ad-hoc signing..."
 rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGING"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/fastdesk-desktop"
+cp "$SIDECAR_PATH" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
 cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 

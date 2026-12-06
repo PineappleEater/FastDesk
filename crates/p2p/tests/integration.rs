@@ -33,6 +33,7 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
     let host_node = P2pNode::bind(NodeOptions {
         relay_url: Some(relay_url.clone()),
         invite_code: Some("INV-TEST-2026".into()),
+        direct_only: false,
         insecure_relay_tls: false,
         key_path: None,
         ephemeral_key: true,
@@ -43,6 +44,7 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
     let client_node = P2pNode::bind(NodeOptions {
         relay_url: Some(relay_url.clone()),
         invite_code: Some("INV-TEST-2026".into()),
+        direct_only: false,
         insecure_relay_tls: false,
         key_path: None,
         ephemeral_key: true,
@@ -200,4 +202,105 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
     let _unused = encrypt_meta(&friend_keys.meta_key, &ann);
     drop(bridge);
     srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn direct_only_and_allowlist_isolation() {
+    let keys = derive_workspace_keys("DIRECT-ONLY-TEST-9F4X2-8H7K3").unwrap();
+
+    // Bind host and two clients with ZERO relay server (`direct_only = true`)
+    let host = P2pNode::bind(NodeOptions {
+        direct_only: true,
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind direct-only host");
+
+    let trusted_client = P2pNode::bind(NodeOptions {
+        direct_only: true,
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind trusted client");
+
+    let rogue_client = P2pNode::bind(NodeOptions {
+        direct_only: true,
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind rogue client");
+
+    let echo_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sidecar_port = echo_tcp.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = echo_tcp.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+
+    let mut host_cfg = HostTunnelConfig::for_apollo_and_sidecar(
+        keys.auth_key,
+        47989,
+        sidecar_port,
+        Some("TRUSTED-SIDECAR-SECRET".into()),
+    );
+    let mut allow = std::collections::HashSet::new();
+    allow.insert(trusted_client.endpoint_id().to_string());
+    host_cfg.allowed_endpoint_ids = Some(allow);
+    let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let _accept = spawn_host_acceptor(host.endpoint.clone(), slot);
+
+    let host_ep = host.endpoint_id().to_string();
+    let host_addrs = host.direct_addrs();
+    assert!(!host_addrs.is_empty(), "direct-only host must bind direct addresses");
+
+    // 1. Rogue client knows the SAME passphrase, yet MUST be rejected by Ed25519 allowlist!
+    let rogue_res = TunnelBridge::connect(
+        &rogue_client,
+        &host_ep,
+        &host_addrs,
+        None,
+        &keys.auth_key,
+        47989,
+        sidecar_port,
+    )
+    .await;
+    assert!(rogue_res.is_err(), "untrusted endpoint must be rejected despite valid HMAC");
+
+    // 2. Trusted client connects directly without any relay and injects both auth headers
+    let bridge = TunnelBridge::connect(
+        &trusted_client,
+        &host_ep,
+        &host_addrs,
+        None,
+        &keys.auth_key,
+        47989,
+        sidecar_port,
+    )
+    .await
+    .expect("direct-only trusted connect");
+
+    let local_tcp = bridge.local_tcp_port(sidecar_port);
+    let mut tcp = tokio::net::TcpStream::connect(format!("{}:{local_tcp}", bridge.local_ip))
+        .await
+        .expect("connect direct bridged tcp");
+    tcp.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = vec![0u8; 1024];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), tcp.read(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
+    let resp_str = String::from_utf8_lossy(&resp[..n]);
+    assert!(resp_str.contains("Authorization: Bearer TRUSTED-SIDECAR-SECRET"));
+    assert!(resp_str.contains("X-FastDesk-Token: TRUSTED-SIDECAR-SECRET"));
 }

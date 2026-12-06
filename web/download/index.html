@@ -89,48 +89,48 @@
       <span class="badge">HEVC 10-bit 4:4:4 · 120Hz · 零知识 P2P 直连</span>
       <h1>FastDesk</h1>
       <p class="sub">
-        安装即连、不装 Tailscale、不暴露内网。同局域网与校园网毫秒直连，跨网自动 UDP 打洞，严格防火墙自动回退加密中继。
+        安装即连，无需额外装组网工具，也无需暴露内网。同局域网与校园网毫秒直连，跨网自动 QUIC UDP 打洞。
       </p>
       <div class="cta-row" id="downloads">
-        <a class="btn primary" id="btn-mac" href="https://github.com/OWNER/FastDesk/releases/latest/download/FastDesk_0.1.0_arm64.dmg">下载 macOS 版 (.dmg)</a>
-        <a class="btn" id="btn-win" href="https://github.com/OWNER/FastDesk/releases/latest/download/FastDesk-Setup-0.1.0-x64.exe">下载 Windows 整合版 (.exe)</a>
-        <a class="btn" id="btn-android" href="https://github.com/OWNER/FastDesk/releases/latest/download/FastDesk-Android-universal.apk">Android (.apk)</a>
-        <a class="btn" id="btn-ios" href="https://github.com/OWNER/FastDesk/releases/latest/download/FastDesk-iOS.ipa">iOS (.ipa)</a>
+        <a class="btn primary" id="btn-mac" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk_0.1.0_arm64.dmg">下载 macOS 版 (.dmg)</a>
+        <a class="btn" id="btn-win" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-0.1.0-x64.exe">下载 Windows 整合版 (.exe)</a>
+        <a class="btn" id="btn-android" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk">Android (.apk)</a>
+        <a class="btn" id="btn-ios" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa">iOS (.ipa)</a>
       </div>
     </section>
 
     <section class="grid">
       <div class="card">
         <h3>零知识隐私隔离</h3>
-        <p>设备名与画面由你的个人工作区口令在本地派生 ChaCha20Poly1305 与 HMAC 密钥加密；哪怕服务器管理员也看不到或连入你的设备。</p>
+        <p>设备名与画面由你的 125-bit 随机工作区密钥在本地派生 ChaCha20Poly1305 与 HMAC 加密；第三方及服务器无法解密或连入你的电脑。</p>
       </div>
       <div class="card">
-        <h3>4 级智能寻径</h3>
-        <p>同时竞速 mDNS 局域网、校园三层内网、UDP NAT 打洞与新加坡加密中继；先秒出画面再后台无感升级为 P2P 直连。</p>
+        <h3>直连优先智能寻径</h3>
+        <p>默认零中继：优先 mDNS 局域网与校园内网直连，跨网自动 QUIC UDP 打洞；进阶用户可选部署私有中继兜底。</p>
       </div>
       <div class="card">
-        <h3>视网膜真彩 120Hz</h3>
-        <p>Apple VideoToolbox 与 Windows MediaFoundation 硬件解码 HEVC 10-bit 4:4:4，代码边缘锐利无色差、防窥虚拟屏一键切换。</p>
+        <h3>每台电脑双向互控</h3>
+        <p>macOS 与 Windows 桌面版均内置控制端与 Sidecar 被控能力，Apple VideoToolbox 与 Windows MediaFoundation 双端 120Hz 4:4:4 硬件解码。</p>
       </div>
     </section>
 
     <section style="display:flex;flex-direction:column;gap:14px;">
-      <h2 style="font-size:18px;">三步开始使用（免装第三方组网工具）</h2>
+      <h2 style="font-size:18px;">三步开始直连</h2>
       <div class="steps">
         <div class="card">
           <span class="step-num">STEP 01</span>
           <h3>下载并安装客户端</h3>
-          <p>Windows 安装向导勾选「配置为被控主机」会自动装好虚拟屏与后台服务；macOS 拖入应用程序即可（无开发者公证弹窗时请在隐私与安全性点一次「仍要打开」）。</p>
+          <p>Windows 与 macOS 客户端均自带被控能力（macOS 拖入应用程序即可，如遇未公证提示在系统设置「隐私与安全性」点「仍要打开」）。</p>
         </div>
         <div class="card">
           <span class="step-num">STEP 02</span>
-          <h3>生成你的私密工作区</h3>
-          <p>点击左上角盾牌图标 → 随机生成口令（填入好友邀请码后可使用备用中继）→ 点击「保存并应用」。</p>
+          <h3>随机生成 125-bit 工作区密钥</h3>
+          <p>点击左上角盾牌图标 → 随机生成 125-bit 防撞车密钥 → 点击「保存并应用」（默认纯 P2P 直连，无需配置服务器）。</p>
         </div>
         <div class="card">
           <span class="step-num">STEP 03</span>
-          <h3>手机/另一台电脑扫码加入</h3>
-          <p>在另一台设备输入相同口令或用 FastDesk 手机端扫二维码，设备自动出现，点击封面即可 120Hz 接入。</p>
+          <h3>另一台电脑或手机扫码互连</h3>
+          <p>在第二台设备上扫描二维码或粘贴配对链接，设备即刻出现在桌面列表，点击封面 120Hz 无边框接入。</p>
         </div>
       </div>
     </section>

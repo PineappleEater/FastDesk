@@ -1399,6 +1399,94 @@ select {
   line-height: 0;
 }
 
+.fd-strength-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.fd-strength-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.fd-strength-badge.strong {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.fd-strength-badge.moderate {
+  background: rgba(217, 119, 6, 0.14);
+  color: #d97706;
+}
+
+.fd-strength-badge.weak {
+  background: rgba(220, 38, 38, 0.14);
+  color: #ef4444;
+}
+
+.fd-host-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fd-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fd-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-2);
+}
+
+.fd-status-chip.ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #10b981;
+}
+
+.fd-advanced-details {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  padding: 9px 12px;
+}
+
+.fd-advanced-details > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.fd-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .cc-item.danger:hover {
   background: rgba(220, 38, 38, 0.12);
 }

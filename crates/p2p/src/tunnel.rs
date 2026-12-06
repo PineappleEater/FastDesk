@@ -57,6 +57,7 @@ pub fn load_or_create_secret_key(path: Option<&Path>) -> Result<SecretKey, Strin
 pub struct NodeOptions {
     pub relay_url: Option<String>,
     pub invite_code: Option<String>,
+    pub direct_only: bool,
     pub insecure_relay_tls: bool,
     pub key_path: Option<PathBuf>,
     pub ephemeral_key: bool,
@@ -67,6 +68,7 @@ impl Default for NodeOptions {
         Self {
             relay_url: None,
             invite_code: None,
+            direct_only: false,
             insecure_relay_tls: false,
             key_path: None,
             ephemeral_key: false,
@@ -93,7 +95,9 @@ impl P2pNode {
             .datagram_send_buffer_size(2 * 1024 * 1024);
 
         let mut custom_relay_url = None;
-        let relay_mode = if let Some(raw_url) = opts
+        let relay_mode = if opts.direct_only {
+            RelayMode::Disabled
+        } else if let Some(raw_url) = opts
             .relay_url
             .as_deref()
             .map(str::trim)
@@ -150,7 +154,8 @@ impl P2pNode {
     }
 }
 
-/// Strip client-supplied auth/connection headers and inject Sidecar local trust token + `Connection: close`
+/// Strip client-supplied auth/connection headers and inject Sidecar local trust token
+/// (both `Authorization: Bearer` and `X-FastDesk-Token`) + `Connection: close`
 /// strictly for an HTTP/1.x request received over an authenticated Workspace tunnel.
 pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     let header_end = buf
@@ -163,8 +168,11 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     let Some(req_line) = lines.next() else {
         return buf.to_vec();
     };
-    let mut rebuilt = String::with_capacity(buf.len() + 96);
+    let mut rebuilt = String::with_capacity(buf.len() + 160);
     rebuilt.push_str(req_line);
+    rebuilt.push_str("\r\n");
+    rebuilt.push_str("Authorization: Bearer ");
+    rebuilt.push_str(trust_token);
     rebuilt.push_str("\r\n");
     rebuilt.push_str("X-FastDesk-Token: ");
     rebuilt.push_str(trust_token);
@@ -176,7 +184,10 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        if lower.starts_with("x-fastdesk-token:") || lower.starts_with("connection:") {
+        if lower.starts_with("authorization:")
+            || lower.starts_with("x-fastdesk-token:")
+            || lower.starts_with("connection:")
+        {
             continue;
         }
         rebuilt.push_str(line);
@@ -238,6 +249,7 @@ pub struct HostTunnelConfig {
     pub allowed_udp_ports: HashSet<u16>,
     pub sidecar_port: u16,
     pub sidecar_trust_token: Option<String>,
+    pub allowed_endpoint_ids: Option<HashSet<String>>,
 }
 
 impl HostTunnelConfig {
@@ -267,6 +279,7 @@ impl HostTunnelConfig {
             allowed_udp_ports: udp,
             sidecar_port,
             sidecar_trust_token,
+            allowed_endpoint_ids: None,
         }
     }
 }
@@ -321,6 +334,13 @@ async fn handle_host_connection(
     }
     let ts = u64::from_be_bytes(auth_buf[2..10].try_into().unwrap());
     let tag: [u8; 32] = auth_buf[10..42].try_into().unwrap();
+    if let Some(ref allow) = cfg.allowed_endpoint_ids {
+        if !allow.contains(&remote_ep.to_string()) {
+            let _ = send0.write_all(&[MAGIC_AUTH_REQ, AUTH_DENY]).await;
+            let _ = send0.finish();
+            return Err("peer endpoint not in trusted allowlist".into());
+        }
+    }
     if !verify_tunnel_hmac(
         &cfg.auth_key,
         remote_ep.as_bytes(),
@@ -861,11 +881,13 @@ mod tests {
 
     #[test]
     fn http_header_injection_replaces_existing_token_and_preserves_body() {
-        let raw = b"POST /v1/clipboard HTTP/1.1\r\nHost: 127.0.0.1:27995\r\nX-FastDesk-Token: spoof\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello";
+        let raw = b"POST /v1/clipboard HTTP/1.1\r\nHost: 127.0.0.1:27995\r\nAuthorization: Bearer evil-spoof\r\nX-FastDesk-Token: spoof\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello";
         let out = inject_sidecar_auth_headers(raw, "REAL-LOCAL-SECRET");
         let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Authorization: Bearer REAL-LOCAL-SECRET\r\n"));
         assert!(text.contains("X-FastDesk-Token: REAL-LOCAL-SECRET\r\n"));
         assert!(!text.contains("spoof"));
+        assert!(!text.contains("evil-spoof"));
         assert!(text.contains("Connection: close\r\n"));
         assert!(!text.contains("keep-alive"));
         assert!(text.ends_with("\r\n\r\nhello"));

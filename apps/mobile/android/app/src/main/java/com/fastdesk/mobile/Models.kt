@@ -84,7 +84,7 @@ data class PeerDevice(
         return when (link_mode) {
             "lan" -> if (rtt_ms != null) "局域网直连 ${rtt_ms}ms" else "局域网直连"
             "campus" -> if (rtt_ms != null) "校园网直连 ${rtt_ms}ms" else "校园网直连"
-            "relay" -> if (rtt_ms != null) "SG 中继 ${rtt_ms}ms" else "SG 中继"
+            "relay" -> if (rtt_ms != null) "加密中继 ${rtt_ms}ms" else "加密中继"
             else -> if (rtt_ms != null) "P2P 直连 ${rtt_ms}ms" else "P2P 直连"
         }
     }

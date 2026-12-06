@@ -3,16 +3,14 @@
 
 relay_bind = "0.0.0.0:3340"
 rendezvous_bind = "0.0.0.0:3341"
-# Set to your server's public IP or HTTPS domain:
-public_relay_url = "http://52.220.1.233:3340"
-region_label = "sg-own"
+# Set to your server's public HTTPS domain or IP:
+public_relay_url = "https://relay.your-domain.com"
+region_label = "custom"
 
-# Set require_invite = true and populate invite_codes to protect your AWS bandwidth bill!
-require_invite = true
+# Optional access tokens: set require_invite = true if you want to restrict relay usage
+require_invite = false
 invite_codes = [
-  "FASTDESK-OWN-ADMIN",
-  "FRIEND-ALPHA-2026",
-  "FRIEND-BETA-2026"
+  "CHANGE-ME-TOKEN-1"
 ]
 
 # Cap relayed traffic per client (Mbps). Direct LAN/Campus/NAT-punched P2P is ALWAYS uncapped.

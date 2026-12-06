@@ -46,6 +46,8 @@ import type {
   StreamTelemetry,
   ThemeMode,
   WorkspaceConfig,
+  PassphraseStrength,
+  LocalHostStatus,
 } from "./types";
 
 interface ConsoleViewProps {
@@ -95,7 +97,7 @@ function HeroFallbackBackdrop() {
 function linkLabel(dev: PeerDevice): string {
   if (!dev.online) return "离线";
   if (dev.is_self) return "本机";
-  if (dev.link_mode === "relay") return "SG 中继";
+  if (dev.link_mode === "relay") return "加密中继";
   if (dev.link_mode === "lan") return dev.rtt_ms ? `局域网 ${dev.rtt_ms}ms` : "局域网直连";
   if (dev.link_mode === "campus") return dev.rtt_ms ? `校园网 ${dev.rtt_ms}ms` : "校园网直连";
   return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : "P2P 直连";
@@ -144,9 +146,9 @@ export default function ConsoleView({
   const [screenPx, setScreenPx] = useState<[number, number]>([3024, 1890]);
 
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
-    relay_region: "sg-own",
-    relay_label: "Singapore (sg-own)",
-    relay_ip: "52.220.1.233",
+    relay_region: "p2p-direct",
+    relay_label: "P2P 直连（免中继）",
+    relay_ip: "",
     active: true,
   });
 
@@ -185,20 +187,27 @@ export default function ConsoleView({
   // Zero-Knowledge Workspace & QR state
   const [wsConfig, setWsConfig] = useState<WorkspaceConfig>({
     passphrase: "",
-    rendezvous_url: "http://52.220.1.233:3341",
-    relay_url: "http://52.220.1.233:3340",
+    rendezvous_url: "",
+    relay_url: "",
     invite_code: "",
     device_name: "FastDesk-Client",
     enable_lan_mdns: true,
     enable_tailscale_fallback: true,
-    host_mode_enabled: false,
+    host_mode_enabled: true,
+    direct_only: false,
+    strict_peer_allowlist: false,
+    trusted_endpoint_ids: [],
+    known_peers: [],
   });
   const [wsSaving, setWsSaving] = useState(false);
   const [wsQrUri, setWsQrUri] = useState("");
   const [wsQrSvg, setWsQrSvg] = useState("");
   const [wsImportText, setWsImportText] = useState("");
+  const [relayImportText, setRelayImportText] = useState("");
   const [wsQuotaMsg, setWsQuotaMsg] = useState("");
   const [showPassphrase, setShowPassphrase] = useState(false);
+  const [keyStrength, setKeyStrength] = useState<PassphraseStrength | null>(null);
+  const [hostStatus, setHostStatus] = useState<LocalHostStatus | null>(null);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -226,10 +235,22 @@ export default function ConsoleView({
     }
   }
 
+  async function refreshLocalHostStatus() {
+    try {
+      const hs = await invoke<LocalHostStatus>("get_local_host_status");
+      setHostStatus(hs);
+    } catch {
+      // ignore outside tauri
+    }
+  }
+
   useEffect(() => {
     invoke<WorkspaceConfig>("get_workspace_config")
-      .then((c) => c && setWsConfig(c))
+      .then((c) => {
+        if (c) setWsConfig(c);
+      })
       .catch(() => {});
+    refreshLocalHostStatus();
     refreshDevices();
     const t = setInterval(async () => {
       try {
@@ -241,6 +262,14 @@ export default function ConsoleView({
     }, 600);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    invoke<PassphraseStrength>("assess_passphrase", {
+      passphrase: wsConfig.passphrase,
+    })
+      .then(setKeyStrength)
+      .catch(() => {});
+  }, [wsConfig.passphrase]);
 
   async function renderWorkspaceQr() {
     try {
@@ -267,6 +296,7 @@ export default function ConsoleView({
       });
       setWsConfig(saved);
       await renderWorkspaceQr();
+      await refreshLocalHostStatus();
       await refreshDevices();
       showToast("私密工作区已更新，正在搜索同组设备");
     } catch (e) {
@@ -396,7 +426,7 @@ export default function ConsoleView({
           });
           showToast(`已启动只读小窗监控 · ${dev.name}`);
         } else {
-          const modeLabel = dev.link_mode === "relay" ? "SG 中继" : "直连";
+          const modeLabel = dev.link_mode === "relay" ? "加密中继" : "直连";
           showToast(`已连接 ${dev.name} · ${useFps}Hz (${modeLabel})`);
         }
       }
@@ -733,12 +763,13 @@ export default function ConsoleView({
           </div>
         </div>
 
-        {/* Workspace & SG Relay Footer */}
+        {/* Workspace & Direct-First P2P Footer */}
         <div
           className="fd-sidebar-footer"
-          title="配置零知识工作区口令、二维码与新加坡备用中继"
+          title="配置 125-bit 零知识工作区密钥、本机被控状态与可选私有中继"
           onClick={() => {
             setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
+            refreshLocalHostStatus();
             if (wsConfig.passphrase) renderWorkspaceQr();
           }}
           style={{ cursor: "pointer" }}
@@ -749,10 +780,16 @@ export default function ConsoleView({
                 wsConfig.passphrase || networkStatus.active ? "" : "down"
               }`}
             />
-            <span>{wsConfig.passphrase ? "私密工作区" : "未设组网口令"}</span>
+            <span>
+              {wsConfig.direct_only
+                ? "纯 P2P 直连"
+                : wsConfig.relay_url.trim()
+                ? "P2P + 自建中继"
+                : "P2P 直连（免中继）"}
+            </span>
           </span>
           <span className="fd-mono" style={{ color: "var(--text-3)" }}>
-            SG · {networkStatus.relay_region}
+            {wsConfig.host_mode_enabled ? "双向" : "仅主控"}
           </span>
         </div>
       </aside>
@@ -802,9 +839,10 @@ export default function ConsoleView({
               className={`fd-circle-btn ${
                 drawer === "workspace" ? "active" : ""
               }`}
-              title="私密工作区与免 Tailscale P2P 组网"
+              title="私密工作区、双向被控与免 Tailscale P2P 组网"
               onClick={() => {
                 setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
+                refreshLocalHostStatus();
                 if (wsConfig.passphrase) renderWorkspaceQr();
               }}
             >
@@ -1062,7 +1100,7 @@ export default function ConsoleView({
           ) : (
             <section className="fd-stage">
               <div className="fd-section-head">
-                <div className="fd-section-title">Tailscale 网格全部节点</div>
+                <div className="fd-section-title">工作区全部设备（局域网 · P2P · 兼容网格）</div>
               </div>
               <div className="fd-all-grid">
                 {devices.map((dev) => (
@@ -1466,18 +1504,32 @@ export default function ConsoleView({
             {drawer === "workspace" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">零知识工作区与 P2P 组网</span>
+                  <span className="fd-drawer-title">零知识工作区与双向互控</span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
                 </div>
 
                 <div className="fd-zk-note">
-                  同局域网、校园网自动直连，跨网 UDP 打洞，不通自动走新加坡中继。设备名与画面均由下方口令在本地加密，中继服务器管理者无法看见或接入你的电脑。
+                  默认端到端 P2P 直连，无需中继服务器。同局域网与校园网毫秒直达，跨网自动 UDP 打洞；所有设备名与密钥均在本地派生加密。
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span className="fd-field-label">个人工作区口令（同一口令的电脑/手机自动互相发现）</span>
+                  <div className="fd-strength-row">
+                    <span className="fd-field-label">
+                      工作区密钥（随机生成 125-bit 防撞车）
+                    </span>
+                    {keyStrength && (
+                      <span className={`fd-strength-badge ${keyStrength.level}`}>
+                        {keyStrength.entropy_bits}-bit ·{" "}
+                        {keyStrength.collision_safe
+                          ? "零撞车"
+                          : keyStrength.level === "moderate"
+                          ? "中等"
+                          : "偏弱"}
+                      </span>
+                    )}
+                  </div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <input
                       className="fd-input fd-mono"
@@ -1486,11 +1538,11 @@ export default function ConsoleView({
                       onChange={(e) =>
                         setWsConfig((c) => ({ ...c, passphrase: e.target.value }))
                       }
-                      placeholder="输入或点击右侧随机生成高强度口令"
+                      placeholder="点击右侧随机生成 125-bit 密钥"
                     />
                     <button
                       className="fd-btn-sm"
-                      title="显示或隐藏口令"
+                      title="显示或隐藏密钥"
                       onClick={() => setShowPassphrase((v) => !v)}
                     >
                       {showPassphrase ? "隐藏" : "显示"}
@@ -1507,6 +1559,11 @@ export default function ConsoleView({
                       生成
                     </button>
                   </div>
+                  {keyStrength?.warning && (
+                    <span style={{ fontSize: 11, color: "#d97706" }}>
+                      {keyStrength.warning}
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1520,68 +1577,100 @@ export default function ConsoleView({
                   />
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span className="fd-field-label">信令地址 (Rendezvous) & 中继地址 (Relay)</span>
-                  <input
-                    className="fd-input fd-mono"
-                    value={wsConfig.rendezvous_url}
-                    onChange={(e) =>
-                      setWsConfig((c) => ({ ...c, rendezvous_url: e.target.value }))
+                {/* Dual-Role Local Host Card */}
+                <div className="fd-host-card">
+                  <div className="fd-setting-row">
+                    <span>允许本机作为被控主机（双向互控）</span>
+                    <button
+                      className={`fd-switch ${wsConfig.host_mode_enabled ? "on" : ""}`}
+                      onClick={() =>
+                        setWsConfig((c) => ({
+                          ...c,
+                          host_mode_enabled: !c.host_mode_enabled,
+                        }))
+                      }
+                    />
+                  </div>
+                  {hostStatus && (
+                    <div className="fd-chip-row">
+                      <span
+                        className={`fd-status-chip ${hostStatus.sidecar_ready ? "ok" : ""}`}
+                      >
+                        Sidecar {hostStatus.sidecar_ready ? "运行中" : "待启动"}
+                      </span>
+                      <span
+                        className={`fd-status-chip ${hostStatus.media_ready ? "ok" : ""}`}
+                      >
+                        {hostStatus.media_ready
+                          ? `${hostStatus.media_engine} 就绪 :${hostStatus.media_port}`
+                          : hostStatus.os === "macos"
+                          ? "需启动 Sunshine 画面端"
+                          : "未检测到 Apollo 画面端"}
+                      </span>
+                    </div>
+                  )}
+                  {hostStatus && hostStatus.os === "macos" && !hostStatus.media_ready && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        className="fd-btn-sm"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(
+                            "brew tap LizardByte/homebrew && brew install sunshine"
+                          );
+                          showToast("已复制 macOS Sunshine 安装命令");
+                        }}
+                      >
+                        <Copy size={11} />
+                        {hostStatus.sunshine_installed
+                          ? "复制 Homebrew 命令"
+                          : "复制安装 Sunshine 命令"}
+                      </button>
+                      <button
+                        className="fd-btn-sm"
+                        onClick={() =>
+                          invoke("open_system_permission", { kind: "screen" }).catch(() => {})
+                        }
+                      >
+                        屏幕录制权限
+                      </button>
+                      <button
+                        className="fd-btn-sm"
+                        onClick={() =>
+                          invoke("open_system_permission", { kind: "accessibility" }).catch(
+                            () => {}
+                          )
+                        }
+                      >
+                        辅助功能权限
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="fd-setting-row">
+                  <span>仅限纯直连（严禁使用任何中继）</span>
+                  <button
+                    className={`fd-switch ${wsConfig.direct_only ? "on" : ""}`}
+                    onClick={() =>
+                      setWsConfig((c) => ({
+                        ...c,
+                        direct_only: !c.direct_only,
+                      }))
                     }
-                    placeholder="http://52.220.1.233:3341"
-                  />
-                  <input
-                    className="fd-input fd-mono"
-                    value={wsConfig.relay_url}
-                    onChange={(e) =>
-                      setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
-                    }
-                    placeholder="http://52.220.1.233:3340"
                   />
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span className="fd-field-label">邀请码（可选，仅在使用受限私服中继时需要）</span>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <input
-                      className="fd-input fd-mono"
-                      value={wsConfig.invite_code}
-                      onChange={(e) =>
-                        setWsConfig((c) => ({ ...c, invite_code: e.target.value }))
-                      }
-                      placeholder="留空或填写好友邀请码"
-                    />
-                    <button
-                      className="fd-btn-sm"
-                      onClick={async () => {
-                        try {
-                          const res = await invoke<{
-                            valid: boolean;
-                            quota_limit_gb: number;
-                            used_bytes: number;
-                          }>("verify_server_invite", {
-                            rendezvousUrl: wsConfig.rendezvous_url,
-                            inviteCode: wsConfig.invite_code,
-                          });
-                          const mb = (res.used_bytes / (1024 * 1024)).toFixed(1);
-                          setWsQuotaMsg(
-                            res.valid
-                              ? `邀请码有效 · 已用中继 ${mb} MB / ${res.quota_limit_gb} GB`
-                              : "邀请码无效或已超出本月限额"
-                          );
-                        } catch (e) {
-                          setWsQuotaMsg(`校验失败: ${String(e)}`);
-                        }
-                      }}
-                    >
-                      校验
-                    </button>
-                  </div>
-                  {wsQuotaMsg && (
-                    <span style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-                      {wsQuotaMsg}
-                    </span>
-                  )}
+                <div className="fd-setting-row">
+                  <span>严格设备白名单（仅已配对 Ed25519 设备可连入）</span>
+                  <button
+                    className={`fd-switch ${wsConfig.strict_peer_allowlist ? "on" : ""}`}
+                    onClick={() =>
+                      setWsConfig((c) => ({
+                        ...c,
+                        strict_peer_allowlist: !c.strict_peer_allowlist,
+                      }))
+                    }
+                  />
                 </div>
 
                 <div className="fd-setting-row">
@@ -1592,19 +1681,6 @@ export default function ConsoleView({
                       setWsConfig((c) => ({
                         ...c,
                         enable_lan_mdns: !c.enable_lan_mdns,
-                      }))
-                    }
-                  />
-                </div>
-
-                <div className="fd-setting-row">
-                  <span>允许本机作为被控端广播</span>
-                  <button
-                    className={`fd-switch ${wsConfig.host_mode_enabled ? "on" : ""}`}
-                    onClick={() =>
-                      setWsConfig((c) => ({
-                        ...c,
-                        host_mode_enabled: !c.host_mode_enabled,
                       }))
                     }
                   />
@@ -1624,6 +1700,101 @@ export default function ConsoleView({
                     }
                   />
                 </div>
+
+                <details className="fd-advanced-details">
+                  <summary>高级：自建私有中继节点（可选，默认免中继直连）</summary>
+                  <div className="fd-advanced-body">
+                    <span style={{ fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.45 }}>
+                      两台电脑默认 P2P 打洞或局域网直连。仅在严苛企业防火墙下可部署私有中继（支持 fastdesk-relay-setup 一键脚本）。
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="fd-input fd-mono"
+                        value={relayImportText}
+                        onChange={(e) => setRelayImportText(e.target.value)}
+                        placeholder="粘贴 fastdesk://relay?data=... 一键导入"
+                      />
+                      <button
+                        className="fd-btn-sm"
+                        onClick={async () => {
+                          if (!relayImportText.trim()) return;
+                          try {
+                            const updated = await invoke<WorkspaceConfig>("import_relay_uri", {
+                              uri: relayImportText.trim(),
+                            });
+                            setWsConfig(updated);
+                            setRelayImportText("");
+                            await refreshDevices();
+                            showToast("已导入私有中继配置");
+                          } catch (e) {
+                            showToast(`导入失败: ${String(e)}`);
+                          }
+                        }}
+                      >
+                        导入
+                      </button>
+                    </div>
+                    <span className="fd-field-label">Rendezvous 信令地址（可选）</span>
+                    <input
+                      className="fd-input fd-mono"
+                      value={wsConfig.rendezvous_url}
+                      onChange={(e) =>
+                        setWsConfig((c) => ({ ...c, rendezvous_url: e.target.value }))
+                      }
+                      placeholder="留空默认 P2P 直连"
+                    />
+                    <span className="fd-field-label">Relay 中继地址（可选）</span>
+                    <input
+                      className="fd-input fd-mono"
+                      value={wsConfig.relay_url}
+                      onChange={(e) =>
+                        setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
+                      }
+                      placeholder="留空默认免中继"
+                    />
+                    <span className="fd-field-label">私有中继访问令牌（可选）</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="fd-input fd-mono"
+                        value={wsConfig.invite_code}
+                        onChange={(e) =>
+                          setWsConfig((c) => ({ ...c, invite_code: e.target.value }))
+                        }
+                        placeholder="无鉴权私服留空即可"
+                      />
+                      <button
+                        className="fd-btn-sm"
+                        onClick={async () => {
+                          try {
+                            const res = await invoke<{
+                              valid: boolean;
+                              quota_limit_gb: number;
+                              used_bytes: number;
+                            }>("verify_server_invite", {
+                              rendezvousUrl: wsConfig.rendezvous_url,
+                              inviteCode: wsConfig.invite_code,
+                            });
+                            const mb = (res.used_bytes / (1024 * 1024)).toFixed(1);
+                            setWsQuotaMsg(
+                              res.valid
+                                ? `令牌有效 · 已用中继 ${mb} MB / ${res.quota_limit_gb} GB`
+                                : "令牌无效或已超出本月限额"
+                            );
+                          } catch (e) {
+                            setWsQuotaMsg(`校验失败: ${String(e)}`);
+                          }
+                        }}
+                      >
+                        校验
+                      </button>
+                    </div>
+                    {wsQuotaMsg && (
+                      <span style={{ fontSize: 11.5, color: "var(--text-2)" }}>
+                        {wsQuotaMsg}
+                      </span>
+                    )}
+                  </div>
+                </details>
 
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
@@ -1650,13 +1821,13 @@ export default function ConsoleView({
                       dangerouslySetInnerHTML={{ __html: wsQrSvg }}
                     />
                     <div style={{ fontSize: 11.5, color: "var(--text-2)", textAlign: "center" }}>
-                      用 FastDesk 手机端扫码即可一键同步口令与中继地址
+                      用 FastDesk 手机或另一台电脑扫码/粘贴即可直连本机（含本机端到端身份）
                     </div>
                     <button
                       className="fd-btn-sm"
                       onClick={async () => {
                         await navigator.clipboard.writeText(wsQrUri);
-                        showToast("已复制加密配对链接");
+                        showToast("已复制端到端配对链接");
                       }}
                     >
                       <Copy size={12} />
@@ -1670,7 +1841,7 @@ export default function ConsoleView({
                     className="fd-input fd-mono"
                     value={wsImportText}
                     onChange={(e) => setWsImportText(e.target.value)}
-                    placeholder="粘贴 fastdesk://join?data=... 一键导入"
+                    placeholder="粘贴 fastdesk://join?data=... 添加设备/工作区"
                   />
                   <button
                     className="fd-btn-sm"

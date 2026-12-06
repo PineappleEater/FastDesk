@@ -7,13 +7,16 @@ use fastdesk_moonlight_client::{
     cancel_session, fetch_server_info, generate_pin, launch_desktop_session, pair_with_host,
     HostServerInfo,
 };
-use fastdesk_p2p::crypto::{generate_random_passphrase, QrPairingPayload};
+use fastdesk_p2p::crypto::{
+    assess_passphrase_strength, generate_hex_secret, generate_random_passphrase,
+    PassphraseStrength, QrPairingPayload, RelayConfigPayload,
+};
 use fastdesk_p2p::rendezvous::verify_invite_and_quota;
 use fastdesk_p2p::tunnel::TunnelBridge;
-use fastdesk_p2p::P2pRuntime;
+use fastdesk_p2p::{detect_local_media_port, P2pRuntime};
 use fastdesk_proto::{
-    KeymapMode, MouseMode, OsKind, PeerDevice, QualityPreset, StreamConfig, StreamTelemetry,
-    WorkspaceConfig,
+    KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset, StreamConfig,
+    StreamTelemetry, WorkspaceConfig,
 };
 use fastdesk_transport::{
     discover_tailscale_peers, get_tailscale_relay_summary, merge_discovered_peers,
@@ -23,7 +26,7 @@ use serde_json::{json, Value};
 use sidecar_client::ClipHistoryEntry;
 use std::collections::HashMap;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,6 +87,8 @@ struct AppState {
     host_muted: Mutex<bool>,
     auto_lock_on_disconnect: Mutex<bool>,
     port_forwards: Mutex<HashMap<u16, PortForwardProc>>,
+    local_sidecar: Mutex<Option<Child>>,
+    local_sidecar_token: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -106,6 +111,12 @@ impl Drop for AppState {
                 let _ = p.child.wait();
             }
         }
+        if let Ok(mut sc) = self.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 
@@ -119,11 +130,170 @@ fn workspace_config_path() -> PathBuf {
 fn load_workspace_config() -> WorkspaceConfig {
     let p = workspace_config_path();
     if let Ok(raw) = fs::read_to_string(&p) {
-        if let Ok(cfg) = serde_json::from_str::<WorkspaceConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<WorkspaceConfig>(&raw) {
+            if cfg.passphrase.trim().is_empty() {
+                cfg.passphrase = generate_random_passphrase();
+                let _ = persist_workspace_config(&cfg);
+            }
             return cfg;
         }
     }
-    WorkspaceConfig::default()
+    let mut cfg = WorkspaceConfig::default();
+    cfg.passphrase = generate_random_passphrase();
+    cfg.host_mode_enabled = true;
+    let _ = persist_workspace_config(&cfg);
+    cfg
+}
+
+fn default_sidecar_config_path() -> PathBuf {
+    if let Ok(p) = std::env::var("FASTDESK_SIDECAR_CONFIG") {
+        return PathBuf::from(p);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+        let prog_path = PathBuf::from(&pd).join("FastDesk").join("sidecar.json");
+        if prog_path.exists() {
+            return prog_path;
+        }
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FastDesk")
+            .join("sidecar.json")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join("Library/Application Support/FastDesk/sidecar.json")
+    }
+}
+
+fn find_sidecar_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "fastdesk-sidecar.exe"
+    } else {
+        "fastdesk-sidecar"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            // Also check dev workspace `target/{release,debug}/fastdesk-sidecar`
+            for anc in exe.ancestors().skip(1).take(5) {
+                for prof in ["release", "debug"] {
+                    let cand = anc.join(prof).join(bin_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_or_init_sidecar_token(cfg_path: &PathBuf, media_port: u16) -> Option<String> {
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(tok) = val.get("trust_token").and_then(|v| v.as_str()) {
+                let trimmed = tok.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tok = generate_hex_secret(32);
+    let body = json!({
+        "listen": "127.0.0.1:27995",
+        "trust_token": tok,
+        "apollo_web_url": "https://127.0.0.1:27990",
+        "apollo_user": "fastdesk",
+        "apollo_pass": "",
+        "workspace_passphrase": "",
+        "rendezvous_url": "",
+        "relay_url": "",
+        "invite_code": "",
+        "media_port": media_port,
+        "enable_lan_mdns": false,
+    });
+    if fs::write(cfg_path, serde_json::to_string_pretty(&body).unwrap_or_default()).is_ok() {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+fn ensure_local_sidecar(state: &AppState) -> Option<String> {
+    let host_enabled = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.host_mode_enabled)
+        .unwrap_or(true);
+    if !host_enabled {
+        if let Ok(mut sc) = state.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        return None;
+    }
+
+    let cfg_path = default_sidecar_config_path();
+    let media_port = detect_local_media_port();
+    let addr: SocketAddr = ([127, 0, 0, 1], 27995).into();
+
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(90)).is_ok() {
+        let tok = read_or_init_sidecar_token(&cfg_path, media_port);
+        if let Ok(mut g) = state.local_sidecar_token.lock() {
+            *g = tok.clone();
+        }
+        return tok;
+    }
+
+    let tok = read_or_init_sidecar_token(&cfg_path, media_port)?;
+    if let Ok(mut g) = state.local_sidecar_token.lock() {
+        *g = Some(tok.clone());
+    }
+
+    let mut need_spawn = true;
+    if let Ok(mut sc) = state.local_sidecar.lock() {
+        if let Some(child) = sc.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                need_spawn = false;
+            }
+        }
+    }
+
+    if need_spawn {
+        if let Some(bin) = find_sidecar_binary() {
+            if let Ok(child) = Command::new(bin)
+                .env("FASTDESK_SIDECAR_CONFIG", &cfg_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Ok(mut sc) = state.local_sidecar.lock() {
+                    *sc = Some(child);
+                }
+                for _ in 0..8 {
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+        }
+    }
+
+    Some(tok)
 }
 
 fn persist_workspace_config(cfg: &WorkspaceConfig) -> Result<(), String> {
@@ -176,12 +346,16 @@ fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String
 }
 
 async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String> {
+    let sidecar_tok = ensure_local_sidecar(state);
     let mut guard = state.p2p.lock().await;
     if let Some(rt) = guard.as_ref() {
+        if sidecar_tok.is_some() {
+            rt.set_local_sidecar_token(sidecar_tok).await;
+        }
         return Ok(Arc::clone(rt));
     }
     let cfg = state.workspace_cfg.lock().unwrap().clone();
-    let rt = P2pRuntime::start(cfg).await?;
+    let rt = P2pRuntime::start_with_sidecar(cfg, sidecar_tok).await?;
     *guard = Some(Arc::clone(&rt));
     Ok(rt)
 }
@@ -209,8 +383,14 @@ async fn resolve_peer_endpoint(
         .await?;
     let eff_sport = bridge.local_tcp_port(sidecar_port);
     let eff_mport = bridge.local_tcp_port(media_port);
+    let has_custom_relay = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+    let region_label = if has_custom_relay {
+        "custom-relay"
+    } else {
+        "p2p-direct"
+    };
     if let Ok(mut map) = state.peer_links.lock() {
-        map.insert(target.to_string(), (link_mode.clone(), "sg-own".into()));
+        map.insert(target.to_string(), (link_mode.clone(), region_label.into()));
     }
     if let Ok(mut cat) = state.peer_catalog.lock() {
         if let Some(dev) = cat.get_mut(target) {
@@ -233,17 +413,19 @@ async fn save_workspace_config(
 ) -> Result<WorkspaceConfig, String> {
     persist_workspace_config(&config)?;
     *state.workspace_cfg.lock().unwrap() = config.clone();
+    let sidecar_tok = ensure_local_sidecar(&state);
 
     let mut p2p_guard = state.p2p.lock().await;
     if let Some(rt) = p2p_guard.as_ref() {
-        let prev_relay = rt.cfg.lock().await.relay_url.clone();
-        if prev_relay != config.relay_url {
-            *p2p_guard = Some(P2pRuntime::start(config.clone()).await?);
+        let prev = rt.cfg.lock().await.clone();
+        if prev.relay_url != config.relay_url || prev.direct_only != config.direct_only {
+            *p2p_guard = Some(P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?);
         } else {
+            rt.set_local_sidecar_token(sidecar_tok).await;
             rt.apply_config(config.clone()).await?;
         }
     } else if !config.passphrase.trim().is_empty() {
-        *p2p_guard = Some(P2pRuntime::start(config.clone()).await?);
+        *p2p_guard = Some(P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?);
     }
 
     Ok(config)
@@ -255,17 +437,49 @@ fn generate_workspace_passphrase() -> String {
 }
 
 #[tauri::command]
-fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> {
+fn assess_passphrase(passphrase: String) -> PassphraseStrength {
+    assess_passphrase_strength(&passphrase)
+}
+
+#[tauri::command]
+async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
     if cfg.passphrase.trim().is_empty() {
-        return Err("请先设置或生成工作区口令".into());
+        return Err("请先设置或生成工作区密钥".into());
     }
+    let (peer_ep, peer_name, peer_os, peer_addrs, peer_mport, peer_sport) =
+        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+            let ann = rt.local_announcement().await;
+            let os_s = match ann.os {
+                OsKind::MacOS => "macos",
+                OsKind::Windows => "windows",
+                OsKind::Linux => "linux",
+                OsKind::Unknown => "unknown",
+            };
+            (
+                ann.endpoint_id,
+                ann.hostname,
+                os_s.to_string(),
+                ann.direct_addrs,
+                ann.media_port,
+                ann.sidecar_port,
+            )
+        } else {
+            (String::new(), cfg.device_name.clone(), String::new(), Vec::new(), 27989, 27995)
+        };
+
     let payload = QrPairingPayload {
         v: 1,
         passphrase: cfg.passphrase,
         rendezvous_url: cfg.rendezvous_url,
         relay_url: cfg.relay_url,
         invite_code: cfg.invite_code,
+        peer_endpoint_id: peer_ep,
+        peer_name,
+        peer_os,
+        peer_direct_addrs: peer_addrs,
+        peer_media_port: peer_mport,
+        peer_sidecar_port: peer_sport,
     };
     payload.encode_uri()
 }
@@ -287,7 +501,143 @@ async fn import_workspace_qr(
     if !parsed.invite_code.trim().is_empty() {
         cfg.invite_code = parsed.invite_code;
     }
+    let ep = parsed.peer_endpoint_id.trim().to_string();
+    if !ep.is_empty() {
+        let os_kind = match parsed.peer_os.trim().to_lowercase().as_str() {
+            "macos" => OsKind::MacOS,
+            "windows" => OsKind::Windows,
+            "linux" => OsKind::Linux,
+            _ => OsKind::Unknown,
+        };
+        cfg.known_peers.retain(|p| p.endpoint_id != ep);
+        cfg.known_peers.push(KnownPeer {
+            endpoint_id: ep.clone(),
+            name: if parsed.peer_name.trim().is_empty() {
+                "Paired-Device".into()
+            } else {
+                parsed.peer_name
+            },
+            os: os_kind,
+            direct_addrs: parsed.peer_direct_addrs,
+            relay_url: if cfg.relay_url.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.relay_url.clone())
+            },
+            media_port: if parsed.peer_media_port > 0 {
+                parsed.peer_media_port
+            } else {
+                27989
+            },
+            sidecar_port: if parsed.peer_sidecar_port > 0 {
+                parsed.peer_sidecar_port
+            } else {
+                27995
+            },
+        });
+        if !cfg.trusted_endpoint_ids.iter().any(|x| x == &ep) {
+            cfg.trusted_endpoint_ids.push(ep);
+        }
+    }
     save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn import_relay_uri(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<WorkspaceConfig, String> {
+    let parsed = RelayConfigPayload::decode_uri_or_json(&uri)?;
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.relay_url = parsed.relay_url.trim().to_string();
+    if !parsed.rendezvous_url.trim().is_empty() {
+        cfg.rendezvous_url = parsed.rendezvous_url.trim().to_string();
+    }
+    if !parsed.access_token.trim().is_empty() {
+        cfg.invite_code = parsed.access_token.trim().to_string();
+    }
+    cfg.direct_only = false;
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn get_local_host_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let _ = ensure_local_sidecar(&state);
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let rt_opt = state.p2p.lock().await.clone();
+    let endpoint_id = rt_opt.as_ref().map(|rt| rt.node.endpoint_id().to_string());
+    let direct_addrs = rt_opt
+        .as_ref()
+        .map(|rt| rt.node.direct_addrs())
+        .unwrap_or_default();
+
+    let sidecar_ready = sidecar_client::is_sidecar_online("127.0.0.1", 27995).await;
+    let media_port = detect_local_media_port();
+    let media_ready = TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], media_port)),
+        Duration::from_millis(80),
+    )
+    .is_ok();
+    let media_engine = if media_port == 47989 {
+        "Sunshine"
+    } else if media_ready {
+        "Apollo"
+    } else {
+        "none"
+    };
+    #[cfg(target_os = "macos")]
+    let sunshine_installed = PathBuf::from("/Applications/Sunshine.app").exists()
+        || PathBuf::from("/opt/homebrew/bin/sunshine").exists()
+        || PathBuf::from("/usr/local/bin/sunshine").exists();
+    #[cfg(not(target_os = "macos"))]
+    let sunshine_installed = media_ready;
+
+    Ok(json!({
+        "host_mode_enabled": cfg.host_mode_enabled,
+        "os": std::env::consts::OS,
+        "endpoint_id": endpoint_id,
+        "direct_addrs": direct_addrs,
+        "sidecar_ready": sidecar_ready,
+        "media_ready": media_ready,
+        "media_engine": media_engine,
+        "media_port": media_port,
+        "sunshine_installed": sunshine_installed,
+    }))
+}
+
+#[tauri::command]
+fn open_system_permission(kind: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let url = match kind.as_str() {
+            "screen" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "accessibility" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            _ => "x-apple.systempreferences:com.apple.preference.security",
+        };
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = kind;
+        Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:privacy"])
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = kind;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -446,24 +796,31 @@ fn get_screen_resolution() -> (u32, u32) {
 async fn get_network_status(state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
     let p2p_online = state.p2p.lock().await.is_some();
-    if !cfg.passphrase.trim().is_empty() && !cfg.relay_url.trim().is_empty() {
+    let custom_relay = !cfg.relay_url.trim().is_empty() && !cfg.direct_only;
+    if !cfg.passphrase.trim().is_empty() {
         return Ok(json!({
-            "relay_region": "sg-own",
-            "relay_label": format!("ZK-Relay ({})", cfg.relay_url),
+            "relay_region": if cfg.direct_only { "strict-direct" } else if custom_relay { "custom-relay" } else { "p2p-direct" },
+            "relay_label": if cfg.direct_only {
+                "纯直连模式（已禁用中继）".to_string()
+            } else if custom_relay {
+                format!("私有中继 ({})", cfg.relay_url)
+            } else {
+                "P2P 直连（免中继）".to_string()
+            },
             "relay_ip": cfg.relay_url,
-            "active": p2p_online || !cfg.rendezvous_url.is_empty(),
+            "active": p2p_online || cfg.enable_lan_mdns,
             "mode": "zk-p2p",
         }));
     }
     let (region, active) = tauri::async_runtime::spawn_blocking(get_tailscale_relay_summary)
         .await
-        .unwrap_or_else(|_| ("sg-own".into(), false));
+        .unwrap_or_else(|_| ("p2p-direct".into(), false));
     Ok(json!({
         "relay_region": region,
-        "relay_label": if region == "sg-own" { "Singapore (sg-own)" } else { "P2P / Relay" },
+        "relay_label": if active { "P2P / 直连优先" } else { "等待配置工作区" },
         "relay_ip": cfg.relay_url,
         "active": active,
-        "mode": "tailscale",
+        "mode": "direct",
     }))
 }
 
@@ -529,7 +886,7 @@ async fn open_stream_window(
             .lock()
             .ok()
             .and_then(|m| m.get(&raw_target).map(|(_, rr)| rr.clone()))
-            .unwrap_or_else(|| "sg-own".into());
+            .unwrap_or_else(|| "p2p-direct".into());
 
         // Auto bitrate adapts to direct vs relay so relay stays smooth and frugal
         let effective_bitrate = if config.bitrate_kbps == 0 {
@@ -636,7 +993,7 @@ async fn open_stream_window(
             *slot = Some(handle);
         }
 
-        if launch_res.is_some() && sidecar_client::is_sidecar_managed(&eff_ip, eff_sport).await {
+        if launch_res.is_some() && sidecar_client::is_sidecar_online(&eff_ip, eff_sport).await {
             let stop_flag = Arc::new(AtomicBool::new(false));
             sidecar_client::spawn_clipboard_sync(
                 eff_ip.clone(),
@@ -1463,13 +1820,27 @@ fn main() {
             host_muted: Mutex::new(false),
             auto_lock_on_disconnect: Mutex::new(false),
             port_forwards: Mutex::new(HashMap::new()),
+            local_sidecar: Mutex::new(None),
+            local_sidecar_token: Mutex::new(None),
+        })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let st = handle.state::<AppState>();
+                let _ = ensure_p2p_runtime(&st).await;
+            });
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_workspace_config,
             save_workspace_config,
             generate_workspace_passphrase,
+            assess_passphrase,
             get_workspace_qr,
             import_workspace_qr,
+            import_relay_uri,
+            get_local_host_status,
+            open_system_permission,
             verify_server_invite,
             get_p2p_status,
             discover_devices,

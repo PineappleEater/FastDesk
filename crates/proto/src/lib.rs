@@ -88,6 +88,19 @@ pub struct PeerDevice {
     pub ssh_user: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KnownPeer {
+    pub endpoint_id: String,
+    pub name: String,
+    pub os: OsKind,
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    pub media_port: u16,
+    pub sidecar_port: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceConfig {
@@ -99,19 +112,31 @@ pub struct WorkspaceConfig {
     pub enable_lan_mdns: bool,
     pub enable_tailscale_fallback: bool,
     pub host_mode_enabled: bool,
+    #[serde(default)]
+    pub direct_only: bool,
+    #[serde(default)]
+    pub strict_peer_allowlist: bool,
+    #[serde(default)]
+    pub trusted_endpoint_ids: Vec<String>,
+    #[serde(default)]
+    pub known_peers: Vec<KnownPeer>,
 }
 
 impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
             passphrase: String::new(),
-            rendezvous_url: "http://52.220.1.233:3341".into(),
-            relay_url: "http://52.220.1.233:3340".into(),
+            rendezvous_url: String::new(),
+            relay_url: String::new(),
             invite_code: String::new(),
             device_name: default_device_name(),
             enable_lan_mdns: true,
             enable_tailscale_fallback: true,
-            host_mode_enabled: false,
+            host_mode_enabled: true,
+            direct_only: false,
+            strict_peer_allowlist: false,
+            trusted_endpoint_ids: Vec::new(),
+            known_peers: Vec::new(),
         }
     }
 }

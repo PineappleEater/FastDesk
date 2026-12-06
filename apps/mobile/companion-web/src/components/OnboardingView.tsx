@@ -111,11 +111,11 @@ export function OnboardingView({
           </div>
 
           <div className="field-group">
-            <label className="field-label">邀请码 (X-Invite-Code，可选)</label>
+            <label className="field-label">私有中继访问令牌（仅自建中继需要，留空默认直连）</label>
             <div className="field-input-wrap">
               <input
                 className="field-input"
-                placeholder="如 HKUST-LAB-2026"
+                placeholder="留空即纯 P2P 直连"
                 value={config.inviteCode}
                 onChange={(e) => onChangeConfig({ ...config, inviteCode: e.target.value })}
               />
@@ -123,33 +123,38 @@ export function OnboardingView({
           </div>
         </div>
 
-        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="field-group">
-            <label className="field-label">Rendezvous 盲化发现地址</label>
+        <details className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <summary style={{ cursor: "pointer", fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
+            高级：可选自建信令与中继节点
+          </summary>
+          <div className="field-group" style={{ marginTop: 10 }}>
+            <label className="field-label">Rendezvous 地址（可选）</label>
             <div className="field-input-wrap">
               <input
                 className="field-input mono"
+                placeholder="留空即局域网 + P2P 直连"
                 value={config.rendezvousUrl}
                 onChange={(e) => onChangeConfig({ ...config, rendezvousUrl: e.target.value })}
               />
             </div>
           </div>
 
-          <div className="field-group">
-            <label className="field-label">iroh 中继节点 (Relay URL)</label>
+          <div className="field-group" style={{ marginTop: 8 }}>
+            <label className="field-label">私有中继 Relay 地址（可选）</label>
             <div className="field-input-wrap">
               <input
                 className="field-input mono"
+                placeholder="留空即纯 P2P 直连"
                 value={config.relayUrl}
                 onChange={(e) => onChangeConfig({ ...config, relayUrl: e.target.value })}
               />
             </div>
           </div>
-        </div>
+        </details>
 
         <button
           className="primary-btn"
-          disabled={!config.passphrase || !config.rendezvousUrl.trim()}
+          disabled={!config.passphrase}
           onClick={() => onEnterWorkspace(fingerprint || "e49a102f8c31b7d0")}
         >
           <span>进入加密工作区</span>
