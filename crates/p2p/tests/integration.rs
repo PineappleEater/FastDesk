@@ -101,6 +101,8 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
         sidecar_port,
         codec_summary: "HEVC 10-bit 4:4:4".into(),
         ssh_user: None,
+        media_ready: Some(true),
+        media_engine: "Apollo".into(),
         updated_at: 0,
     };
     announce_self(&rv_url, "INV-TEST-2026", &friend_keys, &ann, 90)

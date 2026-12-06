@@ -101,15 +101,27 @@ impl LanBeacon {
                         if ns == ns_prefix {
                             if let Ok(mut ann) = decrypt_meta::<DeviceAnnouncement>(&meta_key, &ct)
                             {
-                                // Also merge mDNS-discovered direct LAN IP addresses if needed
+                                // Also merge mDNS-discovered direct LAN IP addresses (using exact IpAddr match)
                                 for addr in resolved.get_addresses() {
-                                    let ip_str = addr.to_ip_addr().to_string();
-                                    let already = ann
-                                        .direct_addrs
-                                        .iter()
-                                        .any(|a| a.starts_with(&ip_str));
+                                    let found_ip = addr.to_ip_addr();
+                                    let already = ann.direct_addrs.iter().any(|a| {
+                                        if let Ok(sa) = a.parse::<std::net::SocketAddr>() {
+                                            sa.ip() == found_ip
+                                        } else {
+                                            a.trim_matches(['[', ']'])
+                                                .parse::<std::net::IpAddr>()
+                                                .map(|ip| ip == found_ip)
+                                                .unwrap_or(false)
+                                        }
+                                    });
                                     if !already {
-                                        ann.direct_addrs.push(format!("{ip_str}:0"));
+                                        let ip_str = found_ip.to_string();
+                                        let formatted = if found_ip.is_ipv6() {
+                                            format!("[{ip_str}]:0")
+                                        } else {
+                                            format!("{ip_str}:0")
+                                        };
+                                        ann.direct_addrs.push(formatted);
                                     }
                                 }
                                 if let Ok(mut guard) = seen_bg.lock() {
@@ -145,7 +157,9 @@ impl Drop for LanBeacon {
         if let Some(ref name) = self.registered_fullname {
             let _ = self.daemon.unregister(name);
         }
-        let _ = self.daemon.shutdown();
+        if let Ok(rx) = self.daemon.shutdown() {
+            let _ = rx.recv_timeout(Duration::from_millis(150));
+        }
     }
 }
 

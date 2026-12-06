@@ -17,12 +17,14 @@ pub const CTX_NAMESPACE: &str = "fastdesk/v1/namespace";
 pub const CTX_META: &str = "fastdesk/v1/meta";
 pub const CTX_TUNNEL_AUTH: &str = "fastdesk/v1/tunnel-auth";
 pub const QR_URI_PREFIX: &str = "fastdesk://join?data=";
+pub const RELAY_URI_PREFIX: &str = "fastdesk://relay?data=";
 
 pub const FRAME_MAGIC: u8 = 0xFD;
 pub const FRAME_AUTH_REQ: u8 = 0x00;
 pub const FRAME_AUTH_OK: u8 = 0x01;
 pub const FRAME_AUTH_DENIED: u8 = 0xFF;
 pub const FRAME_TCP_PROXY: u8 = 0x01;
+pub const FRAME_UDP_JUMBO: u8 = 0x02;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -46,11 +48,12 @@ impl std::fmt::Debug for WorkspaceKeys {
 
 impl WorkspaceKeys {
     pub fn from_passphrase(passphrase: &str) -> Result<Self, String> {
-        if passphrase.is_empty() {
+        let trimmed = passphrase.trim();
+        if trimmed.is_empty() {
             return Err("workspace passphrase cannot be empty".into());
         }
         let mut master = [0u8; 64];
-        pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut master);
+        pbkdf2_hmac::<Sha256>(trimmed.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut master);
 
         let namespace_bytes = blake3::derive_key(CTX_NAMESPACE, &master);
         let namespace_id = hex::encode(namespace_bytes);
@@ -163,16 +166,20 @@ pub struct DeviceAnnouncement {
     #[serde(default)]
     pub direct_addrs: Vec<String>,
     #[serde(default)]
-    pub relay_url: String,
+    pub relay_url: Option<String>,
     pub media_port: u16,
     pub sidecar_port: u16,
     #[serde(default)]
     pub codec_summary: String,
     #[serde(default)]
-    pub ssh_user: String,
+    pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub media_ready: Option<bool>,
+    #[serde(default)]
+    pub media_engine: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct QrPairingPayload {
     pub v: u32,
     pub passphrase: String,
@@ -182,18 +189,49 @@ pub struct QrPairingPayload {
     pub relay_url: String,
     #[serde(default)]
     pub invite_code: String,
+    #[serde(default)]
+    pub peer_endpoint_id: String,
+    #[serde(default)]
+    pub peer_name: String,
+    #[serde(default)]
+    pub peer_os: String,
+    #[serde(default)]
+    pub peer_direct_addrs: Vec<String>,
+    #[serde(default)]
+    pub peer_media_port: u16,
+    #[serde(default)]
+    pub peer_sidecar_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RelayConfigPayload {
+    pub v: u32,
+    pub relay_url: String,
+    #[serde(default)]
+    pub rendezvous_url: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub region_label: String,
 }
 
 pub fn build_qr_uri(payload: &QrPairingPayload) -> Result<String, String> {
-    if payload.passphrase.is_empty() {
+    let trimmed_pass = payload.passphrase.trim();
+    if trimmed_pass.is_empty() {
         return Err("passphrase cannot be empty".into());
     }
     let normalized = QrPairingPayload {
         v: if payload.v == 0 { 1 } else { payload.v },
-        passphrase: payload.passphrase.clone(),
+        passphrase: trimmed_pass.to_string(),
         rendezvous_url: payload.rendezvous_url.trim().to_string(),
         relay_url: payload.relay_url.trim().to_string(),
         invite_code: payload.invite_code.trim().to_string(),
+        peer_endpoint_id: payload.peer_endpoint_id.trim().to_string(),
+        peer_name: payload.peer_name.trim().to_string(),
+        peer_os: payload.peer_os.trim().to_string(),
+        peer_direct_addrs: payload.peer_direct_addrs.clone(),
+        peer_media_port: payload.peer_media_port,
+        peer_sidecar_port: payload.peer_sidecar_port,
     };
     let json = serde_json::to_vec(&normalized).map_err(|e| format!("serialize qr json: {e}"))?;
     let b64 = URL_SAFE_NO_PAD.encode(json);
@@ -224,8 +262,53 @@ pub fn parse_qr_uri(uri: &str) -> Result<QrPairingPayload, String> {
     if payload.v != 1 {
         return Err(format!("unsupported QR schema version: {}", payload.v));
     }
-    if payload.passphrase.is_empty() {
+    if payload.passphrase.trim().is_empty() {
         return Err("QR payload missing passphrase".into());
+    }
+    Ok(payload)
+}
+
+pub fn build_relay_uri(payload: &RelayConfigPayload) -> Result<String, String> {
+    if payload.relay_url.trim().is_empty() {
+        return Err("relay_url cannot be empty".into());
+    }
+    let normalized = RelayConfigPayload {
+        v: if payload.v == 0 { 1 } else { payload.v },
+        relay_url: payload.relay_url.trim().to_string(),
+        rendezvous_url: payload.rendezvous_url.trim().to_string(),
+        access_token: payload.access_token.trim().to_string(),
+        region_label: payload.region_label.trim().to_string(),
+    };
+    let json = serde_json::to_vec(&normalized).map_err(|e| format!("serialize relay json: {e}"))?;
+    let b64 = URL_SAFE_NO_PAD.encode(json);
+    Ok(format!("{RELAY_URI_PREFIX}{b64}"))
+}
+
+pub fn parse_relay_uri(uri: &str) -> Result<RelayConfigPayload, String> {
+    let trimmed = uri.trim();
+    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid relay URI: {e}"))?;
+    if parsed.scheme() != "fastdesk" {
+        return Err(format!("unexpected URI scheme: {}", parsed.scheme()));
+    }
+    let is_relay = parsed.host_str() == Some("relay") || parsed.path() == "/relay";
+    if !is_relay {
+        return Err("URI host/path must be relay".into());
+    }
+    let data = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "data")
+        .map(|(_, v)| v.into_owned())
+        .ok_or_else(|| "missing data query parameter".to_string())?;
+    let raw = URL_SAFE_NO_PAD
+        .decode(data.trim())
+        .map_err(|e| format!("decode relay base64url data: {e}"))?;
+    let payload: RelayConfigPayload =
+        serde_json::from_slice(&raw).map_err(|e| format!("parse relay JSON: {e}"))?;
+    if payload.v != 1 {
+        return Err(format!("unsupported relay schema version: {}", payload.v));
+    }
+    if payload.relay_url.trim().is_empty() {
+        return Err("relay payload missing relay_url".into());
     }
     Ok(payload)
 }

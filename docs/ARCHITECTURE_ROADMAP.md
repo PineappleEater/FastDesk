@@ -33,7 +33,20 @@
 - **为什么先选方案 1 而非方案 2**：裸 LAN 与 Tailscale 保持零额外本地回环转发开销、改动面小且与现有无闪退重连管线完全一致；方案 2 作为清晰的下一阶段升级保留在下文。
 
 ### ADR-05：构建分发与就地热更新
-- **决策**：macOS 静态链接 OpenSSL 3 与 `libopus.a`（0 Homebrew 外部动态库依赖）；开启 `codegen-units = 16`、Windows `rust-lld` 并行链接及 `scripts/fast-release.sh` 本地增量快编（M4 Pro 实测 `~23s`）；应用内集成 SHA-256 校验原地替换更新器。
+- **决策**：macOS 静态链接 OpenSSL 3 与 `libopus.a`（0 Homebrew 外部动态库依赖）；开启 `codegen-units = 16`、Windows `rust-lld` 并行链接及 `scripts/fast-release.sh` 本地增量快编（M4 Pro 实测 `~23s`）；应用内集成强制 SHA-256 校验（fail-closed）＋HTTPS/GitHub 域名白名单（含重定向策略）＋环境变量隔离脚本的原地替换更新器。
+
+### ADR-06：真实链路语义与被控就绪前置校验（2026-12-07 审计加固）
+- **决策**：
+  - **链路状态单一事实源**：将 Tailscale 空闲态 `CurAddr=""`、高延迟 VPN 隧道（`>25ms`）及 `iroh` P2P 初始中继升级后的真实 `selected_path` 统一校准，会话运行期由 `spawn_route_monitor` 持续同步真实 `link_mode` 与 RTT，不再以本地回环 `127.0.0.1` 建连耗时充当远端延迟，也不允许强制 `RelayOnly` 桥被普通探活覆盖。
+  - **被控媒体就绪预检**：`DeviceAnnouncement` 与 Sidecar `/v1/health` 均广播真实 `media_ready` 与 `media_engine`，主控端在打开原生串流窗前预检被控媒体服务是否就绪，避免落入无视频流的空渲染窗白屏；Windows 原生窗体销毁前强制完成统一会话清理（含 `/cancel`、主机音量恢复、锁屏策略及顶栏子窗异步隐藏），杜绝关闭残留。
+  - **侧通道与传输安全边界**：Sidecar 强制非空高熵 `trust_token` 鉴权、文件传输限定用户主目录并拦截敏感配置目录与符号链接穿越；剪贴板解码前校验 PNG 尺寸上限防解压炸弹 OOM；Moonlight 配对验证服务端 RSA-SHA256 签名；`iroh` 隧道在热切换前显式异步释放本地监听端口杜绝 `EADDRINUSE` 端口漂移。
+
+### ADR-07：三轮多子代理深度审阅加固（TOFU 证书固定、独占回环串流桥、Windows 同步 MFT 与零服务器移动端配对）
+- **决策**：
+  - **非回环直连 TOFU TLS 证书固定**：对 LAN/Tailscale 直连主机在首次握手与 Step 5 `pairchallenge` 时强制记录 SHA-256 证书指纹（`moonlight_pinned_certs.json`），后续证书变化直接报错阻断，禁止静默退回 Sidecar 自动重配对覆盖，同时保留用户手动 4 位 PIN 重配对时的显式证书轮换路径；LAN 自动探活额外核验对端 `/serverinfo` `<hostname>` 并排除本机接口 IP，消除跨网段 RFC1918 IP 撞车劫持。
+  - **独占式本地回环串流桥与抗瞬断 UDP 转发**：串流连接通过 `install_lock` + `install_prewarmed_tunnel_for_stream` 独占本机媒体 TCP/UDP 端口并显式传递本地转发 `https_port`，杜绝多设备共享 `127.0.0.1` 时的跨主机串流/配对错路由，同时防止后台工具预热抢占在播串流桥；UDP 双向转发容忍热切期间瞬态 `ECONNREFUSED`/`WSAECONNRESET` 并在 PMTU 收缩时自动平滑退回 QUIC UniStream。
+  - **Windows 原生解码器确定性管线**：`MfSessionGuard` 自动调用 `CoIncrementMTAUsage` 避免工作线程 COM 未初始化；`MFTEnumEx` 严格筛选 `SYNCMFT | LOCALMFT` 并过滤异步 OEM MFT（同时预检激活能力决定是否协商 HEVC）；CPU 回退路径改为 `USAGE_STAGING -> CopyResource -> USAGE_DEFAULT`（兼容 `NV12`/`P010`、`IMF2DBuffer::Lock2D` 与显示裁切区），彻底根除 `USAGE_DYNAMIC` 触发 D3D11 视频处理器黑屏问题；`WasapiOut` 改用跨线程安全 MTA 引用计数，`NativeWinHost::drop` 严格比对 `ML_GATE` 内部会话代数保证无泄漏异步清理。
+  - **移动端全链路闭环**：iOS / Android 补齐无服务器二维码直连配对（持久化 `known_peers`、`fastdesk://relay` 深度链接与扫码）、`invite_code` + 工作区中继回退透传、`media_ready` 预检、异步 PBKDF2 派生、Android `TextureView` 防缩放溢出与触摸模式切换防左键粘连。
 
 ---
 
@@ -72,6 +85,7 @@
 - **Wake-on-LAN（局域网远程唤醒）**：记录同局域网主机 MAC 地址，离线时一键发 Magic Packet 唤醒。
 
 ### 升级 5（跨端与工程分发）
-- **移动真机发版闭环**：完善 `apps/mobile/ios`（TestFlight / AltStore 签名）与 `apps/mobile/android`（Release APK 签名）的端到端硬件解码与手势映射。
-- **应用签名与增量差量更新**：接入 Apple Developer 公证与 Windows 代码签名消除首次拦截；应用内更新器升级支持二进制差量补丁（bsdiff/zstd）将每次热更新下载体积从 ~16MB 降至 ~1–2MB。
+- **移动端嵌入式媒体引擎闭环（Stage 2）**：当前 `apps/mobile/ios` 与 `apps/mobile/android` 已具备 `VideoToolbox`/`MediaCodec` 渲染视图、触摸手势翻译器及 `iroh` QUIC 隧道（含 Jumbo UDP UniStream），下一步在 `apps/mobile/rust-core` 接入 `moonlight-common-c`（或未来 `fastdesk-host` 原生协议）直接驱动原生视频帧解码与控制信道，并完善 TestFlight / Release APK 签名分发。
+- **应用签名、Ed25519 发布清单与增量差量更新**：接入 Apple Developer 公证与 Windows 代码签名消除首次拦截；为 release manifest 引入离线 Ed25519 签名验证（在当前强制 SHA-256 + HTTPS 白名单之上增加供应链抗劫持能力）；升级二进制差量补丁（bsdiff/zstd）将每次热更新下载体积从 ~16MB 降至 ~1–2MB。
+- **零知识 KDF v2 与中继计费防滥用**：工作区密钥派生平滑演进至 `Argon2id`（按 `v=2` 协议版本兼容旧密钥）；私有盲化中继增加 `DeviceAnnouncement` Ed25519 签名验证与实测转发字节计量（将 `quota_bytes` 接入实际中继流量统计）。
 - **自研多路径拥塞控制与码率自适应（ABR）**：根据实测 RTT 抖动与丢包率在会话内动态平滑调整编码码率，而不只在固定档位间跳变。

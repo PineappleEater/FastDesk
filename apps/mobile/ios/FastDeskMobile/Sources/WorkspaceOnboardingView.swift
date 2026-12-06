@@ -3,21 +3,15 @@ import SwiftUI
 struct WorkspaceOnboardingView: View {
     @Binding var config: WorkspaceConfig
     @Binding var themePreference: ThemePreference
+    let onAddKnownPeer: (PeerDevice) -> Void
     let onJoinWorkspace: (String) -> Void
 
     @State private var revealPassphrase: Bool = false
     @State private var showScanner: Bool = false
     @State private var showQRGenerator: Bool = false
     @State private var errorMessage: String?
-
-    private var derivedNamespacePreview: String {
-        guard !config.passphrase.isEmpty,
-              let ns = try? RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
-        else {
-            return "未派生"
-        }
-        return "\(ns.prefix(8))…\(ns.suffix(6))"
-    }
+    @State private var derivedNamespacePreview: String = "未派生"
+    @State private var isJoining: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -119,7 +113,7 @@ struct WorkspaceOnboardingView: View {
                             Spacer()
                         }
                     }
-                    .disabled(config.passphrase.isEmpty)
+                    .disabled(config.passphrase.isEmpty || isJoining)
 
                     Button {
                         showScanner = true
@@ -132,7 +126,7 @@ struct WorkspaceOnboardingView: View {
                     } label: {
                         Label("生成我的端到端二维码", systemImage: "qrcode")
                     }
-                    .disabled(config.passphrase.isEmpty)
+                    .disabled(config.passphrase.isEmpty || isJoining)
                 }
             }
             .navigationTitle("FastDesk Mobile")
@@ -159,12 +153,37 @@ struct WorkspaceOnboardingView: View {
             .sheet(isPresented: $showQRGenerator) {
                 QRGeneratorSheet(config: config)
             }
+            .task(id: config.passphrase) {
+                let pass = config.passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !pass.isEmpty else {
+                    derivedNamespacePreview = "未派生"
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 160_000_000)
+                guard !Task.isCancelled else { return }
+                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
+                   ns.count >= 16
+                {
+                    derivedNamespacePreview = "\(ns.prefix(8))…\(ns.suffix(6))"
+                } else {
+                    derivedNamespacePreview = "未派生"
+                }
+            }
         }
     }
 
     private func importScannedURI(_ uri: String) {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let parsed = try RustCoreBridge.parseQrURI(uri)
+            if trimmed.hasPrefix("fastdesk://relay") {
+                let relay = try RustCoreBridge.parseRelayURI(trimmed)
+                if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
+                if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
+                if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
+                errorMessage = nil
+                return
+            }
+            let parsed = try RustCoreBridge.parseQrURI(trimmed)
             config.passphrase = parsed.passphrase
             if !parsed.rendezvous_url.isEmpty {
                 config.rendezvousURL = parsed.rendezvous_url
@@ -172,7 +191,12 @@ struct WorkspaceOnboardingView: View {
             if !parsed.relay_url.isEmpty {
                 config.relayURL = parsed.relay_url
             }
-            config.inviteCode = parsed.invite_code
+            if !parsed.invite_code.isEmpty {
+                config.inviteCode = parsed.invite_code
+            }
+            if let directPeer = PeerDevice.fromQrPayload(parsed) {
+                onAddKnownPeer(directPeer)
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -180,12 +204,18 @@ struct WorkspaceOnboardingView: View {
     }
 
     private func joinNow() {
-        do {
-            let ns = try RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
-            errorMessage = nil
-            onJoinWorkspace(ns)
-        } catch {
-            errorMessage = error.localizedDescription
+        guard !isJoining else { return }
+        isJoining = true
+        let pass = config.passphrase
+        Task { @MainActor in
+            defer { isJoining = false }
+            do {
+                let ns = try await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass)
+                errorMessage = nil
+                onJoinWorkspace(ns)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

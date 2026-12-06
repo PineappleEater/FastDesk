@@ -30,15 +30,16 @@ interface DeviceListViewProps {
 
 function linkBadge(peer: PeerDevice): { text: string; bg: string } {
   if (!peer.online) return { text: "离线", bg: "#6b7280" };
+  const rttSuffix = peer.rtt_ms != null ? ` ${peer.rtt_ms}ms` : "";
   switch (peer.link_mode) {
     case "lan":
-      return { text: `局域网直连 ${peer.rtt_ms ?? 2}ms`, bg: "#16a34a" };
+      return { text: `局域网直连${rttSuffix}`, bg: "#16a34a" };
     case "campus":
-      return { text: `校园网直连 ${peer.rtt_ms ?? 8}ms`, bg: "#16a34a" };
+      return { text: `校园网直连${rttSuffix}`, bg: "#16a34a" };
     case "relay":
-      return { text: `SG 中继 ${peer.rtt_ms ?? 46}ms`, bg: "#d97706" };
+      return { text: `加密中继${rttSuffix}`, bg: "#d97706" };
     default:
-      return { text: `P2P 直连 ${peer.rtt_ms ?? 19}ms`, bg: "#2563eb" };
+      return { text: `P2P 直连${rttSuffix}`, bg: "#2563eb" };
   }
 }
 

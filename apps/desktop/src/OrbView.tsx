@@ -113,6 +113,8 @@ export default function OrbView() {
 
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
+  const [screenPx, setScreenPx] = useState<[number, number]>([2560, 1600]);
+  const [isMacClient, setIsMacClient] = useState(true);
 
   // Live multi-route state & better-route upgrade prompt
   const [sessionRoutes, setSessionRoutes] = useState<RouteCandidate[]>([]);
@@ -145,7 +147,7 @@ export default function OrbView() {
       await invoke("set_orb_expanded", {
         expanded: true,
         width: 0,
-        height: 98,
+        height: 112,
       }).catch(() => {});
     } else {
       await invoke("set_orb_expanded", {
@@ -180,7 +182,9 @@ export default function OrbView() {
   async function handleSwitchRoute(kind: RouteKind, label?: string) {
     if (switchingRoute || reconfiguring) return;
     setSwitchingRoute(kind);
+    betterOfferRef.current = null;
     setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
     if (!menuOpenRef.current) {
       await syncOverlayBounds(false, false);
     }
@@ -205,7 +209,14 @@ export default function OrbView() {
       );
       refreshSessionRoutes(false);
     } catch (e) {
-      flashNotice(`切换失败（原链路保持）：${String(e)}`);
+      const msg = String(e);
+      if (msg.includes("当前已在使用该链路")) {
+        setActiveRouteKind(kind);
+        flashNotice(`当前已处于 ${label || kind}`);
+        refreshSessionRoutes(false);
+      } else {
+        flashNotice(`切换失败（原链路保持）：${msg}`);
+      }
     } finally {
       setSwitchingRoute(null);
     }
@@ -233,7 +244,9 @@ export default function OrbView() {
     if (betterRouteOffer) {
       dismissedOffers.current.add(betterRouteOffer.route_kind);
     }
+    betterOfferRef.current = null;
     setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
     await syncOverlayBounds(menuOpenRef.current, false);
   }
 
@@ -261,6 +274,17 @@ export default function OrbView() {
   }
 
   useEffect(() => {
+    invoke<[number, number]>("get_screen_resolution")
+      .then((px) => {
+        if (Array.isArray(px) && px.length === 2 && px[0] > 0 && px[1] > 0) {
+          setScreenPx(px);
+        }
+      })
+      .catch(() => {});
+    invoke<string>("local_os")
+      .then((os) => setIsMacClient(os === "macos"))
+      .catch(() => {});
+
     const t = setInterval(async () => {
       try {
         const res = await invoke<StreamTelemetry>("get_stream_telemetry");
@@ -274,6 +298,11 @@ export default function OrbView() {
           setMiniMode(res.mini_mode);
           setReadOnly(res.read_only);
           setFsPinTopbar(res.fs_pin_topbar);
+          if (typeof res.audio_muted === "boolean") setMuted(res.audio_muted);
+          if (typeof res.host_muted === "boolean") setHostMuted(res.host_muted);
+          if (typeof res.auto_lock_on_disconnect === "boolean") {
+            setAutoLock(res.auto_lock_on_disconnect);
+          }
           if (
             res.scale_mode === "fit" ||
             res.scale_mode === "actual" ||
@@ -288,14 +317,49 @@ export default function OrbView() {
           }
           if (!dpiFetched.current) {
             dpiFetched.current = true;
+            // Hydrate initial session preferences from Console launch config
+            setChroma444(res.chroma.includes("4:4:4"));
+            if (res.width > 0 && res.height > 0) {
+              const candidate = `${res.width}x${res.height}`;
+              const known = ["3840x2160", "2560x1600", "2560x1440", "1920x1200", "1920x1080"];
+              setResKey(known.includes(candidate) ? candidate : "match");
+            }
+            if (typeof res.target_bitrate_kbps === "number" && res.target_bitrate_kbps > 0) {
+              setBitrateKbps(res.target_bitrate_kbps);
+            }
+            setMouseMode(
+              res.mouse_mode.toLowerCase().includes("locked")
+                ? "locked_relative"
+                : "free_absolute"
+            );
+            setKeymapMode(
+              res.keymap_mode.toLowerCase().includes("passthrough")
+                ? "passthrough"
+                : "office_smart"
+            );
             refreshRemoteDpi();
             refreshSessionRoutes(false);
           }
         } else {
-          dpiFetched.current = false;
-          dismissedOffers.current.clear();
-          if (betterOfferRef.current) {
+          if (dpiFetched.current || menuOpenRef.current || betterOfferRef.current) {
+            dpiFetched.current = false;
+            dismissedOffers.current.clear();
+            menuOpenRef.current = false;
+            betterOfferRef.current = null;
+            setMenuOpen(false);
+            setSubmenu(null);
             setBetterRouteOffer(null);
+            setSwitchingRoute(null);
+            setReconfiguring(false);
+            setProbingRoutes(false);
+            setResKey("2560x1600");
+            setBitrateKbps(0);
+            setDpiPct(125);
+            setDpiAvailable([100, 125, 150, 175, 200]);
+            setNotice("");
+            setSessionRoutes([]);
+            setActiveRouteKind("");
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {});
             syncOverlayBounds(false, false);
           }
         }
@@ -322,8 +386,13 @@ export default function OrbView() {
     listen<RouteSwitchedEvent>("fastdesk-route-switched", (ev) => {
       const info = ev.payload;
       if (!info) return;
+      betterOfferRef.current = null;
       setBetterRouteOffer(null);
+      invoke("set_topbar_hover", { hovered: false }).catch(() => {});
       setActiveRouteKind(info.route_kind);
+      if (info.bitrate_kbps && info.bitrate_kbps > 0) {
+        setBitrateKbps(info.bitrate_kbps);
+      }
       if (!menuOpenRef.current) {
         syncOverlayBounds(false, false);
       }
@@ -359,10 +428,22 @@ export default function OrbView() {
     };
   }, []);
 
+  // Keep Orb menu state & overlay bounds synchronized when native window enters/exits fullscreen
+  useEffect(() => {
+    if (!tel?.active) return;
+    if (menuOpenRef.current) {
+      menuOpenRef.current = false;
+      setMenuOpen(false);
+      setSubmenu(null);
+    }
+    syncOverlayBounds(false, Boolean(betterOfferRef.current));
+  }, [tel?.is_fullscreen]);
+
   async function setControlCenter(
     open: boolean,
     initialSubmenu: SubmenuKey = null
   ) {
+    menuOpenRef.current = open;
     setMenuOpen(open);
     setSubmenu(open ? initialSubmenu : null);
     if (open) {
@@ -391,6 +472,7 @@ export default function OrbView() {
     mouseMode?: MouseMode;
     keymapMode?: KeymapMode;
   }) {
+    const prev = { chroma444, virtualDisplay, privacyScreen, showHud, muted, mouseMode, keymapMode };
     const nextChroma = patch.chroma444 ?? chroma444;
     const nextV = patch.virtualDisplay ?? virtualDisplay;
     const nextP = patch.privacyScreen ?? privacyScreen;
@@ -405,15 +487,26 @@ export default function OrbView() {
     setMuted(nextMuted);
     setMouseMode(nextM);
     setKeymapMode(nextK);
-    await invoke("update_stream_options", {
-      keymapMode: nextK,
-      mouseMode: nextM,
-      privacyScreen: nextP,
-      virtualDisplay: nextV,
-      chroma444: nextChroma,
-      showHud: nextHud,
-      audioMuted: nextMuted,
-    });
+    try {
+      await invoke("update_stream_options", {
+        keymapMode: nextK,
+        mouseMode: nextM,
+        privacyScreen: nextP,
+        virtualDisplay: nextV,
+        chroma444: nextChroma,
+        showHud: nextHud,
+        audioMuted: nextMuted,
+      });
+    } catch (e) {
+      setChroma444(prev.chroma444);
+      setVirtualDisplay(prev.virtualDisplay);
+      setPrivacyScreen(prev.privacyScreen);
+      setShowHud(prev.showHud);
+      setMuted(prev.muted);
+      setMouseMode(prev.mouseMode);
+      setKeymapMode(prev.keymapMode);
+      flashNotice(`设置失败: ${String(e)}`);
+    }
   }
 
   async function pushWindowOptions(patch: {
@@ -425,6 +518,7 @@ export default function OrbView() {
     hostMuted?: boolean;
     autoLock?: boolean;
   }) {
+    const prev = { scaleMode, alwaysOnTop, miniMode, readOnly, fsPinTopbar, hostMuted, autoLock };
     const nextScale = patch.scaleMode ?? scaleMode;
     const nextTop = patch.alwaysOnTop ?? alwaysOnTop;
     const nextMini = patch.miniMode ?? miniMode;
@@ -439,15 +533,26 @@ export default function OrbView() {
     setFsPinTopbar(nextPin);
     setHostMuted(nextHM);
     setAutoLock(nextAL);
-    await invoke("update_window_options", {
-      scaleMode: nextScale,
-      alwaysOnTop: nextTop,
-      miniMode: nextMini,
-      readOnly: nextRO,
-      fsPinTopbar: nextPin,
-      hostMuted: patch.hostMuted !== undefined ? nextHM : null,
-      autoLockOnDisconnect: patch.autoLock !== undefined ? nextAL : null,
-    });
+    try {
+      await invoke("update_window_options", {
+        scaleMode: nextScale,
+        alwaysOnTop: nextTop,
+        miniMode: nextMini,
+        readOnly: nextRO,
+        fsPinTopbar: nextPin,
+        hostMuted: patch.hostMuted !== undefined ? nextHM : null,
+        autoLockOnDisconnect: patch.autoLock !== undefined ? nextAL : null,
+      });
+    } catch (e) {
+      setScaleMode(prev.scaleMode);
+      setAlwaysOnTop(prev.alwaysOnTop);
+      setMiniMode(prev.miniMode);
+      setReadOnly(prev.readOnly);
+      setFsPinTopbar(prev.fsPinTopbar);
+      setHostMuted(prev.hostMuted);
+      setAutoLock(prev.autoLock);
+      flashNotice(`操作失败: ${String(e)}`);
+    }
   }
 
   async function applyStreamReconfigure(patch: {
@@ -458,6 +563,7 @@ export default function OrbView() {
     virt?: boolean;
   }) {
     if (reconfiguring) return;
+    const prev = { resKey, fps, bitrateKbps, chroma444, virtualDisplay, screenLabel };
     const targetRes = patch.res ?? resKey;
     const targetFps = patch.fpsVal ?? fps;
     const targetBitrate = patch.bitrateVal ?? bitrateKbps;
@@ -493,6 +599,12 @@ export default function OrbView() {
         `已切换 ${targetRes === "match" ? "本机全屏" : targetRes} · ${targetFps}Hz`
       );
     } catch (e) {
+      setResKey(prev.resKey);
+      setFps(prev.fps);
+      setBitrateKbps(prev.bitrateKbps);
+      setChroma444(prev.chroma444);
+      setVirtualDisplay(prev.virtualDisplay);
+      setScreenLabel(prev.screenLabel);
       flashNotice(`切换失败: ${String(e)}`);
     } finally {
       setReconfiguring(false);
@@ -559,6 +671,11 @@ export default function OrbView() {
   const linkBadge =
     tel?.active_rtt_ms != null ? `${baseLinkBadge} ${tel.active_rtt_ms}ms` : baseLinkBadge;
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
+
+  // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
+  if (!tel || !tel.active) {
+    return null;
+  }
 
   return (
     <div className="stream-overlay-root">
@@ -667,7 +784,11 @@ export default function OrbView() {
           ) : (
             <button
               className="topbar-icon-btn"
-              title={isFs ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
+              title={
+                isFs
+                  ? `退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+                  : `进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+              }
               onClick={() => invoke("toggle_fullscreen")}
             >
               {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -804,8 +925,10 @@ export default function OrbView() {
                           !r.available ? "disabled" : ""
                         }`}
                         disabled={!r.available || isCurrent || Boolean(switchingRoute)}
-                        onClick={() => {
-                          setControlCenter(false);
+                        onClick={async () => {
+                          betterOfferRef.current = null;
+                          setBetterRouteOffer(null);
+                          await setControlCenter(false);
                           handleSwitchRoute(r.kind, r.label);
                         }}
                       >
@@ -860,7 +983,7 @@ export default function OrbView() {
               >
                 <div className="cc-section-label">远端分辨率</div>
                 {[
-                  ["match", "匹配本机全屏 (3024×1890)"],
+                  ["match", `匹配本机全屏 (${screenPx[0]}×${screenPx[1]})`],
                   ["3840x2160", "3840×2160 (4K UHD)"],
                   ["2560x1600", "2560×1600 (16:10)"],
                   ["2560x1440", "2560×1440 (2K QHD)"],
@@ -1191,7 +1314,7 @@ export default function OrbView() {
                     setControlCenter(false);
                     try {
                       const path = await invoke<string>("capture_remote_screenshot");
-                      flashNotice(`已截屏并复制：${path.split("/").pop()}`);
+                      flashNotice(`已截屏并复制：${path.split(/[/\\]/).pop()}`);
                     } catch (e) {
                       flashNotice(`截屏失败: ${String(e)}`);
                     }
@@ -1361,7 +1484,7 @@ export default function OrbView() {
                   )}
                   <span>{isFs ? "退出全屏" : "进入全屏"}</span>
                 </span>
-                <span className="cc-hint">⌃⌘F</span>
+                <span className="cc-hint">{isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}</span>
               </button>
 
               <div className="cc-divider" />

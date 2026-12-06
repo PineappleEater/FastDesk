@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DeviceListView: View {
     let config: WorkspaceConfig
+    let knownPeers: [PeerDevice]
     let namespaceId: String
     @Binding var themePreference: ThemePreference
     let onEditWorkspace: () -> Void
@@ -9,6 +10,7 @@ struct DeviceListView: View {
 
     @State private var peers: [PeerDevice] = []
     @State private var previews: [String: UIImage] = [:]
+    @State private var previewingIds: Set<String> = []
     @State private var isRefreshing: Bool = false
     @State private var connectingId: String?
     @State private var errorBanner: String?
@@ -79,13 +81,13 @@ struct DeviceListView: View {
                     }
                 }
             }
-            .task {
+            .task(id: "\(namespaceId)|\(config.rendezvousURL)|\(knownPeers.map(\.endpoint_id).joined(separator: ","))") {
                 await refreshPeers()
             }
             .sheet(isPresented: $showQRShare) {
                 QRGeneratorSheet(config: config)
             }
-            .sheet(isPresented: $showFilesSheet) {
+            .sheet(isPresented: $showFilesSheet, onDismiss: cleanupUtilityTunnelIfIdle) {
                 if let tun = utilityTunnel, let peer = utilityPeer {
                     FileTransferSheet(
                         hostName: peer.hostname,
@@ -94,13 +96,20 @@ struct DeviceListView: View {
                     )
                 }
             }
-            .sheet(isPresented: $showClipboardSheet) {
+            .sheet(isPresented: $showClipboardSheet, onDismiss: cleanupUtilityTunnelIfIdle) {
                 if let tun = utilityTunnel, let peer = utilityPeer {
                     ClipboardSyncSheet(
                         hostName: peer.hostname,
                         baseURL: tun.sidecarBaseURL,
                         trustToken: config.trustToken
                     )
+                }
+            }
+            .onDisappear {
+                if let tun = utilityTunnel {
+                    RustCoreBridge.disconnectPeer(sessionId: tun.session_id)
+                    utilityTunnel = nil
+                    utilityPeer = nil
                 }
             }
         }
@@ -234,6 +243,11 @@ struct DeviceListView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
+                    if peer.media_ready == false {
+                        Text("远端未启用媒体服务（仅支持文件与剪贴板）")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                    }
                 }
                 Spacer()
                 Button {
@@ -279,12 +293,16 @@ struct DeviceListView: View {
                 Button {
                     Task { await refreshPreview(for: peer) }
                 } label: {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.caption.weight(.medium))
+                    if previewingIds.contains(peer.device_id) {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.caption.weight(.medium))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(!peer.online || connectingId != nil)
+                .disabled(!peer.online || connectingId != nil || previewingIds.contains(peer.device_id))
             }
         }
         .padding(14)
@@ -315,11 +333,25 @@ struct DeviceListView: View {
     private func refreshPeers() async {
         isRefreshing = true
         defer { isRefreshing = false }
+        let rv = config.rendezvousURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rv.isEmpty {
+            peers = knownPeers
+            errorBanner = nil
+            return
+        }
         do {
             let list = try await RustCoreBridge.fetchPeers(config: config, selfDeviceId: deviceId)
-            peers = list
+            var merged = list
+            let existingEps = Set(list.map { $0.endpoint_id })
+            for kp in knownPeers where !existingEps.contains(kp.endpoint_id) {
+                merged.append(kp)
+            }
+            peers = merged
             errorBanner = nil
         } catch {
+            if !knownPeers.isEmpty {
+                peers = knownPeers
+            }
             errorBanner = error.localizedDescription
         }
     }
@@ -328,10 +360,34 @@ struct DeviceListView: View {
         connectingId = peer.device_id
         defer { connectingId = nil }
         do {
-            let tunnel = try await RustCoreBridge.connectPeer(passphrase: config.passphrase, peer: peer)
+            let tunnel = try await RustCoreBridge.connectPeer(
+                passphrase: config.passphrase,
+                peer: peer,
+                inviteCode: config.inviteCode,
+                workspaceRelayURL: config.relayURL
+            )
+            if let health = try? await RustCoreBridge.fetchHealth(
+                baseURL: tunnel.sidecarBaseURL,
+                trustToken: config.trustToken
+            ), health.media_ready == false {
+                RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
+                let engineHint = peer.os.lowercased().contains("mac")
+                    ? "Sunshine (:47989)"
+                    : "Apollo / Sunshine"
+                errorBanner = "\(peer.hostname) 尚未启动桌面画面服务（需安装并运行 \(engineHint)），当前仅可使用文件传输与剪贴板。"
+                return
+            }
             onConnectPeer(peer, tunnel)
         } catch {
             errorBanner = "连接 \(peer.hostname) 失败: \(error.localizedDescription)"
+        }
+    }
+
+    private func cleanupUtilityTunnelIfIdle() {
+        if !showFilesSheet && !showClipboardSheet, let tun = utilityTunnel {
+            RustCoreBridge.disconnectPeer(sessionId: tun.session_id)
+            utilityTunnel = nil
+            utilityPeer = nil
         }
     }
 
@@ -343,7 +399,17 @@ struct DeviceListView: View {
             if let existing = utilityTunnel, utilityPeer?.device_id == peer.device_id {
                 tun = existing
             } else {
-                tun = try await RustCoreBridge.connectPeer(passphrase: config.passphrase, peer: peer)
+                if let old = utilityTunnel {
+                    RustCoreBridge.disconnectPeer(sessionId: old.session_id)
+                    utilityTunnel = nil
+                    utilityPeer = nil
+                }
+                tun = try await RustCoreBridge.connectPeer(
+                    passphrase: config.passphrase,
+                    peer: peer,
+                    inviteCode: config.inviteCode,
+                    workspaceRelayURL: config.relayURL
+                )
                 utilityTunnel = tun
                 utilityPeer = peer
             }
@@ -357,9 +423,30 @@ struct DeviceListView: View {
     }
 
     private func refreshPreview(for peer: PeerDevice) async {
+        guard !previewingIds.contains(peer.device_id) else { return }
+        previewingIds.insert(peer.device_id)
+        defer { previewingIds.remove(peer.device_id) }
         do {
-            let tun = try await RustCoreBridge.connectPeer(passphrase: config.passphrase, peer: peer)
-            defer { RustCoreBridge.disconnectPeer(sessionId: tun.session_id) }
+            let reused = (utilityPeer?.device_id == peer.device_id) ? utilityTunnel : nil
+            let tun: TunnelConnectionInfo
+            let shouldClose: Bool
+            if let existing = reused {
+                tun = existing
+                shouldClose = false
+            } else {
+                tun = try await RustCoreBridge.connectPeer(
+                    passphrase: config.passphrase,
+                    peer: peer,
+                    inviteCode: config.inviteCode,
+                    workspaceRelayURL: config.relayURL
+                )
+                shouldClose = true
+            }
+            defer {
+                if shouldClose {
+                    RustCoreBridge.disconnectPeer(sessionId: tun.session_id)
+                }
+            }
             let preview = try await RustCoreBridge.fetchPreview(
                 baseURL: tun.sidecarBaseURL,
                 trustToken: config.trustToken,

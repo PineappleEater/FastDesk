@@ -114,12 +114,20 @@ mod tests {
             os: "Windows".into(),
             endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             direct_addrs: vec!["192.168.1.50:27989".into()],
-            relay_url: "https://aps1-1.relay.n0.iroh.link.".into(),
+            relay_url: Some("https://aps1-1.relay.n0.iroh.link.".into()),
             media_port: 27989,
             sidecar_port: 27995,
             codec_summary: "HEVC 10-bit 4:4:4".into(),
-            ssh_user: "xuange".into(),
+            ssh_user: Some("xuange".into()),
+            media_ready: Some(true),
+            media_engine: "Apollo".into(),
         };
+
+        // Also ensure Desktop announcements with null relay_url/ssh_user deserialize cleanly
+        let desktop_null_json = r#"{"device_id":"mac1","hostname":"MacBook","os":"macOS","endpoint_id":"ep1","direct_addrs":[],"relay_url":null,"media_port":47989,"sidecar_port":27995,"codec_summary":"","ssh_user":null}"#;
+        let parsed_desktop: DeviceAnnouncement = serde_json::from_str(desktop_null_json).unwrap();
+        assert_eq!(parsed_desktop.relay_url, None);
+        assert_eq!(parsed_desktop.ssh_user, None);
 
         let fixed_nonce = [7u8; 12];
         let b64 = keys_a.encrypt_announcement_with_nonce(&ann, &fixed_nonce).unwrap();
@@ -149,6 +157,12 @@ mod tests {
             rendezvous_url: "https://rv.fastdesk.example".into(),
             relay_url: "https://relay.fastdesk.example".into(),
             invite_code: "INV-2026-HKUST".into(),
+            peer_endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            peer_name: "WIN5090".into(),
+            peer_os: "windows".into(),
+            peer_direct_addrs: vec!["192.168.1.50:27989".into()],
+            peer_media_port: 27989,
+            peer_sidecar_port: 27995,
         };
         let uri = build_qr_uri(&payload).unwrap();
         assert!(uri.starts_with("fastdesk://join?data="));
@@ -157,6 +171,16 @@ mod tests {
 
         let parsed = parse_qr_uri(&uri).unwrap();
         assert_eq!(parsed, payload);
+
+        let relay_payload = crate::crypto::RelayConfigPayload {
+            v: 1,
+            relay_url: "https://relay.example.com".into(),
+            rendezvous_url: "https://relay.example.com".into(),
+            access_token: "tok-abc".into(),
+            region_label: "HK-01".into(),
+        };
+        let ruri = crate::crypto::build_relay_uri(&relay_payload).unwrap();
+        assert_eq!(crate::crypto::parse_relay_uri(&ruri).unwrap(), relay_payload);
 
         assert!(parse_qr_uri("https://example.com/join?data=abc").is_err());
         assert!(parse_qr_uri("fastdesk://other?data=abc").is_err());
@@ -344,6 +368,29 @@ mod tests {
                 modifiers: MOD_CTRL | MOD_SHIFT
             }
         );
+
+        // Cancelled during DirectTouch drag must release held left mouse button
+        let mut dt_cancel = TouchInputTranslator::new(TouchMode::DirectTouch, 800.0, 600.0, 2560, 1600);
+        let _ = dt_cancel.process_touches(
+            &[TouchPoint { id: 10, x: 100.0, y: 100.0, phase: TouchPhase::Began }],
+            1000,
+        );
+        let drag_start = dt_cancel.process_touches(
+            &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Moved }],
+            1020,
+        );
+        assert!(drag_start.iter().any(|e| matches!(
+            e,
+            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT }
+        )));
+        let cancel_evs = dt_cancel.process_touches(
+            &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Cancelled }],
+            1040,
+        );
+        assert!(cancel_evs.iter().any(|e| matches!(
+            e,
+            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_LEFT }
+        )));
     }
 
     #[test]
@@ -545,11 +592,13 @@ mod tests {
                 os: "Windows".into(),
                 endpoint_id: "ep-host".into(),
                 direct_addrs: vec!["192.168.50.10:27989".into()],
-                relay_url: "https://aps1-1.relay.n0.iroh.link.".into(),
+                relay_url: Some("https://aps1-1.relay.n0.iroh.link.".into()),
                 media_port: 27989,
                 sidecar_port: 27995,
                 codec_summary: "HEVC 10-bit 4:4:4".into(),
-                ssh_user: "admin".into(),
+                ssh_user: Some("admin".into()),
+                media_ready: Some(true),
+                media_engine: "Apollo".into(),
             };
             announce_self(&base, "INV-999", &keys, &ann_host, Some(90))
                 .await
@@ -695,6 +744,8 @@ mod tests {
                 sidecar_port: 27995,
                 codec_summary: "HEVC 10-bit 4:4:4".into(),
                 ssh_user: "admin".into(),
+                media_ready: Some(true),
+                media_engine: "Apollo".into(),
                 updated_at: 0,
                 online: true,
                 link_mode: "lan".into(),
@@ -733,6 +784,23 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 assert_eq!(&rbuf[..rn], b"fastdesk-udp-ping");
+            }
+
+            // Verify jumbo UDP (> 1300 bytes) roundtrip via QUIC UniStream fallback
+            {
+                let u = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                u.connect(("127.0.0.1", conn_res.local_video_udp_port)).await.unwrap();
+                let jumbo = vec![0xA5u8; 1600];
+                u.send(&jumbo).await.unwrap();
+                let mut rbuf = vec![0u8; 2048];
+                let rn = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    u.recv(&mut rbuf),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(&rbuf[..rn], jumbo.as_slice());
             }
 
             let status = reg.status(conn_res.session_id).unwrap();
@@ -807,6 +875,54 @@ mod tests {
         assert_eq!(count, 3);
         assert_eq!(out[0].kind, 1); // MouseMoveAbs
         assert_eq!((out[0].a, out[0].b), (1000, 500));
+
+        // set_mode_releasing releases active drag-lock when switching to DirectTouch
+        let _ = ffi::fastdesk_mobile_touch_set_mode_releasing(tr, 0, out.as_mut_ptr(), 8);
+        let lock_cnt = ffi::fastdesk_mobile_touch_set_drag_lock(tr, true, out.as_mut_ptr(), 8);
+        assert_eq!(lock_cnt, 1);
+        let rel_cnt = ffi::fastdesk_mobile_touch_set_mode_releasing(tr, 1, out.as_mut_ptr(), 8);
+        assert_eq!(rel_cnt, 1);
+        assert_eq!(out[0].kind, 2); // MouseButton
+        assert_eq!(out[0].u8_a, BUTTON_ACTION_RELEASE);
         ffi::fastdesk_mobile_touch_destroy(tr);
+
+        // SidecarHealth deserializes modern media_ready, legacy apollo_ready, and absent legacy field
+        let h_new: crate::sidecar::SidecarHealth = serde_json::from_str(
+            r#"{"ok":true,"os":"macos","hostname":"mbp","version":"0.2.5","media_ready":false,"apollo_managed":false,"host_mode":true,"media_engine":"none","media_port":47989}"#,
+        )
+        .unwrap();
+        assert_eq!(h_new.media_ready, Some(false));
+        assert_eq!(h_new.media_engine, "none");
+
+        let h_old: crate::sidecar::SidecarHealth = serde_json::from_str(
+            r#"{"ok":true,"os":"windows","hostname":"win5090","version":"0.2.0","apollo_ready":true,"media_engine":"apollo","media_port":27989}"#,
+        )
+        .unwrap();
+        assert_eq!(h_old.media_ready, Some(true));
+
+        let h_legacy: crate::sidecar::SidecarHealth = serde_json::from_str(
+            r#"{"ok":true,"os":"windows","hostname":"win5090","version":"0.1.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(h_legacy.media_ready, None);
+
+        // parse_relay_uri C ABI
+        let ruri = crate::crypto::build_relay_uri(&crate::crypto::RelayConfigPayload {
+            v: 1,
+            relay_url: "https://relay.example.org".into(),
+            rendezvous_url: "https://rv.example.org".into(),
+            access_token: "tok-99".into(),
+            region_label: "HK".into(),
+        })
+        .unwrap();
+        let ruri_c = CString::new(ruri).unwrap();
+        let rparsed_ptr = ffi::fastdesk_mobile_parse_relay_uri(ruri_c.as_ptr());
+        let rparsed: Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(rparsed_ptr) }.to_str().unwrap(),
+        )
+        .unwrap();
+        ffi::fastdesk_mobile_free_string(rparsed_ptr);
+        assert_eq!(rparsed["ok"], true);
+        assert_eq!(rparsed["access_token"], "tok-99");
     }
 }

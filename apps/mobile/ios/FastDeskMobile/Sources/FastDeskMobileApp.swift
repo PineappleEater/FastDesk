@@ -10,12 +10,14 @@ private struct ActiveSession: Identifiable {
 struct FastDeskMobileApp: App {
     @AppStorage("fd_theme_preference") private var themeRaw: String = ThemePreference.system.rawValue
     @AppStorage("fd_workspace_passphrase") private var storedPassphrase: String = ""
-    @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = "https://rv.fastdesk.app"
-    @AppStorage("fd_workspace_relay") private var storedRelay: String = "https://aps1-1.relay.n0.iroh.link."
+    @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = ""
+    @AppStorage("fd_workspace_relay") private var storedRelay: String = ""
     @AppStorage("fd_workspace_invite") private var storedInvite: String = ""
     @AppStorage("fd_workspace_trust_token") private var storedTrustToken: String = ""
+    @AppStorage("fd_known_peers_json") private var storedKnownPeersJSON: String = "[]"
 
     @State private var config = WorkspaceConfig.default
+    @State private var knownPeers: [PeerDevice] = []
     @State private var activeNamespaceId: String?
     @State private var activeSession: ActiveSession?
 
@@ -42,6 +44,7 @@ struct FastDeskMobileApp: App {
                 } else if let nsId = activeNamespaceId {
                     DeviceListView(
                         config: config,
+                        knownPeers: knownPeers,
                         namespaceId: nsId,
                         themePreference: themePreference,
                         onEditWorkspace: {
@@ -55,6 +58,9 @@ struct FastDeskMobileApp: App {
                     WorkspaceOnboardingView(
                         config: $config,
                         themePreference: themePreference,
+                        onAddKnownPeer: { peer in
+                            mergeKnownPeer(peer)
+                        },
                         onJoinWorkspace: { nsId in
                             persistConfig()
                             activeNamespaceId = nsId
@@ -73,6 +79,10 @@ struct FastDeskMobileApp: App {
     }
 
     private func loadPersistedConfig() {
+        // Migrate away from retired placeholder URL if present from earlier builds
+        if storedRendezvous == "https://rv.fastdesk.app" {
+            storedRendezvous = ""
+        }
         config = WorkspaceConfig(
             passphrase: storedPassphrase,
             rendezvousURL: storedRendezvous,
@@ -80,10 +90,20 @@ struct FastDeskMobileApp: App {
             inviteCode: storedInvite,
             trustToken: storedTrustToken
         )
-        if !config.passphrase.isEmpty,
-           let ns = try? RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
+        if let data = storedKnownPeersJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([PeerDevice].self, from: data)
         {
-            activeNamespaceId = ns
+            knownPeers = decoded
+        }
+        if !config.passphrase.isEmpty {
+            let pass = config.passphrase
+            Task { @MainActor in
+                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
+                   config.passphrase == pass
+                {
+                    activeNamespaceId = ns
+                }
+            }
         }
     }
 
@@ -95,15 +115,43 @@ struct FastDeskMobileApp: App {
         storedTrustToken = config.trustToken
     }
 
+    private func mergeKnownPeer(_ peer: PeerDevice) {
+        knownPeers.removeAll { $0.endpoint_id == peer.endpoint_id }
+        knownPeers.insert(peer, at: 0)
+        if let data = try? JSONEncoder().encode(knownPeers),
+           let raw = String(data: data, encoding: .utf8)
+        {
+            storedKnownPeersJSON = raw
+        }
+    }
+
     private func handleDeepLink(_ url: URL) {
-        guard url.scheme == "fastdesk",
-              let parsed = try? RustCoreBridge.parseQrURI(url.absoluteString)
-        else { return }
+        guard url.scheme == "fastdesk" else { return }
+        let raw = url.absoluteString
+        if raw.hasPrefix("fastdesk://relay") {
+            guard let relay = try? RustCoreBridge.parseRelayURI(raw) else { return }
+            if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
+            if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
+            if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
+            persistConfig()
+            return
+        }
+        guard let parsed = try? RustCoreBridge.parseQrURI(raw) else { return }
         config.passphrase = parsed.passphrase
         if !parsed.rendezvous_url.isEmpty { config.rendezvousURL = parsed.rendezvous_url }
         if !parsed.relay_url.isEmpty { config.relayURL = parsed.relay_url }
-        config.inviteCode = parsed.invite_code
+        if !parsed.invite_code.isEmpty { config.inviteCode = parsed.invite_code }
+        if let directPeer = PeerDevice.fromQrPayload(parsed) {
+            mergeKnownPeer(directPeer)
+        }
         persistConfig()
-        activeNamespaceId = try? RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
+        let pass = config.passphrase
+        Task { @MainActor in
+            if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
+               config.passphrase == pass
+            {
+                activeNamespaceId = ns
+            }
+        }
     }
 }

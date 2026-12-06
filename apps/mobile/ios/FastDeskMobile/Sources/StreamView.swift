@@ -543,7 +543,7 @@ struct StreamView: View {
     }
 
     private func sendShortcut(_ name: String, label: String) {
-        let evs = RustCoreBridge.shortcutEvents(name: name)
+        let evs = applyStickyModifiers(RustCoreBridge.shortcutEvents(name: name))
         controlChannel?.send(evs)
         flash("已发送 \(label)")
     }

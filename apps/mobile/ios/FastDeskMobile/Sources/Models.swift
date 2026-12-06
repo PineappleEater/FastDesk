@@ -94,8 +94,8 @@ struct WorkspaceConfig: Codable, Equatable {
 
     static let `default` = WorkspaceConfig(
         passphrase: "",
-        rendezvousURL: "https://rv.fastdesk.app",
-        relayURL: "https://aps1-1.relay.n0.iroh.link.",
+        rendezvousURL: "",
+        relayURL: "",
         inviteCode: "",
         trustToken: ""
     )
@@ -107,6 +107,33 @@ struct QrPayloadModel: Codable {
     var rendezvous_url: String
     var relay_url: String
     var invite_code: String
+    var peer_endpoint_id: String?
+    var peer_name: String?
+    var peer_os: String?
+    var peer_direct_addrs: [String]?
+    var peer_media_port: UInt16?
+    var peer_sidecar_port: UInt16?
+}
+
+struct RelayConfigModel: Codable {
+    var v: Int
+    var relay_url: String
+    var rendezvous_url: String
+    var access_token: String
+    var region_label: String
+}
+
+struct SidecarHealthModel: Codable {
+    var ok: Bool
+    var os: String?
+    var hostname: String?
+    var version: String?
+    var media_ready: Bool?
+    var apollo_managed: Bool?
+    var host_mode: Bool?
+    var media_engine: String?
+    var media_port: UInt16?
+    var error: String?
 }
 
 struct PeerDevice: Codable, Identifiable, Equatable {
@@ -120,12 +147,46 @@ struct PeerDevice: Codable, Identifiable, Equatable {
     var sidecar_port: UInt16
     var codec_summary: String
     var ssh_user: String
+    var media_ready: Bool?
+    var media_engine: String?
     var updated_at: UInt64
     var online: Bool
     var link_mode: String
     var rtt_ms: UInt32?
 
     var id: String { device_id }
+
+    var isMediaReady: Bool { media_ready ?? true }
+
+    static func fromQrPayload(_ qr: QrPayloadModel) -> PeerDevice? {
+        guard let ep = qr.peer_endpoint_id?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ep.isEmpty
+        else { return nil }
+        let name = (qr.peer_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let osStr = (qr.peer_os ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let addrs = qr.peer_direct_addrs ?? []
+        let mediaPort = (qr.peer_media_port ?? 0) == 0 ? 27989 : (qr.peer_media_port ?? 27989)
+        let sidecarPort = (qr.peer_sidecar_port ?? 0) == 0 ? 27995 : (qr.peer_sidecar_port ?? 27995)
+        let isMac = osStr.lowercased().contains("mac") || osStr.lowercased().contains("darwin")
+        return PeerDevice(
+            device_id: "qr-\(ep.prefix(12))",
+            hostname: name.isEmpty ? "FastDesk-\(ep.prefix(6))" : name,
+            os: osStr.isEmpty ? "Desktop" : osStr,
+            endpoint_id: ep,
+            direct_addrs: addrs,
+            relay_url: qr.relay_url,
+            media_port: mediaPort,
+            sidecar_port: sidecarPort,
+            codec_summary: isMac ? "HEVC 10-bit 4:4:4 · macOS" : "HEVC 10-bit 4:4:4",
+            ssh_user: "",
+            media_ready: nil,
+            media_engine: nil,
+            updated_at: UInt64(Date().timeIntervalSince1970),
+            online: true,
+            link_mode: addrs.isEmpty ? "relay" : "direct",
+            rtt_ms: nil
+        )
+    }
 
     var linkBadgeText: String {
         if !online { return "离线" }
@@ -135,7 +196,7 @@ struct PeerDevice: Codable, Identifiable, Equatable {
         case "campus":
             return rtt_ms.map { "校园网直连 \($0)ms" } ?? "校园网直连"
         case "relay":
-            return rtt_ms.map { "SG 中继 \($0)ms" } ?? "SG 中继"
+            return rtt_ms.map { "加密中继 \($0)ms" } ?? "加密中继"
         default:
             return rtt_ms.map { "P2P 直连 \($0)ms" } ?? "P2P 直连"
         }

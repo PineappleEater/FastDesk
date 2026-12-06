@@ -34,8 +34,12 @@ char *fastdesk_mobile_derive_workspace_json(const char *passphrase);
 char *fastdesk_mobile_generate_passphrase(void);
 
 /* Parses "fastdesk://join?data=<base64url_nopad_json>".
- * Returns JSON: {"ok":true,"v":1,"passphrase":"...","rendezvous_url":"...","relay_url":"...","invite_code":"..."} */
+ * Returns JSON: {"ok":true,"v":1,"passphrase":"...","rendezvous_url":"...","relay_url":"...","invite_code":"...","peer_endpoint_id":"..."} */
 char *fastdesk_mobile_parse_qr_uri(const char *uri);
+
+/* Parses "fastdesk://relay?data=<base64url_nopad_json>".
+ * Returns JSON: {"ok":true,"v":1,"relay_url":"...","rendezvous_url":"...","access_token":"...","region_label":"..."} */
+char *fastdesk_mobile_parse_relay_uri(const char *uri);
 
 /* Builds "fastdesk://join?data=<base64url_nopad_json>" from QrPairingPayload JSON. */
 char *fastdesk_mobile_build_qr_uri(const char *payload_json);
@@ -91,6 +95,11 @@ bool fastdesk_mobile_disconnect_peer(uint64_t session_id);
 /* =========================================================================
  * Sidecar (:27995) REST Helpers (works over loopback proxy or direct LAN)
  * ========================================================================= */
+
+char *fastdesk_mobile_sidecar_health(
+    const char *base_url,
+    const char *trust_token
+);
 
 char *fastdesk_mobile_sidecar_preview(
     const char *base_url,
@@ -219,6 +228,13 @@ FdTouchTranslator *fastdesk_mobile_touch_create(
 void fastdesk_mobile_touch_destroy(FdTouchTranslator *ptr);
 
 void fastdesk_mobile_touch_set_mode(FdTouchTranslator *ptr, uint8_t mode);
+
+size_t fastdesk_mobile_touch_set_mode_releasing(
+    FdTouchTranslator *ptr,
+    uint8_t mode,
+    FdInputEvent *out_events_ptr,
+    size_t out_capacity
+);
 
 void fastdesk_mobile_touch_set_viewport(
     FdTouchTranslator *ptr,

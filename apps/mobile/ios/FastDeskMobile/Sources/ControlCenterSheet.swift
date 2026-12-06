@@ -83,8 +83,11 @@ struct ControlCenterSheet: View {
                 }
 
                 Section("显示与安全") {
-                    Toggle("远端隐私屏 (黑屏防窥)", isOn: $options.privacyScreen)
-                        .onChange(of: options.privacyScreen) { val in
+                    Toggle("远端隐私屏 (黑屏防窥)", isOn: Binding(
+                        get: { options.privacyScreen },
+                        set: { val in
+                            let prev = options.privacyScreen
+                            options.privacyScreen = val
                             Task {
                                 do {
                                     try await RustCoreBridge.setPrivacy(
@@ -94,41 +97,61 @@ struct ControlCenterSheet: View {
                                     )
                                     statusNotice = val ? "已开启远端隐私屏" : "已恢复远端显示器"
                                 } catch {
-                                    statusNotice = error.localizedDescription
+                                    options.privacyScreen = prev
+                                    statusNotice = "隐私屏切换失败: \(error.localizedDescription)"
                                 }
                             }
                         }
+                    ))
 
                     Toggle("静音本机播放", isOn: $options.localAudioMuted)
 
-                    Toggle("静音被控主机扬声器", isOn: $options.hostAudioMuted)
-                        .onChange(of: options.hostAudioMuted) { val in
+                    Toggle("静音被控主机扬声器", isOn: Binding(
+                        get: { options.hostAudioMuted },
+                        set: { val in
+                            let prev = options.hostAudioMuted
+                            options.hostAudioMuted = val
                             Task {
-                                try? await RustCoreBridge.sendSystemAction(
-                                    baseURL: sidecarBaseURL,
-                                    trustToken: trustToken,
-                                    action: "mute_host",
-                                    enabled: val
-                                )
+                                do {
+                                    try await RustCoreBridge.sendSystemAction(
+                                        baseURL: sidecarBaseURL,
+                                        trustToken: trustToken,
+                                        action: "mute_host",
+                                        enabled: val
+                                    )
+                                    statusNotice = val ? "已静音被控主机扬声器" : "已恢复被控主机扬声器"
+                                } catch {
+                                    options.hostAudioMuted = prev
+                                    statusNotice = "主机静音切换失败: \(error.localizedDescription)"
+                                }
                             }
                         }
+                    ))
 
                     if hostOS.lowercased() == "windows" {
-                        Picker("Windows DPI 缩放", selection: $options.dpiPercent) {
+                        Picker("Windows DPI 缩放", selection: Binding(
+                            get: { options.dpiPercent },
+                            set: { val in
+                                let prev = options.dpiPercent
+                                options.dpiPercent = val
+                                Task {
+                                    do {
+                                        let updated = try await RustCoreBridge.setDisplayScale(
+                                            baseURL: sidecarBaseURL,
+                                            trustToken: trustToken,
+                                            percent: val
+                                        )
+                                        options.dpiPercent = updated.percent ?? val
+                                        statusNotice = "远端 DPI 已切换至 \(options.dpiPercent)%"
+                                    } catch {
+                                        options.dpiPercent = prev
+                                        statusNotice = "设置远端 DPI 失败: \(error.localizedDescription)"
+                                    }
+                                }
+                            }
+                        )) {
                             ForEach(dpiAvailable, id: \.self) { pct in
                                 Text("\(pct)%").tag(pct)
-                            }
-                        }
-                        .onChange(of: options.dpiPercent) { val in
-                            Task {
-                                if let updated = try? await RustCoreBridge.setDisplayScale(
-                                    baseURL: sidecarBaseURL,
-                                    trustToken: trustToken,
-                                    percent: val
-                                ), let p = updated.percent {
-                                    options.dpiPercent = p
-                                    statusNotice = "远端 DPI 已切换至 \(p)%"
-                                }
                             }
                         }
                     }
@@ -148,13 +171,17 @@ struct ControlCenterSheet: View {
 
                         Button {
                             Task {
-                                try? await RustCoreBridge.sendSystemAction(
-                                    baseURL: sidecarBaseURL,
-                                    trustToken: trustToken,
-                                    action: "taskmgr",
-                                    enabled: nil
-                                )
-                                statusNotice = "已唤起远端任务管理器"
+                                do {
+                                    try await RustCoreBridge.sendSystemAction(
+                                        baseURL: sidecarBaseURL,
+                                        trustToken: trustToken,
+                                        action: "taskmgr",
+                                        enabled: nil
+                                    )
+                                    statusNotice = "已唤起远端任务管理器"
+                                } catch {
+                                    statusNotice = "任务管理器指令失败: \(error.localizedDescription)"
+                                }
                             }
                         } label: {
                             Label("任务管理器", systemImage: "cpu")
@@ -165,13 +192,17 @@ struct ControlCenterSheet: View {
 
                         Button {
                             Task {
-                                try? await RustCoreBridge.sendSystemAction(
-                                    baseURL: sidecarBaseURL,
-                                    trustToken: trustToken,
-                                    action: "lock",
-                                    enabled: nil
-                                )
-                                statusNotice = "已锁屏"
+                                do {
+                                    try await RustCoreBridge.sendSystemAction(
+                                        baseURL: sidecarBaseURL,
+                                        trustToken: trustToken,
+                                        action: "lock",
+                                        enabled: nil
+                                    )
+                                    statusNotice = "已锁屏"
+                                } catch {
+                                    statusNotice = "锁屏指令失败: \(error.localizedDescription)"
+                                }
                             }
                         } label: {
                             Label("锁屏", systemImage: "lock.fill")

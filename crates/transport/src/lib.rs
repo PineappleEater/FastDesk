@@ -26,6 +26,8 @@ struct TsNode {
     ips: Option<Vec<String>>,
     #[serde(rename = "Online")]
     online: Option<bool>,
+    #[serde(rename = "Active")]
+    active: Option<bool>,
     #[serde(rename = "CurAddr")]
     cur_addr: Option<String>,
     #[serde(rename = "Relay")]
@@ -65,11 +67,44 @@ pub fn is_lan_probe_candidate_ipv4(ip: Ipv4Addr) -> bool {
 /// Fast concurrent TCP probe over private IPv4 addresses advertised by a peer to find a true low-latency
 /// LAN/campus direct route. Rejects slow VPN overlay addresses (`> 45 ms`) so CorpLink/VPN tunnels
 /// are never misclassified as LAN.
+fn extract_xml_tag_value(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = xml.find(&open)? + open.len();
+    let e = xml[s..].find(&close)? + s;
+    Some(xml[s..e].trim().to_string())
+}
+
+fn normalize_host_label(s: &str) -> String {
+    let trimmed = s.trim();
+    let no_local = trimmed
+        .strip_suffix(".local")
+        .or_else(|| trimmed.strip_suffix(".LOCAL"))
+        .unwrap_or(trimmed);
+    no_local.to_ascii_lowercase()
+}
+
+/// Probe candidate LAN/campus IPv4 addresses directly on TCP `media_port` and confirm `/serverinfo`.
+/// Optionally validates expected peer hostname and excludes local interface IPv4 addresses to prevent
+/// RFC1918 IP collisions from hijacking Auto route selection to a different host.
 pub fn probe_fast_lan_candidate(
     direct_addrs: &[String],
     media_port: u16,
     sidecar_port: u16,
 ) -> RouteCandidate {
+    probe_fast_lan_candidate_verified(direct_addrs, media_port, sidecar_port, None, &[])
+}
+
+pub fn probe_fast_lan_candidate_verified(
+    direct_addrs: &[String],
+    media_port: u16,
+    sidecar_port: u16,
+    expected_hostname: Option<&str>,
+    exclude_ips: &[Ipv4Addr],
+) -> RouteCandidate {
+    let expected_norm = expected_hostname
+        .map(normalize_host_label)
+        .filter(|s| !s.is_empty());
     let mut ips: Vec<Ipv4Addr> = Vec::new();
     for raw in direct_addrs {
         let host = raw
@@ -79,7 +114,10 @@ pub fn probe_fast_lan_candidate(
             .trim()
             .trim_matches(['[', ']']);
         if let Ok(v4) = host.parse::<Ipv4Addr>() {
-            if is_lan_probe_candidate_ipv4(v4) && !ips.contains(&v4) {
+            if is_lan_probe_candidate_ipv4(v4)
+                && !exclude_ips.contains(&v4)
+                && !ips.contains(&v4)
+            {
                 ips.push(v4);
             }
         }
@@ -98,6 +136,7 @@ pub fn probe_fast_lan_candidate(
             media_port,
             sidecar_port,
             relay_url: None,
+            relay_region: String::new(),
             direct_addrs: Vec::new(),
         };
     }
@@ -106,15 +145,37 @@ pub fn probe_fast_lan_candidate(
         .into_iter()
         .take(6)
         .map(|ip| {
+            let exp_clone = expected_norm.clone();
             std::thread::spawn(move || {
                 let sa = SocketAddr::from((ip, media_port));
                 let t0 = Instant::now();
-                if TcpStream::connect_timeout(&sa, Duration::from_millis(240)).is_ok() {
-                    let ms = (t0.elapsed().as_millis() as u32).max(1);
-                    Some((ip, ms))
-                } else {
-                    None
+                let Ok(mut stream) = TcpStream::connect_timeout(&sa, Duration::from_millis(240))
+                else {
+                    return None;
+                };
+                let ms = (t0.elapsed().as_millis() as u32).max(1);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(220)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(220)));
+                let req = format!(
+                    "GET /serverinfo HTTP/1.1\r\nHost: {ip}:{media_port}\r\nConnection: close\r\n\r\n"
+                );
+                if stream.write_all(req.as_bytes()).is_err() {
+                    return None;
                 }
+                let mut resp = String::new();
+                let _ = stream.take(16 * 1024).read_to_string(&mut resp);
+                if !resp.contains("status_code=\"200\"") {
+                    return None;
+                }
+                if let Some(ref exp) = exp_clone {
+                    if let Some(actual_host) = extract_xml_tag_value(&resp, "hostname") {
+                        let actual_norm = normalize_host_label(&actual_host);
+                        if !actual_norm.is_empty() && &actual_norm != exp {
+                            return None;
+                        }
+                    }
+                }
+                Some((ip, ms))
             })
         })
         .collect();
@@ -156,6 +217,7 @@ pub fn probe_fast_lan_candidate(
             media_port,
             sidecar_port,
             relay_url: None,
+            relay_region: "lan-direct".into(),
             direct_addrs: vec![format!("{ip}:{media_port}")],
         }
     } else {
@@ -175,6 +237,7 @@ pub fn probe_fast_lan_candidate(
             media_port,
             sidecar_port,
             relay_url: None,
+            relay_region: String::new(),
             direct_addrs: Vec::new(),
         }
     }
@@ -197,6 +260,22 @@ pub fn classify_link_mode_with_rtt(
     relay: Option<&str>,
     rtt_ms: Option<u32>,
 ) -> String {
+    classify_tailscale_link(online, is_self, true, cur_addr, relay, rtt_ms)
+}
+
+/// Truth-aware Tailscale link classifier:
+/// - Tailscale clears `CurAddr` when a peer is merely idle (`active == false`), while always keeping
+///   the peer's home `Relay` region populated. Idle peers must NOT be mislabeled as `"relay"`.
+/// - Likewise, an actively responding link with `rtt_ms <= 18ms` cannot physically be traversing a
+///   distant DERP relay (e.g. Singapore 40-80ms); treat it as campus/direct until CurAddr refreshes.
+pub fn classify_tailscale_link(
+    online: bool,
+    is_self: bool,
+    active: bool,
+    cur_addr: Option<&str>,
+    relay: Option<&str>,
+    rtt_ms: Option<u32>,
+) -> String {
     if !online {
         return "offline".into();
     }
@@ -205,6 +284,9 @@ pub fn classify_link_mode_with_rtt(
     }
     if let Some(addr) = cur_addr.map(str::trim).filter(|s| !s.is_empty()) {
         if is_private_ipv4_addr(addr) {
+            if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
+                return "direct".into();
+            }
             return "lan".into();
         }
         if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
@@ -212,10 +294,63 @@ pub fn classify_link_mode_with_rtt(
         }
         return "direct".into();
     }
-    if relay.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+    if active && relay.map(str::trim).filter(|s| !s.is_empty()).is_some() {
         return "relay".into();
     }
+    if let Some(ms) = rtt_ms {
+        if ms <= 12 {
+            return "campus".into();
+        }
+    }
     "direct".into()
+}
+
+/// Query fresh Tailscale live state for a specific peer by IP or hostname (returns `(link_mode, cur_addr, relay_region)`).
+pub fn inspect_live_tailscale_peer(
+    ip_or_name: &str,
+    rtt_ms: Option<u32>,
+) -> Option<(String, Option<String>, String)> {
+    let status = run_tailscale_status_json()?;
+    let needle = ip_or_name.trim().to_lowercase();
+    for (_, node) in status.peer? {
+        let name_match = node
+            .host_name
+            .as_deref()
+            .map(|h| h.to_lowercase() == needle)
+            .unwrap_or(false);
+        let ip_match = node
+            .ips
+            .as_ref()
+            .map(|ips| ips.iter().any(|x| x.to_lowercase() == needle))
+            .unwrap_or(false);
+        if name_match || ip_match {
+            let online = node.online.unwrap_or(false);
+            let active = node.active.unwrap_or(false);
+            let cur = node
+                .cur_addr
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let relay_region = node
+                .relay
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_string();
+            let mode = classify_tailscale_link(
+                online,
+                false,
+                active,
+                cur.as_deref(),
+                node.relay.as_deref(),
+                rtt_ms,
+            );
+            return Some((mode, cur, relay_region));
+        }
+    }
+    None
 }
 
 fn parse_os(s: &str) -> OsKind {
@@ -252,8 +387,14 @@ pub fn summarize_codec_mask(mask: u32) -> String {
 /// Lightweight direct TCP HTTP probe against Apollo `/serverinfo` (bypasses system proxy).
 /// Returns `(media_port, codec_summary, tcp_connect_rtt_ms)`.
 pub fn probe_apollo(ip: &str, ports: &[u16]) -> Option<(u16, String, u32)> {
+    let clean = ip.trim_matches(&['[', ']'][..]);
+    let host_part = if clean.contains(':') {
+        format!("[{clean}]")
+    } else {
+        clean.to_string()
+    };
     for &port in ports {
-        let addr: SocketAddr = format!("{ip}:{port}").parse().ok()?;
+        let addr: SocketAddr = format!("{host_part}:{port}").parse().ok()?;
         let t0 = Instant::now();
         let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) else {
             continue;
@@ -262,13 +403,13 @@ pub fn probe_apollo(ip: &str, ports: &[u16]) -> Option<(u16, String, u32)> {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let req = format!(
-            "GET /serverinfo HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n"
+            "GET /serverinfo HTTP/1.1\r\nHost: {host_part}:{port}\r\nConnection: close\r\n\r\n"
         );
         if stream.write_all(req.as_bytes()).is_err() {
             continue;
         }
         let mut resp = String::new();
-        let _ = stream.read_to_string(&mut resp);
+        let _ = stream.take(64 * 1024).read_to_string(&mut resp);
         if resp.contains("status_code=\"200\"") {
             let mask = extract_xml_tag(&resp, "ServerCodecModeSupport")
                 .and_then(|v| v.parse::<u32>().ok())
@@ -301,145 +442,213 @@ fn run_tailscale_status_json() -> Option<TsStatus> {
     None
 }
 
-/// Read local node's preferred DERP relay region (e.g. `("sg-own", true)`).
+/// Read local node's preferred DERP relay region (e.g. `("sin", true)`).
 pub fn get_tailscale_relay_summary() -> (String, bool) {
     let Some(st) = run_tailscale_status_json() else {
-        return ("sg-own".into(), false);
+        return (String::new(), false);
     };
     let region = st
         .self_node
         .and_then(|n| n.relay)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "sg-own".into());
+        .unwrap_or_default();
     (region, true)
 }
 
-/// Discover desktop peers via local Tailscale CLI (non-fatal if Tailscale is absent).
+fn build_tailscale_peer_device(node: TsNode, is_self: bool) -> Option<PeerDevice> {
+    let os = parse_os(node.os.as_deref().unwrap_or(""));
+    if !matches!(os, OsKind::MacOS | OsKind::Windows | OsKind::Linux) {
+        return None;
+    }
+    let ip = node
+        .ips
+        .as_ref()
+        .and_then(|v| v.iter().find(|s| !s.contains(':')))
+        .cloned()
+        .unwrap_or_default();
+    if ip.is_empty() {
+        return None;
+    }
+    let online = is_self || node.online.unwrap_or(false);
+    let mut relay_region = node
+        .relay
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let (apollo_ready, media_port, codec_summary, rtt_ms) = if online && !is_self {
+        match probe_apollo(&ip, &[27989, 47989]) {
+            Some((p, codecs, rtt)) => (true, p, codecs, Some(rtt)),
+            None => (false, 27989, "未检测到媒体服务".into(), None),
+        }
+    } else if is_self {
+        (
+            false,
+            27989,
+            match os {
+                OsKind::MacOS => "macOS 本机 · HEVC 10-bit 4:4:4".into(),
+                OsKind::Windows => "Windows 本机 · HEVC 10-bit 4:4:4".into(),
+                _ => "本机 · HEVC 10-bit 4:4:4".into(),
+            },
+            Some(1),
+        )
+    } else {
+        (false, 27989, "离线".into(), None)
+    };
+
+    // If Tailscale peer had empty CurAddr before probe_apollo woke WireGuard,
+    // re-read live Tailscale status once and trust the fresh post-wakeup classification.
+    let mut live_cur_addr = node.cur_addr.clone();
+    let mut link_mode = classify_tailscale_link(
+        online,
+        is_self,
+        node.active.unwrap_or(false),
+        live_cur_addr.as_deref(),
+        node.relay.as_deref(),
+        rtt_ms,
+    );
+    if online
+        && !is_self
+        && rtt_ms.is_some()
+        && live_cur_addr.as_deref().map(str::trim).unwrap_or("").is_empty()
+    {
+        std::thread::sleep(Duration::from_millis(120));
+        if let Some((fresh_mode, fresh_cur, fresh_reg)) = inspect_live_tailscale_peer(&ip, rtt_ms) {
+            if fresh_mode != "offline" {
+                link_mode = fresh_mode;
+            }
+            if fresh_cur.is_some() {
+                live_cur_addr = fresh_cur;
+            }
+            if !fresh_reg.is_empty() {
+                relay_region = fresh_reg;
+            }
+        }
+    }
+
+    let cur_host = live_cur_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|a| a.rsplit_once(':').map(|(h, _)| h).unwrap_or(a).to_string());
+
+    let routes = if !is_self {
+        let ts_label = match link_mode.as_str() {
+            "lan" => "Tailscale 局域网".to_string(),
+            "campus" => "Tailscale 校园直连".to_string(),
+            "relay" => {
+                if relay_region.is_empty() {
+                    "Tailscale DERP 中继".to_string()
+                } else {
+                    format!("Tailscale 中继 ({relay_region})")
+                }
+            }
+            _ => "Tailscale 直连".to_string(),
+        };
+        let ts_detail = match &cur_host {
+            Some(h) => format!("{ip} · 经 {h}"),
+            None if link_mode == "relay" => {
+                if relay_region.is_empty() {
+                    format!("{ip} · 经 DERP 中继")
+                } else {
+                    format!("{ip} · 经 DERP {relay_region}")
+                }
+            }
+            None => format!("{ip} · Tailscale 待唤醒"),
+        };
+        vec![RouteCandidate {
+            id: "tailscale".into(),
+            kind: RouteKind::Tailscale,
+            label: ts_label,
+            target: ip.clone(),
+            detail: ts_detail,
+            link_mode: link_mode.clone(),
+            available: online,
+            rtt_ms,
+            media_port,
+            sidecar_port: 27995,
+            relay_url: None,
+            relay_region: relay_region.clone(),
+            direct_addrs: cur_host.into_iter().collect(),
+        }]
+    } else {
+        Vec::new()
+    };
+
+    Some(PeerDevice {
+        id: node.id.unwrap_or_else(|| ip.clone()),
+        name: node.host_name.unwrap_or_else(|| ip.clone()),
+        os,
+        ip,
+        media_port,
+        sidecar_port: 27995,
+        online,
+        is_self,
+        apollo_ready,
+        codec_summary,
+        transport_kind: "Tailscale".into(),
+        link_mode,
+        relay_region,
+        rtt_ms,
+        endpoint_id: None,
+        direct_addrs: Vec::new(),
+        relay_url: None,
+        ssh_user: None,
+        routes,
+        preferred_route: RouteKind::Auto,
+    })
+}
+
+/// Probe a single Tailscale peer by hostname or IP (fast, avoids scanning the whole tailnet).
+pub fn probe_single_tailscale_peer(ip_or_name: &str) -> Option<PeerDevice> {
+    let status = run_tailscale_status_json()?;
+    let needle = ip_or_name.trim().to_lowercase();
+    for (_, node) in status.peer? {
+        let name_match = node
+            .host_name
+            .as_deref()
+            .map(|h| h.to_lowercase() == needle)
+            .unwrap_or(false);
+        let ip_match = node
+            .ips
+            .as_ref()
+            .map(|ips| ips.iter().any(|x| x.to_lowercase() == needle))
+            .unwrap_or(false);
+        if name_match || ip_match {
+            return build_tailscale_peer_device(node, false);
+        }
+    }
+    None
+}
+
+/// Discover desktop peers via local Tailscale CLI in parallel (non-fatal if Tailscale is absent).
 pub fn discover_tailscale_peers() -> Vec<PeerDevice> {
     let Some(status) = run_tailscale_status_json() else {
         return Vec::new();
     };
 
-    let mut devices = Vec::new();
-    let mut push_node = |node: TsNode, is_self: bool| {
-        let os = parse_os(node.os.as_deref().unwrap_or(""));
-        if !matches!(os, OsKind::MacOS | OsKind::Windows) {
-            return;
-        }
-        let ip = node
-            .ips
-            .as_ref()
-            .and_then(|v| v.iter().find(|s| !s.contains(':')))
-            .cloned()
-            .unwrap_or_default();
-        if ip.is_empty() {
-            return;
-        }
-        let online = is_self || node.online.unwrap_or(false);
-        let relay_region = node
-            .relay
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("sg-own")
-            .to_string();
-        let (apollo_ready, media_port, codec_summary, rtt_ms) = if online && !is_self {
-            match probe_apollo(&ip, &[27989, 47989]) {
-                Some((p, codecs, rtt)) => (true, p, codecs, Some(rtt)),
-                None => (false, 27989, "未检测到媒体服务".into(), None),
-            }
-        } else if is_self {
-            (
-                false,
-                27989,
-                match os {
-                    OsKind::MacOS => "macOS 本机 · HEVC 10-bit 4:4:4".into(),
-                    OsKind::Windows => "Windows 本机 · HEVC 10-bit 4:4:4".into(),
-                    _ => "本机 · HEVC 10-bit 4:4:4".into(),
-                },
-                Some(1),
-            )
-        } else {
-            (false, 27989, "离线".into(), None)
-        };
-
-        let link_mode = classify_link_mode_with_rtt(
-            online,
-            is_self,
-            node.cur_addr.as_deref(),
-            node.relay.as_deref(),
-            rtt_ms,
-        );
-
-        let cur_host = node
-            .cur_addr
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|a| a.rsplit_once(':').map(|(h, _)| h).unwrap_or(a).to_string());
-
-        let routes = if !is_self {
-            let ts_label = match link_mode.as_str() {
-                "lan" => "Tailscale 局域网".to_string(),
-                "campus" => "Tailscale 校园直连".to_string(),
-                "relay" => format!("Tailscale 中继 ({relay_region})"),
-                _ => "Tailscale 直连".to_string(),
-            };
-            let ts_detail = match &cur_host {
-                Some(h) => format!("{ip} · 经 {h}"),
-                None => format!("{ip} · 经 DERP {relay_region}"),
-            };
-            vec![RouteCandidate {
-                id: "tailscale".into(),
-                kind: RouteKind::Tailscale,
-                label: ts_label,
-                target: ip.clone(),
-                detail: ts_detail,
-                link_mode: link_mode.clone(),
-                available: online,
-                rtt_ms,
-                media_port,
-                sidecar_port: 27995,
-                relay_url: None,
-                direct_addrs: cur_host.into_iter().collect(),
-            }]
-        } else {
-            Vec::new()
-        };
-
-        devices.push(PeerDevice {
-            id: node.id.unwrap_or_else(|| ip.clone()),
-            name: node.host_name.unwrap_or_else(|| ip.clone()),
-            os,
-            ip,
-            media_port,
-            sidecar_port: 27995,
-            online,
-            is_self,
-            apollo_ready,
-            codec_summary,
-            transport_kind: "Tailscale".into(),
-            link_mode,
-            relay_region,
-            rtt_ms,
-            endpoint_id: None,
-            direct_addrs: Vec::new(),
-            relay_url: None,
-            ssh_user: None,
-            routes,
-            preferred_route: RouteKind::Auto,
-        });
-    };
-
+    let mut nodes: Vec<(TsNode, bool)> = Vec::new();
     if let Some(peers) = status.peer {
         for (_, node) in peers {
-            push_node(node, false);
+            nodes.push((node, false));
         }
     }
     if let Some(self_node) = status.self_node {
-        push_node(self_node, true);
+        nodes.push((self_node, true));
     }
+
+    let mut devices: Vec<PeerDevice> = std::thread::scope(|s| {
+        let handles: Vec<_> = nodes
+            .into_iter()
+            .map(|(node, is_self)| s.spawn(move || build_tailscale_peer_device(node, is_self)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    });
 
     // Sort: online remote ready hosts first, then online, then self, then offline
     devices.sort_by(|a, b| {
@@ -524,6 +733,7 @@ fn ensure_default_route_from_peer(dev: &mut PeerDevice) {
             media_port: dev.media_port,
             sidecar_port: dev.sidecar_port,
             relay_url: dev.relay_url.clone(),
+            relay_region: dev.relay_region.clone(),
             direct_addrs: dev.direct_addrs.clone(),
         });
     } else if !dev.ip.is_empty() {
@@ -539,6 +749,7 @@ fn ensure_default_route_from_peer(dev: &mut PeerDevice) {
             media_port: dev.media_port,
             sidecar_port: dev.sidecar_port,
             relay_url: None,
+            relay_region: dev.relay_region.clone(),
             direct_addrs: Vec::new(),
         });
     }
@@ -596,15 +807,18 @@ pub fn merge_discovered_peers_with_prefs(
             if let Some(&idx) = by_name.get(&norm) {
                 let target = &mut out[idx];
                 target.online = target.online || ts.online;
-                target.apollo_ready = target.apollo_ready || ts.apollo_ready;
-                if ts.apollo_ready
-                    && !ts.codec_summary.is_empty()
-                    && !ts.codec_summary.contains("未检测")
-                {
+                // Trust active Tailscale /serverinfo probe when it definitively answers or proves media absent
+                if ts.apollo_ready {
+                    target.apollo_ready = true;
+                    if ts.media_port > 0 {
+                        target.media_port = ts.media_port;
+                    }
+                    if !ts.codec_summary.is_empty() && !ts.codec_summary.contains("未检测") {
+                        target.codec_summary = ts.codec_summary;
+                    }
+                } else if ts.online && target.codec_summary == "P2P 已绑定设备" {
+                    target.apollo_ready = false;
                     target.codec_summary = ts.codec_summary;
-                }
-                if target.relay_region == "p2p-direct" && !ts.relay_region.is_empty() {
-                    target.relay_region = ts.relay_region;
                 }
                 for r in ts.routes {
                     upsert_route(&mut target.routes, r);
@@ -614,6 +828,25 @@ pub fn merge_discovered_peers_with_prefs(
             by_name.insert(norm, out.len());
         }
         out.push(ts);
+    }
+
+    let mut self_ipv4s: Vec<Ipv4Addr> = Vec::new();
+    for dev in &out {
+        if dev.is_self {
+            for raw in dev.direct_addrs.iter().chain(std::iter::once(&dev.ip)) {
+                let host = raw
+                    .rsplit_once(':')
+                    .map(|(h, _)| h)
+                    .unwrap_or(raw)
+                    .trim()
+                    .trim_matches(['[', ']']);
+                if let Ok(v4) = host.parse::<Ipv4Addr>() {
+                    if !self_ipv4s.contains(&v4) {
+                        self_ipv4s.push(v4);
+                    }
+                }
+            }
+        }
     }
 
     // Finalize each remote peer: probe LAN direct (when requested), ensure canonical 4-route order,
@@ -631,7 +864,13 @@ pub fn merge_discovered_peers_with_prefs(
                     }
                 }
             }
-            let lan_cand = probe_fast_lan_candidate(&all_addrs, dev.media_port, dev.sidecar_port);
+            let lan_cand = probe_fast_lan_candidate_verified(
+                &all_addrs,
+                dev.media_port,
+                dev.sidecar_port,
+                Some(&dev.name),
+                &self_ipv4s,
+            );
             upsert_route(&mut dev.routes, lan_cand);
         }
 
@@ -651,6 +890,7 @@ pub fn merge_discovered_peers_with_prefs(
                 media_port: dev.media_port,
                 sidecar_port: dev.sidecar_port,
                 relay_url: None,
+                relay_region: String::new(),
                 direct_addrs: Vec::new(),
             });
         }
@@ -669,6 +909,9 @@ pub fn merge_discovered_peers_with_prefs(
             }
             dev.link_mode = best.link_mode.clone();
             dev.rtt_ms = best.rtt_ms;
+            if !best.relay_region.is_empty() {
+                dev.relay_region = best.relay_region.clone();
+            }
             if best.media_port > 0 {
                 dev.media_port = best.media_port;
             }
@@ -730,6 +973,35 @@ mod tests {
             "campus"
         );
         assert_eq!(classify_link_mode(true, false, None, Some("sg-own")), "relay");
+    }
+
+    #[test]
+    fn classify_tailscale_link_avoids_false_relay_on_idle_or_low_rtt_peers() {
+        // Idle peer (Active=false, CurAddr="") with Relay="sg-own" must NOT be labeled relay
+        assert_eq!(
+            classify_tailscale_link(true, false, false, None, Some("sg-own"), None),
+            "direct"
+        );
+        // Active peer with empty CurAddr and Relay set IS actively using DERP relay
+        assert_eq!(
+            classify_tailscale_link(true, false, true, None, Some("sg-own"), Some(95)),
+            "relay"
+        );
+        // Active peer with empty CurAddr and local/close DERP relay is STILL relay (honest!)
+        assert_eq!(
+            classify_tailscale_link(true, false, true, None, Some("sg-own"), Some(14)),
+            "relay"
+        );
+        // Active peer with populated LAN CurAddr and low RTT is lan
+        assert_eq!(
+            classify_tailscale_link(true, false, true, Some("192.168.1.50:41641"), Some("sg-own"), Some(2)),
+            "lan"
+        );
+        // High-RTT private VPN CurAddr is direct, not lan
+        assert_eq!(
+            classify_tailscale_link(true, false, true, Some("10.241.181.210:41641"), Some("sg-own"), Some(152)),
+            "direct"
+        );
     }
 
     #[test]

@@ -145,6 +145,7 @@ mod tests {
             media_port: 27989,
             sidecar_port: 27995,
             relay_url: None,
+            relay_region: String::new(),
             direct_addrs: Vec::new(),
         }
     }

@@ -51,6 +51,8 @@ pub struct RouteCandidate {
     #[serde(default)]
     pub relay_url: Option<String>,
     #[serde(default)]
+    pub relay_region: String,
+    #[serde(default)]
     pub direct_addrs: Vec<String>,
 }
 
@@ -229,6 +231,10 @@ pub struct DeviceAnnouncement {
     #[serde(default)]
     pub codec_summary: String,
     #[serde(default)]
+    pub media_ready: Option<bool>,
+    #[serde(default)]
+    pub media_engine: String,
+    #[serde(default)]
     pub ssh_user: Option<String>,
     #[serde(default)]
     pub updated_at: u64,
@@ -302,6 +308,12 @@ pub struct StreamTelemetry {
     pub active_rtt_ms: Option<u32>,
     #[serde(default)]
     pub auto_switch_better_route: bool,
+    #[serde(default)]
+    pub audio_muted: bool,
+    #[serde(default)]
+    pub host_muted: bool,
+    #[serde(default)]
+    pub auto_lock_on_disconnect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

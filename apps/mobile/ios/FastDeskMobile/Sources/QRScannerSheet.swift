@@ -93,8 +93,8 @@ struct QRScannerSheet: View {
                         .foregroundColor(.white)
                 }
             }
-            .alert("粘贴 fastdesk://join 链接", isPresented: $showManualEntry) {
-                TextField("fastdesk://join?data=...", text: $pasteInput)
+            .alert("粘贴 fastdesk://join 或 relay 链接", isPresented: $showManualEntry) {
+                TextField("fastdesk://join?data=... 或 fastdesk://relay?data=...", text: $pasteInput)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 Button("导入") {
@@ -129,8 +129,10 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
     var onError: ((String) -> Void)?
 
     private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.fastdesk.mobile.qr.session")
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var handled = false
+    private var lastTorchOn: Bool = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -155,32 +157,41 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
     }
 
     private func configureSession() {
-        guard let device = AVCaptureDevice.default(for: .video) else {
-            onError?("当前设备无可用摄像头（如模拟器），请点击下方粘贴链接。")
-            return
-        }
-        do {
-            let input = try AVCaptureDeviceInput(device: device)
-            if session.canAddInput(input) {
-                session.addInput(input)
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            guard let device = AVCaptureDevice.default(for: .video) else {
+                DispatchQueue.main.async {
+                    self.onError?("当前设备无可用摄像头（如模拟器），请点击下方粘贴链接。")
+                }
+                return
             }
-            let output = AVCaptureMetadataOutput()
-            if session.canAddOutput(output) {
-                session.addOutput(output)
-                output.setMetadataObjectsDelegate(self, queue: .main)
-                output.metadataObjectTypes = [.qr]
-            }
-            let layer = AVCaptureVideoPreviewLayer(session: session)
-            layer.videoGravity = .resizeAspectFill
-            layer.frame = view.bounds
-            view.layer.addSublayer(layer)
-            previewLayer = layer
-
-            DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                self.session.beginConfiguration()
+                let input = try AVCaptureDeviceInput(device: device)
+                if self.session.canAddInput(input) {
+                    self.session.addInput(input)
+                }
+                let output = AVCaptureMetadataOutput()
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    output.setMetadataObjectsDelegate(self, queue: .main)
+                    output.metadataObjectTypes = [.qr]
+                }
+                self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    let layer = AVCaptureVideoPreviewLayer(session: self.session)
+                    layer.videoGravity = .resizeAspectFill
+                    layer.frame = self.view.bounds
+                    self.view.layer.addSublayer(layer)
+                    self.previewLayer = layer
+                }
                 self.session.startRunning()
+            } catch {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    self.onError?("相机初始化失败: \(error.localizedDescription)")
+                }
             }
-        } catch {
-            onError?("相机初始化失败: \(error.localizedDescription)")
         }
     }
 
@@ -191,18 +202,23 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
                 self.session.stopRunning()
             }
         }
     }
 
     func setTorch(_ on: Bool) {
-        guard let dev = AVCaptureDevice.default(for: .video), dev.hasTorch else { return }
-        try? dev.lockForConfiguration()
-        dev.torchMode = on ? .on : .off
-        dev.unlockForConfiguration()
+        guard on != lastTorchOn else { return }
+        lastTorchOn = on
+        sessionQueue.async {
+            guard let dev = AVCaptureDevice.default(for: .video), dev.hasTorch else { return }
+            try? dev.lockForConfiguration()
+            dev.torchMode = on ? .on : .off
+            dev.unlockForConfiguration()
+        }
     }
 
     func metadataOutput(
@@ -214,10 +230,12 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
               let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               let str = obj.stringValue
         else { return }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("fastdesk://") else { return }
         handled = true
         let gen = UINotificationFeedbackGenerator()
         gen.notificationOccurred(.success)
-        onDetect?(str)
+        onDetect?(trimmed)
     }
 }
 

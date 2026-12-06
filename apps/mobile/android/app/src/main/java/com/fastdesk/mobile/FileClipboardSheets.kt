@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -164,12 +165,15 @@ fun FileTransferSheet(
                                         val bytes = withContext(Dispatchers.IO) {
                                             NativeCore.sidecarDownloadFile(baseUrl, trustToken, entry.path)
                                         }
-                                        if (bytes.isNotEmpty()) {
-                                            val dest = File(context.cacheDir, entry.name)
+                                        if (bytes != null) {
+                                            val safeName = File(entry.name.replace('\\', '/')).name.ifBlank { "download.bin" }
+                                            val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                                ?: context.cacheDir
+                                            val dest = File(outDir, safeName)
                                             withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
-                                            statusMsg = "已保存至缓存: ${dest.name} (${entry.formattedSize()})"
+                                            statusMsg = "已保存至下载目录: ${dest.name} (${entry.formattedSize()})"
                                         } else {
-                                            statusMsg = "下载失败"
+                                            statusMsg = "下载失败，请检查远端文件权限或网络连接"
                                         }
                                     }
                                 }
@@ -232,7 +236,12 @@ fun ClipboardSyncSheet(
                 Button(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        val clip = cm.primaryClip
+                        val txt = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        } else {
+                            ""
+                        }
                         if (txt.isEmpty()) {
                             statusMsg = "本机剪贴板为空"
                             return@Button
@@ -292,12 +301,19 @@ fun ClipboardSyncSheet(
                     TextButton(
                         onClick = {
                             val txt = composeText
-                            composeText = ""
                             scope.launch {
-                                withContext(Dispatchers.IO) {
+                                val raw = withContext(Dispatchers.IO) {
                                     NativeCore.sidecarPushClipboardText(baseUrl, trustToken, txt)
                                 }
-                                statusMsg = "已推送文本"
+                                val res = runCatching {
+                                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                }.getOrNull()
+                                if (res?.ok == true) {
+                                    composeText = ""
+                                    statusMsg = "已推送文本"
+                                } else {
+                                    statusMsg = res?.error ?: "推送文本失败"
+                                }
                             }
                         },
                         enabled = composeText.isNotEmpty()

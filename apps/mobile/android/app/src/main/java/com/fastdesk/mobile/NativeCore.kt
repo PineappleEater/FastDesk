@@ -15,6 +15,7 @@ object NativeCore {
     external fun deriveWorkspaceJson(passphrase: String): String
     external fun generatePassphrase(): String
     external fun parseQrUri(uri: String): String
+    external fun parseRelayUri(uri: String): String
     external fun buildQrUri(payloadJson: String): String
 
     external fun rendezvousAnnounce(
@@ -33,6 +34,7 @@ object NativeCore {
     ): String
 
     external fun connectPeer(passphrase: String, peerJson: String): String
+    external fun sidecarHealth(baseUrl: String, trustToken: String): String
     external fun tunnelStatus(sessionId: Long): String
     external fun disconnectPeer(sessionId: Long): Boolean
 
@@ -73,7 +75,7 @@ object NativeCore {
         baseUrl: String,
         trustToken: String,
         remotePath: String
-    ): ByteArray
+    ): ByteArray?
 
     external fun sidecarSystemAction(
         baseUrl: String,
@@ -109,6 +111,7 @@ object NativeCore {
 
     external fun touchDestroy(handle: Long)
     external fun touchSetMode(handle: Long, mode: Int)
+    external fun touchSetModeReleasingJson(handle: Long, mode: Int): String
     external fun touchSetViewport(
         handle: Long,
         viewW: Float,

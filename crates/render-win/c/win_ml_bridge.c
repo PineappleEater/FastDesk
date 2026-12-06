@@ -24,14 +24,16 @@ typedef struct {
     int fps;
     int bitrate_kbps;
     bool chroma444;
+    bool has_hevc_decoder;
     uint8_t rikey[16];
     uint32_t rikey_id;
 } FastDeskWinMlParams;
 
-typedef void (*fd_win_setup_cb)(void *ctx, int video_format, int width, int height, int fps);
-typedef void (*fd_win_video_cb)(void *ctx, const uint8_t *annexb, size_t len, uint64_t pts_us, bool is_idr);
+typedef int (*fd_win_setup_cb)(void *ctx, int video_format, int width, int height, int fps);
+typedef int (*fd_win_video_cb)(void *ctx, const uint8_t *annexb, size_t len, uint64_t pts_us, bool is_idr);
 typedef void (*fd_win_audio_init_cb)(void *ctx, int sample_rate, int channels, int streams, int coupled, int spf, const uint8_t *mapping);
 typedef void (*fd_win_audio_pcm_cb)(void *ctx, const int16_t *pcm, int total_samples);
+typedef void (*fd_win_audio_cleanup_cb)(void *ctx);
 typedef void (*fd_win_state_cb)(void *ctx, bool connected, int err_code);
 
 typedef struct {
@@ -40,6 +42,7 @@ typedef struct {
     fd_win_video_cb on_video;
     fd_win_audio_init_cb on_audio_init;
     fd_win_audio_pcm_cb on_audio_pcm;
+    fd_win_audio_cleanup_cb on_audio_cleanup;
     fd_win_state_cb on_state;
 } FastDeskWinMlCallbacks;
 
@@ -50,23 +53,32 @@ static size_t g_pic_cap = 0;
 static OpusMSDecoder *g_opus_dec = NULL;
 static int g_opus_ch = 2;
 static int g_opus_spf = 240;
-static int16_t g_pcm_buf[4096];
+static int16_t *g_pcm_buf = NULL;
+static size_t g_pcm_cap = 0;
 #endif
 
-static void ensure_buf(size_t needed) {
-    if (needed > g_pic_cap) {
-        size_t next = needed + 65536;
-        uint8_t *p = (uint8_t *)realloc(g_pic_buf, next);
-        if (p) {
-            g_pic_buf = p;
-            g_pic_cap = next;
-        }
+static bool ensure_buf(size_t needed) {
+    if (needed <= g_pic_cap && g_pic_buf != NULL) {
+        return true;
     }
+    if (needed > 32 * 1024 * 1024) {
+        return false;
+    }
+    size_t next = needed + 65536;
+    uint8_t *p = (uint8_t *)realloc(g_pic_buf, next);
+    if (!p) {
+        return false;
+    }
+    g_pic_buf = p;
+    g_pic_cap = next;
+    return true;
 }
 
 static int win_dr_setup(int videoFormat, int width, int height, int redrawRate, void *ctx, int drFlags) {
     (void)ctx; (void)drFlags;
-    if (g_cbs.on_setup) g_cbs.on_setup(g_cbs.ctx, videoFormat, width, height, redrawRate);
+    if (g_cbs.on_setup) {
+        return g_cbs.on_setup(g_cbs.ctx, videoFormat, width, height, redrawRate);
+    }
     return 0;
 }
 
@@ -79,19 +91,26 @@ static void win_dr_cleanup(void) {
 static int win_dr_submit(PDECODE_UNIT du) {
     if (!du || !g_cbs.on_video) return DR_OK;
     size_t total = (size_t)du->fullLength + 64;
-    ensure_buf(total);
-    if (!g_pic_buf) return DR_OK;
+    if (!ensure_buf(total)) return DR_NEED_IDR;
 
     size_t off = 0;
     for (PLENTRY e = du->bufferList; e != NULL; e = e->next) {
         if (e->length > 0 && e->data) {
-            ensure_buf(off + (size_t)e->length);
-            memcpy(g_pic_buf + off, e->data, (size_t)e->length);
-            off += (size_t)e->length;
+            size_t chunk = (size_t)e->length;
+            if (!ensure_buf(off + chunk)) return DR_NEED_IDR;
+            memcpy(g_pic_buf + off, e->data, chunk);
+            off += chunk;
         }
     }
     if (off > 0) {
-        g_cbs.on_video(g_cbs.ctx, g_pic_buf, off, (uint64_t)du->presentationTimeUs, du->frameType == FRAME_TYPE_IDR);
+        int rc = g_cbs.on_video(
+            g_cbs.ctx,
+            g_pic_buf,
+            off,
+            (uint64_t)du->presentationTimeUs,
+            du->frameType == FRAME_TYPE_IDR
+        );
+        return (rc == 0) ? DR_OK : DR_NEED_IDR;
     }
     return DR_OK;
 }
@@ -103,18 +122,29 @@ static int win_ar_init(int audioConfig, const POPUS_MULTISTREAM_CONFIGURATION op
         opus_multistream_decoder_destroy(g_opus_dec);
         g_opus_dec = NULL;
     }
-    if (opusConfig) {
-        int err = 0;
-        g_opus_ch = opusConfig->channelCount;
-        g_opus_spf = opusConfig->samplesPerFrame;
-        g_opus_dec = opus_multistream_decoder_create(
-            opusConfig->sampleRate,
-            opusConfig->channelCount,
-            opusConfig->streams,
-            opusConfig->coupledStreams,
-            opusConfig->mapping,
-            &err
-        );
+    free(g_pcm_buf);
+    g_pcm_buf = NULL;
+    g_pcm_cap = 0;
+
+    if (opusConfig && opusConfig->channelCount > 0 && opusConfig->samplesPerFrame > 0) {
+        size_t need = (size_t)opusConfig->channelCount * (size_t)opusConfig->samplesPerFrame;
+        if (need <= 65536) {
+            g_pcm_buf = (int16_t *)malloc(need * sizeof(int16_t));
+            if (g_pcm_buf) {
+                g_pcm_cap = need;
+                int err = 0;
+                g_opus_ch = opusConfig->channelCount;
+                g_opus_spf = opusConfig->samplesPerFrame;
+                g_opus_dec = opus_multistream_decoder_create(
+                    opusConfig->sampleRate,
+                    opusConfig->channelCount,
+                    opusConfig->streams,
+                    opusConfig->coupledStreams,
+                    opusConfig->mapping,
+                    &err
+                );
+            }
+        }
     }
 #endif
     if (g_cbs.on_audio_init && opusConfig) {
@@ -137,22 +167,30 @@ static void win_ar_cleanup(void) {
         opus_multistream_decoder_destroy(g_opus_dec);
         g_opus_dec = NULL;
     }
+    free(g_pcm_buf);
+    g_pcm_buf = NULL;
+    g_pcm_cap = 0;
 #endif
+    if (g_cbs.on_audio_cleanup) {
+        g_cbs.on_audio_cleanup(g_cbs.ctx);
+    }
 }
 
 static void win_ar_play(char *sampleData, int sampleLength) {
 #ifdef FD_HAS_OPUS
-    if (g_opus_dec && g_cbs.on_audio_pcm && sampleData && sampleLength > 0) {
-        int decoded = opus_multistream_decode(
-            g_opus_dec,
-            (const unsigned char *)sampleData,
-            sampleLength,
-            g_pcm_buf,
-            g_opus_spf,
-            0
-        );
-        if (decoded > 0) {
-            g_cbs.on_audio_pcm(g_cbs.ctx, g_pcm_buf, decoded * g_opus_ch);
+    if (g_opus_dec && g_pcm_buf && g_cbs.on_audio_pcm && sampleData && sampleLength > 0) {
+        if ((size_t)g_opus_spf * (size_t)g_opus_ch <= g_pcm_cap) {
+            int decoded = opus_multistream_decode(
+                g_opus_dec,
+                (const unsigned char *)sampleData,
+                sampleLength,
+                g_pcm_buf,
+                g_opus_spf,
+                0
+            );
+            if (decoded > 0) {
+                g_cbs.on_audio_pcm(g_cbs.ctx, g_pcm_buf, decoded * g_opus_ch);
+            }
         }
     }
 #else
@@ -192,9 +230,9 @@ int fd_win_ml_start(const FastDeskWinMlParams *params, const FastDeskWinMlCallba
     scfg.colorSpace = COLORSPACE_REC_709;
     scfg.colorRange = COLOR_RANGE_FULL;
     scfg.encryptionFlags = ENCFLG_NONE;
-    scfg.supportedVideoFormats = params->chroma444
-        ? (VIDEO_FORMAT_H265_REXT10_444 | VIDEO_FORMAT_H265_REXT8_444 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
-        : (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264);
+    scfg.supportedVideoFormats = params->has_hevc_decoder
+        ? (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+        : VIDEO_FORMAT_H264;
     memcpy(scfg.remoteInputAesKey, params->rikey, 16);
     uint32_t ivBe = htonl(params->rikey_id);
     memset(scfg.remoteInputAesIv, 0, 16);
@@ -210,7 +248,8 @@ int fd_win_ml_start(const FastDeskWinMlParams *params, const FastDeskWinMlCallba
     dr.setup = win_dr_setup;
     dr.cleanup = win_dr_cleanup;
     dr.submitDecodeUnit = win_dr_submit;
-    dr.capabilities = CAPABILITY_DIRECT_SUBMIT;
+    // Let Moonlight run its own video decode thread instead of blocking UDP receive on D3D11/MFT
+    dr.capabilities = 0;
 
     AUDIO_RENDERER_CALLBACKS ar;
     LiInitializeAudioCallbacks(&ar);
@@ -222,7 +261,12 @@ int fd_win_ml_start(const FastDeskWinMlParams *params, const FastDeskWinMlCallba
     return LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
 }
 
+void fd_win_ml_interrupt(void) {
+    LiInterruptConnection();
+}
+
 void fd_win_ml_stop(void) {
     LiInterruptConnection();
     LiStopConnection();
+    memset(&g_cbs, 0, sizeof(g_cbs));
 }

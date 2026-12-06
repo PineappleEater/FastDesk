@@ -44,10 +44,16 @@ function fromBase64UrlNoPad(b64url: string): Uint8Array {
 export function buildQrUri(payload: QrPairingPayload): string {
   const json = JSON.stringify({
     v: 1,
-    passphrase: payload.passphrase,
+    passphrase: payload.passphrase.trim(),
     rendezvous_url: payload.rendezvous_url.trim(),
     relay_url: payload.relay_url.trim(),
     invite_code: payload.invite_code.trim(),
+    ...(payload.peer_endpoint_id ? { peer_endpoint_id: payload.peer_endpoint_id.trim() } : {}),
+    ...(payload.peer_name ? { peer_name: payload.peer_name.trim() } : {}),
+    ...(payload.peer_os ? { peer_os: payload.peer_os.trim() } : {}),
+    ...(payload.peer_direct_addrs?.length ? { peer_direct_addrs: payload.peer_direct_addrs } : {}),
+    ...(payload.peer_media_port ? { peer_media_port: payload.peer_media_port } : {}),
+    ...(payload.peer_sidecar_port ? { peer_sidecar_port: payload.peer_sidecar_port } : {}),
   });
   const encoded = toBase64UrlNoPad(new TextEncoder().encode(json));
   return `fastdesk://join?data=${encoded}`;
@@ -72,16 +78,44 @@ export function parseQrUri(uri: string): QrPairingPayload {
   return parsed;
 }
 
+export interface RelayConfigPayload {
+  v: number;
+  relay_url: string;
+  rendezvous_url: string;
+  access_token: string;
+  region_label: string;
+}
+
+export function parseRelayUri(uri: string): RelayConfigPayload {
+  const trimmed = uri.trim();
+  if (!trimmed.startsWith("fastdesk://relay?")) {
+    throw new Error("链接必须以 fastdesk://relay? 开头");
+  }
+  const queryPart = trimmed.slice("fastdesk://relay?".length);
+  const params = new URLSearchParams(queryPart);
+  const data = params.get("data");
+  if (!data) {
+    throw new Error("缺少 data 参数");
+  }
+  const decoded = new TextDecoder().decode(fromBase64UrlNoPad(data.trim()));
+  const parsed = JSON.parse(decoded) as RelayConfigPayload;
+  if (parsed.v !== 1 || !parsed.relay_url) {
+    throw new Error("无效的中继配置链接");
+  }
+  return parsed;
+}
+
 /**
  * Runs genuine PBKDF2-HMAC-SHA256 (100,000 iterations, salt="fastdesk-zk-workspace-v1")
  * via WebCrypto to produce a 64-byte master key and a deterministic fingerprint in browser.
  */
 export async function deriveMasterFingerprint(passphrase: string): Promise<string> {
-  if (!passphrase) return "";
+  const trimmed = passphrase.trim();
+  if (!trimmed) return "";
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
     "raw",
-    enc.encode(passphrase),
+    enc.encode(trimmed),
     "PBKDF2",
     false,
     ["deriveBits"]
@@ -165,7 +199,7 @@ export const SAMPLE_PEERS: PeerDevice[] = [
     online: true,
     link_mode: "relay",
     rtt_ms: 46,
-    preview_note: "Singapore DERP / iroh 中继通道",
+    preview_note: "端到端加密中继通道",
   },
   {
     device_id: "linux-rack-04",

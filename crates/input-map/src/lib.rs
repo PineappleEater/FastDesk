@@ -42,6 +42,15 @@ impl ShortcutMapper {
     pub fn map_key(&self, key: &str, mods: Modifiers) -> KeyAction {
         let k = key.to_ascii_uppercase();
 
+        // Passthrough mode forwards every key combination verbatim without local guards
+        if self.mode == KeymapMode::Passthrough {
+            return KeyAction::Forward {
+                key: k.clone(),
+                modifiers: mods,
+                label: format_combo(&k, mods, self.host_os),
+            };
+        }
+
         // Always guard Cmd+Q / Cmd+H on macOS client in Office mode so users don't accidentally quit FastDesk
         if self.client_os == OsKind::MacOS
             && self.mode == KeymapMode::OfficeSmart
@@ -69,7 +78,7 @@ impl ShortcutMapper {
             }
         }
 
-        if self.mode == KeymapMode::Passthrough || self.client_os == self.host_os {
+        if self.client_os == self.host_os {
             return KeyAction::Forward {
                 key: k.clone(),
                 modifiers: mods,

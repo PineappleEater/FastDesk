@@ -224,6 +224,11 @@ export default function ConsoleView({
   const [probingLatency, setProbingLatency] = useState(false);
   const [latencyUpdatedBadge, setLatencyUpdatedBadge] = useState(false);
   const latencyBadgeTimer = useRef<number | null>(null);
+  const refreshSeqRef = useRef(0);
+  const lastConnectSeqRef = useRef(0);
+  const pairSeqRef = useRef(0);
+  const probeSeqRef = useRef(0);
+  const receivedErrorStageRef = useRef(false);
 
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const [toast, setToast] = useState("");
@@ -292,6 +297,11 @@ export default function ConsoleView({
   const [probeVisible, setProbeVisible] = useState(false);
   const probeHideTimer = useRef<number | null>(null);
 
+  useEffect(() => {
+    setProbeVisible(false);
+    setDirListing(null);
+  }, [selectedId]);
+
   async function checkAppUpdate(manual = false) {
     if (updateChecking || updateInstalling) return;
     setUpdateChecking(true);
@@ -344,6 +354,7 @@ export default function ConsoleView({
   }
 
   async function refreshDevices() {
+    const seq = ++refreshSeqRef.current;
     setRefreshingNodes(true);
     try {
       const prevSelectedName = devices
@@ -354,6 +365,7 @@ export default function ConsoleView({
         invoke<NetworkStatus>("get_network_status").catch(() => null),
         invoke<[number, number]>("get_screen_resolution").catch(() => null),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       setDevices(list);
       if (net) setNetworkStatus(net);
       if (scr) setScreenPx(scr);
@@ -374,34 +386,63 @@ export default function ConsoleView({
         }
       }
     } catch (e) {
-      showToast(`设备扫描失败: ${String(e)}`);
+      if (seq === refreshSeqRef.current) {
+        showToast(`设备扫描失败: ${String(e)}`);
+      }
     } finally {
-      setRefreshingNodes(false);
+      if (seq === refreshSeqRef.current) {
+        setRefreshingNodes(false);
+      }
     }
+  }
+
+  function routeTierRank(r: RouteCandidate): number {
+    if (r.kind === "lan_direct") return 0;
+    if (r.kind === "p2p_direct") return 1;
+    if (r.kind === "tailscale") return r.link_mode === "relay" ? 2 : 1;
+    if (r.kind === "p2p_relay") return 3;
+    return 4;
   }
 
   async function probeAllPeerRoutes(dev: PeerDevice, silent = false) {
     if (probingRoutes) return;
+    const pSeq = ++probeSeqRef.current;
     setProbingRoutes(true);
     try {
       const routes = await invoke<RouteCandidate[]>("probe_peer_routes", {
         peerKey: dev.name,
       });
+      if (pSeq !== probeSeqRef.current) return;
       setDevices((prev) =>
-        prev.map((item) =>
-          item.name.toLowerCase() === dev.name.toLowerCase()
-            ? { ...item, routes }
-            : item
-        )
+        prev.map((item) => {
+          if (item.name.toLowerCase() !== dev.name.toLowerCase()) return item;
+          const pref = item.preferred_route ?? "auto";
+          const avail = routes.filter((r) => r.available);
+          const chosen =
+            (pref !== "auto" ? avail.find((r) => r.kind === pref) : undefined) ??
+            [...avail].sort(
+              (a, b) =>
+                routeTierRank(a) - routeTierRank(b) ||
+                (a.rtt_ms ?? 9999) - (b.rtt_ms ?? 9999)
+            )[0];
+          return {
+            ...item,
+            routes,
+            link_mode: chosen?.link_mode ?? item.link_mode,
+            rtt_ms: chosen?.rtt_ms ?? item.rtt_ms,
+            ip: chosen?.target || item.ip,
+          };
+        })
       );
-      await refreshDevices();
       if (!silent) {
         showToast("已刷新全部候选链路延迟");
       }
     } catch (e) {
       if (!silent) showToast(`链路探测失败: ${String(e)}`);
     } finally {
-      setProbingRoutes(false);
+      if (pSeq === probeSeqRef.current) {
+        setProbingRoutes(false);
+      }
     }
   }
 
@@ -411,7 +452,10 @@ export default function ConsoleView({
         peerName: dev.name,
         routeKind: kind,
       });
-      setWsConfig(updated);
+      setWsConfig((cur) => ({
+        ...cur,
+        peer_route_prefs: updated.peer_route_prefs,
+      }));
       await refreshDevices();
       setRoutePopoverOpen(false);
       showToast(
@@ -429,7 +473,10 @@ export default function ConsoleView({
       const updated = await invoke<WorkspaceConfig>("set_auto_switch_better_route", {
         enabled: nextVal,
       });
-      setWsConfig(updated);
+      setWsConfig((cur) => ({
+        ...cur,
+        auto_switch_better_route: updated.auto_switch_better_route,
+      }));
       showToast(
         nextVal
           ? "已开启：发现更优直连链路时自动热切换"
@@ -498,20 +545,25 @@ export default function ConsoleView({
 
     let unlistenConnect: (() => void) | null = null;
     listen<ConnectStageEvent>("fastdesk-connect-stage", (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      if (p.session_seq > 0) {
+        if (p.session_seq < lastConnectSeqRef.current) return;
+        lastConnectSeqRef.current = p.session_seq;
+      }
       if (probeHideTimer.current) {
         window.clearTimeout(probeHideTimer.current);
         probeHideTimer.current = null;
       }
-      setConnectProbe(ev.payload);
+      setConnectProbe(p);
       setProbeVisible(true);
-      if (ev.payload.status === "done") {
+      if (p.status === "done") {
         probeHideTimer.current = window.setTimeout(() => {
           setProbeVisible(false);
         }, 420);
-      } else if (ev.payload.status === "error") {
-        probeHideTimer.current = window.setTimeout(() => {
-          setProbeVisible(false);
-        }, 1600);
+      } else if (p.status === "error") {
+        receivedErrorStageRef.current = true;
+        // Keep error state visible until user explicitly dismisses or retries!
       }
     })
       .then((fn) => {
@@ -664,7 +716,12 @@ export default function ConsoleView({
       showToast("当前为本机，请从左侧选择其他远端设备进行连接");
       return;
     }
+    if (!dev.online) {
+      showToast(`${dev.name} 当前离线`);
+      return;
+    }
     if (connecting) return;
+    receivedErrorStageRef.current = false;
     setConnecting(true);
     setProbeVisible(true);
     setConnectProbe({
@@ -674,7 +731,7 @@ export default function ConsoleView({
       percent: 12,
       elapsed_ms: 0,
       host_name: dev.name,
-      local_name: wsConfig.device_name || "MacBook Pro",
+      local_name: wsConfig.device_name || "本机",
       link_mode: "probing",
       rtt_ms: dev.rtt_ms,
       protocol_line: "正在探测可用网络路径...",
@@ -724,31 +781,61 @@ export default function ConsoleView({
     } catch (e) {
       const err = String(e);
       if (err.includes("NOT_PAIRED")) {
-        const pin = await invoke<string>("generate_pair_pin");
-        const webUrl = `https://${dev.ip}:${dev.media_port + 1}/pin`;
-        setPairModal({
-          dev,
-          pin,
-          webUrl,
-          status: "等待被控端完成配对...",
-        });
-        invoke<string>("pair_host", {
-          ip: dev.ip,
-          mediaPort: dev.media_port,
-          pin,
-        })
-          .then(async () => {
-            setPairModal(null);
-            showToast("配对成功，正在进入桌面...");
-            await invoke("open_stream_window", { config: cfg });
-          })
-          .catch((pe) => {
-            setPairModal((cur) =>
-              cur ? { ...cur, status: `配对失败：${String(pe)}` } : null
-            );
+        setProbeVisible(false);
+        try {
+          const myPairSeq = ++pairSeqRef.current;
+          const pin = await invoke<string>("generate_pair_pin");
+          if (myPairSeq !== pairSeqRef.current) return;
+          const webUrl = `https://${dev.ip}:${dev.media_port + 1}/pin`;
+          setPairModal({
+            dev,
+            pin,
+            webUrl,
+            status: "等待被控端完成配对...",
           });
+          invoke<string>("pair_host", {
+            ip: dev.ip,
+            mediaPort: dev.media_port,
+            pin,
+          })
+            .then(async () => {
+              if (myPairSeq !== pairSeqRef.current) return;
+              setPairModal(null);
+              showToast("配对成功，正在进入桌面...");
+              setConnecting(false);
+              await launchDesktop(dev);
+            })
+            .catch((pe) => {
+              if (myPairSeq !== pairSeqRef.current) return;
+              setPairModal((cur) =>
+                cur ? { ...cur, status: `配对失败：${String(pe)}` } : null
+              );
+            });
+        } catch (pinErr) {
+          showToast(`生成配对码失败: ${String(pinErr)}`);
+        }
       } else {
-        showToast(`连接失败: ${err}`);
+        if (!receivedErrorStageRef.current) {
+          setConnectProbe((prev) => ({
+            session_seq: prev?.session_seq ?? 0,
+            stage: prev?.stage ?? 1,
+            status: "error",
+            percent: prev?.percent ?? 20,
+            elapsed_ms: prev?.elapsed_ms ?? 0,
+            host_name: dev.name,
+            local_name: wsConfig.device_name || "本机",
+            link_mode: prev?.link_mode ?? "probing",
+            rtt_ms: dev.rtt_ms,
+            protocol_line: err,
+            steps: prev?.steps ?? [
+              { idx: 1, label: "网络探测", state: "error", ms: null, meta: "失败" },
+              { idx: 2, label: "设备鉴权", state: "pending", ms: null, meta: "" },
+              { idx: 3, label: "显示配置", state: "pending", ms: null, meta: "" },
+              { idx: 4, label: "硬件解码", state: "pending", ms: null, meta: "" },
+            ],
+          }));
+          setProbeVisible(true);
+        }
       }
     } finally {
       setConnecting(false);
@@ -848,14 +935,21 @@ export default function ConsoleView({
   }
 
   async function resendClipItem(sha256: string) {
-    if (!currentDevice) return;
+    const targetDev =
+      currentDevice && !currentDevice.is_self
+        ? currentDevice
+        : devices.find((d) => !d.is_self && d.online);
+    if (!targetDev) {
+      showToast("请先选择一台在线远端设备后再推送剪贴板");
+      return;
+    }
     try {
       await invoke("push_clipboard_item", {
-        ip: currentDevice.ip,
-        sidecarPort: currentDevice.sidecar_port,
+        ip: targetDev.ip,
+        sidecarPort: targetDev.sidecar_port,
         sha256,
       });
-      showToast("已重新推送到远端剪贴板");
+      showToast(`已重新推送到 ${targetDev.name} 剪贴板`);
     } catch (e) {
       showToast(`推送失败: ${String(e)}`);
     }
@@ -991,6 +1085,15 @@ export default function ConsoleView({
                       onClick={() => {
                         setSelectedId(dev.id);
                         setNavSection("device");
+                        setRoutePopoverOpen(false);
+                        setTerminalPopover(false);
+                        setDirListing(null);
+                        if (dev.is_self && (drawer === "files" || drawer === "ports")) {
+                          setDrawer(null);
+                        }
+                        if (!connecting) {
+                          setProbeVisible(false);
+                        }
                       }}
                     >
                       <span
@@ -1185,14 +1288,27 @@ export default function ConsoleView({
                     : "离线"}
                 </span>
                 <span className="fd-header-title">{currentDevice.name}</span>
-                {currentDevice.online && !currentDevice.is_self && (
+                {currentDevice.online && !currentDevice.is_self && (() => {
+                  const lockedKind =
+                    currentDevice.preferred_route &&
+                    currentDevice.preferred_route !== "auto"
+                      ? currentDevice.preferred_route
+                      : null;
+                  const lockedCand = lockedKind
+                    ? (currentDevice.routes || []).find((r) => r.kind === lockedKind)
+                    : undefined;
+                  const lockedUnavailable = Boolean(lockedKind && lockedCand && !lockedCand.available);
+                  const isRelayPill =
+                    lockedUnavailable ||
+                    (lockedCand ? lockedCand.link_mode === "relay" : currentDevice.link_mode === "relay");
+                  return (
                   <div
                     className="fd-route-picker-anchor"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <button
                       className={`fd-route-pill ${
-                        currentDevice.link_mode === "relay" ? "relay" : ""
+                        isRelayPill ? "relay" : ""
                       } ${routePopoverOpen ? "open" : ""}`}
                       title="点击选择或测试连接链路（连接前/连接中均可切换）"
                       onClick={() => {
@@ -1205,19 +1321,24 @@ export default function ConsoleView({
                     >
                       <span
                         className={`fd-route-dot ${
-                          currentDevice.link_mode === "relay" ? "relay" : "direct"
+                          lockedUnavailable
+                            ? "off"
+                            : isRelayPill
+                            ? "relay"
+                            : "direct"
                         }`}
                       />
                       <span>
-                        {currentDevice.preferred_route &&
-                        currentDevice.preferred_route !== "auto"
-                          ? `锁定 · ${routeKindShortName(
-                              currentDevice.preferred_route
-                            )}${
-                              currentDevice.rtt_ms != null
-                                ? ` ${currentDevice.rtt_ms}ms`
-                                : ""
-                            }`
+                        {lockedKind
+                          ? lockedUnavailable
+                            ? `锁定 · ${routeKindShortName(lockedKind)}（不可用）`
+                            : `锁定 · ${routeKindShortName(lockedKind)}${
+                                lockedCand?.rtt_ms != null
+                                  ? ` ${lockedCand.rtt_ms}ms`
+                                  : currentDevice.rtt_ms != null
+                                  ? ` ${currentDevice.rtt_ms}ms`
+                                  : ""
+                              }`
                           : `自动 · ${linkLabel(currentDevice)}`}
                       </span>
                       <ChevronDown size={11.5} strokeWidth={2} />
@@ -1312,7 +1433,8 @@ export default function ConsoleView({
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
                 {telemetry?.active && telemetry.host_name === currentDevice.name && (
                   <span className="fd-link-badge">
                     串流中 · {telemetry.measured_fps.toFixed(0)} fps
@@ -1385,7 +1507,7 @@ export default function ConsoleView({
               title={
                 updateInfo?.update_available
                   ? `发现新版本 v${updateInfo.latest_version} · 点击一键更新`
-                  : `检查软件更新（当前 v${appVer?.version || "0.2.0"}）`
+                  : `检查软件更新（当前 v${appVer?.version || "0.2.5"}）`
               }
               onClick={() => {
                 const opening = drawer !== "update";
@@ -1415,7 +1537,7 @@ export default function ConsoleView({
 
         <div className="fd-content">
           {navSection === "device" && currentDevice ? (
-            <div className="fd-stage" key={currentDevice.name.toLowerCase()}>
+            <div className="fd-stage" key={currentDevice.id}>
               {currentDevice.is_self ? (
                 <>
                   {/* Non-clickable Local Self Hero Card */}
@@ -1667,7 +1789,11 @@ export default function ConsoleView({
                       className={`fd-hero-banner ${
                         connecting || probeVisible ? "probing" : ""
                       }`}
-                      onClick={() => launchDesktop(currentDevice)}
+                      onClick={() => {
+                        if (currentDevice.online) {
+                          launchDesktop(currentDevice);
+                        }
+                      }}
                     >
                       {activePreview ? (
                         <img
@@ -1718,16 +1844,28 @@ export default function ConsoleView({
                           connecting || probeVisible ? "cta-hidden" : ""
                         }`}
                       >
-                        <span>进入桌面</span>
-                        <span className="fd-enter-arrow">
-                          <ArrowRight size={19} strokeWidth={1.6} />
+                        <span>
+                          {!currentDevice.online
+                            ? "设备离线"
+                            : !currentDevice.apollo_ready
+                            ? "未启桌面推流 · 查看指引"
+                            : "进入桌面"}
                         </span>
+                        {currentDevice.online && (
+                          <span className="fd-enter-arrow">
+                            <ArrowRight size={19} strokeWidth={1.6} />
+                          </span>
+                        )}
                       </div>
 
                       {/* Scheme C: Full-Canvas Apple Frosted Blueprint Topology (Always-mounted smooth crossfade) */}
                       <div
                         className={`fd-canvas-c ${
-                          (connecting || probeVisible) && connectProbe ? "open" : ""
+                          (connecting || probeVisible) &&
+                          connectProbe &&
+                          (!connectProbe.host_name || connectProbe.host_name === currentDevice.name)
+                            ? "open"
+                            : ""
                         }`}
                         onClick={(e) => e.stopPropagation()}
                       >
@@ -1743,7 +1881,9 @@ export default function ConsoleView({
                               }`}
                             />
                             <span className="fd-c-title">
-                              正在接入 {connectProbe?.host_name || currentDevice.name}
+                              {connectProbe?.status === "error"
+                                ? `无法接入 ${connectProbe?.host_name || currentDevice.name}`
+                                : `正在接入 ${connectProbe?.host_name || currentDevice.name}`}
                             </span>
                           </div>
                           <span className="fd-c-route-summary fd-mono">
@@ -1758,7 +1898,7 @@ export default function ConsoleView({
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
                               : connectProbe.link_mode === "relay"
-                              ? `私有中继${
+                              ? `加密中继${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
                               : `P2P 直连${
@@ -1767,6 +1907,38 @@ export default function ConsoleView({
                           </span>
                         </div>
 
+                        {connectProbe?.status === "error" ? (
+                          <div className="fd-c-error-box">
+                            <p className="fd-c-error-text">
+                              {connectProbe.protocol_line || "连接远端桌面失败"}
+                            </p>
+                            <div className="fd-c-error-actions">
+                              <button
+                                className="fd-btn-sm primary"
+                                onClick={() => launchDesktop(currentDevice)}
+                              >
+                                重试连接
+                              </button>
+                              <button
+                                className="fd-btn-sm"
+                                onClick={() => {
+                                  setProbeVisible(false);
+                                  setDrawer("files");
+                                  loadRemoteDir("::desktop");
+                                }}
+                              >
+                                <FolderUp size={12.5} />
+                                <span>使用文件快传</span>
+                              </button>
+                              <button
+                                className="fd-btn-sm"
+                                onClick={() => setProbeVisible(false)}
+                              >
+                                关闭
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
                         <div className="fd-c-topo-stage">
                           <svg
                             viewBox="0 0 520 118"
@@ -1783,7 +1955,7 @@ export default function ConsoleView({
                               className="fd-c-node-rect"
                             />
                             <text x="58" y="56" textAnchor="middle" className="fd-c-node-title">
-                              {(connectProbe?.local_name || wsConfig.device_name || "MacBook Pro").slice(0, 13)}
+                              {(connectProbe?.local_name || wsConfig.device_name || "本机").slice(0, 13)}
                             </text>
                             <text x="58" y="70" textAnchor="middle" className="fd-c-node-sub">
                               本机控制端
@@ -1872,6 +2044,7 @@ export default function ConsoleView({
                             </text>
                           </svg>
                         </div>
+                        )}
 
                         {/* Apple Segmented 4-Step Track */}
                         <div className="fd-c-step-well">
@@ -2114,6 +2287,8 @@ export default function ConsoleView({
                     key={dev.id}
                     className={`fd-all-card ${dev.is_self ? "is-self" : ""}`}
                     onClick={() => {
+                      setProbeVisible(false);
+                      setDirListing(null);
                       setSelectedId(dev.id);
                       setNavSection("device");
                     }}
@@ -2310,7 +2485,7 @@ export default function ConsoleView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                     <span>软件版本</span>
                     <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                      FastDesk v{appVer?.version || "0.2.0"}
+                      FastDesk v{appVer?.version || "0.2.5"}
                     </span>
                   </div>
                   <button
@@ -2610,7 +2785,7 @@ export default function ConsoleView({
                     </button>
                   </div>
                   {keyStrength?.warning && (
-                    <span style={{ fontSize: 11, color: "#d97706" }}>
+                    <span style={{ fontSize: 11, color: "var(--amber)" }}>
                       {keyStrength.warning}
                     </span>
                   )}
@@ -2774,6 +2949,9 @@ export default function ConsoleView({
                             });
                             setWsConfig(updated);
                             setRelayImportText("");
+                            if (updated.passphrase) {
+                              await renderWorkspaceQr();
+                            }
                             await refreshDevices();
                             showToast("已导入私有中继配置");
                           } catch (e) {
@@ -3055,7 +3233,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.2.0"}
+                          v{appVer?.version || updateInfo?.current_version || "0.2.5"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? "已安装应用" : "独立运行"}
@@ -3148,7 +3326,7 @@ export default function ConsoleView({
                       <div className="fd-update-row">
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
-                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.0"}）
+                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.5"}）
                         </span>
                       </div>
                       <span style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.45 }}>
@@ -3207,7 +3385,10 @@ export default function ConsoleView({
                 <strong style={{ fontSize: 14 }}>首次配对 {pairModal.dev.name}</strong>
                 <button
                   className="fd-btn-sm"
-                  onClick={() => setPairModal(null)}
+                  onClick={() => {
+                    pairSeqRef.current += 1;
+                    setPairModal(null);
+                  }}
                 >
                   取消
                 </button>
@@ -3216,6 +3397,18 @@ export default function ConsoleView({
                 该主机未检测到 Sidecar 自动配对服务，请在远端输入以下 4 位 PIN：
               </div>
               <div className="fd-pin-code fd-mono">{pairModal.pin}</div>
+              {pairModal.webUrl && (
+                <button
+                  className="fd-btn-sm"
+                  style={{ justifyContent: "center" }}
+                  onClick={() =>
+                    invoke("open_external_url", { url: pairModal.webUrl }).catch(() => {})
+                  }
+                >
+                  <ExternalLink size={12} />
+                  <span>打开远端配对页 ({pairModal.webUrl})</span>
+                </button>
+              )}
               <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>
                 {pairModal.status}
               </div>

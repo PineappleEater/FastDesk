@@ -46,31 +46,48 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
     config: WorkspaceConfig,
     onConfigChange: (WorkspaceConfig) -> Unit,
+    onAddKnownPeer: (PeerDevice) -> Unit,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
     onJoinWorkspace: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var revealPass by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var nsPreview by remember { mutableStateOf("未派生") }
+    var joining by remember { mutableStateOf(false) }
 
-    val nsPreview = remember(config.passphrase) {
-        if (config.passphrase.isBlank()) "未派生"
-        else {
-            val raw = NativeCore.deriveWorkspaceJson(config.passphrase)
-            val parsed = runCatching {
+    LaunchedEffect(config.passphrase) {
+        val pass = config.passphrase.trim()
+        if (pass.isEmpty()) {
+            nsPreview = "未派生"
+            return@LaunchedEffect
+        }
+        delay(160)
+        val derived = withContext(Dispatchers.IO) {
+            val raw = NativeCore.deriveWorkspaceJson(pass)
+            runCatching {
                 NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
-            }.getOrNull()
-            val ns = parsed?.namespace_id
-            if (ns != null && ns.length >= 16) "${ns.take(8)}…${ns.takeLast(6)}" else "未派生"
+            }.getOrNull()?.namespace_id
+        }
+        nsPreview = if (derived != null && derived.length >= 16) {
+            "${derived.take(8)}…${derived.takeLast(6)}"
+        } else {
+            "未派生"
         }
     }
 
@@ -209,18 +226,26 @@ fun OnboardingScreen(
 
             Button(
                 onClick = {
-                    val raw = NativeCore.deriveWorkspaceJson(config.passphrase)
-                    val parsed = runCatching {
-                        NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
-                    }.getOrNull()
-                    if (parsed?.ok == true && parsed.namespace_id != null) {
-                        errorMsg = null
-                        onJoinWorkspace(parsed.namespace_id)
-                    } else {
-                        errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                    if (joining) return@Button
+                    joining = true
+                    val pass = config.passphrase
+                    scope.launch {
+                        val raw = withContext(Dispatchers.IO) {
+                            NativeCore.deriveWorkspaceJson(pass)
+                        }
+                        val parsed = runCatching {
+                            NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
+                        }.getOrNull()
+                        joining = false
+                        if (parsed?.ok == true && parsed.namespace_id != null) {
+                            errorMsg = null
+                            onJoinWorkspace(parsed.namespace_id)
+                        } else {
+                            errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                        }
                     }
                 },
-                enabled = config.passphrase.isNotEmpty() && config.rendezvousUrl.isNotBlank(),
+                enabled = config.passphrase.isNotBlank() && !joining,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -259,7 +284,27 @@ fun OnboardingScreen(
             onDismiss = { showScanner = false },
             onDetectedUri = { uri ->
                 showScanner = false
-                val raw = NativeCore.parseQrUri(uri)
+                val trimmed = uri.trim()
+                if (trimmed.startsWith("fastdesk://relay")) {
+                    val raw = NativeCore.parseRelayUri(trimmed)
+                    val parsed = runCatching {
+                        NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
+                    }.getOrNull()
+                    if (parsed?.ok == true) {
+                        onConfigChange(
+                            config.copy(
+                                relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
+                                rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
+                                inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
+                            )
+                        )
+                        errorMsg = null
+                    } else {
+                        errorMsg = parsed?.error ?: "无效的中继配置链接"
+                    }
+                    return@QrScannerDialog
+                }
+                val raw = NativeCore.parseQrUri(trimmed)
                 val parsed = runCatching {
                     NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
                 }.getOrNull()
@@ -269,9 +314,10 @@ fun OnboardingScreen(
                             passphrase = parsed.passphrase,
                             rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
                             relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                            inviteCode = parsed.invite_code ?: config.inviteCode
+                            inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
                         )
                     )
+                    PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
                     errorMsg = null
                 } else {
                     errorMsg = parsed?.error ?: "无效的 FastDesk 二维码"
@@ -305,6 +351,20 @@ fun QrScannerDialog(
         hasCameraPerm = granted
     }
 
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val barcodeScanner = remember { BarcodeScanning.getClient() }
+    val isDisposed = remember { AtomicBoolean(false) }
+    var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isDisposed.set(true)
+            runCatching { boundCameraProvider?.unbindAll() }
+            runCatching { barcodeScanner.close() }
+            cameraExecutor.shutdown()
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (!hasCameraPerm) {
             launcher.launch(Manifest.permission.CAMERA)
@@ -327,12 +387,14 @@ fun QrScannerDialog(
                             factory = { ctx ->
                                 val previewView = PreviewView(ctx)
                                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                val executor = Executors.newSingleThreadExecutor()
-                                val scanner = BarcodeScanning.getClient()
                                 var delivered = false
 
                                 cameraProviderFuture.addListener({
-                                    val cameraProvider = cameraProviderFuture.get()
+                                    if (isDisposed.get()) return@addListener
+                                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
+                                        ?: return@addListener
+                                    if (isDisposed.get()) return@addListener
+                                    boundCameraProvider = cameraProvider
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }
@@ -340,15 +402,16 @@ fun QrScannerDialog(
                                         .setTargetResolution(Size(1280, 720))
                                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                         .build()
-                                    analysis.setAnalyzer(executor) { imageProxy ->
+                                    analysis.setAnalyzer(cameraExecutor) { imageProxy ->
                                         val mediaImage = imageProxy.image
-                                        if (mediaImage != null && !delivered) {
+                                        if (mediaImage != null && !delivered && !isDisposed.get()) {
                                             val img = InputImage.fromMediaImage(
                                                 mediaImage,
                                                 imageProxy.imageInfo.rotationDegrees
                                             )
-                                            scanner.process(img)
+                                            barcodeScanner.process(img)
                                                 .addOnSuccessListener { barcodes ->
+                                                    if (isDisposed.get()) return@addOnSuccessListener
                                                     for (bc in barcodes) {
                                                         if (bc.format == Barcode.FORMAT_QR_CODE) {
                                                             val rawVal = bc.rawValue ?: continue
@@ -364,14 +427,16 @@ fun QrScannerDialog(
                                             imageProxy.close()
                                         }
                                     }
-                                    runCatching {
-                                        cameraProvider.unbindAll()
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            analysis
-                                        )
+                                    if (!isDisposed.get()) {
+                                        runCatching {
+                                            cameraProvider.unbindAll()
+                                            cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                                preview,
+                                                analysis
+                                            )
+                                        }
                                     }
                                 }, ContextCompat.getMainExecutor(ctx))
                                 previewView
@@ -389,7 +454,7 @@ fun QrScannerDialog(
                 OutlinedTextField(
                     value = pasteText,
                     onValueChange = { pasteText = it },
-                    label = { Text("或粘贴 fastdesk://join?data=...") },
+                    label = { Text("或粘贴 fastdesk://join 或 relay 链接") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -397,8 +462,8 @@ fun QrScannerDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onDetectedUri(pasteText) },
-                enabled = pasteText.startsWith("fastdesk://")
+                onClick = { onDetectedUri(pasteText.trim()) },
+                enabled = pasteText.trim().startsWith("fastdesk://")
             ) {
                 Text("导入链接")
             }

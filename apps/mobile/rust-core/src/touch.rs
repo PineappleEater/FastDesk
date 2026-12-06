@@ -207,6 +207,34 @@ impl TouchInputTranslator {
         self.reset_gesture_state();
     }
 
+    pub fn set_mode_releasing(&mut self, mode: TouchMode) -> Vec<MoonlightInputEvent> {
+        let mut out = self.release_active_drag_events();
+        if mode == TouchMode::DirectTouch && self.drag_lock_active {
+            self.drag_lock_active = false;
+            out.push(MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_LEFT,
+            });
+        }
+        self.mode = mode;
+        self.reset_gesture_state();
+        out.shrink_to_fit();
+        out
+    }
+
+    fn release_active_drag_events(&mut self) -> Vec<MoonlightInputEvent> {
+        let mut out = Vec::new();
+        if self.direct_dragging && !self.drag_lock_active {
+            out.push(MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_LEFT,
+            });
+        }
+        self.direct_dragging = false;
+        self.double_tap_drag_holding = false;
+        out
+    }
+
     pub fn set_viewport(&mut self, view_w: f32, view_h: f32, stream_w: u16, stream_h: u16) {
         self.view_w = view_w.max(1.0);
         self.view_h = view_h.max(1.0);
@@ -500,6 +528,21 @@ impl TouchInputTranslator {
                             self.two_finger_moved = false;
                             self.last_two_finger_dist = None;
                             self.last_two_finger_mid = None;
+                        } else if pt.phase == TouchPhase::Cancelled {
+                            if self.direct_dragging && !self.drag_lock_active {
+                                out.push(MoonlightInputEvent::MouseButton {
+                                    action: BUTTON_ACTION_RELEASE,
+                                    button: BUTTON_LEFT,
+                                });
+                            }
+                            self.direct_dragging = false;
+                            self.double_tap_drag_holding = false;
+                            if self.fingers.is_empty() {
+                                self.max_fingers_in_gesture = 0;
+                                self.two_finger_moved = false;
+                                self.last_two_finger_dist = None;
+                                self.last_two_finger_mid = None;
+                            }
                         }
                     }
                 }

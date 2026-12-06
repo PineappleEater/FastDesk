@@ -14,6 +14,7 @@ use fastdesk_moonlight_client::LaunchSessionInfo;
 use fastdesk_proto::{KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use state::WinSharedState;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct WinStreamHandle {
@@ -61,9 +62,12 @@ impl WinStreamHandle {
             privacy_screen,
             virtual_display,
             chroma444,
+            codec_label: String::new(),
             show_hud: true,
             audio_muted: false,
+            audio_muted_flag: Arc::new(AtomicBool::new(false)),
             last_shortcut: String::new(),
+            last_shortcut_at: None,
             link_mode,
             relay_region,
             active_route_kind: String::new(),
@@ -86,7 +90,11 @@ impl WinStreamHandle {
             read_only: false,
             fs_pin_topbar: false,
             scale_mode: 0,
+            orb_height: 38,
+            orb_expanded: false,
+            hover_topbar: false,
             closed: false,
+            on_closed_hook: None,
         }));
 
         #[cfg(target_os = "windows")]
@@ -96,6 +104,7 @@ impl WinStreamHandle {
             height,
             orb_hwnd,
             Arc::clone(&shared),
+            chroma444,
             launch,
         );
         #[cfg(not(target_os = "windows"))]
@@ -149,6 +158,7 @@ impl WinStreamHandle {
             g.chroma444 = chroma444;
             g.show_hud = show_hud;
             g.audio_muted = audio_muted;
+            g.audio_muted_flag.store(audio_muted, Ordering::Relaxed);
         }
     }
 
@@ -171,6 +181,9 @@ impl WinStreamHandle {
             g.scale_mode = scale_mode;
             g.always_on_top = always_on_top;
             g.mini_mode = mini_mode;
+            if mini_mode && g.is_fullscreen {
+                g.is_fullscreen = false;
+            }
             g.read_only = read_only;
             g.fs_pin_topbar = fs_pin_topbar;
         }
@@ -224,10 +237,17 @@ impl WinStreamHandle {
         }
     }
 
+    pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut g) = self.state.lock() {
+            g.on_closed_hook = Some(hook);
+        }
+    }
+
     pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
         if let Ok(mut g) = self.state.lock() {
             let was = g.closed;
             g.closed = true;
+            g.on_closed_hook = None;
             if !was && !g.host_ip.is_empty() && g.https_port > 0 {
                 return Some((g.host_ip.clone(), g.https_port));
             }
@@ -236,7 +256,10 @@ impl WinStreamHandle {
     }
 
     pub fn telemetry(&self) -> StreamTelemetry {
-        self.state.lock().unwrap().to_telemetry()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_telemetry()
     }
 }
 

@@ -136,6 +136,9 @@ impl ServerState {
     }
 
     pub fn record_bytes(&self, code: &str, bytes: u64) {
+        if !self.invites.contains(code) {
+            return;
+        }
         let entry = self
             .quota_bytes
             .entry(code.to_string())
@@ -280,7 +283,7 @@ async fn announce_peer(
             Json(json!({ "error": "invalid_namespace_or_device_id" })),
         );
     }
-    if body.ciphertext_b64.is_empty() || body.ciphertext_b64.len() > 32 * 1024 {
+    if body.ciphertext_b64.is_empty() || body.ciphertext_b64.len() > 8 * 1024 {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_ciphertext_size" })),
@@ -288,7 +291,6 @@ async fn announce_peer(
     }
 
     let now = now_unix_secs();
-    st.prune_expired(now);
 
     if !st.rooms.contains_key(&namespace_id) && st.rooms.len() >= st.settings.max_rooms {
         return (
@@ -372,6 +374,13 @@ pub fn build_rendezvous_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub struct RunningFastDeskServer {
     pub relay_server: IrohRelayServer,
     pub relay_addr: SocketAddr,
@@ -379,12 +388,14 @@ pub struct RunningFastDeskServer {
     pub rendezvous_addr: SocketAddr,
     pub rendezvous_url: String,
     pub state: ServerState,
-    _rv_task: tokio::task::JoinHandle<()>,
+    _rv_task: AbortOnDrop,
+    _reaper_task: AbortOnDrop,
 }
 
 impl RunningFastDeskServer {
     pub async fn shutdown(self) {
-        self._rv_task.abort();
+        self._rv_task.0.abort();
+        self._reaper_task.0.abort();
         let _ = self.relay_server.shutdown().await;
     }
 }
@@ -408,9 +419,6 @@ pub async fn start_fastdesk_server(
         .map_err(|e| format!("bind rendezvous {rv_bind}: {e}"))?;
     let rendezvous_addr = rv_listener.local_addr().map_err(|e| e.to_string())?;
     let rv_router = build_rendezvous_router(state.clone());
-    let rv_task = tokio::spawn(async move {
-        let _ = axum::serve(rv_listener, rv_router).await;
-    });
 
     let std_relay_listener = std::net::TcpListener::bind(relay_bind)
         .map_err(|e| format!("bind relay {relay_bind}: {e}"))?;
@@ -445,9 +453,14 @@ pub async fn start_fastdesk_server(
         .await
         .map_err(|e| format!("spawn iroh-relay failed: {e:#}"))?;
 
+    // Spawn rendezvous & reaper only after relay server is cleanly up (no leaked tasks on error)
+    let rv_task = tokio::spawn(async move {
+        let _ = axum::serve(rv_listener, rv_router).await;
+    });
+
     // Background TTL reaper
     let prune_state = state.clone();
-    tokio::spawn(async move {
+    let reaper_task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         loop {
             tick.tick().await;
@@ -462,7 +475,8 @@ pub async fn start_fastdesk_server(
         rendezvous_addr,
         rendezvous_url: format!("http://{rendezvous_addr}"),
         state,
-        _rv_task: rv_task,
+        _rv_task: AbortOnDrop(rv_task),
+        _reaper_task: AbortOnDrop(reaper_task),
     })
 }
 

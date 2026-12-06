@@ -23,6 +23,7 @@ export interface RouteCandidate {
   media_port: number;
   sidecar_port: number;
   relay_url?: string | null;
+  relay_region?: string;
   direct_addrs?: string[];
 }
 
@@ -165,6 +166,9 @@ export interface StreamTelemetry {
   active_route_label?: string;
   active_rtt_ms?: number | null;
   auto_switch_better_route?: boolean;
+  audio_muted?: boolean;
+  host_muted?: boolean;
+  auto_lock_on_disconnect?: boolean;
 }
 
 export interface RemoteFileEntry {

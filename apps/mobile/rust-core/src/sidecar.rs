@@ -53,6 +53,28 @@ pub struct UploadFileResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidecarHealth {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default, alias = "apollo_ready")]
+    pub media_ready: Option<bool>,
+    #[serde(default)]
+    pub apollo_managed: bool,
+    #[serde(default)]
+    pub host_mode: bool,
+    #[serde(default)]
+    pub media_engine: String,
+    #[serde(default)]
+    pub media_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DisplayScaleResponse {
     pub ok: bool,
     pub percent: u32,
@@ -103,6 +125,24 @@ fn normalize_base(base_url: &str) -> Result<String, String> {
         return Err("sidecar base_url cannot be empty".into());
     }
     Ok(base.to_string())
+}
+
+pub async fn fetch_health(base_url: &str, trust_token: &str) -> Result<SidecarHealth, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_http_client(4)?;
+    let url = format!("{base}/v1/health");
+    let resp = apply_bearer(client.get(&url), trust_token)
+        .send()
+        .await
+        .map_err(|e| format!("GET /v1/health failed: {e}"))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("sidecar /v1/health ({code}): {text}"));
+    }
+    resp.json::<SidecarHealth>()
+        .await
+        .map_err(|e| format!("parse /v1/health json: {e}"))
 }
 
 pub async fn fetch_preview(

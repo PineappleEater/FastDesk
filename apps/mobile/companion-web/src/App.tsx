@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MonitorSmartphone, Moon, RotateCw, Smartphone, Sun } from "lucide-react";
-import { INITIAL_REMOTE_FILES, SAMPLE_PEERS } from "./cryptoSim";
+import { INITIAL_REMOTE_FILES, SAMPLE_PEERS, deriveMasterFingerprint } from "./cryptoSim";
 import { DeviceListView } from "./components/DeviceListView";
 import { OnboardingView } from "./components/OnboardingView";
 import { ClipboardSheet, ControlCenterSheet, FileTransferSheet } from "./components/Sheets";
@@ -21,12 +21,12 @@ export default function App() {
 
   const [config, setConfig] = useState<WorkspaceConfig>({
     passphrase: "maple-ridge-topaz-glade-88",
-    rendezvousUrl: "https://rv.fastdesk.app",
-    relayUrl: "https://aps1-1.relay.n0.iroh.link.",
-    inviteCode: "HKUST-LAB-2026",
+    rendezvousUrl: "",
+    relayUrl: "",
+    inviteCode: "",
   });
 
-  const [namespaceFp, setNamespaceFp] = useState<string>("9f3c21a8e4b01972d588120c7741aa22d0b491c6");
+  const [namespaceFp, setNamespaceFp] = useState<string>("");
   const [screen, setScreen] = useState<"onboarding" | "devices" | "stream">("devices");
   const [peers, setPeers] = useState<PeerDevice[]>(SAMPLE_PEERS);
   const [activePeer, setActivePeer] = useState<PeerDevice>(SAMPLE_PEERS[0]);
@@ -64,6 +64,18 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    let cancelled = false;
+    deriveMasterFingerprint(config.passphrase)
+      .then((fp) => {
+        if (!cancelled) setNamespaceFp(fp);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [config.passphrase]);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -222,6 +234,9 @@ export default function App() {
             onChangeOptions={setStreamOptions}
             onDisconnect={() => {
               setSheet(null);
+              setTaskMgrOpen(false);
+              setStartMenuOpen(false);
+              setLastEventLabel("Ready");
               setScreen("devices");
               showToast("已断开远端桌面");
             }}
@@ -243,6 +258,9 @@ export default function App() {
             onShortcut={handleShortcut}
             onDisconnect={() => {
               setSheet(null);
+              setTaskMgrOpen(false);
+              setStartMenuOpen(false);
+              setLastEventLabel("Ready");
               setScreen("devices");
             }}
             onClose={() => setSheet(null)}

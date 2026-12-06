@@ -4,6 +4,7 @@
 #include <opus/opus_multistream.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <mach/mach_time.h>
+#import <os/lock.h>
 #include <pthread.h>
 #include <string.h>
 
@@ -17,10 +18,13 @@ static double ml_ticks_ms(uint64_t t) {
 // Limelight (`moonlight-common-c`) supports one active session per process.
 
 static pthread_mutex_t g_ml_lock = PTHREAD_MUTEX_INITIALIZER;
+static os_unfair_lock g_layer_lock = OS_UNFAIR_LOCK_INIT;
 static __weak id<FastDeskVideoTarget> g_view = nil;
 static _Atomic bool g_running = false;
 static _Atomic bool g_connected = false;
 static _Atomic bool g_audio_muted = false;
+static _Atomic uint64_t g_session_gen = 0;
+static _Atomic uint64_t g_active_setup_gen = 0;
 static _Atomic uint32_t g_vid_w = 0;
 static _Atomic uint32_t g_vid_h = 0;
 static _Atomic double g_dec_fps = 0.0;
@@ -31,7 +35,7 @@ static char g_codec_label[64] = "HEVC 10-bit 4:4:4";
 
 static int g_video_format = 0;
 static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
-static bool g_first_idr_shown = false;
+static _Atomic bool g_first_idr_shown = false;
 static uint64_t g_last_frame_tick = 0;
 static uint64_t g_stat_win_tick = 0;
 static int g_stat_frames = 0;
@@ -43,7 +47,7 @@ static NSMutableArray<NSData *> *g_sps_list = nil;
 static NSMutableArray<NSData *> *g_pps_list = nil;
 
 // Audio state (Opus -> CoreAudio AudioQueue)
-#define AUDIO_NUM_BUFFERS 6
+#define AUDIO_NUM_BUFFERS 12
 static OpusMSDecoder *g_opus = NULL;
 static AudioQueueRef g_audio_q = NULL;
 static AudioQueueBufferRef g_audio_bufs[AUDIO_NUM_BUFFERS];
@@ -120,7 +124,9 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     set_codec_label(videoFormat);
 
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
-    g_first_idr_shown = false;
+    uint64_t setupGen = atomic_load(&g_session_gen);
+    atomic_store(&g_active_setup_gen, setupGen);
+    atomic_store(&g_first_idr_shown, false);
     g_vps_list = [NSMutableArray array];
     g_sps_list = [NSMutableArray array];
     g_pps_list = [NSMutableArray array];
@@ -135,9 +141,16 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     id<FastDeskVideoTarget> v = g_view;
     if (v) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            AVSampleBufferDisplayLayer *layer = [v videoDisplayLayer];
-            [layer flushAndRemoveImage];
-            [v setLiveVideoActive:NO width:(uint32_t)width height:(uint32_t)height];
+            os_unfair_lock_lock(&g_layer_lock);
+            bool still_pending = (atomic_load(&g_session_gen) == setupGen) && !atomic_load(&g_first_idr_shown);
+            if (still_pending) {
+                AVSampleBufferDisplayLayer *layer = [v videoDisplayLayer];
+                [layer flushAndRemoveImage];
+            }
+            os_unfair_lock_unlock(&g_layer_lock);
+            if (still_pending) {
+                [v setLiveVideoActive:NO width:(uint32_t)width height:(uint32_t)height];
+            }
         });
     }
     return 0;
@@ -145,15 +158,24 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
 
 static void ml_dr_cleanup(void) {
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
-    g_first_idr_shown = false;
+    uint64_t mySetupGen = atomic_load(&g_active_setup_gen);
+    atomic_store(&g_first_idr_shown, false);
     g_vps_list = nil;
     g_sps_list = nil;
     g_pps_list = nil;
     id<FastDeskVideoTarget> v = g_view;
     if (v) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [[v videoDisplayLayer] flushAndRemoveImage];
-            [v setLiveVideoActive:NO width:0 height:0];
+            os_unfair_lock_lock(&g_layer_lock);
+            // Never flush a newer session's freshly enqueued IDR during hot-restart
+            bool should_flush = (atomic_load(&g_session_gen) == mySetupGen) && !atomic_load(&g_first_idr_shown);
+            if (should_flush) {
+                [[v videoDisplayLayer] flushAndRemoveImage];
+            }
+            os_unfair_lock_unlock(&g_layer_lock);
+            if (should_flush) {
+                [v setLiveVideoActive:NO width:0 height:0];
+            }
         });
     }
 }
@@ -215,8 +237,15 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
                     layer.error.localizedDescription.UTF8String ?: "unknown");
             layer = [v recreateVideoDisplayLayer];
             if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
-            g_first_idr_shown = false;
+            atomic_store(&g_first_idr_shown, false);
             return DR_NEED_IDR;
+        }
+        if (@available(macOS 11.0, *)) {
+            if (layer.requiresFlushToResumeDecoding) {
+                [layer flush];
+                atomic_store(&g_first_idr_shown, false);
+                return DR_NEED_IDR;
+            }
         }
 
         BOOL isIDR = (du->frameType == FRAME_TYPE_IDR);
@@ -225,6 +254,14 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             [g_sps_list removeAllObjects];
             [g_pps_list removeAllObjects];
         }
+
+        void (^addUnique)(NSMutableArray<NSData *> *, const uint8_t *, size_t) =
+            ^(NSMutableArray<NSData *> *arr, const uint8_t *nal, size_t nlen) {
+                NSData *d = [NSData dataWithBytes:nal length:nlen];
+                if (![arr containsObject:d]) {
+                    [arr addObject:d];
+                }
+            };
 
         // CRITICAL: Moonlight splits a single NAL unit across many ~1024-byte BUFFER_TYPE_PICDATA LENTRY chunks!
         // We MUST concatenate all PICDATA chunks into one contiguous Annex-B buffer BEFORE splitting NALs.
@@ -235,15 +272,15 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             if (len == 0) continue;
             if (e->bufferType == BUFFER_TYPE_VPS) {
                 extract_nals(buf, len, ^(const uint8_t *nal, size_t nlen) {
-                    [g_vps_list addObject:[NSData dataWithBytes:nal length:nlen]];
+                    addUnique(g_vps_list, nal, nlen);
                 });
             } else if (e->bufferType == BUFFER_TYPE_SPS) {
                 extract_nals(buf, len, ^(const uint8_t *nal, size_t nlen) {
-                    [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]];
+                    addUnique(g_sps_list, nal, nlen);
                 });
             } else if (e->bufferType == BUFFER_TYPE_PPS) {
                 extract_nals(buf, len, ^(const uint8_t *nal, size_t nlen) {
-                    [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]];
+                    addUnique(g_pps_list, nal, nlen);
                 });
             } else if (e->bufferType == BUFFER_TYPE_PICDATA) {
                 [rawPic appendBytes:buf length:len];
@@ -258,14 +295,14 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
                 if (nlen == 0) return;
                 if ((g_video_format & VIDEO_FORMAT_MASK_H265) && nlen > 1) {
                     uint8_t nalType = (nal[0] >> 1) & 0x3F;
-                    if (nalType == 32) { if (isIDR) [g_vps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                    if (nalType == 33) { if (isIDR) [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                    if (nalType == 34) { if (isIDR) [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 32) { if (isIDR) addUnique(g_vps_list, nal, nlen); return; }
+                    if (nalType == 33) { if (isIDR) addUnique(g_sps_list, nal, nlen); return; }
+                    if (nalType == 34) { if (isIDR) addUnique(g_pps_list, nal, nlen); return; }
                     if (nalType == 35) { return; } // Skip AUD
                 } else if ((g_video_format & VIDEO_FORMAT_MASK_H264) && nlen > 1) {
                     uint8_t nalType = nal[0] & 0x1F;
-                    if (nalType == 7) { if (isIDR) [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                    if (nalType == 8) { if (isIDR) [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 7) { if (isIDR) addUnique(g_sps_list, nal, nlen); return; }
+                    if (nalType == 8) { if (isIDR) addUnique(g_pps_list, nal, nlen); return; }
                     if (nalType == 9) { return; } // Skip AUD
                 }
                 uint32_t beLen = CFSwapInt32HostToBig((uint32_t)nlen);
@@ -280,7 +317,10 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
                 return DR_NEED_IDR;
             }
         }
-        if (!g_fmt_desc || avcc.length == 0) {
+        if (!g_fmt_desc) {
+            return DR_NEED_IDR;
+        }
+        if (avcc.length == 0) {
             return isIDR ? DR_NEED_IDR : DR_OK;
         }
 
@@ -321,15 +361,27 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
         }
 
         // Enqueue directly into Apple Silicon AVSampleBufferDisplayLayer (zero-copy hardware decode!)
+        // Serialized with ml_dr_setup/ml_dr_cleanup flush via g_layer_lock so IDR #1 is never flushed post-enqueue.
+        os_unfair_lock_lock(&g_layer_lock);
         [layer enqueueSampleBuffer:sbuf];
+        bool idr_became_live = false;
+        if (isIDR && layer.status != AVQueuedSampleBufferRenderingStatusFailed) {
+            if (!atomic_load(&g_first_idr_shown)) {
+                atomic_store(&g_first_idr_shown, true);
+                idr_became_live = true;
+            }
+        }
+        os_unfair_lock_unlock(&g_layer_lock);
         CFRelease(sbuf);
 
         if (isIDR) {
             fprintf(stderr, "[FastDesk] IDR #%d enqueued: %zu bytes (%d NALs), layer.status=%ld err=%s\n",
                     du->frameNumber, dataLen, nalCount, (long)layer.status,
                     layer.error ? layer.error.localizedDescription.UTF8String : "none");
-            if (!g_first_idr_shown) {
-                g_first_idr_shown = true;
+            if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+                return DR_NEED_IDR;
+            }
+            if (idr_became_live) {
                 [v setLiveVideoActive:YES width:atomic_load(&g_vid_w) height:atomic_load(&g_vid_h)];
             }
         }
@@ -368,8 +420,16 @@ static void audio_queue_cb(void *inUserData, AudioQueueRef inAQ, AudioQueueBuffe
     }
 }
 
+static void ml_ar_cleanup(void);
+
 static int ml_ar_init(int audioConfiguration, const POPUS_MULTISTREAM_CONFIGURATION opusConfig, void *context, int arFlags) {
     (void)audioConfiguration; (void)context; (void)arFlags;
+    if (!opusConfig || opusConfig->channelCount <= 0 || opusConfig->channelCount > 8 ||
+        opusConfig->samplesPerFrame <= 0 || opusConfig->samplesPerFrame > 5760 ||
+        opusConfig->sampleRate <= 0) {
+        return -1;
+    }
+    ml_ar_cleanup();
     int err = 0;
     g_audio_channels = opusConfig->channelCount;
     g_audio_samples_per_frame = opusConfig->samplesPerFrame;
@@ -401,9 +461,16 @@ static int ml_ar_init(int audioConfiguration, const POPUS_MULTISTREAM_CONFIGURAT
     UInt32 bufBytes = (UInt32)(opusConfig->samplesPerFrame * opusConfig->channelCount * sizeof(int16_t));
     for (int i = 0; i < AUDIO_NUM_BUFFERS; i++) {
         atomic_store(&g_audio_buf_busy[i], 0);
-        AudioQueueAllocateBuffer(g_audio_q, bufBytes, &g_audio_bufs[i]);
+        g_audio_bufs[i] = NULL;
+        if (AudioQueueAllocateBuffer(g_audio_q, bufBytes, &g_audio_bufs[i]) != noErr || !g_audio_bufs[i]) {
+            ml_ar_cleanup();
+            return -1;
+        }
     }
-    AudioQueueStart(g_audio_q, NULL);
+    if (AudioQueueStart(g_audio_q, NULL) != noErr) {
+        ml_ar_cleanup();
+        return -1;
+    }
     return 0;
 }
 
@@ -412,6 +479,10 @@ static void ml_ar_cleanup(void) {
         AudioQueueStop(g_audio_q, true);
         AudioQueueDispose(g_audio_q, true);
         g_audio_q = NULL;
+    }
+    memset(g_audio_bufs, 0, sizeof(g_audio_bufs));
+    for (int i = 0; i < AUDIO_NUM_BUFFERS; i++) {
+        atomic_store(&g_audio_buf_busy[i], 0);
     }
     if (g_opus) {
         opus_multistream_decoder_destroy(g_opus);
@@ -432,6 +503,10 @@ static void ml_ar_decode_and_play(char *sampleData, int sampleLength) {
     if (slot < 0) return; // drop audio frame if queue full (preserve zero latency)
 
     AudioQueueBufferRef buf = g_audio_bufs[slot];
+    if (!buf || !buf->mAudioData) {
+        atomic_store(&g_audio_buf_busy[slot], 0);
+        return;
+    }
     int16_t *pcm = (int16_t *)buf->mAudioData;
     int decoded = opus_multistream_decode(
         g_opus, (const unsigned char *)sampleData, sampleLength, pcm, g_audio_samples_per_frame, 0);
@@ -494,7 +569,6 @@ static dispatch_queue_t ml_lifecycle_queue(void) {
 // Mutated strictly on ml_lifecycle_queue() so LiStartConnection and LiStopConnection
 // are serialized 1:1 and never overlap or double-stop across threads.
 static bool g_li_active = false;
-static _Atomic uint64_t g_session_gen = 0;
 
 static void fd_ml_stop_on_queue(void) {
     atomic_store(&g_running, false);

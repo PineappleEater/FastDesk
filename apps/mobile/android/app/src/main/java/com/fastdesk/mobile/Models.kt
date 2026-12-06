@@ -22,8 +22,8 @@ enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean)
 @Serializable
 data class WorkspaceConfig(
     val passphrase: String = "",
-    val rendezvousUrl: String = "https://rv.fastdesk.app",
-    val relayUrl: String = "https://aps1-1.relay.n0.iroh.link.",
+    val rendezvousUrl: String = "",
+    val relayUrl: String = "",
     val inviteCode: String = "",
     val trustToken: String = ""
 )
@@ -34,7 +34,13 @@ data class QrPayloadModel(
     val passphrase: String,
     val rendezvous_url: String = "",
     val relay_url: String = "",
-    val invite_code: String = ""
+    val invite_code: String = "",
+    val peer_endpoint_id: String = "",
+    val peer_name: String = "",
+    val peer_os: String = "",
+    val peer_direct_addrs: List<String> = emptyList(),
+    val peer_media_port: Int = 0,
+    val peer_sidecar_port: Int = 0
 )
 
 @Serializable
@@ -52,6 +58,37 @@ data class ParseQrResp(
     val rendezvous_url: String? = null,
     val relay_url: String? = null,
     val invite_code: String? = null,
+    val peer_endpoint_id: String? = null,
+    val peer_name: String? = null,
+    val peer_os: String? = null,
+    val peer_direct_addrs: List<String>? = null,
+    val peer_media_port: Int? = null,
+    val peer_sidecar_port: Int? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class ParseRelayResp(
+    val ok: Boolean,
+    val v: Int? = null,
+    val relay_url: String? = null,
+    val rendezvous_url: String? = null,
+    val access_token: String? = null,
+    val region_label: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class SidecarHealthResp(
+    val ok: Boolean,
+    val os: String? = null,
+    val hostname: String? = null,
+    val version: String? = null,
+    val media_ready: Boolean? = null,
+    val apollo_managed: Boolean? = null,
+    val host_mode: Boolean? = null,
+    val media_engine: String? = null,
+    val media_port: Int? = null,
     val error: String? = null
 )
 
@@ -74,6 +111,8 @@ data class PeerDevice(
     val sidecar_port: Int = 27995,
     val codec_summary: String = "",
     val ssh_user: String = "",
+    val media_ready: Boolean? = null,
+    val media_engine: String? = null,
     val updated_at: Long = 0,
     val online: Boolean = true,
     val link_mode: String = "direct",
@@ -87,6 +126,79 @@ data class PeerDevice(
             "relay" -> if (rtt_ms != null) "加密中继 ${rtt_ms}ms" else "加密中继"
             else -> if (rtt_ms != null) "P2P 直连 ${rtt_ms}ms" else "P2P 直连"
         }
+    }
+
+    companion object {
+        fun fromQrResp(qr: ParseQrResp): PeerDevice? {
+            val ep = qr.peer_endpoint_id?.trim().orEmpty()
+            if (ep.isEmpty()) return null
+            val name = qr.peer_name?.trim().orEmpty().ifEmpty { "FastDesk-${ep.take(6)}" }
+            val osStr = qr.peer_os?.trim().orEmpty().ifEmpty { "Desktop" }
+            val addrs = qr.peer_direct_addrs ?: emptyList()
+            val mediaPort = (qr.peer_media_port ?: 0).let { if (it <= 0) 27989 else it }
+            val sidecarPort = (qr.peer_sidecar_port ?: 0).let { if (it <= 0) 27995 else it }
+            val isMac = osStr.contains("mac", ignoreCase = true) || osStr.contains("darwin", ignoreCase = true)
+            return PeerDevice(
+                device_id = "qr-${ep.take(12)}",
+                hostname = name,
+                os = osStr,
+                endpoint_id = ep,
+                direct_addrs = addrs,
+                relay_url = qr.relay_url.orEmpty(),
+                media_port = mediaPort,
+                sidecar_port = sidecarPort,
+                codec_summary = if (isMac) "HEVC 10-bit 4:4:4 · macOS" else "HEVC 10-bit 4:4:4",
+                ssh_user = "",
+                media_ready = null,
+                media_engine = null,
+                updated_at = System.currentTimeMillis() / 1000L,
+                online = true,
+                link_mode = if (addrs.isEmpty()) "relay" else "direct",
+                rtt_ms = null
+            )
+        }
+    }
+}
+
+@Serializable
+data class ConnectPeerEnvelopeDto(
+    val device_id: String,
+    val hostname: String,
+    val os: String,
+    val endpoint_id: String,
+    val direct_addrs: List<String> = emptyList(),
+    val relay_url: String = "",
+    val media_port: Int = 27989,
+    val sidecar_port: Int = 27995,
+    val codec_summary: String = "",
+    val ssh_user: String = "",
+    val updated_at: Long = 0,
+    val online: Boolean = true,
+    val link_mode: String = "direct",
+    val rtt_ms: Int? = null,
+    val invite_code: String? = null,
+    val workspace_relay_url: String? = null
+) {
+    companion object {
+        fun from(peer: PeerDevice, config: WorkspaceConfig): ConnectPeerEnvelopeDto =
+            ConnectPeerEnvelopeDto(
+                device_id = peer.device_id,
+                hostname = peer.hostname,
+                os = peer.os,
+                endpoint_id = peer.endpoint_id,
+                direct_addrs = peer.direct_addrs,
+                relay_url = peer.relay_url,
+                media_port = peer.media_port,
+                sidecar_port = peer.sidecar_port,
+                codec_summary = peer.codec_summary,
+                ssh_user = peer.ssh_user,
+                updated_at = peer.updated_at,
+                online = peer.online,
+                link_mode = peer.link_mode,
+                rtt_ms = peer.rtt_ms,
+                invite_code = config.inviteCode.trim().ifEmpty { null },
+                workspace_relay_url = config.relayUrl.trim().ifEmpty { null }
+            )
     }
 }
 
