@@ -151,7 +151,7 @@ export default function ConsoleView() {
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
-  const [privacyScreen, setPrivacyScreen] = useState(false);
+  const [privacyScreen, setPrivacyScreen] = useState(true);
   const [quickItems, setQuickItems] = useState<QuickPreset[]>([]);
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const [toast, setToast] = useState("");

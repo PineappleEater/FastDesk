@@ -59,7 +59,7 @@ export default function OrbView() {
   const [screenLabel, setScreenLabel] = useState("虚拟屏 1");
   const [chroma444, setChroma444] = useState(true);
   const [virtualDisplay, setVirtualDisplay] = useState(true);
-  const [privacyScreen, setPrivacyScreen] = useState(false);
+  const [privacyScreen, setPrivacyScreen] = useState(true);
   const [showHud, setShowHud] = useState(true);
   const [muted, setMuted] = useState(false);
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");

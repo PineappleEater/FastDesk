@@ -14,9 +14,13 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri = { version = "2", features = ["macos-private-api"] }
 serde.workspace = true
 serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["time"] }
+dirs = "6"
 fastdesk-proto = { path = "../../../crates/proto" }
 fastdesk-transport = { path = "../../../crates/transport" }
 fastdesk-input-map = { path = "../../../crates/input-map" }
+fastdesk-clipboard = { path = "../../../crates/clipboard" }
 fastdesk-moonlight-client = { path = "../../../crates/moonlight-client" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
