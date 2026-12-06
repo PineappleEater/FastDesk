@@ -383,8 +383,10 @@ export default function OrbView() {
             }
           >
             <Monitor size={12.5} strokeWidth={1.75} />
-            <span className="fd-mono">
-              {screenLabel} · {activeResDisplay} · {dpiPct}%
+            <span className="fd-mono topbar-pill-text">
+              <span className="topbar-pill-extra">{screenLabel} · </span>
+              {activeResDisplay}
+              <span className="topbar-pill-extra"> · {dpiPct}%</span>
             </span>
           </button>
 
@@ -435,20 +437,30 @@ export default function OrbView() {
             {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
           </button>
 
-          <button
-            className="topbar-icon-btn"
-            title={isFs ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
-            onClick={() => invoke("toggle_fullscreen")}
-          >
-            {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
+          {(tel?.mini_mode || miniMode) ? (
+            <button
+              className="topbar-icon-btn active"
+              title="退出小窗模式，恢复标准窗口"
+              onClick={() => pushWindowOptions({ miniMode: false })}
+            >
+              <Maximize2 size={14} />
+            </button>
+          ) : (
+            <button
+              className="topbar-icon-btn"
+              title={isFs ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
+              onClick={() => invoke("toggle_fullscreen")}
+            >
+              {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
 
           <button
             className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
             onClick={() => setControlCenter(!menuOpen)}
           >
             <SlidersHorizontal size={13} />
-            <span>控制中心</span>
+            <span className="topbar-cc-label">控制中心</span>
           </button>
 
           {isFs && (

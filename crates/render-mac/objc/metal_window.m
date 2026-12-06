@@ -396,7 +396,8 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             (void)t;
             FastDeskMetalView *s = weakSelf;
             if (!s) return;
-            bool visible = atomic_load(&s->_showHud);
+            bool isMini = (s->_controller && s->_controller->_miniMode) || (s.bounds.size.width < 580.0);
+            bool visible = atomic_load(&s->_showHud) && !isMini;
             s->_hudBox.hidden = !visible;
             if (!visible) return;
 
@@ -882,7 +883,9 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
             [orb setFrame:NSMakeRect(round(x), round(y), round(capW), round(h)) display:YES animate:NO];
         }
     } else {
-        CGFloat h = _menuExpanded ? MIN(MAX(620.0, _overlayHeight), screenFrame.size.height) : kTopBarHeight;
+        NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
+        CGFloat maxScrH = scr ? MAX(480.0, scr.visibleFrame.size.height - 24.0) : 720.0;
+        CGFloat h = _menuExpanded ? MIN(MAX(620.0, _overlayHeight), maxScrH) : kTopBarHeight;
         CGFloat x = screenFrame.origin.x + 74.0;
         CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
         CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;

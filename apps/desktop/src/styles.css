@@ -1152,7 +1152,8 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
+  min-width: 12px;
+  overflow: hidden;
 }
 
 .topbar-drag-fill:active {
@@ -1311,6 +1312,58 @@ select {
   bottom: -10px;
   right: -10px;
   width: 10px;
+}
+
+/* Responsive compact layout for narrow & Mini Mode (520x340 -> orb width 446px) */
+@media (max-width: 780px) {
+  .topbar-host,
+  .topbar-vdiv,
+  .topbar-pill-extra {
+    display: none;
+  }
+
+  .stream-topbar {
+    padding: 0 8px 0 6px;
+    gap: 5px;
+  }
+
+  .topbar-left {
+    gap: 5px;
+  }
+
+  .topbar-display-pill {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 580px) {
+  .topbar-status-mid {
+    display: none;
+  }
+
+  .topbar-shortcut-flash {
+    max-width: 110px;
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+
+  .topbar-cc-btn {
+    padding: 0 8px;
+  }
+
+  .topbar-cc-label {
+    display: none;
+  }
+
+  .cc-menu {
+    width: 204px;
+  }
+
+  .cc-submenu {
+    width: 218px;
+    right: calc(100% + 6px);
+  }
 }
 
 .cc-section-label {

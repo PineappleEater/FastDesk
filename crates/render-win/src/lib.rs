@@ -1,3 +1,6 @@
+#[cfg(target_os = "windows")]
+use fastdesk_moonlight_sys as _;
+
 pub mod keymap;
 #[cfg(target_os = "windows")]
 mod mf_d3d11;

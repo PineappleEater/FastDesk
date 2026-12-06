@@ -33,7 +33,7 @@ use windows::Win32::Media::MediaFoundation::{
 
 pub struct D3d11MfDecoder {
     hwnd: HWND,
-    device: ID3D11Device,
+    _device: ID3D11Device,
     _ctx: ID3D11DeviceContext,
     video_dev: ID3D11VideoDevice,
     video_ctx: ID3D11VideoContext,
@@ -109,7 +109,7 @@ impl D3d11MfDecoder {
 
             Ok(Self {
                 hwnd,
-                device,
+                _device: device,
                 _ctx,
                 video_dev,
                 video_ctx,

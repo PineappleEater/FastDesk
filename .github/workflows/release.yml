@@ -18,8 +18,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: true
       - name: Build & verify static macOS DMG
         env:
           FASTDESK_VERSION: ${{ github.ref_name }}
@@ -38,6 +42,11 @@ jobs:
       - name: Clone moonlight-common-c
         shell: bash
         run: git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
+          key: vcpkg-opus-win-x64-v1
       - name: Configure OpenSSL & Opus (preinstalled OpenSSL + vcpkg Opus)
         shell: pwsh
         run: |
@@ -62,8 +71,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: true
       - name: Build desktop & sidecar release
         shell: pwsh
         run: |
@@ -133,10 +146,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+          save-if: true
       - name: Accept preinstalled Android SDK licenses & build NDK libs
         run: |
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          cargo install cargo-ndk
           cd apps/mobile/rust-core
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
       - name: Build installable Android APK
@@ -159,6 +179,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+          save-if: true
       - name: Build Rust iOS staticlib
         run: |
           cd apps/mobile/rust-core
