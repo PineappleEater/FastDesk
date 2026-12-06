@@ -103,6 +103,8 @@ pub struct StreamTelemetry {
     pub mouse_inside: bool,
     pub mouse_norm_x: f64,
     pub mouse_norm_y: f64,
+    pub elapsed_secs: u64,
+    pub show_hud: bool,
     pub last_shortcut: String,
     pub mouse_mode: String,
     pub keymap_mode: String,

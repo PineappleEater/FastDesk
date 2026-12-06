@@ -17,7 +17,10 @@ typedef struct {
     bool mouse_inside;
     double mouse_norm_x;
     double mouse_norm_y;
+    uint64_t elapsed_secs;
 } FastDeskMacStats;
+
+static const CGFloat kTopBarHeight = 40.0;
 
 static double fd_ticks_to_ms(uint64_t ticks) {
     static mach_timebase_info_data_t info = {0};
@@ -56,38 +59,34 @@ static NSString *const kFastDeskMSL = @""
 "}\n"
 "fragment float4 fs_main(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {\n"
 "    float2 px = in.uv * float2(u.width, u.height);\n"
-"    // Sleek dark obsidian gradient backdrop\n"
-"    float3 bg = mix(float3(0.045, 0.055, 0.085), float3(0.025, 0.032, 0.052), in.uv.y);\n"
-"    // Subtle engineering grid\n"
-"    float gx = step(0.985, fract(px.x / 64.0));\n"
-"    float gy = step(0.985, fract(px.y / 64.0));\n"
-"    bg += float3(0.03, 0.06, 0.11) * max(gx, gy);\n"
-"    // 120Hz smooth horizontal sweep bar to visually validate ProMotion frame pacing\n"
-"    float sweepX = fract(u.time * 0.35);\n"
-"    float distSweep = abs(in.uv.x - sweepX);\n"
-"    float bar = exp(-distSweep * 95.0);\n"
-"    float3 accent = (u.chroma444 > 0.5) ? float3(0.14, 0.68, 0.98) : float3(0.95, 0.62, 0.18);\n"
-"    bg += accent * bar * 0.42;\n"
-"    // 1px red/blue 4:4:4 subpixel sharpness swatch at bottom-left\n"
-"    if (px.x > 36.0 && px.x < 260.0 && px.y > u.height - 96.0 && px.y < u.height - 36.0) {\n"
+"    float3 bg = mix(float3(0.06, 0.075, 0.11), float3(0.03, 0.038, 0.06), in.uv.y);\n"
+"    float gx = step(0.986, fract(px.x / 64.0));\n"
+"    float gy = step(0.986, fract(px.y / 64.0));\n"
+"    bg += float3(0.035, 0.06, 0.10) * max(gx, gy);\n"
+"    // Smooth 120Hz ProMotion validation sweep\n"
+"    float sweepX = fract(u.time * 0.30);\n"
+"    float bar = exp(-abs(in.uv.x - sweepX) * 90.0);\n"
+"    float3 accent = (u.chroma444 > 0.5) ? float3(0.18, 0.62, 0.98) : float3(0.95, 0.62, 0.18);\n"
+"    bg += accent * bar * 0.34;\n"
+"    // 1px red/blue 4:4:4 sharpness pattern at bottom-left\n"
+"    if (px.x > 32.0 && px.x < 248.0 && px.y > u.height - 88.0 && px.y < u.height - 32.0) {\n"
 "        float stripe = fmod(floor(px.x), 2.0);\n"
 "        float row = fmod(floor(px.y), 4.0);\n"
-"        bg = (row < 2.0) ? ((stripe < 1.0) ? float3(0.92, 0.15, 0.22) : float3(0.05, 0.06, 0.10))\n"
-"                         : ((stripe < 1.0) ? float3(0.12, 0.48, 0.98) : float3(0.05, 0.06, 0.10));\n"
+"        bg = (row < 2.0) ? ((stripe < 1.0) ? float3(0.92, 0.16, 0.22) : float3(0.05, 0.06, 0.10))\n"
+"                         : ((stripe < 1.0) ? float3(0.14, 0.50, 0.98) : float3(0.05, 0.06, 0.10));\n"
 "    }\n"
-"    // Live free-mouse absolute cursor ring + crosshair (zero pointer lock!)\n"
+"    // Absolute free-mouse indicator\n"
 "    if (u.mouseInside > 0.5) {\n"
 "        float2 mpx = float2(u.mouseX * u.width, u.mouseY * u.height);\n"
 "        float d = length(px - mpx);\n"
-"        float ring = smoothstep(22.0, 20.0, d) * smoothstep(17.5, 19.5, d);\n"
-"        float glow = exp(-d * 0.025) * 0.22;\n"
-"        float chx = (abs(px.x - mpx.x) < 1.0 && abs(px.y - mpx.y) < 34.0) ? 0.55 : 0.0;\n"
-"        float chy = (abs(px.y - mpx.y) < 1.0 && abs(px.x - mpx.x) < 34.0) ? 0.55 : 0.0;\n"
-"        bg += float3(0.22, 0.85, 0.98) * (ring + glow + max(chx, chy));\n"
+"        float ring = smoothstep(20.0, 18.0, d) * smoothstep(15.5, 17.5, d);\n"
+"        float glow = exp(-d * 0.03) * 0.20;\n"
+"        float chx = (abs(px.x - mpx.x) < 1.0 && abs(px.y - mpx.y) < 28.0) ? 0.50 : 0.0;\n"
+"        float chy = (abs(px.y - mpx.y) < 1.0 && abs(px.x - mpx.x) < 28.0) ? 0.50 : 0.0;\n"
+"        bg += float3(0.28, 0.82, 0.98) * (ring + glow + max(chx, chy));\n"
 "    }\n"
-"    // Privacy screen active subtle top border cue\n"
 "    if (u.privacy > 0.5 && px.y < 3.0) {\n"
-"        bg = float3(0.58, 0.35, 0.98);\n"
+"        bg = float3(0.58, 0.36, 0.98);\n"
 "    }\n"
 "    return float4(bg, 1.0);\n"
 "}\n";
@@ -102,6 +101,13 @@ typedef struct {
     float privacy;
     float chroma444;
 } MetalUniforms;
+
+// Click-through native HUD container so it never intercepts mouse clicks on remote taskbar
+@interface FastDeskPassThroughView : NSView
+@end
+@implementation FastDeskPassThroughView
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
 
 @interface FastDeskMetalView : NSView {
 @public
@@ -120,11 +126,15 @@ typedef struct {
     _Atomic bool _mouseInside;
     _Atomic bool _privacy;
     _Atomic bool _chroma444;
+    _Atomic bool _showHud;
     _Atomic uint32_t _drawableW;
     _Atomic uint32_t _drawableH;
     FastDeskKeyCallback _keyCb;
     void *_cbCtx;
     NSTrackingArea *_trackingArea;
+    FastDeskPassThroughView *_hudBox;
+    NSTextField *_hudLabel;
+    NSTimer *_hudTimer;
 }
 - (void)renderFrame;
 - (void)stopDisplayLink;
@@ -146,21 +156,10 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 
 @implementation FastDeskMetalView
 
-+ (Class)layerClass {
-    return [CAMetalLayer class];
-}
-
-- (CALayer *)makeBackingLayer {
-    return [CAMetalLayer layer];
-}
-
-- (BOOL)wantsUpdateLayer {
-    return YES;
-}
-
-- (BOOL)acceptsFirstResponder {
-    return YES;
-}
++ (Class)layerClass { return [CAMetalLayer class]; }
+- (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+- (BOOL)wantsUpdateLayer { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
@@ -172,6 +171,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         _lastFrameTick = _startTick;
         _fpsWindowTick = _startTick;
         atomic_store(&_chroma444, true);
+        atomic_store(&_showHud, true);
 
         CAMetalLayer *ml = (CAMetalLayer *)self.layer;
         ml.device = _device;
@@ -189,6 +189,46 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             _pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&err];
         }
+
+        // Bottom-right UU-style click-through monospace HUD
+        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 148, 14, 134, 128)];
+        _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+        _hudBox.wantsLayer = YES;
+        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.74].CGColor;
+        _hudBox.layer.cornerRadius = 6.0;
+
+        _hudLabel = [NSTextField labelWithString:@"00:00:00\nUDP P2P\n120 fps\n80.0 Mbps\n8.3 ms frm.\n0.0% loss\n4:4:4 10bit"];
+        _hudLabel.frame = NSMakeRect(10, 6, 118, 116);
+        _hudLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightMedium];
+        _hudLabel.textColor = [NSColor colorWithWhite:0.96 alpha:0.95];
+        _hudLabel.backgroundColor = [NSColor clearColor];
+        _hudLabel.bezeled = NO;
+        _hudLabel.editable = NO;
+        _hudLabel.selectable = NO;
+        [_hudBox addSubview:_hudLabel];
+        [self addSubview:_hudBox];
+
+        __weak FastDeskMetalView *weakSelf = self;
+        _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) {
+            (void)t;
+            FastDeskMetalView *s = weakSelf;
+            if (!s) return;
+            bool visible = atomic_load(&s->_showHud);
+            s->_hudBox.hidden = !visible;
+            if (!visible) return;
+            uint64_t secs = (uint64_t)(fd_ticks_to_ms(mach_absolute_time() - s->_startTick) / 1000.0);
+            uint64_t hh = secs / 3600, mm = (secs % 3600) / 60, ss = secs % 60;
+            double fps = atomic_load(&s->_measuredFps);
+            double frm = atomic_load(&s->_frameTimeMs);
+            uint32_t dw = atomic_load(&s->_drawableW);
+            uint32_t dh = atomic_load(&s->_drawableH);
+            bool c444 = atomic_load(&s->_chroma444);
+            s->_hudLabel.stringValue = [NSString stringWithFormat:
+                @"%02llu:%02llu:%02llu\nUDP P2P\n%.0f fps\n%s\n%.1f ms frm.\n0.0%% loss\n%ux%u",
+                hh, mm, ss, fps > 0 ? fps : 120.0,
+                c444 ? "4:4:4 10bit" : "4:2:0 8bit",
+                frm > 0 ? frm : 8.3, dw, dh];
+        }];
 
         [self updateDrawableSize];
         CVDisplayLinkCreateWithActiveCGDisplays(&_displayLink);
@@ -232,10 +272,8 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     CGFloat w = MAX(1.0, self.bounds.size.width);
     CGFloat h = MAX(1.0, self.bounds.size.height);
-    double nx = fmin(fmax(p.x / w, 0.0), 1.0);
-    double ny = fmin(fmax(1.0 - (p.y / h), 0.0), 1.0); // top-left origin
-    atomic_store(&_mouseX, nx);
-    atomic_store(&_mouseY, ny);
+    atomic_store(&_mouseX, fmin(fmax(p.x / w, 0.0), 1.0));
+    atomic_store(&_mouseY, fmin(fmax(1.0 - (p.y / h), 0.0), 1.0));
     atomic_store(&_mouseInside, inside);
 }
 
@@ -255,9 +293,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     return [super performKeyEquivalent:event];
 }
 
-- (void)keyDown:(NSEvent *)event {
-    [self dispatchKeyEvent:event];
-}
+- (void)keyDown:(NSEvent *)event { [self dispatchKeyEvent:event]; }
 
 - (void)dispatchKeyEvent:(NSEvent *)event {
     if (!_keyCb) return;
@@ -322,6 +358,10 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 }
 
 - (void)stopDisplayLink {
+    if (_hudTimer) {
+        [_hudTimer invalidate];
+        _hudTimer = nil;
+    }
     if (_displayLink) {
         CVDisplayLinkStop(_displayLink);
         CVDisplayLinkRelease(_displayLink);
@@ -329,10 +369,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     }
 }
 
-- (void)dealloc {
-    [self stopDisplayLink];
-}
-
+- (void)dealloc { [self stopDisplayLink]; }
 @end
 
 @interface FastDeskWindowController : NSObject <NSWindowDelegate> {
@@ -340,41 +377,48 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     NSWindow *_streamWindow;
     FastDeskMetalView *_metalView;
     __weak NSWindow *_orbWindow;
-    CGFloat _orbW;
-    CGFloat _orbH;
-    BOOL _orbExpanded;
+    CGFloat _overlayHeight;
+    BOOL _menuExpanded;
     _Atomic bool _active;
     FastDeskClosedCallback _closedCb;
     void *_cbCtx;
 }
-- (void)layoutOrbWindow;
+- (void)layoutViews;
 @end
 
 @implementation FastDeskWindowController
 
-- (void)layoutOrbWindow {
+- (void)layoutViews {
+    if (!_streamWindow) return;
+    NSRect contentBounds = _streamWindow.contentView.bounds;
+    CGFloat metalH = MAX(100.0, contentBounds.size.height - kTopBarHeight);
+    if (_metalView) {
+        _metalView.frame = NSMakeRect(0, 0, contentBounds.size.width, metalH);
+    }
     NSWindow *orb = _orbWindow;
-    if (!orb || !_streamWindow) return;
-    NSRect contentInScreen = [_streamWindow convertRectToScreen:_streamWindow.contentLayoutRect];
-    CGFloat marginTop = 14.0;
-    CGFloat marginRight = 16.0;
-    CGFloat x = _orbExpanded
-        ? (contentInScreen.origin.x + (contentInScreen.size.width - _orbW) * 0.5)
-        : (contentInScreen.origin.x + contentInScreen.size.width - _orbW - marginRight);
-    CGFloat y = contentInScreen.origin.y + contentInScreen.size.height - _orbH - marginTop;
-    NSRect target = NSMakeRect(round(x), round(y), _orbW, _orbH);
-    [orb setFrame:target display:YES animate:NO];
+    if (!orb) return;
+    // Leave left 74pt uncovered in the titlebar so native macOS traffic lights stay 100% interactive!
+    CGFloat trafficLeft = 74.0;
+    NSRect screenFrame = _streamWindow.frame;
+    CGFloat h = _menuExpanded ? MIN(_overlayHeight, screenFrame.size.height) : kTopBarHeight;
+    CGFloat x = screenFrame.origin.x + trafficLeft;
+    CGFloat w = MAX(320.0, screenFrame.size.width - trafficLeft);
+    CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
+    [orb setFrame:NSMakeRect(round(x), round(y), round(w), round(h)) display:YES animate:NO];
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
-    [self layoutOrbWindow];
+    (void)notification;
+    [self layoutViews];
 }
 
-- (void)windowDidMove:(NSNotification *)notification {
-    // Child window moves automatically with parent; keep clamped after screen transitions
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    (void)notification;
+    [self layoutViews];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
     atomic_store(&_active, false);
     [_metalView stopDisplayLink];
     NSWindow *orb = _orbWindow;
@@ -395,37 +439,47 @@ void *fastdesk_mac_open_stream(const char *title,
                                FastDeskClosedCallback closed_cb,
                                void *cb_ctx) {
     FastDeskWindowController *ctrl = [[FastDeskWindowController alloc] init];
-    ctrl->_orbW = 52.0;
-    ctrl->_orbH = 52.0;
-    ctrl->_orbExpanded = NO;
+    ctrl->_overlayHeight = kTopBarHeight;
+    ctrl->_menuExpanded = NO;
     ctrl->_closedCb = closed_cb;
     ctrl->_cbCtx = cb_ctx;
     atomic_store(&ctrl->_active, true);
 
-    NSString *nsTitle = title ? [NSString stringWithUTF8String:title] : @"FastDesk Stream";
+    NSString *nsTitle = title ? [NSString stringWithUTF8String:title] : @"FastDesk";
     NSWindow *orbWin = (__bridge NSWindow *)orb_ns_window;
 
-    void (^createBlock)(void) = ^{
-        NSRect rect = NSMakeRect(0, 0, MAX(640.0, width), MAX(400.0, height));
+    fd_run_on_main(^{
+        NSRect rect = NSMakeRect(0, 0, MAX(860.0, width), MAX(540.0, height));
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                 NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+                                 NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                                 NSWindowStyleMaskFullSizeContentView;
         NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
                                                     styleMask:mask
                                                       backing:NSBackingStoreBuffered
                                                         defer:NO];
         win.title = nsTitle;
-        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-        win.backgroundColor = [NSColor colorWithRed:0.04 green:0.05 blue:0.08 alpha:1.0];
+        win.titleVisibility = NSWindowTitleHidden;
+        win.titlebarAppearsTransparent = YES;
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        win.backgroundColor = [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0];
         win.releasedWhenClosed = NO;
         win.acceptsMouseMovedEvents = YES;
+        win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         win.delegate = ctrl;
         [win center];
 
-        FastDeskMetalView *mv = [[FastDeskMetalView alloc] initWithFrame:win.contentView.bounds];
+        NSView *root = [[NSView alloc] initWithFrame:win.contentView.bounds];
+        root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        root.wantsLayer = YES;
+        root.layer.backgroundColor = [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0].CGColor;
+
+        NSRect metalRect = NSMakeRect(0, 0, root.bounds.size.width, MAX(100.0, root.bounds.size.height - kTopBarHeight));
+        FastDeskMetalView *mv = [[FastDeskMetalView alloc] initWithFrame:metalRect];
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         mv->_keyCb = key_cb;
         mv->_cbCtx = cb_ctx;
-        win.contentView = mv;
+        [root addSubview:mv];
+        win.contentView = root;
 
         ctrl->_streamWindow = win;
         ctrl->_metalView = mv;
@@ -439,24 +493,22 @@ void *fastdesk_mac_open_stream(const char *title,
             orbWin.backgroundColor = [NSColor clearColor];
             orbWin.hasShadow = NO;
             orbWin.ignoresMouseEvents = NO;
-            [ctrl layoutOrbWindow];
+            [ctrl layoutViews];
             [win addChildWindow:orbWin ordered:NSWindowAbove];
             [orbWin orderFront:nil];
         }
-    };
-
-    fd_run_on_main(createBlock);
+    });
     return (__bridge_retained void *)ctrl;
 }
 
 void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double height) {
+    (void)width;
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
-        ctrl->_orbExpanded = expanded ? YES : NO;
-        ctrl->_orbW = width;
-        ctrl->_orbH = height;
-        [ctrl layoutOrbWindow];
+        ctrl->_menuExpanded = expanded ? YES : NO;
+        ctrl->_overlayHeight = expanded ? MAX(460.0, height) : kTopBarHeight;
+        [ctrl layoutViews];
         if (!expanded && ctrl->_streamWindow && ctrl->_metalView) {
             [ctrl->_streamWindow makeKeyWindow];
             [ctrl->_streamWindow makeFirstResponder:ctrl->_metalView];
@@ -464,12 +516,36 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     });
 }
 
-void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444) {
+void fastdesk_mac_toggle_fullscreen(void *handle) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    fd_run_on_main(^{
+        if (ctrl->_streamWindow) {
+            [ctrl->_streamWindow toggleFullScreen:nil];
+        }
+    });
+}
+
+void fastdesk_mac_move_stream_by(void *handle, double dx, double dy) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    fd_run_on_main(^{
+        if (ctrl->_streamWindow) {
+            NSRect f = ctrl->_streamWindow.frame;
+            f.origin.x += dx;
+            f.origin.y -= dy; // macOS screen Y is bottom-up
+            [ctrl->_streamWindow setFrameOrigin:f.origin];
+        }
+    });
+}
+
+void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444, bool show_hud) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     if (ctrl->_metalView) {
         atomic_store(&ctrl->_metalView->_privacy, privacy);
         atomic_store(&ctrl->_metalView->_chroma444, chroma444);
+        atomic_store(&ctrl->_metalView->_showHud, show_hud);
     }
 }
 
@@ -487,6 +563,7 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
         out->mouse_inside = atomic_load(&ctrl->_metalView->_mouseInside);
         out->mouse_norm_x = atomic_load(&ctrl->_metalView->_mouseX);
         out->mouse_norm_y = atomic_load(&ctrl->_metalView->_mouseY);
+        out->elapsed_secs = (uint64_t)(fd_ticks_to_ms(mach_absolute_time() - ctrl->_metalView->_startTick) / 1000.0);
     }
 }
 

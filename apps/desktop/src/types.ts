@@ -44,6 +44,8 @@ export interface StreamTelemetry {
   mouse_inside: boolean;
   mouse_norm_x: number;
   mouse_norm_y: number;
+  elapsed_secs: number;
+  show_hud: boolean;
   last_shortcut: string;
   mouse_mode: string;
   keymap_mode: string;

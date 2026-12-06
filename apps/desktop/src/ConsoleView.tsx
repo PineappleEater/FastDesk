@@ -3,15 +3,25 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   Monitor,
   Laptop,
+  ChevronUp,
+  ChevronDown,
+  MoreVertical,
+  Copy,
+  Bell,
+  User,
+  Menu,
+  ArrowRight,
+  FolderSync,
+  PlaySquare,
+  Terminal,
+  Cable,
+  LayoutGrid,
+  Plus,
+  Bookmark,
+  Headphones,
+  Grid,
+  X,
   RefreshCw,
-  Zap,
-  Shield,
-  MousePointer2,
-  Keyboard,
-  Layers,
-  Play,
-  Square,
-  Sparkles,
 } from "lucide-react";
 import type {
   KeymapMode,
@@ -22,79 +32,103 @@ import type {
   StreamTelemetry,
 } from "./types";
 
-const PRESETS: Array<{
-  id: QualityPreset;
-  name: string;
-  tag: string;
-  meta: string;
+interface QuickPreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  preset: QualityPreset;
   fps: number;
   bitrate: number;
-}> = [
+  virtualDisplay: boolean;
+  privacy: boolean;
+}
+
+const DEFAULT_QUICK_ITEMS: QuickPreset[] = [
   {
-    id: "true_color_office",
-    name: "真彩办公",
-    tag: "4:4:4",
-    meta: "HEVC 10-bit 4:4:4 · 120Hz · 80 Mbps",
+    id: "office444",
+    title: "真彩办公 4:4:4",
+    subtitle: "HEVC 10-bit 4:4:4 · 120Hz",
+    preset: "true_color_office",
     fps: 120,
     bitrate: 80000,
+    virtualDisplay: true,
+    privacy: false,
   },
   {
-    id: "smooth_low_bandwidth",
-    name: "流畅省流",
-    tag: "4:2:0",
-    meta: "HEVC/AV1 4:2:0 · 60Hz · 20 Mbps",
-    fps: 60,
-    bitrate: 20000,
-  },
-  {
-    id: "low_latency_gaming",
-    name: "极速低延迟",
-    tag: "120Hz",
-    meta: "最小抖动缓冲 · 120Hz · 100 Mbps",
+    id: "privacy-office",
+    title: "隐私超级屏",
+    subtitle: "自动熄灭物理屏 · 4:4:4",
+    preset: "true_color_office",
     fps: 120,
-    bitrate: 100000,
+    bitrate: 80000,
+    virtualDisplay: true,
+    privacy: true,
   },
 ];
 
+function WindowsFourPaneIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+      <rect x="0.8" y="0.8" width="4.6" height="4.6" rx="0.8" />
+      <rect x="6.6" y="0.8" width="4.6" height="4.6" rx="0.8" />
+      <rect x="0.8" y="6.6" width="4.6" height="4.6" rx="0.8" />
+      <rect x="6.6" y="6.6" width="4.6" height="4.6" rx="0.8" />
+    </svg>
+  );
+}
+
 export default function ConsoleView() {
-  const [tab, setTab] = useState<"devices" | "keymap">("devices");
   const [devices, setDevices] = useState<PeerDevice[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [navSection, setNavSection] = useState<"device" | "all" | "assist" | "fav">("device");
+  const [myDevOpen, setMyDevOpen] = useState(true);
+  const [assistOpen, setAssistOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
   const [privacyScreen, setPrivacyScreen] = useState(false);
+  const [quickItems, setQuickItems] = useState<QuickPreset[]>([]);
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
-  const [statusMsg, setStatusMsg] = useState("");
+  const [toast, setToast] = useState("");
+
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2400);
+  }
 
   async function refreshDevices() {
-    setLoading(true);
     try {
       const list = await invoke<PeerDevice[]>("discover_devices");
       setDevices(list);
+      if (!selectedId && list.length > 0) {
+        setSelectedId(list[0].id);
+      }
     } catch (e) {
-      setStatusMsg(`发现设备失败: ${String(e)}`);
-    } finally {
-      setLoading(false);
+      showToast(`设备扫描失败: ${String(e)}`);
     }
   }
 
   useEffect(() => {
     refreshDevices();
-    const timer = setInterval(async () => {
+    const t = setInterval(async () => {
       try {
-        const t = await invoke<StreamTelemetry>("get_stream_telemetry");
-        setTelemetry(t);
+        const res = await invoke<StreamTelemetry>("get_stream_telemetry");
+        setTelemetry(res);
       } catch {
-        // ignore outside tauri runtime
+        // ignore outside tauri
       }
-    }, 350);
-    return () => clearInterval(timer);
+    }, 500);
+    return () => clearInterval(t);
   }, []);
 
-  async function launchStream(dev: PeerDevice) {
-    const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0];
+  const currentDevice =
+    devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
+
+  async function launchDesktop(dev: PeerDevice, override?: Partial<QuickPreset>) {
+    const usePreset = override?.preset ?? preset;
     const cfg: StreamConfig = {
       host_name: dev.name,
       host_ip: dev.ip,
@@ -102,211 +136,421 @@ export default function ConsoleView() {
       media_port: dev.media_port,
       width: 2560,
       height: 1600,
-      fps: p.fps,
-      bitrate_kbps: p.bitrate,
-      preset,
+      fps: override?.fps ?? (usePreset === "smooth_low_bandwidth" ? 60 : 120),
+      bitrate_kbps: override?.bitrate ?? (usePreset === "smooth_low_bandwidth" ? 20000 : 80000),
+      preset: usePreset,
       mouse_mode: mouseMode,
       keymap_mode: keymapMode,
-      virtual_display: virtualDisplay,
-      privacy_screen: privacyScreen,
+      virtual_display: override?.virtualDisplay ?? virtualDisplay,
+      privacy_screen: override?.privacy ?? privacyScreen,
     };
     try {
       await invoke("open_stream_window", { config: cfg });
-      setStatusMsg(`已打开 ${dev.name} 原生 Metal 120Hz 渲染窗 + 悬浮球子窗`);
+      showToast(`已进入 ${dev.name} 虚拟屏 1 (120Hz 原生 Metal 窗)`);
     } catch (e) {
-      setStatusMsg(`启动失败: ${String(e)}`);
+      showToast(`连接失败: ${String(e)}`);
     }
   }
 
-  async function stopStream() {
-    try {
-      await invoke("close_stream_window");
-      setStatusMsg("已断开并回收原生串流窗与悬浮球");
-    } catch (e) {
-      setStatusMsg(String(e));
+  function addQuickPresets() {
+    if (quickItems.length === 0) {
+      setQuickItems(DEFAULT_QUICK_ITEMS);
+      showToast("已添加常用情景到快速启动");
+    } else {
+      showToast("已在快速启动中配置好情景");
     }
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Zap size={18} />
-          </div>
+    <div className="uu-shell">
+      {/* Left macOS Sidebar */}
+      <aside className="uu-sidebar">
+        <div className="uu-drag-spacer" data-tauri-drag-region />
+        <div className="uu-sidebar-scroll">
           <div>
-            <div className="brand-title">FastDesk</div>
-            <div className="brand-sub">Stage 0 · Metal 120Hz 原型</div>
-          </div>
-        </div>
+            <button className="uu-group-header" onClick={() => setMyDevOpen((v) => !v)}>
+              <span className="uu-group-left">
+                <Monitor size={15} strokeWidth={1.8} />
+                <span>我的设备</span>
+              </span>
+              {myDevOpen ? <ChevronUp size={14} color="#71717a" /> : <ChevronDown size={14} color="#71717a" />}
+            </button>
 
-        <nav className="nav-list">
-          <button
-            className={`nav-item ${tab === "devices" ? "active" : ""}`}
-            onClick={() => setTab("devices")}
-          >
-            <Monitor size={15} /> 我的设备
-          </button>
-          <button
-            className={`nav-item ${tab === "keymap" ? "active" : ""}`}
-            onClick={() => setTab("keymap")}
-          >
-            <Keyboard size={15} /> 2×2 快捷键矩阵
-          </button>
-        </nav>
+            {myDevOpen && (
+              <div className="uu-nav-items">
+                {devices.map((dev) => (
+                  <button
+                    key={dev.id}
+                    className={`uu-nav-row ${navSection === "device" && selectedId === dev.id ? "active" : ""}`}
+                    onClick={() => {
+                      setSelectedId(dev.id);
+                      setNavSection("device");
+                    }}
+                  >
+                    <span className={`uu-status-dot ${dev.online ? "online" : "offline"}`} />
+                    <span className={`uu-os-badge ${dev.os === "macos" ? "mac" : ""}`}>
+                      {dev.os === "macos" ? <Laptop size={12} /> : <WindowsFourPaneIcon />}
+                    </span>
+                    <span className="uu-device-label">{dev.name}</span>
+                  </button>
+                ))}
 
-        <div className="sidebar-foot">
-          <div style={{ color: "#e2e8f0", fontWeight: 600, marginBottom: 4 }}>
-            路线 A 架构已就绪
+                <button
+                  className={`uu-nav-row ${navSection === "all" ? "active" : ""}`}
+                  onClick={() => setNavSection("all")}
+                >
+                  <span className="uu-blue-icon">
+                    <Grid size={16} />
+                  </span>
+                  <span>全部设备</span>
+                </button>
+              </div>
+            )}
           </div>
-          原生 Metal 零拷贝渲染窗 + 48×48 透明跟随悬浮球子窗。点任意设备即可实测 120Hz 帧率、自由鼠标与 Cmd↔Ctrl 实时映射。
+
+          <div>
+            <button className="uu-group-header" onClick={() => setAssistOpen((v) => !v)}>
+              <span className="uu-group-left">
+                <Headphones size={15} strokeWidth={1.8} />
+                <span>远程协助</span>
+              </span>
+              {assistOpen ? <ChevronUp size={14} color="#71717a" /> : <ChevronDown size={14} color="#71717a" />}
+            </button>
+
+            {assistOpen && (
+              <div className="uu-nav-items">
+                <button
+                  className={`uu-nav-row ${navSection === "assist" ? "active" : ""}`}
+                  onClick={() => setNavSection("assist")}
+                >
+                  <span className="uu-blue-icon">
+                    <Monitor size={16} />
+                  </span>
+                  <span>开始协助</span>
+                </button>
+                <button
+                  className={`uu-nav-row ${navSection === "fav" ? "active" : ""}`}
+                  onClick={() => setNavSection("fav")}
+                >
+                  <span className="uu-blue-icon">
+                    <Bookmark size={16} />
+                  </span>
+                  <span>收藏设备</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
-      <main className="main-pane">
-        <div className="top-header">
-          <div>
-            <div className="page-title">
-              {tab === "devices" ? "远程设备与画质情景" : "2×2 跨系统快捷键映射"}
-            </div>
-            <div className="page-desc">
-              {tab === "devices"
-                ? "自动发现局域网 / Tailscale 节点，支持 Win↔Mac / Mac↔Mac / Win↔Win"
-                : "自动识别 (本机 OS, 远端 OS)，办公模式默认保留终端 Ctrl+C"}
-            </div>
+      {/* Right Main Pane */}
+      <main className="uu-main">
+        <header className="uu-header" data-tauri-drag-region>
+          <div className="uu-header-left">
+            {navSection === "device" && currentDevice ? (
+              <>
+                <span className={`uu-online-pill ${currentDevice.online ? "" : "offline"}`}>
+                  <span
+                    className={`uu-status-dot ${currentDevice.online ? "online" : "offline"}`}
+                  />
+                  {currentDevice.online ? "在线" : "离线"}
+                </span>
+                <span className="uu-header-title">{currentDevice.name}</span>
+                <button
+                  className="uu-dots-btn"
+                  title="查看节点详情"
+                  onClick={() =>
+                    showToast(
+                      `${currentDevice.ip}:${currentDevice.media_port} · ${currentDevice.codec_summary}`
+                    )
+                  }
+                >
+                  <MoreVertical size={16} />
+                </button>
+              </>
+            ) : (
+              <span className="uu-header-title">
+                {navSection === "all"
+                  ? "全部设备"
+                  : navSection === "assist"
+                  ? "直连与远程协助"
+                  : "收藏设备"}
+              </span>
+            )}
           </div>
-          <button className="btn" onClick={refreshDevices} disabled={loading}>
-            <RefreshCw size={14} /> {loading ? "扫描中..." : "刷新设备"}
-          </button>
-        </div>
 
-        {telemetry?.active && (
-          <div className="live-banner">
-            <div>
-              <strong>串流窗运行中：</strong>
-              {telemetry.host_name} · <strong>{telemetry.measured_fps.toFixed(1)} FPS</strong> (
-              {telemetry.frame_time_ms.toFixed(1)} ms) · {telemetry.width}×{telemetry.height} ·{" "}
-              {telemetry.last_shortcut}
-            </div>
-            <button className="btn btn-danger" onClick={stopStream}>
-              <Square size={13} /> 关闭串流窗
+          <div className="uu-header-actions">
+            <button
+              className="uu-circle-btn"
+              title="刷新 Tailscale 设备"
+              onClick={() => {
+                refreshDevices();
+                showToast("已刷新在线设备");
+              }}
+            >
+              <RefreshCw size={15} />
+            </button>
+            <button
+              className="uu-circle-btn"
+              title="复制设备地址"
+              onClick={() => {
+                if (currentDevice) {
+                  navigator.clipboard?.writeText(`${currentDevice.ip}:${currentDevice.media_port}`);
+                  showToast(`已复制 ${currentDevice.ip}:${currentDevice.media_port}`);
+                }
+              }}
+            >
+              <Copy size={15} />
+            </button>
+            <button
+              className="uu-circle-btn"
+              title="连接状态"
+              onClick={() =>
+                showToast(
+                  telemetry?.active
+                    ? `串流运行中 · ${telemetry.measured_fps.toFixed(0)} fps`
+                    : "当前无活跃串流会话"
+                )
+              }
+            >
+              <Bell size={15} />
+            </button>
+            <button
+              className="uu-circle-btn"
+              title="本机信息"
+              onClick={() => showToast("FastDesk · Mac↔Win / Mac↔Mac / Win↔Win")}
+            >
+              <User size={15} />
+            </button>
+            <button
+              className={`uu-circle-btn ${drawerOpen ? "active" : ""}`}
+              title="画质、超级屏与键位设置"
+              onClick={() => setDrawerOpen((v) => !v)}
+            >
+              <Menu size={16} />
             </button>
           </div>
-        )}
+        </header>
 
-        {tab === "devices" ? (
-          <>
-            <div className="preset-strip">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  className={`preset-card ${preset === p.id ? "selected" : ""}`}
-                  onClick={() => setPreset(p.id)}
-                >
-                  <div className="preset-name">
-                    <span>{p.name}</span>
-                    <span className="badge">{p.tag}</span>
-                  </div>
-                  <div className="preset-meta">{p.meta}</div>
-                </button>
-              ))}
-            </div>
-
-            <div className="toggle-bar">
-              <button
-                className={`chip ${virtualDisplay ? "on" : ""}`}
-                onClick={() => setVirtualDisplay((v) => !v)}
-              >
-                <Layers size={13} /> 自适应虚拟主屏（超级屏）
-              </button>
-              <button
-                className={`chip ${privacyScreen ? "on" : ""}`}
-                onClick={() => setPrivacyScreen((v) => !v)}
-              >
-                <Shield size={13} /> 隐私屏
-              </button>
-              <button
-                className={`chip ${mouseMode === "free_absolute" ? "on" : ""}`}
-                onClick={() =>
-                  setMouseMode((m) =>
-                    m === "free_absolute" ? "locked_relative" : "free_absolute"
-                  )
-                }
-              >
-                <MousePointer2 size={13} />
-                {mouseMode === "free_absolute" ? "自由鼠标（无缝移出）" : "相对锁定（游戏）"}
-              </button>
-              <button
-                className={`chip ${keymapMode === "office_smart" ? "on" : ""}`}
-                onClick={() =>
-                  setKeymapMode((k) =>
-                    k === "office_smart" ? "passthrough" : "office_smart"
-                  )
-                }
-              >
-                <Keyboard size={13} />
-                {keymapMode === "office_smart" ? "办公智能键位 (Cmd↔Ctrl)" : "物理键位直通"}
-              </button>
-            </div>
-
-            <div className="device-grid">
-              {devices.map((dev) => (
-                <div className="device-card" key={dev.id}>
-                  <div className="device-top">
-                    <div className="device-name">
-                      <span className={`dot ${dev.online ? "online" : "offline"}`} />
-                      {dev.os === "macos" ? <Laptop size={16} /> : <Monitor size={16} />}
-                      <span>{dev.name}</span>
-                    </div>
-                    <span className={`badge ${dev.apollo_ready ? "" : "muted"}`}>
-                      {dev.is_self
-                        ? "本机"
-                        : dev.apollo_ready
-                        ? `Apollo :${dev.media_port}`
-                        : dev.online
-                        ? "在线"
-                        : "离线"}
+        <div className="uu-content">
+          {navSection === "device" && currentDevice ? (
+            <>
+              {/* Hero Desktop Card (exact Screenshot 1 geometry) */}
+              <section className="uu-hero-card">
+                <div className="uu-hero-banner" onClick={() => launchDesktop(currentDevice)}>
+                  <div className="uu-hero-grid" />
+                  <div className="uu-hero-glow" />
+                  <div className="uu-hero-badge">
+                    <span className="uu-status-dot online" />
+                    <span>
+                      {currentDevice.apollo_ready
+                        ? `${currentDevice.codec_summary} · 120Hz`
+                        : `${currentDevice.ip} · 原生 Metal 120Hz`}
                     </span>
                   </div>
-
-                  <div className="device-meta">
-                    <div>
-                      IP: {dev.ip} ({dev.transport_kind} · {dev.os.toUpperCase()})
-                    </div>
-                    <div style={{ color: dev.apollo_ready ? "#7dd3fc" : undefined }}>
-                      {dev.codec_summary}
-                    </div>
+                  <div className="uu-enter-cta">
+                    <span>进入桌面</span>
+                    <ArrowRight size={17} />
                   </div>
+                </div>
 
-                  <div className="device-actions">
-                    <span style={{ fontSize: 11.5, color: "#64748b" }}>
-                      {dev.apollo_ready ? "4:4:4 10-bit 就绪" : "Probe 2 渲染窗可用"}
-                    </span>
-                    <button className="btn btn-primary" onClick={() => launchStream(dev)}>
-                      <Play size={13} /> 启动原生 120Hz 窗
+                <div className="uu-action-strip">
+                  <button
+                    className="uu-action-btn"
+                    onClick={() => showToast("文件传输与双向图文剪贴板将在 Stage 1 Sidecar 接入")}
+                  >
+                    <FolderSync size={15} strokeWidth={1.7} />
+                    <span>文件传输</span>
+                  </button>
+                  <button
+                    className={`uu-action-btn ${preset === "true_color_office" ? "active" : ""}`}
+                    onClick={() => {
+                      const next =
+                        preset === "true_color_office"
+                          ? "smooth_low_bandwidth"
+                          : "true_color_office";
+                      setPreset(next);
+                      showToast(
+                        next === "true_color_office"
+                          ? "已切换真彩模式 (HEVC 10-bit 4:4:4)"
+                          : "已切换流畅省流 (4:2:0)"
+                      );
+                    }}
+                  >
+                    <PlaySquare size={15} strokeWidth={1.7} />
+                    <span>真彩模式</span>
+                    <span className="uu-mini-tag">4:4:4</span>
+                  </button>
+                  <button
+                    className={`uu-action-btn ${virtualDisplay ? "active" : ""}`}
+                    onClick={() => {
+                      setVirtualDisplay((v) => !v);
+                      showToast(!virtualDisplay ? "已启用自适应虚拟主屏" : "已关闭虚拟主屏");
+                    }}
+                  >
+                    <Terminal size={15} strokeWidth={1.7} />
+                    <span>超级屏</span>
+                  </button>
+                  <button
+                    className={`uu-action-btn ${privacyScreen ? "active" : ""}`}
+                    onClick={() => {
+                      setPrivacyScreen((v) => !v);
+                      showToast(!privacyScreen ? "连入时将开启隐私屏" : "已关闭隐私屏");
+                    }}
+                  >
+                    <Cable size={15} strokeWidth={1.7} />
+                    <span>隐私屏</span>
+                  </button>
+                  <button
+                    className="uu-action-btn"
+                    title="更多设置"
+                    onClick={() => setDrawerOpen(true)}
+                  >
+                    <LayoutGrid size={16} strokeWidth={1.7} />
+                  </button>
+                </div>
+              </section>
+
+              {/* Quick Launch Section */}
+              <section>
+                <div className="uu-section-title">快速启动</div>
+                {quickItems.length === 0 ? (
+                  <div className="uu-quick-box" onClick={addQuickPresets}>
+                    <div className="uu-quick-plus">
+                      <Plus size={22} strokeWidth={1.8} />
+                    </div>
+                    <span style={{ fontSize: 13.5, color: "#3f3f46" }}>添加</span>
+                  </div>
+                ) : (
+                  <div className="uu-quick-grid">
+                    {quickItems.map((q) => (
+                      <button
+                        key={q.id}
+                        className="uu-quick-item"
+                        onClick={() => launchDesktop(currentDevice, q)}
+                      >
+                        <div style={{ fontSize: 13.5, fontWeight: 600, color: "#18181b" }}>
+                          {q.title}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#71717a" }}>{q.subtitle}</div>
+                      </button>
+                    ))}
+                    <button
+                      className="uu-quick-item"
+                      style={{
+                        borderStyle: "dashed",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "#71717a",
+                      }}
+                      onClick={() => setDrawerOpen(true)}
+                    >
+                      <Plus size={18} />
+                      <span style={{ fontSize: 12 }}>自定义情景</span>
                     </button>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            <section className="uu-all-grid">
+              {devices.map((dev) => (
+                <div
+                  key={dev.id}
+                  className="uu-all-card"
+                  onClick={() => {
+                    setSelectedId(dev.id);
+                    setNavSection("device");
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className={`uu-os-badge ${dev.os === "macos" ? "mac" : ""}`}>
+                        {dev.os === "macos" ? <Laptop size={12} /> : <WindowsFourPaneIcon />}
+                      </span>
+                      <span style={{ fontWeight: 600, fontSize: 14 }}>{dev.name}</span>
+                    </div>
+                    <span className={`uu-online-pill ${dev.online ? "" : "offline"}`}>
+                      <span className={`uu-status-dot ${dev.online ? "online" : "offline"}`} />
+                      {dev.online ? "在线" : "离线"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#71717a" }}>
+                    {dev.ip}:{dev.media_port} · {dev.codec_summary}
                   </div>
                 </div>
               ))}
-            </div>
+            </section>
+          )}
+        </div>
 
-            {statusMsg && (
-              <div style={{ fontSize: 12, color: "#93c5fd", display: "flex", alignItems: "center", gap: 6 }}>
-                <Sparkles size={13} /> {statusMsg}
+        {/* Settings Slide-Over Drawer */}
+        {drawerOpen && (
+          <div className="uu-drawer-mask" onClick={() => setDrawerOpen(false)}>
+            <div className="uu-drawer" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>偏好与连接设置</span>
+                <button className="uu-dots-btn" onClick={() => setDrawerOpen(false)}>
+                  <X size={16} />
+                </button>
               </div>
-            )}
-          </>
-        ) : (
-          <div className="device-card" style={{ gap: 14 }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>2×2 快捷键规则（已在 Rust `crates/input-map` 单测通过）</div>
-            <div className="device-meta" style={{ gap: 10, lineHeight: 1.7 }}>
-              <div>• <strong>Mac → Windows（办公智能）</strong>：Cmd+C/V/X/A/Z/S/F/T/W → 自动映射为 Ctrl+...；<strong>物理 Ctrl 原样透传给终端（Ctrl+C 绝不冲突）</strong>；Cmd+Q/H 本地保护不误关客户端。</div>
-              <div>• <strong>Windows → Mac（办公智能）</strong>：Ctrl+C/V/X/A/Z/S/F/T/W → 自动映射为 Cmd+...。</div>
-              <div>• <strong>Mac → Mac / Win → Win</strong>：原生键位 100% 透传，应用切换键可按需开关。</div>
-              <div>• <strong>验证方法</strong>：打开任意设备的原生 Metal 窗，按 <code>Cmd+C</code>、<code>Ctrl+C</code>、<code>Cmd+Q</code>，展开顶部悬浮球即可看到实时映射结果。</div>
+
+              <div className="uu-setting-row">
+                <span>真彩 4:4:4 (10-bit · 120Hz)</span>
+                <button
+                  className={`uu-switch ${preset === "true_color_office" ? "on" : ""}`}
+                  onClick={() =>
+                    setPreset((p) =>
+                      p === "true_color_office" ? "smooth_low_bandwidth" : "true_color_office"
+                    )
+                  }
+                />
+              </div>
+
+              <div className="uu-setting-row">
+                <span>自适应虚拟主屏（超级屏）</span>
+                <button
+                  className={`uu-switch ${virtualDisplay ? "on" : ""}`}
+                  onClick={() => setVirtualDisplay((v) => !v)}
+                />
+              </div>
+
+              <div className="uu-setting-row">
+                <span>隐私屏（自动遮蔽物理屏）</span>
+                <button
+                  className={`uu-switch ${privacyScreen ? "on" : ""}`}
+                  onClick={() => setPrivacyScreen((v) => !v)}
+                />
+              </div>
+
+              <div className="uu-setting-row">
+                <span>自由鼠标（移出窗口不锁死）</span>
+                <button
+                  className={`uu-switch ${mouseMode === "free_absolute" ? "on" : ""}`}
+                  onClick={() =>
+                    setMouseMode((m) =>
+                      m === "free_absolute" ? "locked_relative" : "free_absolute"
+                    )
+                  }
+                />
+              </div>
+
+              <div className="uu-setting-row">
+                <span>2×2 办公键位 (Cmd↔Ctrl 保留 Ctrl+C)</span>
+                <button
+                  className={`uu-switch ${keymapMode === "office_smart" ? "on" : ""}`}
+                  onClick={() =>
+                    setKeymapMode((k) =>
+                      k === "office_smart" ? "passthrough" : "office_smart"
+                    )
+                  }
+                />
+              </div>
             </div>
           </div>
         )}
+
+        {toast && <div className="uu-toast">{toast}</div>}
       </main>
     </div>
   );

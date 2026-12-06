@@ -36,16 +36,9 @@ fn open_stream_window(
             .map_err(|e| format!("failed to get orb ns_window: {e}"))?;
 
         let chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
-        let title = format!(
-            "FastDesk · {} ({}) — {} · {}Hz",
-            config.host_name,
-            config.host_ip,
-            if chroma444 { "HEVC 10-bit 4:4:4" } else { "HEVC 4:2:0" },
-            config.fps
-        );
+        let title = format!("FastDesk · {}", config.host_name);
 
         let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
-        // Replace any previous active stream cleanly
         slot.take();
 
         let handle = MacStreamHandle::open(
@@ -53,7 +46,7 @@ fn open_stream_window(
             config.host_name,
             config.host_os,
             1280.0,
-            800.0,
+            820.0,
             orb_ns,
             config.keymap_mode,
             config.mouse_mode,
@@ -99,6 +92,30 @@ fn set_orb_expanded(
 }
 
 #[tauri::command]
+fn toggle_fullscreen(state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.toggle_fullscreen();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.move_stream_by(dx, dy);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn update_stream_options(
     state: State<'_, AppState>,
     keymap_mode: KeymapMode,
@@ -106,6 +123,7 @@ fn update_stream_options(
     privacy_screen: bool,
     virtual_display: bool,
     chroma444: bool,
+    show_hud: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -117,6 +135,7 @@ fn update_stream_options(
                 privacy_screen,
                 virtual_display,
                 chroma444,
+                show_hud,
             );
         }
     }
@@ -137,6 +156,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         active: false,
         host_name: String::new(),
         chroma: "HEVC 10-bit 4:4:4".into(),
+        show_hud: true,
         mouse_mode: format!("{:?}", MouseMode::FreeAbsolute),
         keymap_mode: format!("{:?}", KeymapMode::OfficeSmart),
         ..Default::default()
@@ -170,6 +190,8 @@ fn main() {
             open_stream_window,
             close_stream_window,
             set_orb_expanded,
+            toggle_fullscreen,
+            move_stream_window,
             update_stream_options,
             get_stream_telemetry,
             local_os,

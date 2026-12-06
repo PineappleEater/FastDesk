@@ -14,6 +14,7 @@ struct FastDeskMacStats {
     mouse_inside: bool,
     mouse_norm_x: f64,
     mouse_norm_y: f64,
+    elapsed_secs: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -28,7 +29,14 @@ extern "C" {
         cb_ctx: *mut c_void,
     ) -> *mut c_void;
     fn fastdesk_mac_resize_orb(handle: *mut c_void, expanded: bool, width: f64, height: f64);
-    fn fastdesk_mac_set_visual_flags(handle: *mut c_void, privacy: bool, chroma444: bool);
+    fn fastdesk_mac_toggle_fullscreen(handle: *mut c_void);
+    fn fastdesk_mac_move_stream_by(handle: *mut c_void, dx: f64, dy: f64);
+    fn fastdesk_mac_set_visual_flags(
+        handle: *mut c_void,
+        privacy: bool,
+        chroma444: bool,
+        show_hud: bool,
+    );
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -45,6 +53,7 @@ struct SharedCallbackState {
     privacy_screen: bool,
     virtual_display: bool,
     chroma444: bool,
+    show_hud: bool,
     last_shortcut: String,
     closed: bool,
 }
@@ -87,14 +96,20 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
     }
 }
 
+extern "C" fn release_cb_state(ctx: *mut c_void) {
+    if !ctx.is_null() {
+        unsafe {
+            let _ = Arc::from_raw(ctx as *const Mutex<SharedCallbackState>);
+        }
+    }
+}
+
 pub struct MacStreamHandle {
     raw: *mut c_void,
     cb_state: Arc<Mutex<SharedCallbackState>>,
-    // Keep raw pointer alive until Drop
     cb_state_ptr: *const Mutex<SharedCallbackState>,
 }
 
-// SAFETY: All AppKit operations inside objc/metal_window.m dispatch onto the main queue.
 unsafe impl Send for MacStreamHandle {}
 unsafe impl Sync for MacStreamHandle {}
 
@@ -121,7 +136,8 @@ impl MacStreamHandle {
             privacy_screen,
             virtual_display,
             chroma444,
-            last_shortcut: "等待按键测试 (试按 Cmd+C / Ctrl+C / Cmd+Q)".into(),
+            show_hud: true,
+            last_shortcut: String::new(),
             closed: false,
         }));
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_state));
@@ -137,7 +153,7 @@ impl MacStreamHandle {
                 cb_state_ptr as *mut c_void,
             )
         };
-        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444) };
+        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true) };
         Self {
             raw,
             cb_state,
@@ -152,6 +168,20 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn toggle_fullscreen(&self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_toggle_fullscreen(self.raw);
+        }
+    }
+
+    pub fn move_stream_by(&self, dx: f64, dy: f64) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_move_stream_by(self.raw, dx, dy);
+        }
+    }
+
     pub fn update_options(
         &self,
         keymap_mode: KeymapMode,
@@ -159,6 +189,7 @@ impl MacStreamHandle {
         privacy_screen: bool,
         virtual_display: bool,
         chroma444: bool,
+        show_hud: bool,
     ) {
         if let Ok(mut g) = self.cb_state.lock() {
             g.keymap_mode = keymap_mode;
@@ -166,10 +197,11 @@ impl MacStreamHandle {
             g.privacy_screen = privacy_screen;
             g.virtual_display = virtual_display;
             g.chroma444 = chroma444;
+            g.show_hud = show_hud;
         }
         #[cfg(target_os = "macos")]
         unsafe {
-            fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444);
+            fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444, show_hud);
         }
     }
 
@@ -195,19 +227,13 @@ impl MacStreamHandle {
             mouse_inside: stats.mouse_inside,
             mouse_norm_x: (stats.mouse_norm_x * 1000.0).round() / 1000.0,
             mouse_norm_y: (stats.mouse_norm_y * 1000.0).round() / 1000.0,
+            elapsed_secs: stats.elapsed_secs,
+            show_hud: g.show_hud,
             last_shortcut: g.last_shortcut.clone(),
             mouse_mode: format!("{:?}", g.mouse_mode),
             keymap_mode: format!("{:?}", g.keymap_mode),
             privacy_screen: g.privacy_screen,
             virtual_display: g.virtual_display,
-        }
-    }
-}
-
-extern "C" fn release_cb_state(ctx: *mut c_void) {
-    if !ctx.is_null() {
-        unsafe {
-            let _ = Arc::from_raw(ctx as *const Mutex<SharedCallbackState>);
         }
     }
 }
