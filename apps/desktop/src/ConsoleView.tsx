@@ -810,7 +810,7 @@ export default function ConsoleView({
                   )}
                   <div className="fd-hero-vignette" />
 
-                  <div className="fd-hero-topmeta">
+                  <div className={`fd-hero-topmeta ${previewLoading ? "loading" : ""}`}>
                     <span className="fd-preview-tag">
                       {!currentDevice.online
                         ? "离线缓存"
@@ -840,7 +840,7 @@ export default function ConsoleView({
                   <div className="fd-enter-cta">
                     <span>{connecting ? "正在连接..." : "进入桌面"}</span>
                     <span className="fd-enter-arrow">
-                      <ArrowRight size={15} strokeWidth={1.8} />
+                      <ArrowRight size={19} strokeWidth={1.6} />
                     </span>
                   </div>
                 </div>

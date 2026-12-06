@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(target_os = "macos")]
 use fastdesk_render_mac::{
     get_main_screen_pixels, send_special_combo as mac_send_special_combo, set_nswindow_appearance,
-    MacStreamHandle,
+    stop_moonlight_sync, MacStreamHandle,
 };
 
 struct ActiveSessionMeta {
@@ -56,6 +56,7 @@ struct PortForwardProc {
 struct AppState {
     #[cfg(target_os = "macos")]
     stream: Mutex<Option<MacStreamHandle>>,
+    session_op_lock: tauri::async_runtime::Mutex<()>,
     meta: Mutex<Option<ActiveSessionMeta>>,
     peer_links: Mutex<HashMap<String, (String, String)>>,
     theme_mode: Mutex<i32>,
@@ -212,6 +213,28 @@ async fn open_stream_window(
 ) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
+        let _op_guard = state.session_op_lock.lock().await;
+        let _ = state.take_stop_meta();
+        let prev_cancel = {
+            let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
+            if let Some(prev) = slot.take() {
+                let c = prev.take_cancel_on_close();
+                drop(prev);
+                Some(c)
+            } else {
+                None
+            }
+        };
+        if let Some(cancel_info) = prev_cancel {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                stop_moonlight_sync();
+                if let Some((cip, chp)) = cancel_info {
+                    let _ = cancel_session(&cip, chp);
+                }
+            })
+            .await;
+        }
+
         if config.width == 0 || config.height == 0 {
             let (sw, sh) = get_main_screen_pixels();
             config.width = sw;
@@ -366,6 +389,7 @@ async fn reconfigure_stream(
 ) -> Result<Value, String> {
     #[cfg(target_os = "macos")]
     {
+        let _op_guard = state.session_op_lock.lock().await;
         let (mut cfg, link_mode, sidecar_port) = {
             let g = state.meta.lock().map_err(|e| e.to_string())?;
             let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
@@ -392,6 +416,7 @@ async fn reconfigure_stream(
         let ip = cfg.host_ip.clone();
         let port = cfg.media_port;
         let launched = tauri::async_runtime::spawn_blocking(move || {
+            stop_moonlight_sync();
             let https_port = port.saturating_sub(5);
             let _ = cancel_session(&ip, https_port);
             launch_desktop_session(&ip, port, tw, th, fps, eff_bitrate, virtual_display)
@@ -441,6 +466,7 @@ async fn reconfigure_stream(
 
 #[tauri::command]
 async fn close_stream_window(state: State<'_, AppState>) -> Result<(), String> {
+    let _op_guard = state.session_op_lock.lock().await;
     let target = state.take_stop_meta();
     let auto_lock = state.auto_lock_on_disconnect.lock().map(|g| *g).unwrap_or(false);
     let was_muted = state
@@ -455,8 +481,23 @@ async fn close_stream_window(state: State<'_, AppState>) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
-        slot.take();
+        let prev_cancel = {
+            let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
+            slot.take().map(|prev| {
+                let c = prev.take_cancel_on_close();
+                drop(prev);
+                c
+            })
+        };
+        if let Some(cancel_info) = prev_cancel {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                stop_moonlight_sync();
+                if let Some((cip, chp)) = cancel_info {
+                    let _ = cancel_session(&cip, chp);
+                }
+            })
+            .await;
+        }
     }
 
     if let Some((ip, sport)) = target {
@@ -1075,6 +1116,7 @@ fn main() {
         .manage(AppState {
             #[cfg(target_os = "macos")]
             stream: Mutex::new(None),
+            session_op_lock: tauri::async_runtime::Mutex::new(()),
             meta: Mutex::new(None),
             peer_links: Mutex::new(HashMap::new()),
             theme_mode: Mutex::new(0),

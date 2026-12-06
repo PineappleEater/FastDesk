@@ -117,6 +117,7 @@ extern "C" {
     fn fastdesk_mac_send_special_combo(combo_id: i32);
     fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
+    fn fastdesk_mac_stop_moonlight_sync();
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -223,8 +224,9 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
     }
     let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
     let cancel_target = if let Ok(mut guard) = state.lock() {
+        let was_closed = guard.closed;
         guard.closed = true;
-        if !guard.host_ip.is_empty() && guard.https_port > 0 {
+        if !was_closed && !guard.host_ip.is_empty() && guard.https_port > 0 {
             Some((guard.host_ip.clone(), guard.https_port))
         } else {
             None
@@ -480,6 +482,17 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
+        if let Ok(mut g) = self.cb_state.lock() {
+            let was_closed = g.closed;
+            g.closed = true;
+            if !was_closed && !g.host_ip.is_empty() && g.https_port > 0 {
+                return Some((g.host_ip.clone(), g.https_port));
+            }
+        }
+        None
+    }
+
     pub fn telemetry(&self) -> StreamTelemetry {
         let mut stats = FastDeskMacStats::default();
         #[cfg(target_os = "macos")]
@@ -549,6 +562,13 @@ pub fn send_special_combo(combo_id: i32) {
     }
 }
 
+pub fn stop_moonlight_sync() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        fastdesk_mac_stop_moonlight_sync();
+    }
+}
+
 pub fn get_main_screen_pixels() -> (u32, u32) {
     #[cfg(target_os = "macos")]
     {
@@ -567,15 +587,7 @@ pub fn get_main_screen_pixels() -> (u32, u32) {
 
 impl Drop for MacStreamHandle {
     fn drop(&mut self) {
-        let cancel_target = if let Ok(g) = self.cb_state.lock() {
-            if !g.host_ip.is_empty() && g.https_port > 0 {
-                Some((g.host_ip.clone(), g.https_port))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let cancel_target = self.take_cancel_on_close();
         if let Some((ip, https_port)) = cancel_target {
             std::thread::spawn(move || {
                 let _ = cancel_session(&ip, https_port);
@@ -608,6 +620,47 @@ mod live_decode_tests {
 
     extern "C" {
         fn fd_ml_probe_live_decode(params: *const FastDeskMoonlightParams, seconds: i32) -> i32;
+        fn fd_ml_probe_session_step(
+            params: *const FastDeskMoonlightParams,
+            seconds: i32,
+            keep_running: bool,
+        ) -> i32;
+    }
+
+    struct OwnedProbeParams {
+        _addr: CString,
+        _app: CString,
+        _gfe: CString,
+        _rtsp: CString,
+        raw: FastDeskMoonlightParams,
+    }
+
+    fn build_probe_params(l: &LaunchSessionInfo, chroma444: bool) -> OwnedProbeParams {
+        let _addr = CString::new(l.ip.as_str()).unwrap();
+        let _app = CString::new(l.app_version.as_str()).unwrap();
+        let _gfe = CString::new(l.gfe_version.as_str()).unwrap();
+        let _rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+        let raw = FastDeskMoonlightParams {
+            address: _addr.as_ptr(),
+            app_version: _app.as_ptr(),
+            gfe_version: _gfe.as_ptr(),
+            rtsp_session_url: _rtsp.as_ptr(),
+            codec_mask: l.codec_mask as i32,
+            width: l.width as i32,
+            height: l.height as i32,
+            fps: l.fps as i32,
+            bitrate_kbps: l.bitrate_kbps as i32,
+            chroma444,
+            rikey: l.rikey,
+            rikey_id: l.rikey_id,
+        };
+        OwnedProbeParams {
+            _addr,
+            _app,
+            _gfe,
+            _rtsp,
+            raw,
+        }
     }
 
     #[test]
@@ -621,29 +674,46 @@ mod live_decode_tests {
             "Launched live session: rtsp={} codec_mask=0x{:x}",
             l.rtsp_session_url, l.codec_mask
         );
-        let c_addr = CString::new(l.ip.as_str()).unwrap();
-        let c_app = CString::new(l.app_version.as_str()).unwrap();
-        let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
-        let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
-        let params = FastDeskMoonlightParams {
-            address: c_addr.as_ptr(),
-            app_version: c_app.as_ptr(),
-            gfe_version: c_gfe.as_ptr(),
-            rtsp_session_url: c_rtsp.as_ptr(),
-            codec_mask: l.codec_mask as i32,
-            width: l.width as i32,
-            height: l.height as i32,
-            fps: l.fps as i32,
-            bitrate_kbps: l.bitrate_kbps as i32,
-            chroma444: true,
-            rikey: l.rikey,
-            rikey_id: l.rikey_id,
-        };
-        let decoded = unsafe { fd_ml_probe_live_decode(&params, 4) };
+        let p = build_probe_params(&l, true);
+        let decoded = unsafe { fd_ml_probe_live_decode(&p.raw, 4) };
         let _ = cancel_session(&l.ip, l.https_port);
         assert!(
             decoded > 0,
             "Live HEVC 10-bit 4:4:4 decode failed (rc={decoded})"
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_live_reconfigure_restart_win5090() {
+        let ip = "100.126.239.125";
+        let port = 27989u16;
+
+        // Phase 1: Start 2560x1600@120 and keep it actively receiving/decoding
+        stop_moonlight_sync();
+        let _ = cancel_session(ip, port.saturating_sub(5));
+        let l1 = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+            .expect("phase 1 launch_desktop_session failed");
+        let p1 = build_probe_params(&l1, true);
+        let d1 = unsafe { fd_ml_probe_session_step(&p1.raw, 3, true) };
+        assert!(d1 > 0, "phase 1 decode failed (rc={d1})");
+
+        // Phase 2: Hot-replace active stream WITHOUT calling stop first (reproduces crash fix)
+        let _ = cancel_session(&l1.ip, l1.https_port);
+        let l2 = launch_desktop_session(ip, port, 1920, 1080, 60, 40000, true)
+            .expect("phase 2 launch_desktop_session failed");
+        let p2 = build_probe_params(&l2, true);
+        let d2 = unsafe { fd_ml_probe_session_step(&p2.raw, 4, false) };
+        let _ = cancel_session(&l2.ip, l2.https_port);
+        assert!(d2 > 0, "phase 2 hot-restart decode failed (rc={d2})");
+
+        // Phase 3: Clean stop -> fresh relaunch at 2560x1600@120
+        stop_moonlight_sync();
+        let l3 = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+            .expect("phase 3 launch_desktop_session failed");
+        let p3 = build_probe_params(&l3, true);
+        let d3 = unsafe { fd_ml_probe_live_decode(&p3.raw, 3) };
+        let _ = cancel_session(&l3.ip, l3.https_port);
+        assert!(d3 > 0, "phase 3 clean relaunch decode failed (rc={d3})");
     }
 }

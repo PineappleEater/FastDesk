@@ -73,6 +73,8 @@ typedef struct {
 
 // Implemented in moonlight_engine.m
 void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params);
+void fd_ml_stop_async(void);
+void fd_ml_stop_sync(void);
 void fd_ml_stop(void);
 void fd_ml_set_audio_muted(bool muted);
 void fd_ml_send_mouse_pos(short x, short y, short refW, short refH);

@@ -912,9 +912,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     }
     [self cancelFsHideTimer];
     [_metalView stopDisplayLink];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        fd_ml_stop();
-    });
+    fd_ml_stop_async();
     NSWindow *orb = _orbWindow;
     if (orb) {
         orb.alphaValue = 1.0;
@@ -1231,15 +1229,17 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
     }
 }
 
+void fastdesk_mac_stop_moonlight_sync(void) {
+    fd_ml_stop_sync();
+}
+
 void fastdesk_mac_close_stream(void *handle, void (*release_cb)(void *), void *cb_ctx) {
     if (!handle) {
         if (release_cb) release_cb(cb_ctx);
         return;
     }
     FastDeskWindowController *ctrl = (__bridge_transfer FastDeskWindowController *)handle;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        fd_ml_stop();
-    });
+    fd_ml_stop_async();
     fd_run_on_main(^{
         atomic_store(&ctrl->_active, false);
         if (ctrl->_isFullScreen) {

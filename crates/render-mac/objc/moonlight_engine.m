@@ -491,22 +491,26 @@ static dispatch_queue_t ml_lifecycle_queue(void) {
     return q;
 }
 
-static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
+// Mutated strictly on ml_lifecycle_queue() so LiStartConnection and LiStopConnection
+// are serialized 1:1 and never overlap or double-stop across threads.
+static bool g_li_active = false;
 static _Atomic uint64_t g_session_gen = 0;
 
-static void fd_ml_stop_locked_impl(void) {
-    pthread_mutex_lock(&g_lifecycle_lock);
-    bool was = atomic_exchange(&g_running, false);
+static void fd_ml_stop_on_queue(void) {
+    atomic_store(&g_running, false);
     atomic_store(&g_connected, false);
-    if (was) {
+    if (g_li_active) {
         LiInterruptConnection();
         LiStopConnection();
+        g_li_active = false;
     }
+    g_view = nil;
     set_status("已断开");
-    pthread_mutex_unlock(&g_lifecycle_lock);
 }
 
-void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params) {
+static void fd_ml_start_impl(id<FastDeskVideoTarget> view,
+                             const FastDeskMoonlightParams *params,
+                             int (*submit_fn)(PDECODE_UNIT)) {
     if (!params) return;
 
     uint64_t myGen = atomic_fetch_add(&g_session_gen, 1) + 1;
@@ -515,15 +519,16 @@ void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightPara
     NSString *gfeVer = [NSString stringWithUTF8String:params->gfe_version ?: "3.23.0.74"];
     NSString *rtsp = [NSString stringWithUTF8String:params->rtsp_session_url ?: ""];
     FastDeskMoonlightParams copy = *params;
+    int (*effectiveSubmit)(PDECODE_UNIT) = submit_fn ? submit_fn : ml_dr_submit_decode_unit;
 
-    if (atomic_load(&g_running)) {
-        atomic_store(&g_running, false);
-        atomic_store(&g_connected, false);
-        LiInterruptConnection();
-    }
+    // Immediately quiet callbacks and interrupt any active wait/handshake;
+    // actual LiStopConnection() runs unconditionally on ml_lifecycle_queue() via g_li_active.
+    atomic_store(&g_running, false);
+    atomic_store(&g_connected, false);
+    LiInterruptConnection();
 
     dispatch_async(ml_lifecycle_queue(), ^{
-        fd_ml_stop_locked_impl();
+        fd_ml_stop_on_queue();
         if (atomic_load(&g_session_gen) != myGen) {
             return;
         }
@@ -587,7 +592,7 @@ void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightPara
         LiInitializeVideoCallbacks(&dr);
         dr.setup = ml_dr_setup;
         dr.cleanup = ml_dr_cleanup;
-        dr.submitDecodeUnit = ml_dr_submit_decode_unit;
+        dr.submitDecodeUnit = effectiveSubmit;
         dr.capabilities = CAPABILITY_DIRECT_SUBMIT |
                           CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
                           CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
@@ -600,16 +605,52 @@ void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightPara
         ar.capabilities = CAPABILITY_DIRECT_SUBMIT;
 
         int rc = LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
-        if (rc != 0) {
+        if (rc == 0) {
+            g_li_active = true;
+            // If another start/stop superseded us during RTSP handshake, tear down immediately.
+            if (atomic_load(&g_session_gen) != myGen) {
+                fd_ml_stop_on_queue();
+            }
+        } else {
+            // LiStartConnection's Cleanup label already called LiStopConnection() on error.
+            g_li_active = false;
             atomic_store(&g_connected, false);
             atomic_store(&g_running, false);
         }
     });
 }
 
-void fd_ml_stop(void) {
+void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params) {
+    fd_ml_start_impl(view, params, ml_dr_submit_decode_unit);
+}
+
+void fd_ml_stop_async(void) {
     atomic_fetch_add(&g_session_gen, 1);
-    fd_ml_stop_locked_impl();
+    atomic_store(&g_running, false);
+    atomic_store(&g_connected, false);
+    LiInterruptConnection();
+    dispatch_async(ml_lifecycle_queue(), ^{
+        fd_ml_stop_on_queue();
+    });
+}
+
+void fd_ml_stop_sync(void) {
+    if ([NSThread isMainThread]) {
+        // Never block main thread on ml_lifecycle_queue: VideoReceiveThreadProc may dispatch_sync(main).
+        fd_ml_stop_async();
+        return;
+    }
+    atomic_fetch_add(&g_session_gen, 1);
+    atomic_store(&g_running, false);
+    atomic_store(&g_connected, false);
+    LiInterruptConnection();
+    dispatch_sync(ml_lifecycle_queue(), ^{
+        fd_ml_stop_on_queue();
+    });
+}
+
+void fd_ml_stop(void) {
+    fd_ml_stop_sync();
 }
 
 void fd_ml_set_audio_muted(bool muted) {
@@ -657,6 +698,7 @@ void fd_ml_send_special_combo(int combo_id) {
             LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, mods);
             LiSendKeyboardEvent(0x2E, KEY_ACTION_DOWN, mods);
             usleep(25000);
+            if (!atomic_load(&g_connected)) return;
             LiSendKeyboardEvent(0x2E, KEY_ACTION_UP, mods);
             LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, MODIFIER_CTRL);
             LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
@@ -667,6 +709,7 @@ void fd_ml_send_special_combo(int combo_id) {
             LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, mods);
             LiSendKeyboardEvent(0x1B, KEY_ACTION_DOWN, mods);
             usleep(25000);
+            if (!atomic_load(&g_connected)) return;
             LiSendKeyboardEvent(0x1B, KEY_ACTION_UP, mods);
             LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, MODIFIER_CTRL);
             LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
@@ -675,6 +718,7 @@ void fd_ml_send_special_combo(int combo_id) {
             LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
             LiSendKeyboardEvent(0x44, KEY_ACTION_DOWN, MODIFIER_META);
             usleep(25000);
+            if (!atomic_load(&g_connected)) return;
             LiSendKeyboardEvent(0x44, KEY_ACTION_UP, MODIFIER_META);
             LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
         } else if (combo_id == 3) {
@@ -682,6 +726,7 @@ void fd_ml_send_special_combo(int combo_id) {
             LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
             LiSendKeyboardEvent(0x4C, KEY_ACTION_DOWN, MODIFIER_META);
             usleep(25000);
+            if (!atomic_load(&g_connected)) return;
             LiSendKeyboardEvent(0x4C, KEY_ACTION_UP, MODIFIER_META);
             LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
         }
@@ -842,98 +887,62 @@ static int probe_submit_du(PDECODE_UNIT du) {
     return rc;
 }
 
-int fd_ml_probe_live_decode(const FastDeskMoonlightParams *params, int seconds) {
-    if (!params) return -1;
-    FastDeskProbeTarget *target = [[FastDeskProbeTarget alloc] init];
-    g_view = target;
-    atomic_store(&g_running, true);
-    atomic_store(&g_connected, false);
-    atomic_store(&g_probe_vt_decoded, 0);
-    atomic_store(&g_probe_vt_luma, 0.0);
-
-    SERVER_INFORMATION sinfo;
-    LiInitializeServerInformation(&sinfo);
-    sinfo.address = params->address;
-    sinfo.serverInfoAppVersion = params->app_version;
-    sinfo.serverInfoGfeVersion = params->gfe_version;
-    sinfo.rtspSessionUrl = params->rtsp_session_url;
-    sinfo.serverCodecModeSupport = params->codec_mask;
-
-    STREAM_CONFIGURATION scfg;
-    LiInitializeStreamConfiguration(&scfg);
-    scfg.width = params->width;
-    scfg.height = params->height;
-    scfg.fps = params->fps;
-    scfg.bitrate = params->bitrate_kbps;
-    scfg.packetSize = 1024;
-    scfg.streamingRemotely = STREAM_CFG_AUTO;
-    scfg.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
-    scfg.colorSpace = COLORSPACE_REC_709;
-    scfg.colorRange = COLOR_RANGE_FULL;
-    scfg.encryptionFlags = ENCFLG_NONE;
-    scfg.supportedVideoFormats = params->chroma444
-        ? (VIDEO_FORMAT_H265_REXT10_444 | VIDEO_FORMAT_H265_REXT8_444 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
-        : (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264);
-    memcpy(scfg.remoteInputAesKey, params->rikey, 16);
-    uint32_t ivBe = CFSwapInt32HostToBig(params->rikey_id);
-    memset(scfg.remoteInputAesIv, 0, 16);
-    memcpy(scfg.remoteInputAesIv, &ivBe, 4);
-
-    CONNECTION_LISTENER_CALLBACKS cl;
-    LiInitializeConnectionCallbacks(&cl);
-    cl.stageStarting = ml_cl_stage_starting;
-    cl.stageFailed = ml_cl_stage_failed;
-    cl.connectionStarted = ml_cl_connection_started;
-    cl.connectionTerminated = ml_cl_connection_terminated;
-    cl.logMessage = ml_cl_log;
-
-    DECODER_RENDERER_CALLBACKS dr;
-    LiInitializeVideoCallbacks(&dr);
-    dr.setup = ml_dr_setup;
-    dr.cleanup = ml_dr_cleanup;
-    dr.submitDecodeUnit = probe_submit_du;
-    dr.capabilities = CAPABILITY_DIRECT_SUBMIT |
-                      CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
-                      CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
-
-    AUDIO_RENDERER_CALLBACKS ar;
-    LiInitializeAudioCallbacks(&ar);
-    ar.init = ml_ar_init;
-    ar.cleanup = ml_ar_cleanup;
-    ar.decodeAndPlaySample = ml_ar_decode_and_play;
-    ar.capabilities = CAPABILITY_DIRECT_SUBMIT;
-
-    int rc = LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
-    if (rc != 0) {
-        fprintf(stderr, "[FastDesk Probe] LiStartConnection failed: %d (%s)\n", rc, g_status_text);
-        atomic_store(&g_running, false);
-        return -2;
-    }
-
-    for (int i = 0; i < seconds * 10; i++) {
-        usleep(100000);
-        // Pump main runloop briefly so dispatch_async(main) runs if needed
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    }
-
-    AVSampleBufferDisplayLayer *layer = target.layer;
-    long layerStatus = (long)layer.status;
-    NSString *layerErr = layer.error ? layer.error.localizedDescription : @"none";
-    int vtDecoded = atomic_load(&g_probe_vt_decoded);
-    double vtLuma = atomic_load(&g_probe_vt_luma);
-    fprintf(stderr,
-            "[FastDesk Probe SUMMARY] connected=%d codec=%s fps=%.1f mbps=%.1f avsbdl_status=%ld avsbdl_err=%s recreates=%d vt_decoded=%d vt_avg_byte=%.2f\n",
-            atomic_load(&g_connected), g_codec_label, atomic_load(&g_dec_fps), atomic_load(&g_dec_mbps),
-            layerStatus, layerErr.UTF8String, target.recreates, vtDecoded, vtLuma);
-
-    fd_ml_stop();
+static void probe_cleanup_vt(void) {
     if (g_probe_vt_session) {
         VTDecompressionSessionWaitForAsynchronousFrames(g_probe_vt_session);
         VTDecompressionSessionInvalidate(g_probe_vt_session);
         CFRelease(g_probe_vt_session);
         g_probe_vt_session = NULL;
     }
-    if (g_probe_vt_fmt) { CFRelease(g_probe_vt_fmt); g_probe_vt_fmt = NULL; }
-    g_view = nil;
+    if (g_probe_vt_fmt) {
+        CFRelease(g_probe_vt_fmt);
+        g_probe_vt_fmt = NULL;
+    }
+}
+
+int fd_ml_probe_session_step(const FastDeskMoonlightParams *params, int seconds, bool keep_running) {
+    if (!params) return -1;
+    static FastDeskProbeTarget *s_target = nil;
+    if (!s_target) {
+        s_target = [[FastDeskProbeTarget alloc] init];
+    }
+    if (!keep_running) {
+        // Caller may invoke step while an earlier stream is still running (hot-restart test).
+    }
+
+    atomic_store(&g_probe_vt_decoded, 0);
+    atomic_store(&g_probe_vt_luma, 0.0);
+    probe_cleanup_vt();
+
+    fd_ml_start_impl(s_target, params, probe_submit_du);
+
+    // Wait up to `seconds` for connection + frames to decode (and at least 1.5s of active streaming).
+    int maxTicks = seconds * 10;
+    for (int i = 0; i < maxTicks; i++) {
+        usleep(100000);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+
+    AVSampleBufferDisplayLayer *layer = s_target.layer;
+    long layerStatus = (long)layer.status;
+    NSString *layerErr = layer.error ? layer.error.localizedDescription : @"none";
+    int vtDecoded = atomic_load(&g_probe_vt_decoded);
+    double vtLuma = atomic_load(&g_probe_vt_luma);
+    fprintf(stderr,
+            "[FastDesk Probe SUMMARY keep=%d] connected=%d codec=%s fps=%.1f mbps=%.1f avsbdl_status=%ld avsbdl_err=%s recreates=%d vt_decoded=%d vt_avg_byte=%.2f\n",
+            keep_running ? 1 : 0, atomic_load(&g_connected), g_codec_label,
+            atomic_load(&g_dec_fps), atomic_load(&g_dec_mbps),
+            layerStatus, layerErr.UTF8String, s_target.recreates, vtDecoded, vtLuma);
+
+    if (!keep_running) {
+        fd_ml_stop_sync();
+        probe_cleanup_vt();
+        s_target = nil;
+    }
     return (layerStatus != AVQueuedSampleBufferRenderingStatusFailed && vtDecoded > 0) ? vtDecoded : -3;
+}
+
+int fd_ml_probe_live_decode(const FastDeskMoonlightParams *params, int seconds) {
+    fd_ml_stop_sync();
+    return fd_ml_probe_session_step(params, seconds, false);
 }
