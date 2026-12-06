@@ -104,10 +104,19 @@ function HeroFallbackBackdrop() {
 function linkLabel(dev: PeerDevice): string {
   if (!dev.online) return "离线";
   if (dev.is_self) return "本机";
-  if (dev.link_mode === "relay") return "加密中继";
+  if (dev.link_mode === "relay") {
+    return dev.rtt_ms ? `加密中继 ${dev.rtt_ms}ms` : "加密中继";
+  }
   if (dev.link_mode === "lan") return dev.rtt_ms ? `局域网 ${dev.rtt_ms}ms` : "局域网直连";
   if (dev.link_mode === "campus") return dev.rtt_ms ? `校园网 ${dev.rtt_ms}ms` : "校园网直连";
   return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : "P2P 直连";
+}
+
+function formatPeerEndpoint(ip: string, port: number): string {
+  if (ip.length > 24 && !ip.includes(".")) {
+    return `${ip.slice(0, 6)}…${ip.slice(-4)}:${port}`;
+  }
+  return `${ip}:${port}`;
 }
 
 function formatBytes(n: number): string {
@@ -191,6 +200,9 @@ export default function ConsoleView({
   >({});
   const [previewLoading, setPreviewLoading] = useState(false);
   const [refreshingNodes, setRefreshingNodes] = useState(false);
+  const [probingLatency, setProbingLatency] = useState(false);
+  const [latencyUpdatedBadge, setLatencyUpdatedBadge] = useState(false);
+  const latencyBadgeTimer = useRef<number | null>(null);
 
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const [toast, setToast] = useState("");
@@ -311,6 +323,9 @@ export default function ConsoleView({
   async function refreshDevices() {
     setRefreshingNodes(true);
     try {
+      const prevSelectedName = devices
+        .find((d) => d.id === selectedId)
+        ?.name?.toLowerCase();
       const [list, net, scr] = await Promise.all([
         invoke<PeerDevice[]>("discover_devices"),
         invoke<NetworkStatus>("get_network_status").catch(() => null),
@@ -319,17 +334,72 @@ export default function ConsoleView({
       setDevices(list);
       if (net) setNetworkStatus(net);
       if (scr) setScreenPx(scr);
-      const preferred =
-        list.find((d) => !d.is_self && d.online) ??
-        list.find((d) => !d.is_self) ??
-        list[0];
-      if (!selectedId && preferred) {
-        setSelectedId(preferred.id);
+      const keepExact = selectedId ? list.find((d) => d.id === selectedId) : undefined;
+      const keepByName =
+        !keepExact && prevSelectedName
+          ? list.find((d) => d.name.toLowerCase() === prevSelectedName)
+          : undefined;
+      if (keepByName) {
+        setSelectedId(keepByName.id);
+      } else if (!keepExact) {
+        const preferred =
+          list.find((d) => !d.is_self && d.online) ??
+          list.find((d) => !d.is_self) ??
+          list[0];
+        if (preferred) {
+          setSelectedId(preferred.id);
+        }
       }
     } catch (e) {
       showToast(`设备扫描失败: ${String(e)}`);
     } finally {
       setRefreshingNodes(false);
+    }
+  }
+
+  async function probeCurrentDeviceLatency(dev: PeerDevice) {
+    if (probingLatency) return;
+    setProbingLatency(true);
+    const t0 = performance.now();
+    try {
+      const probePromise = invoke<{
+        ok: boolean;
+        rtt_ms: number | null;
+        link_mode: string;
+      }>("probe_device_rtt", {
+        ip: dev.ip,
+        mediaPort: dev.media_port,
+        sidecarPort: dev.sidecar_port,
+      }).catch(() => null);
+
+      const [probe] = await Promise.all([probePromise, refreshDevices()]);
+      if (probe && probe.rtt_ms != null) {
+        setDevices((prev) =>
+          prev.map((item) =>
+            item.id === dev.id || item.name.toLowerCase() === dev.name.toLowerCase()
+              ? {
+                  ...item,
+                  rtt_ms: probe.rtt_ms,
+                  link_mode: probe.link_mode || item.link_mode,
+                  online: true,
+                }
+              : item
+          )
+        );
+      }
+      const elapsed = performance.now() - t0;
+      if (elapsed < 220) {
+        await new Promise((r) => setTimeout(r, 220 - elapsed));
+      }
+      if (latencyBadgeTimer.current) {
+        window.clearTimeout(latencyBadgeTimer.current);
+      }
+      setLatencyUpdatedBadge(true);
+      latencyBadgeTimer.current = window.setTimeout(() => {
+        setLatencyUpdatedBadge(false);
+      }, 1500);
+    } finally {
+      setProbingLatency(false);
     }
   }
 
@@ -406,6 +476,7 @@ export default function ConsoleView({
       clearInterval(t);
       clearTimeout(bgCheckTimer);
       if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
+      if (latencyBadgeTimer.current) window.clearTimeout(latencyBadgeTimer.current);
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenConnect) unlistenConnect();
     };
@@ -1149,7 +1220,7 @@ export default function ConsoleView({
 
         <div className="fd-content">
           {navSection === "device" && currentDevice ? (
-            <div className="fd-stage" key={currentDevice.id}>
+            <div className="fd-stage" key={currentDevice.name.toLowerCase()}>
               {currentDevice.is_self ? (
                 <>
                   {/* Non-clickable Local Self Hero Card */}
@@ -1418,8 +1489,8 @@ export default function ConsoleView({
 
                       <div
                         className={`fd-hero-topmeta ${
-                          previewLoading ? "loading" : ""
-                        } ${connecting || probeVisible ? "hidden-meta" : ""}`}
+                          connecting || probeVisible ? "hidden-meta" : ""
+                        }`}
                       >
                         <span className="fd-preview-tag">
                           {!currentDevice.online
@@ -1767,28 +1838,45 @@ export default function ConsoleView({
                     <div className="fd-quick-grid">
                       <button
                         className="fd-quick-item"
-                        onClick={async () => {
-                          await refreshDevices();
-                          if (currentDevice.online) {
-                            await loadDevicePreview(currentDevice, true);
-                          }
-                          showToast("已重新探测链路");
-                        }}
+                        onClick={() => probeCurrentDeviceLatency(currentDevice)}
                       >
-                        <strong style={{ fontSize: 13 }}>链路与实时延迟</strong>
-                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                        <div className="fd-quick-head">
+                          <strong style={{ fontSize: 13 }}>链路与实时延迟</strong>
+                          <span className="fd-quick-meta">
+                            <span
+                              className={`fd-quick-updated ${
+                                latencyUpdatedBadge && !probingLatency ? "visible" : ""
+                              }`}
+                            >
+                              已测速
+                            </span>
+                            <RefreshCw
+                              size={12}
+                              strokeWidth={1.8}
+                              className={`fd-quick-refresh-icon ${
+                                probingLatency ? "fd-spin active" : ""
+                              }`}
+                            />
+                          </span>
+                        </div>
+                        <span className="fd-quick-sub">
                           {telemetry?.active &&
                           telemetry.host_name === currentDevice.name
                             ? `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`
-                            : `${linkLabel(currentDevice)} · ${currentDevice.ip}:${currentDevice.media_port}`}
+                            : `${linkLabel(currentDevice)} · ${formatPeerEndpoint(
+                                currentDevice.ip,
+                                currentDevice.media_port
+                              )}`}
                         </span>
                       </button>
                       <button
                         className="fd-quick-item"
                         onClick={() => setDrawer("settings")}
                       >
-                        <strong style={{ fontSize: 13 }}>默认画质与防窥</strong>
-                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                        <div className="fd-quick-head">
+                          <strong style={{ fontSize: 13 }}>默认画质与防窥</strong>
+                        </div>
+                        <span className="fd-quick-sub">
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
                             : resOption}{" "}
@@ -1806,8 +1894,10 @@ export default function ConsoleView({
                           loadPortForwards();
                         }}
                       >
-                        <strong style={{ fontSize: 13 }}>开发端口隧道</strong>
-                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                        <div className="fd-quick-head">
+                          <strong style={{ fontSize: 13 }}>开发端口隧道</strong>
+                        </div>
+                        <span className="fd-quick-sub">
                           {forwards.length > 0
                             ? `已活跃 ${forwards.length} 条本地转发`
                             : "一键映射 Jupyter / TensorBoard / SSH"}

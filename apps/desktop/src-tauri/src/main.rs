@@ -755,6 +755,51 @@ async fn check_host_status(
 }
 
 #[tauri::command]
+async fn probe_device_rtt(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+    sidecar_port: u16,
+) -> Result<Value, String> {
+    let raw_key = ip.clone();
+    let (eff_ip, eff_sport, eff_mport, link_mode, _bridge) =
+        resolve_peer_endpoint(&state, &ip, media_port, sidecar_port).await?;
+    let probe_res = tauri::async_runtime::spawn_blocking(move || {
+        use std::net::ToSocketAddrs;
+        for port in [eff_mport, eff_sport] {
+            if let Ok(mut addrs) = format!("{eff_ip}:{port}").to_socket_addrs() {
+                if let Some(sock) = addrs.next() {
+                    let t0 = Instant::now();
+                    if TcpStream::connect_timeout(&sock, Duration::from_millis(750)).is_ok() {
+                        let ms = (t0.elapsed().as_millis() as u32).max(1);
+                        return Some(ms);
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(rtt) = probe_res {
+        if let Ok(mut cat) = state.peer_catalog.lock() {
+            if let Some(dev) = cat.get_mut(&raw_key) {
+                dev.rtt_ms = Some(rtt);
+                dev.link_mode = link_mode.clone();
+                dev.online = true;
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": probe_res.is_some(),
+        "rtt_ms": probe_res,
+        "link_mode": link_mode,
+    }))
+}
+
+#[tauri::command]
 fn generate_pair_pin() -> String {
     generate_pin()
 }
@@ -2239,6 +2284,7 @@ fn main() {
             get_p2p_status,
             discover_devices,
             check_host_status,
+            probe_device_rtt,
             generate_pair_pin,
             pair_host,
             set_app_theme,

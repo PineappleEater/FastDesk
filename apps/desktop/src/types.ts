@@ -219,9 +219,3 @@ export interface ConnectStageEvent {
   steps: ConnectStepItem[];
 }
 
-export interface ScanProgressEvent {
-  phase: "start" | "p2p" | "tailscale" | "done";
-  percent: number;
-  message: string;
-  count: number;
-}
