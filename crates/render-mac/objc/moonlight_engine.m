@@ -1,4 +1,5 @@
 #import "fastdesk_mac_internal.h"
+#import <VideoToolbox/VideoToolbox.h>
 #include "Limelight.h"
 #include <opus/opus_multistream.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -30,6 +31,7 @@ static char g_codec_label[64] = "HEVC 10-bit 4:4:4";
 
 static int g_video_format = 0;
 static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
+static bool g_first_idr_shown = false;
 static uint64_t g_last_frame_tick = 0;
 static uint64_t g_stat_win_tick = 0;
 static int g_stat_frames = 0;
@@ -118,6 +120,7 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     set_codec_label(videoFormat);
 
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
+    g_first_idr_shown = false;
     g_vps_list = [NSMutableArray array];
     g_sps_list = [NSMutableArray array];
     g_pps_list = [NSMutableArray array];
@@ -126,12 +129,15 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     g_stat_frames = 0;
     g_stat_bytes = 0;
 
+    fprintf(stderr, "[FastDesk] ml_dr_setup: format=0x%x %dx%d @ %dHz\n",
+            videoFormat, width, height, redrawRate);
+
     id<FastDeskVideoTarget> v = g_view;
     if (v) {
         dispatch_async(dispatch_get_main_queue(), ^{
             AVSampleBufferDisplayLayer *layer = [v videoDisplayLayer];
             [layer flushAndRemoveImage];
-            [v setLiveVideoActive:YES width:(uint32_t)width height:(uint32_t)height];
+            [v setLiveVideoActive:NO width:(uint32_t)width height:(uint32_t)height];
         });
     }
     return 0;
@@ -139,6 +145,7 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
 
 static void ml_dr_cleanup(void) {
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
+    g_first_idr_shown = false;
     g_vps_list = nil;
     g_sps_list = nil;
     g_pps_list = nil;
@@ -182,7 +189,16 @@ static bool rebuild_format_description(void) {
     }
     free(ptrs);
     free(sizes);
-    return (st == noErr && g_fmt_desc != NULL);
+    if (st != noErr || g_fmt_desc == NULL) {
+        fprintf(stderr, "[FastDesk] rebuild_format_description FAILED: OSStatus=%d (vps=%lu sps=%lu pps=%lu)\n",
+                (int)st, (unsigned long)g_vps_list.count, (unsigned long)g_sps_list.count, (unsigned long)g_pps_list.count);
+        return false;
+    }
+    CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(g_fmt_desc);
+    fprintf(stderr, "[FastDesk] format description ready: %dx%d (vps=%lu sps=%lu pps=%lu)\n",
+            dims.width, dims.height,
+            (unsigned long)g_vps_list.count, (unsigned long)g_sps_list.count, (unsigned long)g_pps_list.count);
+    return true;
 }
 
 static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
@@ -195,7 +211,11 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
         if (!layer) return DR_OK;
 
         if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [layer flush]; });
+            fprintf(stderr, "[FastDesk] AVSampleBufferDisplayLayer FAILED: %s — recreating layer\n",
+                    layer.error.localizedDescription.UTF8String ?: "unknown");
+            layer = [v recreateVideoDisplayLayer];
+            if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
+            g_first_idr_shown = false;
             return DR_NEED_IDR;
         }
 
@@ -206,11 +226,13 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             [g_pps_list removeAllObjects];
         }
 
-        // Gather parameter sets & convert PICDATA NALs to 4-byte HVCC/AVCC length-prefixed block
-        NSMutableData *avcc = [NSMutableData dataWithCapacity:(size_t)du->fullLength + 64];
+        // CRITICAL: Moonlight splits a single NAL unit across many ~1024-byte BUFFER_TYPE_PICDATA LENTRY chunks!
+        // We MUST concatenate all PICDATA chunks into one contiguous Annex-B buffer BEFORE splitting NALs.
+        NSMutableData *rawPic = [NSMutableData dataWithCapacity:(size_t)du->fullLength + 16];
         for (PLENTRY e = du->bufferList; e != NULL; e = e->next) {
             const uint8_t *buf = (const uint8_t *)e->data;
             size_t len = (size_t)e->length;
+            if (len == 0) continue;
             if (e->bufferType == BUFFER_TYPE_VPS) {
                 extract_nals(buf, len, ^(const uint8_t *nal, size_t nlen) {
                     [g_vps_list addObject:[NSData dataWithBytes:nal length:nlen]];
@@ -224,23 +246,33 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
                     [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]];
                 });
             } else if (e->bufferType == BUFFER_TYPE_PICDATA) {
-                extract_nals(buf, len, ^(const uint8_t *nal, size_t nlen) {
-                    // Some encoders bundle VPS/SPS/PPS inside PICDATA on IDR
-                    if (isIDR && (g_video_format & VIDEO_FORMAT_MASK_H265) && nlen > 1) {
-                        uint8_t nalType = (nal[0] >> 1) & 0x3F;
-                        if (nalType == 32) { [g_vps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                        if (nalType == 33) { [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                        if (nalType == 34) { [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                    } else if (isIDR && (g_video_format & VIDEO_FORMAT_MASK_H264) && nlen > 1) {
-                        uint8_t nalType = nal[0] & 0x1F;
-                        if (nalType == 7) { [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                        if (nalType == 8) { [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
-                    }
-                    uint32_t beLen = CFSwapInt32HostToBig((uint32_t)nlen);
-                    [avcc appendBytes:&beLen length:4];
-                    [avcc appendBytes:nal length:nlen];
-                });
+                [rawPic appendBytes:buf length:len];
             }
+        }
+
+        // Convert assembled Annex-B picture bitstream into 4-byte HVCC/AVCC length-prefixed NAL units
+        NSMutableData *avcc = [NSMutableData dataWithCapacity:rawPic.length + 64];
+        __block int nalCount = 0;
+        if (rawPic.length > 0) {
+            extract_nals((const uint8_t *)rawPic.bytes, rawPic.length, ^(const uint8_t *nal, size_t nlen) {
+                if (nlen == 0) return;
+                if ((g_video_format & VIDEO_FORMAT_MASK_H265) && nlen > 1) {
+                    uint8_t nalType = (nal[0] >> 1) & 0x3F;
+                    if (nalType == 32) { if (isIDR) [g_vps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 33) { if (isIDR) [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 34) { if (isIDR) [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 35) { return; } // Skip AUD
+                } else if ((g_video_format & VIDEO_FORMAT_MASK_H264) && nlen > 1) {
+                    uint8_t nalType = nal[0] & 0x1F;
+                    if (nalType == 7) { if (isIDR) [g_sps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 8) { if (isIDR) [g_pps_list addObject:[NSData dataWithBytes:nal length:nlen]]; return; }
+                    if (nalType == 9) { return; } // Skip AUD
+                }
+                uint32_t beLen = CFSwapInt32HostToBig((uint32_t)nlen);
+                [avcc appendBytes:&beLen length:4];
+                [avcc appendBytes:nal length:nlen];
+                nalCount++;
+            });
         }
 
         if (isIDR) {
@@ -249,7 +281,7 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             }
         }
         if (!g_fmt_desc || avcc.length == 0) {
-            return DR_OK;
+            return isIDR ? DR_NEED_IDR : DR_OK;
         }
 
         size_t dataLen = avcc.length;
@@ -266,12 +298,20 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             return DR_OK;
         }
 
+        CMSampleTimingInfo timing = {
+            .duration = kCMTimeInvalid,
+            .presentationTimeStamp = CMTimeMake((int64_t)du->presentationTimeUs, 1000000),
+            .decodeTimeStamp = kCMTimeInvalid,
+        };
         CMSampleBufferRef sbuf = NULL;
         const size_t sampleSizes[1] = { dataLen };
         st = CMSampleBufferCreateReady(
-            kCFAllocatorDefault, blockBuf, g_fmt_desc, 1, 0, NULL, 1, sampleSizes, &sbuf);
+            kCFAllocatorDefault, blockBuf, g_fmt_desc, 1, 1, &timing, 1, sampleSizes, &sbuf);
         CFRelease(blockBuf);
-        if (st != noErr || !sbuf) return DR_OK;
+        if (st != noErr || !sbuf) {
+            fprintf(stderr, "[FastDesk] CMSampleBufferCreateReady failed: %d\n", (int)st);
+            return DR_NEED_IDR;
+        }
 
         CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sbuf, true);
         if (attachments && CFArrayGetCount(attachments) > 0) {
@@ -283,6 +323,16 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
         // Enqueue directly into Apple Silicon AVSampleBufferDisplayLayer (zero-copy hardware decode!)
         [layer enqueueSampleBuffer:sbuf];
         CFRelease(sbuf);
+
+        if (isIDR) {
+            fprintf(stderr, "[FastDesk] IDR #%d enqueued: %zu bytes (%d NALs), layer.status=%ld err=%s\n",
+                    du->frameNumber, dataLen, nalCount, (long)layer.status,
+                    layer.error ? layer.error.localizedDescription.UTF8String : "none");
+            if (!g_first_idr_shown) {
+                g_first_idr_shown = true;
+                [v setLiveVideoActive:YES width:atomic_load(&g_vid_w) height:atomic_load(&g_vid_h)];
+            }
+        }
 
         // Update real decoded FPS, frame interval ms, and bitrate Mbps
         uint64_t now = mach_absolute_time();
@@ -523,7 +573,10 @@ void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightPara
     });
 }
 
+static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
+
 void fd_ml_stop(void) {
+    pthread_mutex_lock(&g_lifecycle_lock);
     bool was = atomic_exchange(&g_running, false);
     atomic_store(&g_connected, false);
     if (was) {
@@ -531,6 +584,7 @@ void fd_ml_stop(void) {
         LiStopConnection();
     }
     set_status("已断开");
+    pthread_mutex_unlock(&g_lifecycle_lock);
 }
 
 void fd_ml_set_audio_muted(bool muted) {
@@ -581,4 +635,238 @@ void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, doub
     if (status_buf && status_sz > 0) snprintf(status_buf, status_sz, "%s", g_status_text);
     if (codec_buf && codec_sz > 0) snprintf(codec_buf, codec_sz, "%s", g_codec_label);
     pthread_mutex_unlock(&g_ml_lock);
+}
+
+// ================= HEADLESS LIVE DECODE PROBE (FOR AUTOMATED VERIFICATION) =================
+
+@interface FastDeskProbeTarget : NSObject <FastDeskVideoTarget>
+@property (nonatomic, strong) AVSampleBufferDisplayLayer *layer;
+@property (nonatomic, assign) int recreates;
+@property (nonatomic, assign) BOOL active;
+@end
+
+@implementation FastDeskProbeTarget
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _layer = [[AVSampleBufferDisplayLayer alloc] init];
+        _layer.frame = CGRectMake(0, 0, 1280, 800);
+    }
+    return self;
+}
+- (AVSampleBufferDisplayLayer *)videoDisplayLayer { return _layer; }
+- (AVSampleBufferDisplayLayer *)recreateVideoDisplayLayer {
+    _recreates++;
+    _layer = [[AVSampleBufferDisplayLayer alloc] init];
+    _layer.frame = CGRectMake(0, 0, 1280, 800);
+    return _layer;
+}
+- (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h {
+    (void)w; (void)h;
+    _active = active;
+}
+@end
+
+static _Atomic int g_probe_vt_decoded = 0;
+static _Atomic uint32_t g_probe_vt_fourcc = 0;
+static _Atomic double g_probe_vt_luma = 0.0;
+static VTDecompressionSessionRef g_probe_vt_session = NULL;
+static CMVideoFormatDescriptionRef g_probe_vt_fmt = NULL;
+
+static void probe_vt_cb(void *decompressionOutputRefCon, void *sourceFrameRefCon,
+                        OSStatus status, VTDecodeInfoFlags infoFlags,
+                        CVImageBufferRef imageBuffer, CMTime pts, CMTime duration) {
+    (void)decompressionOutputRefCon; (void)sourceFrameRefCon; (void)infoFlags; (void)pts; (void)duration;
+    if (status != noErr || !imageBuffer) {
+        fprintf(stderr, "[FastDesk Probe] VT callback error: status=%d\n", (int)status);
+        return;
+    }
+    int n = atomic_fetch_add(&g_probe_vt_decoded, 1) + 1;
+    if (n == 1 || n == 30) {
+        OSType pf = CVPixelBufferGetPixelFormatType(imageBuffer);
+        atomic_store(&g_probe_vt_fourcc, (uint32_t)pf);
+        CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+        size_t w = CVPixelBufferGetWidth(imageBuffer);
+        size_t h = CVPixelBufferGetHeight(imageBuffer);
+        const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(imageBuffer, 0);
+        size_t bpr = CVPixelBufferGetBytesPerRowOfPlane(imageBuffer, 0);
+        if (!base) {
+            base = (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
+            bpr = CVPixelBufferGetBytesPerRow(imageBuffer);
+        }
+        double sum = 0.0;
+        int cnt = 0;
+        if (base && bpr > 0) {
+            for (size_t y = 0; y < h; y += 32) {
+                const uint8_t *row = base + y * bpr;
+                for (size_t x = 0; x < bpr && x < 2048; x += 16) {
+                    sum += row[x];
+                    cnt++;
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+        double avg = cnt > 0 ? (sum / cnt) : 0.0;
+        atomic_store(&g_probe_vt_luma, avg);
+        char fourcc[5] = { (char)(pf >> 24), (char)(pf >> 16), (char)(pf >> 8), (char)pf, 0 };
+        fprintf(stderr, "[FastDesk Probe] VT frame #%d: %zux%zu fmt='%s' avgByte=%.2f\n",
+                n, w, h, fourcc, avg);
+    }
+}
+
+static int probe_submit_du(PDECODE_UNIT du) {
+    // First run the real AVSampleBufferDisplayLayer path
+    int rc = ml_dr_submit_decode_unit(du);
+    // Also decode the same assembled frame via VTDecompressionSession to verify real pixel output
+    if (g_fmt_desc && du) {
+        if (g_probe_vt_fmt != g_fmt_desc) {
+            if (g_probe_vt_session) { VTDecompressionSessionInvalidate(g_probe_vt_session); CFRelease(g_probe_vt_session); g_probe_vt_session = NULL; }
+            if (g_probe_vt_fmt) { CFRelease(g_probe_vt_fmt); g_probe_vt_fmt = NULL; }
+            g_probe_vt_fmt = (CMVideoFormatDescriptionRef)CFRetain(g_fmt_desc);
+            VTDecompressionOutputCallbackRecord rec = { probe_vt_cb, NULL };
+            OSStatus st = VTDecompressionSessionCreate(kCFAllocatorDefault, g_probe_vt_fmt, NULL, NULL, &rec, &g_probe_vt_session);
+            fprintf(stderr, "[FastDesk Probe] VTDecompressionSessionCreate status=%d\n", (int)st);
+        }
+        if (g_probe_vt_session) {
+            NSMutableData *rawPic = [NSMutableData dataWithCapacity:(size_t)du->fullLength + 16];
+            for (PLENTRY e = du->bufferList; e != NULL; e = e->next) {
+                if (e->bufferType == BUFFER_TYPE_PICDATA && e->length > 0) {
+                    [rawPic appendBytes:e->data length:(size_t)e->length];
+                }
+            }
+            NSMutableData *avcc = [NSMutableData dataWithCapacity:rawPic.length + 64];
+            extract_nals((const uint8_t *)rawPic.bytes, rawPic.length, ^(const uint8_t *nal, size_t nlen) {
+                if (nlen <= 1) return;
+                if (g_video_format & VIDEO_FORMAT_MASK_H265) {
+                    uint8_t nt = (nal[0] >> 1) & 0x3F;
+                    if (nt == 32 || nt == 33 || nt == 34 || nt == 35) return;
+                } else if (g_video_format & VIDEO_FORMAT_MASK_H264) {
+                    uint8_t nt = nal[0] & 0x1F;
+                    if (nt == 7 || nt == 8 || nt == 9) return;
+                }
+                uint32_t beLen = CFSwapInt32HostToBig((uint32_t)nlen);
+                [avcc appendBytes:&beLen length:4];
+                [avcc appendBytes:nal length:nlen];
+            });
+            if (avcc.length > 0) {
+                void *mem = malloc(avcc.length);
+                memcpy(mem, avcc.bytes, avcc.length);
+                CMBlockBufferRef bb = NULL;
+                if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, mem, avcc.length, kCFAllocatorMalloc, NULL, 0, avcc.length, 0, &bb) == kCMBlockBufferNoErr) {
+                    CMSampleBufferRef sb = NULL;
+                    const size_t sz[1] = { avcc.length };
+                    CMSampleTimingInfo tm = { kCMTimeInvalid, CMTimeMake((int64_t)du->presentationTimeUs, 1000000), kCMTimeInvalid };
+                    if (CMSampleBufferCreateReady(kCFAllocatorDefault, bb, g_probe_vt_fmt, 1, 1, &tm, 1, sz, &sb) == noErr) {
+                        VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression;
+                        VTDecodeInfoFlags outFlags = 0;
+                        OSStatus dst = VTDecompressionSessionDecodeFrame(g_probe_vt_session, sb, flags, NULL, &outFlags);
+                        if (dst != noErr) {
+                            fprintf(stderr, "[FastDesk Probe] VTDecodeFrame err=%d\n", (int)dst);
+                        }
+                        CFRelease(sb);
+                    }
+                    CFRelease(bb);
+                } else {
+                    free(mem);
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+int fd_ml_probe_live_decode(const FastDeskMoonlightParams *params, int seconds) {
+    if (!params) return -1;
+    FastDeskProbeTarget *target = [[FastDeskProbeTarget alloc] init];
+    g_view = target;
+    atomic_store(&g_running, true);
+    atomic_store(&g_connected, false);
+    atomic_store(&g_probe_vt_decoded, 0);
+    atomic_store(&g_probe_vt_luma, 0.0);
+
+    SERVER_INFORMATION sinfo;
+    LiInitializeServerInformation(&sinfo);
+    sinfo.address = params->address;
+    sinfo.serverInfoAppVersion = params->app_version;
+    sinfo.serverInfoGfeVersion = params->gfe_version;
+    sinfo.rtspSessionUrl = params->rtsp_session_url;
+    sinfo.serverCodecModeSupport = params->codec_mask;
+
+    STREAM_CONFIGURATION scfg;
+    LiInitializeStreamConfiguration(&scfg);
+    scfg.width = params->width;
+    scfg.height = params->height;
+    scfg.fps = params->fps;
+    scfg.bitrate = params->bitrate_kbps;
+    scfg.packetSize = 1024;
+    scfg.streamingRemotely = STREAM_CFG_AUTO;
+    scfg.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+    scfg.colorSpace = COLORSPACE_REC_709;
+    scfg.colorRange = COLOR_RANGE_FULL;
+    scfg.encryptionFlags = ENCFLG_NONE;
+    scfg.supportedVideoFormats = params->chroma444
+        ? (VIDEO_FORMAT_H265_REXT10_444 | VIDEO_FORMAT_H265_REXT8_444 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+        : (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264);
+    memcpy(scfg.remoteInputAesKey, params->rikey, 16);
+    uint32_t ivBe = CFSwapInt32HostToBig(params->rikey_id);
+    memset(scfg.remoteInputAesIv, 0, 16);
+    memcpy(scfg.remoteInputAesIv, &ivBe, 4);
+
+    CONNECTION_LISTENER_CALLBACKS cl;
+    LiInitializeConnectionCallbacks(&cl);
+    cl.stageStarting = ml_cl_stage_starting;
+    cl.stageFailed = ml_cl_stage_failed;
+    cl.connectionStarted = ml_cl_connection_started;
+    cl.connectionTerminated = ml_cl_connection_terminated;
+    cl.logMessage = ml_cl_log;
+
+    DECODER_RENDERER_CALLBACKS dr;
+    LiInitializeVideoCallbacks(&dr);
+    dr.setup = ml_dr_setup;
+    dr.cleanup = ml_dr_cleanup;
+    dr.submitDecodeUnit = probe_submit_du;
+    dr.capabilities = CAPABILITY_DIRECT_SUBMIT |
+                      CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
+                      CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
+
+    AUDIO_RENDERER_CALLBACKS ar;
+    LiInitializeAudioCallbacks(&ar);
+    ar.init = ml_ar_init;
+    ar.cleanup = ml_ar_cleanup;
+    ar.decodeAndPlaySample = ml_ar_decode_and_play;
+    ar.capabilities = CAPABILITY_DIRECT_SUBMIT;
+
+    int rc = LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
+    if (rc != 0) {
+        fprintf(stderr, "[FastDesk Probe] LiStartConnection failed: %d (%s)\n", rc, g_status_text);
+        atomic_store(&g_running, false);
+        return -2;
+    }
+
+    for (int i = 0; i < seconds * 10; i++) {
+        usleep(100000);
+        // Pump main runloop briefly so dispatch_async(main) runs if needed
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+
+    AVSampleBufferDisplayLayer *layer = target.layer;
+    long layerStatus = (long)layer.status;
+    NSString *layerErr = layer.error ? layer.error.localizedDescription : @"none";
+    int vtDecoded = atomic_load(&g_probe_vt_decoded);
+    double vtLuma = atomic_load(&g_probe_vt_luma);
+    fprintf(stderr,
+            "[FastDesk Probe SUMMARY] connected=%d codec=%s fps=%.1f mbps=%.1f avsbdl_status=%ld avsbdl_err=%s recreates=%d vt_decoded=%d vt_avg_byte=%.2f\n",
+            atomic_load(&g_connected), g_codec_label, atomic_load(&g_dec_fps), atomic_load(&g_dec_mbps),
+            layerStatus, layerErr.UTF8String, target.recreates, vtDecoded, vtLuma);
+
+    fd_ml_stop();
+    if (g_probe_vt_session) {
+        VTDecompressionSessionWaitForAsynchronousFrames(g_probe_vt_session);
+        VTDecompressionSessionInvalidate(g_probe_vt_session);
+        CFRelease(g_probe_vt_session);
+        g_probe_vt_session = NULL;
+    }
+    if (g_probe_vt_fmt) { CFRelease(g_probe_vt_fmt); g_probe_vt_fmt = NULL; }
+    g_view = nil;
+    return (layerStatus != AVQueuedSampleBufferRenderingStatusFailed && vtDecoded > 0) ? vtDecoded : -3;
 }

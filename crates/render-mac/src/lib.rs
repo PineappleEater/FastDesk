@@ -438,3 +438,50 @@ impl Drop for MacStreamHandle {
         }
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod live_decode_tests {
+    use super::*;
+    use fastdesk_moonlight_client::launch_desktop_session;
+
+    extern "C" {
+        fn fd_ml_probe_live_decode(params: *const FastDeskMoonlightParams, seconds: i32) -> i32;
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_live_video_decode_win5090() {
+        let ip = "100.126.239.125";
+        let port = 27989u16;
+        let l = launch_desktop_session(ip, port, 2560, 1600, 120, 80000, true)
+            .expect("launch_desktop_session failed");
+        println!(
+            "Launched live session: rtsp={} codec_mask=0x{:x}",
+            l.rtsp_session_url, l.codec_mask
+        );
+        let c_addr = CString::new(l.ip.as_str()).unwrap();
+        let c_app = CString::new(l.app_version.as_str()).unwrap();
+        let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
+        let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+        let params = FastDeskMoonlightParams {
+            address: c_addr.as_ptr(),
+            app_version: c_app.as_ptr(),
+            gfe_version: c_gfe.as_ptr(),
+            rtsp_session_url: c_rtsp.as_ptr(),
+            codec_mask: l.codec_mask as i32,
+            width: l.width as i32,
+            height: l.height as i32,
+            fps: l.fps as i32,
+            bitrate_kbps: l.bitrate_kbps as i32,
+            chroma444: true,
+            rikey: l.rikey,
+            rikey_id: l.rikey_id,
+        };
+        let decoded = unsafe { fd_ml_probe_live_decode(&params, 4) };
+        let _ = cancel_session(&l.ip, l.https_port);
+        assert!(
+            decoded > 0,
+            "Live HEVC 10-bit 4:4:4 decode failed (rc={decoded})"
+        );
+    }
+}

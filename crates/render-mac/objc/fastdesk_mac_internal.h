@@ -61,6 +61,7 @@ typedef struct {
 
 @protocol FastDeskVideoTarget <NSObject>
 - (AVSampleBufferDisplayLayer *)videoDisplayLayer;
+- (AVSampleBufferDisplayLayer *)recreateVideoDisplayLayer;
 - (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h;
 @end
 

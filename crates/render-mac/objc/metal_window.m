@@ -161,6 +161,7 @@ typedef struct {
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
+    FastDeskPassThroughView *_videoView;
     AVSampleBufferDisplayLayer *_videoLayer;
     CVDisplayLinkRef _displayLink;
     uint64_t _startTick;
@@ -217,15 +218,41 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 
 - (AVSampleBufferDisplayLayer *)videoDisplayLayer { return _videoLayer; }
 
+- (AVSampleBufferDisplayLayer *)recreateVideoDisplayLayer {
+    __block AVSampleBufferDisplayLayer *newLayer = nil;
+    void (^work)(void) = ^{
+        if (self->_videoLayer) {
+            [self->_videoLayer flushAndRemoveImage];
+        }
+        AVSampleBufferDisplayLayer *layer = [[AVSampleBufferDisplayLayer alloc] init];
+        layer.frame = self->_videoView.bounds;
+        layer.videoGravity = AVLayerVideoGravityResizeAspect;
+        layer.backgroundColor = [NSColor blackColor].CGColor;
+        layer.zPosition = 10.0;
+        self->_videoLayer = layer;
+        self->_videoView.layer = layer;
+        newLayer = layer;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    return newLayer;
+}
+
 - (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h {
     atomic_store(&_liveVideo, active ? true : false);
     atomic_store(&_videoW, w);
     atomic_store(&_videoH, h);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _videoLayer.hidden = !active;
-    _videoLayer.frame = self.bounds;
-    [CATransaction commit];
+    fd_run_on_main(^{
+        self->_videoView.hidden = !active;
+        self->_videoView.frame = self.bounds;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self->_videoLayer.frame = self->_videoView.bounds;
+        [CATransaction commit];
+    });
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -247,13 +274,18 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         ml.displaySyncEnabled = YES;
         ml.maximumDrawableCount = 3;
 
-        // Zero-copy Apple Silicon hardware video layer (HEVC 10-bit 4:4:4 / 4:2:0 / H.264)
+        // Zero-copy Apple Silicon hardware video view (layer-hosting AVSampleBufferDisplayLayer)
+        _videoView = [[FastDeskPassThroughView alloc] initWithFrame:self.bounds];
+        _videoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         _videoLayer = [[AVSampleBufferDisplayLayer alloc] init];
-        _videoLayer.frame = self.bounds;
+        _videoLayer.frame = _videoView.bounds;
         _videoLayer.videoGravity = AVLayerVideoGravityResizeAspect;
-        _videoLayer.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1.0].CGColor;
-        _videoLayer.hidden = YES;
-        [ml addSublayer:_videoLayer];
+        _videoLayer.backgroundColor = [NSColor blackColor].CGColor;
+        _videoLayer.zPosition = 10.0;
+        _videoView.layer = _videoLayer;
+        _videoView.wantsLayer = YES;
+        _videoView.hidden = YES;
+        [self addSubview:_videoView];
 
         NSError *err = nil;
         id<MTLLibrary> lib = [_device newLibraryWithSource:kFastDeskMSL options:nil error:&err];
@@ -336,10 +368,13 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     ml.drawableSize = sz;
     atomic_store(&_drawableW, (uint32_t)sz.width);
     atomic_store(&_drawableH, (uint32_t)sz.height);
-    if (_videoLayer) {
+    if (_videoView) {
+        _videoView.frame = self.bounds;
+    }
+    if (_videoLayer && _videoView) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        _videoLayer.frame = self.bounds;
+        _videoLayer.frame = _videoView.bounds;
         [CATransaction commit];
     }
 }
@@ -743,11 +778,13 @@ void fastdesk_mac_set_visual_flags(void *handle, bool privacy, bool chroma444, b
     fd_ml_set_audio_muted(audio_muted);
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
-    if (ctrl->_metalView) {
-        atomic_store(&ctrl->_metalView->_privacy, privacy);
-        atomic_store(&ctrl->_metalView->_chroma444, chroma444);
-        atomic_store(&ctrl->_metalView->_showHud, show_hud);
-    }
+    fd_run_on_main(^{
+        if (ctrl->_metalView) {
+            atomic_store(&ctrl->_metalView->_privacy, privacy);
+            atomic_store(&ctrl->_metalView->_chroma444, chroma444);
+            atomic_store(&ctrl->_metalView->_showHud, show_hud);
+        }
+    });
 }
 
 void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
