@@ -314,14 +314,14 @@ impl D3d11MfDecoder {
                 self.video_h,
                 self.scale_mode,
             );
-            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: std::mem::ManuallyDrop::new(Some(iv)),
                 ..Default::default()
-            };
+            }];
             let _ = rect;
-            let _ = self.video_ctx.VideoProcessorBlt(vp, &ov, 0, &[stream]);
-            std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
+            let _ = self.video_ctx.VideoProcessorBlt(vp, &ov, 0, &streams);
+            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
             let _ = self.swapchain.Present(0, Default::default());
         }
     }

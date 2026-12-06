@@ -9,7 +9,7 @@ options:
 settings:
   base:
     PRODUCT_NAME: FastDeskMobile
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
     SWIFT_OBJC_BRIDGING_HEADER: FastDeskMobile/Bridging-Header.h
@@ -37,7 +37,7 @@ settings:
       - "SystemConfiguration"
       - "-framework"
       - "Security"
-      - "-resolv"
+      - "-lresolv"
 
 targets:
   FastDeskMobile:

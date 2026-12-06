@@ -849,4 +849,21 @@ mod tests {
         assert!(bad_res.is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    #[ignore]
+    async fn verify_live_github_release_feed() {
+        let older = check_for_updates_with_version("0.1.0")
+            .await
+            .expect("live GitHub release check from 0.1.0 must succeed");
+        println!("Live check (from 0.1.0): {older:#?}");
+        assert!(older.update_available);
+        assert_eq!(older.latest_version, "0.2.0");
+        assert!(!older.download_url.is_empty());
+
+        let current = check_for_updates_with_version("0.2.0")
+            .await
+            .expect("live GitHub release check from 0.2.0 must succeed");
+        assert!(!current.update_available);
+    }
 }
