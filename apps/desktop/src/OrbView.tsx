@@ -228,7 +228,7 @@ export default function OrbView() {
           <div className="cc-menu-wrap" onClick={(e) => e.stopPropagation()}>
             {/* Left Cascading Submenu */}
             {submenu === "screen" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="screen">
                 {["虚拟屏 1", "物理屏 1", "物理屏 2"].map((s) => (
                   <button
                     key={s}
@@ -240,107 +240,107 @@ export default function OrbView() {
                     }}
                   >
                     <span>{s === "虚拟屏 1" ? "虚拟屏 1 (自适应超级屏)" : s}</span>
-                    {screenLabel === s && <Check size={14} color="#2563eb" />}
+                    {screenLabel === s && <Check size={13.5} color="#1a1b1e" />}
                   </button>
                 ))}
               </div>
             )}
 
             {submenu === "quality" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="quality">
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ chroma444: true })}
                 >
                   <span>真彩 4:4:4 (10-bit · 120Hz)</span>
-                  {chroma444 && <Check size={14} color="#2563eb" />}
+                  {chroma444 && <Check size={13.5} color="#1a1b1e" />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ chroma444: false })}
                 >
                   <span>流畅 4:2:0 (低带宽)</span>
-                  {!chroma444 && <Check size={14} color="#2563eb" />}
+                  {!chroma444 && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "window" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="window">
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ mouseMode: "free_absolute" })}
                 >
                   <span>自由鼠标（移出不锁死）</span>
-                  {mouseMode === "free_absolute" && <Check size={14} color="#2563eb" />}
+                  {mouseMode === "free_absolute" && <Check size={13.5} color="#1a1b1e" />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ mouseMode: "locked_relative" })}
                 >
                   <span>相对锁定（3D 游戏）</span>
-                  {mouseMode === "locked_relative" && <Check size={14} color="#2563eb" />}
+                  {mouseMode === "locked_relative" && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "audio" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="audio">
                 <button className="cc-item" onClick={() => setMuted((m) => !m)}>
                   <span>麦克风静音</span>
-                  {muted && <Check size={14} color="#2563eb" />}
+                  {muted && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "security" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="security">
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ privacyScreen: !privacyScreen })}
                 >
                   <span>隐私屏（熄灭被控物理屏）</span>
-                  {privacyScreen && <Check size={14} color="#7c3aed" />}
+                  {privacyScreen && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "peripheral" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="peripheral">
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ keymapMode: "office_smart" })}
                 >
                   <span>办公键位 (Cmd↔Ctrl)</span>
-                  {keymapMode === "office_smart" && <Check size={14} color="#2563eb" />}
+                  {keymapMode === "office_smart" && <Check size={13.5} color="#1a1b1e" />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ keymapMode: "passthrough" })}
                 >
                   <span>物理键位直通</span>
-                  {keymapMode === "passthrough" && <Check size={14} color="#2563eb" />}
+                  {keymapMode === "passthrough" && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "tools" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="tools">
                 <button
                   className="cc-item"
                   onClick={() => pushOptions({ showHud: !showHud })}
                 >
                   <span>右下角性能浮窗 (HUD)</span>
-                  {showHud && <Check size={14} color="#2563eb" />}
+                  {showHud && <Check size={13.5} color="#1a1b1e" />}
                 </button>
               </div>
             )}
 
             {submenu === "more" && (
-              <div className="cc-submenu">
+              <div className="cc-submenu" key="more">
                 <button className="cc-item" onClick={() => setControlCenter(false)}>
                   <span>双向图文剪贴板</span>
-                  <Check size={14} color="#2563eb" />
+                  <Check size={13.5} color="#1a1b1e" />
                 </button>
               </div>
             )}

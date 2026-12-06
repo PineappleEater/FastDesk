@@ -59,34 +59,34 @@ static NSString *const kFastDeskMSL = @""
 "}\n"
 "fragment float4 fs_main(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {\n"
 "    float2 px = in.uv * float2(u.width, u.height);\n"
-"    float3 bg = mix(float3(0.06, 0.075, 0.11), float3(0.03, 0.038, 0.06), in.uv.y);\n"
-"    float gx = step(0.986, fract(px.x / 64.0));\n"
-"    float gy = step(0.986, fract(px.y / 64.0));\n"
-"    bg += float3(0.035, 0.06, 0.10) * max(gx, gy);\n"
-"    // Smooth 120Hz ProMotion validation sweep\n"
-"    float sweepX = fract(u.time * 0.30);\n"
-"    float bar = exp(-abs(in.uv.x - sweepX) * 90.0);\n"
-"    float3 accent = (u.chroma444 > 0.5) ? float3(0.18, 0.62, 0.98) : float3(0.95, 0.62, 0.18);\n"
-"    bg += accent * bar * 0.34;\n"
-"    // 1px red/blue 4:4:4 sharpness pattern at bottom-left\n"
-"    if (px.x > 32.0 && px.x < 248.0 && px.y > u.height - 88.0 && px.y < u.height - 32.0) {\n"
+"    // Restrained matte graphite backdrop\n"
+"    float3 bg = mix(float3(0.085, 0.090, 0.102), float3(0.062, 0.066, 0.076), in.uv.y);\n"
+"    float gx = step(0.990, fract(px.x / 72.0));\n"
+"    float gy = step(0.990, fract(px.y / 72.0));\n"
+"    bg += float3(0.022, 0.024, 0.028) * max(gx, gy);\n"
+"    // Clean 120Hz ProMotion reference line\n"
+"    float sweepX = fract(u.time * 0.24);\n"
+"    float bar = exp(-abs(in.uv.x - sweepX) * 220.0);\n"
+"    float3 accent = (u.chroma444 > 0.5) ? float3(0.76, 0.80, 0.86) : float3(0.86, 0.68, 0.42);\n"
+"    bg += accent * bar * 0.16;\n"
+"    // Minimal 1px red/blue 4:4:4 sharpness reference swatch at bottom-left\n"
+"    if (px.x > 28.0 && px.x < 188.0 && px.y > u.height - 64.0 && px.y < u.height - 28.0) {\n"
 "        float stripe = fmod(floor(px.x), 2.0);\n"
 "        float row = fmod(floor(px.y), 4.0);\n"
-"        bg = (row < 2.0) ? ((stripe < 1.0) ? float3(0.92, 0.16, 0.22) : float3(0.05, 0.06, 0.10))\n"
-"                         : ((stripe < 1.0) ? float3(0.14, 0.50, 0.98) : float3(0.05, 0.06, 0.10));\n"
+"        bg = (row < 2.0) ? ((stripe < 1.0) ? float3(0.82, 0.22, 0.24) : float3(0.07, 0.075, 0.085))\n"
+"                         : ((stripe < 1.0) ? float3(0.24, 0.50, 0.88) : float3(0.07, 0.075, 0.085));\n"
 "    }\n"
-"    // Absolute free-mouse indicator\n"
+"    // Subtle precision cursor reticle (free absolute mouse)\n"
 "    if (u.mouseInside > 0.5) {\n"
 "        float2 mpx = float2(u.mouseX * u.width, u.mouseY * u.height);\n"
 "        float d = length(px - mpx);\n"
-"        float ring = smoothstep(20.0, 18.0, d) * smoothstep(15.5, 17.5, d);\n"
-"        float glow = exp(-d * 0.03) * 0.20;\n"
-"        float chx = (abs(px.x - mpx.x) < 1.0 && abs(px.y - mpx.y) < 28.0) ? 0.50 : 0.0;\n"
-"        float chy = (abs(px.y - mpx.y) < 1.0 && abs(px.x - mpx.x) < 28.0) ? 0.50 : 0.0;\n"
-"        bg += float3(0.28, 0.82, 0.98) * (ring + glow + max(chx, chy));\n"
+"        float ring = smoothstep(14.5, 13.5, d) * smoothstep(11.8, 12.8, d);\n"
+"        float chx = (abs(px.x - mpx.x) < 0.8 && abs(px.y - mpx.y) < 18.0) ? 0.35 : 0.0;\n"
+"        float chy = (abs(px.y - mpx.y) < 0.8 && abs(px.x - mpx.x) < 18.0) ? 0.35 : 0.0;\n"
+"        bg += float3(0.85, 0.88, 0.94) * (ring * 0.7 + max(chx, chy));\n"
 "    }\n"
-"    if (u.privacy > 0.5 && px.y < 3.0) {\n"
-"        bg = float3(0.58, 0.36, 0.98);\n"
+"    if (u.privacy > 0.5 && px.y < 2.0) {\n"
+"        bg = float3(0.45, 0.48, 0.56);\n"
 "    }\n"
 "    return float4(bg, 1.0);\n"
 "}\n";
@@ -190,16 +190,16 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             _pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&err];
         }
 
-        // Bottom-right UU-style click-through monospace HUD
-        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 148, 14, 134, 128)];
+        // Bottom-right UU-style click-through monospace HUD (tight 4px radius)
+        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 134, 12, 122, 122)];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         _hudBox.wantsLayer = YES;
-        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.74].CGColor;
-        _hudBox.layer.cornerRadius = 6.0;
+        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.74].CGColor;
+        _hudBox.layer.cornerRadius = 4.0;
 
         _hudLabel = [NSTextField labelWithString:@"00:00:00\nUDP P2P\n120 fps\n80.0 Mbps\n8.3 ms frm.\n0.0% loss\n4:4:4 10bit"];
-        _hudLabel.frame = NSMakeRect(10, 6, 118, 116);
-        _hudLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightMedium];
+        _hudLabel.frame = NSMakeRect(9, 5, 108, 112);
+        _hudLabel.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
         _hudLabel.textColor = [NSColor colorWithWhite:0.96 alpha:0.95];
         _hudLabel.backgroundColor = [NSColor clearColor];
         _hudLabel.bezeled = NO;
