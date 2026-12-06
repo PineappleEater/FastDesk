@@ -4106,15 +4106,15 @@ fn open_remote_terminal(
     shell: String,
 ) -> Result<(), String> {
     let target = resolve_ssh_target(&state, &ip)?;
-    let cmd = match (host_os, shell.as_str()) {
-        (OsKind::Windows, "wsl2") => format!("ssh -t -o ConnectTimeout=5 -- {target} wsl"),
-        (OsKind::Windows, "powershell") => {
-            format!("ssh -t -o ConnectTimeout=5 -- {target} powershell")
-        }
-        _ => format!("ssh -o ConnectTimeout=5 -- {target}"),
-    };
     #[cfg(target_os = "macos")]
     {
+        let cmd = match (host_os, shell.as_str()) {
+            (OsKind::Windows, "wsl2") => format!("ssh -t -o ConnectTimeout=5 -- {target} wsl"),
+            (OsKind::Windows, "powershell") => {
+                format!("ssh -t -o ConnectTimeout=5 -- {target} powershell")
+            }
+            _ => format!("ssh -o ConnectTimeout=5 -- {target}"),
+        };
         let status = Command::new("osascript")
             .env("FD_SSH_CMD", &cmd)
             .args([

@@ -1046,12 +1046,14 @@ impl TunnelBridge {
         let owned_endpoint = prewarmed.owned_endpoint.take();
         let dial_mode = prewarmed.dial_mode;
 
-        // Choose loopback bind IP: on Windows 127.0.0.0/8 is natively routed so 127.0.0.2..16 avoids
-        // local Apollo conflicts cleanly; on macOS/Linux 127.0.0.1 is always routed.
+        // Choose loopback bind IP: on Windows 127.0.0.0/8 is natively routed; strictly start at 127.0.0.2
+        // (NEVER 127.0.0.1!) because Windows allows 127.0.0.1:<port> to bind over 0.0.0.0:<port> and
+        // silently hijack local fastdesk-sidecar (:27995) and local Apollo (:27989)!
+        // On macOS/Linux 127.0.0.1 is always routed (and sidecar always binds ephemeral :0).
         #[cfg(target_os = "windows")]
         let bind_ip = {
             let mut chosen = None;
-            for octet in 1u8..=16u8 {
+            for octet in 2u8..=32u8 {
                 let cand = Ipv4Addr::new(127, 0, 0, octet);
                 let tcp_ok = TcpListener::bind((cand, media_port.saturating_sub(5))).await.is_ok()
                     && TcpListener::bind((cand, media_port)).await.is_ok()
@@ -1064,7 +1066,7 @@ impl TunnelBridge {
                     break;
                 }
             }
-            chosen.unwrap_or(Ipv4Addr::LOCALHOST)
+            chosen.unwrap_or(Ipv4Addr::new(127, 0, 0, 2))
         };
         #[cfg(not(target_os = "windows"))]
         let bind_ip = Ipv4Addr::LOCALHOST;
@@ -1074,16 +1076,29 @@ impl TunnelBridge {
 
         let https_port = media_port.saturating_sub(5);
         let rtsp_port = media_port.saturating_add(21);
+        // (remote_port, must_exact, ephemeral_only)
+        // Sidecar and HTTP media_port ALWAYS bind ephemeral local ports (all callers use
+        // bridge.local_tcp_port(...)) so a client TunnelBridge never shadows local :27995
+        // or tricks local detect_local_media_backend (:27989/:47989) into seeing a remote host!
         let tcp_ports = vec![
-            (sidecar_port, false),
-            (https_port, require_exact_media_ports),
-            (media_port, false),
-            (media_port.saturating_add(1), false),
-            (rtsp_port, require_exact_media_ports),
+            (sidecar_port, false, true),
+            (https_port, require_exact_media_ports, false),
+            (media_port, false, true),
+            (media_port.saturating_add(1), false, true),
+            (rtsp_port, require_exact_media_ports, false),
         ];
         let mut bound_tcp = HashMap::new();
-        for (p, must_exact) in tcp_ports {
-            match Self::spawn_tcp_listener(conn.clone(), bind_ip, p, shutdown_rx.clone(), must_exact).await {
+        for (p, must_exact, ephemeral_only) in tcp_ports {
+            match Self::spawn_tcp_listener(
+                conn.clone(),
+                bind_ip,
+                p,
+                shutdown_rx.clone(),
+                must_exact,
+                ephemeral_only,
+            )
+            .await
+            {
                 Ok((local_p, h)) => {
                     bound_tcp.insert(p, local_p);
                     tasks.push(h);
@@ -1262,15 +1277,22 @@ impl TunnelBridge {
         remote_port: u16,
         mut shutdown_rx: watch::Receiver<bool>,
         require_exact: bool,
+        ephemeral_only: bool,
     ) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
-        let listener = match TcpListener::bind((bind_ip, remote_port)).await {
-            Ok(l) => l,
-            Err(e) if require_exact => {
-                return Err(format!("exact bind {bind_ip}:{remote_port} failed: {e}"));
-            }
-            Err(_) => TcpListener::bind((bind_ip, 0))
+        let listener = if ephemeral_only {
+            TcpListener::bind((bind_ip, 0))
                 .await
-                .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?,
+                .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?
+        } else {
+            match TcpListener::bind((bind_ip, remote_port)).await {
+                Ok(l) => l,
+                Err(e) if require_exact => {
+                    return Err(format!("exact bind {bind_ip}:{remote_port} failed: {e}"));
+                }
+                Err(_) => TcpListener::bind((bind_ip, 0))
+                    .await
+                    .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?,
+            }
         };
         let local_port = listener
             .local_addr()
@@ -1335,6 +1357,7 @@ impl TunnelBridge {
             self.bind_ip,
             remote_port,
             self.shutdown_tx.subscribe(),
+            false,
             false,
         )
         .await?;
