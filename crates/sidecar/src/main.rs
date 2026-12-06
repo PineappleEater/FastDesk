@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Query, State},

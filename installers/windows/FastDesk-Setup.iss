@@ -1,5 +1,5 @@
 #define AppName "FastDesk"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppPublisher "FastDesk"
 #define AppExeName "fastdesk-desktop.exe"
 
@@ -15,9 +15,14 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+CloseApplications=force
 OutputDir=..\..\dist-release
 OutputBaseFilename=FastDesk-Setup-{#AppVersion}-x64
 SetupIconFile=..\..\apps\desktop\src-tauri\icons\icon.ico
+
+[Dirs]
+Name: "{app}"; Permissions: users-modify
+Name: "{commonappdata}\FastDesk"; Permissions: users-modify
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -27,9 +32,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "enablehost"; Description: "将本机配置为被控主机 (安装虚拟屏驱动、Sidecar 服务并允许内网/P2P 接入)"; GroupDescription: "附加选项:"
 
 [Files]
-Source: "..\..\target\release\fastdesk-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\target\release\fastdesk-sidecar.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "bootstrap_host.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist-win-stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"

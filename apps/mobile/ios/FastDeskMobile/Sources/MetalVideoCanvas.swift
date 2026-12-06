@@ -64,7 +64,7 @@ final class HardwareSampleVideoDecoder {
 
         var blockBuffer: CMBlockBuffer?
         let status = avccPayload.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadBlockLengthErr }
+            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
             var bb: CMBlockBuffer?
             let st1 = CMBlockBufferCreateWithMemoryBlock(
                 allocator: kCFAllocatorDefault,

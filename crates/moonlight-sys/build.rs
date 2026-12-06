@@ -15,10 +15,19 @@ fn brew_prefix(pkg: &str) -> Option<String> {
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let src_dir = manifest_dir
+    let raw_src_dir = manifest_dir
         .join("../../third_party/moonlight-common-c")
         .canonicalize()
         .expect("third_party/moonlight-common-c missing");
+    // Strip Windows UNC `\\?\` prefix produced by canonicalize() so CMake + MSBuild don't emit `///?/D:/...`
+    let src_dir = {
+        let s = raw_src_dir.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            raw_src_dir
+        }
+    };
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     println!(
@@ -44,6 +53,9 @@ fn main() {
         if Path::new(&format!("{root}/lib/VC/x64/MD")).exists() {
             println!("cargo:rustc-link-search=native={root}/lib/VC/x64/MD");
         }
+    }
+    if let Ok(lib_dir) = std::env::var("OPENSSL_LIB_DIR") {
+        println!("cargo:rustc-link-search=native={lib_dir}");
     }
 
     let opus_root = std::env::var("OPUS_ROOT_DIR")

@@ -163,3 +163,36 @@ export interface NetworkStatus {
   relay_ip: string;
   active: boolean;
 }
+
+export interface AppVersionInfo {
+  version: string;
+  os: string;
+  arch: string;
+  install_kind: string;
+  install_target: string;
+  is_installed_app: boolean;
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at: string;
+  asset_name: string;
+  download_url: string;
+  asset_size: number;
+  asset_sha256: string | null;
+  install_kind: string;
+  install_target: string;
+  is_installed_app: boolean;
+}
+
+export interface UpdateProgressEvent {
+  phase: "checking" | "downloading" | "verifying" | "installing" | "restarting" | "error" | string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  message: string;
+}

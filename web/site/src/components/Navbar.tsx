@@ -1,10 +1,13 @@
 import { Download, Github, Moon, Sun } from "lucide-react";
+import { COPY, type Lang } from "../i18n";
 
 export type PlatformKind = "mac" | "windows" | "android" | "ios";
 
 interface NavbarProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  lang: Lang;
+  onToggleLang: () => void;
   detectedOs: PlatformKind;
   downloadHref: string;
 }
@@ -17,16 +20,17 @@ export function detectVisitorOs(): PlatformKind {
   return "mac";
 }
 
-export function primaryDownloadLabel(os: PlatformKind): string {
+export function primaryDownloadLabel(os: PlatformKind, lang: Lang): string {
+  const nav = COPY[lang].nav;
   switch (os) {
     case "windows":
-      return "下载 Windows 版";
+      return nav.downloadWin;
     case "android":
-      return "下载 Android";
+      return nav.downloadAndroid;
     case "ios":
-      return "下载 iOS";
+      return nav.downloadIos;
     default:
-      return "下载 macOS 版";
+      return nav.downloadMac;
   }
 }
 
@@ -74,29 +78,47 @@ export function FastDeskMark({ size = 24 }: { size?: number }) {
   );
 }
 
-export function Navbar({ theme, onToggleTheme, detectedOs, downloadHref }: NavbarProps) {
+export function Navbar({
+  theme,
+  onToggleTheme,
+  lang,
+  onToggleLang,
+  detectedOs,
+  downloadHref,
+}: NavbarProps) {
+  const nav = COPY[lang].nav;
+
   return (
     <header className="site-nav">
       <div className="site-nav-inner">
         <a href="#top" className="brand-link">
-          <FastDeskMark size={24} />
+          <FastDeskMark size={22} />
           <span>FastDesk</span>
         </a>
 
-        <nav className="nav-links" aria-label="Primary Navigation">
-          <a href="#demo">交互演示</a>
-          <a href="#chroma">画质对比</a>
-          <a href="#topology">寻径方式</a>
-          <a href="#bidirectional">双向互控</a>
-          <a href="#security">安全与自建</a>
-          <a href="#downloads">下载</a>
+        <nav className="nav-links" aria-label={lang === "zh" ? "主导航" : "Primary Navigation"}>
+          <a href="#demo">{nav.demo}</a>
+          <a href="#mobile">{nav.mobile}</a>
+          <a href="#chroma">{nav.chroma}</a>
+          <a href="#advantages">{nav.advantages}</a>
+          <a href="#downloads">{nav.downloads}</a>
         </nav>
 
         <div className="nav-actions">
           <button
+            type="button"
+            className="lang-toggle-btn mono"
+            onClick={onToggleLang}
+            title={lang === "zh" ? nav.toggleToEnTitle : nav.toggleToZhTitle}
+            aria-label={lang === "zh" ? "Switch to English" : "切换为中文"}
+          >
+            {lang === "zh" ? "EN" : "中"}
+          </button>
+          <button
+            type="button"
             className="icon-square-btn"
             onClick={onToggleTheme}
-            title={theme === "light" ? "切换到深色模式" : "切换到浅色模式"}
+            title={theme === "light" ? nav.themeToDark : nav.themeToLight}
             aria-label="切换主题"
           >
             {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
@@ -106,14 +128,14 @@ export function Navbar({ theme, onToggleTheme, detectedOs, downloadHref }: Navba
             href="https://github.com/PineappleEater/FastDesk"
             target="_blank"
             rel="noreferrer"
-            title="GitHub 仓库"
+            title={nav.githubTitle}
             aria-label="GitHub Repository"
           >
             <Github size={14} />
           </a>
           <a className="nav-cta-btn" href={downloadHref}>
             <Download size={13} />
-            <span>{primaryDownloadLabel(detectedOs)}</span>
+            <span>{primaryDownloadLabel(detectedOs, lang)}</span>
           </a>
         </div>
       </div>

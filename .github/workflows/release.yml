@@ -19,8 +19,13 @@ jobs:
         with:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build & verify static macOS DMG
-        run: bash installers/macos/build_dmg.sh
+        env:
+          FASTDESK_VERSION: ${{ github.ref_name }}
+        run: |
+          VER="${FASTDESK_VERSION#v}"
+          FASTDESK_VERSION="$VER" bash installers/macos/build_dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: fastdesk-macos
@@ -33,18 +38,32 @@ jobs:
       - name: Clone moonlight-common-c
         shell: bash
         run: git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
-      - name: Install OpenSSL & Opus via vcpkg
+      - name: Configure OpenSSL & Opus (preinstalled OpenSSL + vcpkg Opus)
         shell: pwsh
         run: |
-          vcpkg install openssl:x64-windows-static-md opus:x64-windows-static-md
-          echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
-          echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+          $sslRoot = "C:\Program Files\OpenSSL-Win64"
+          if (Test-Path "$sslRoot\include\openssl\evp.h") {
+            echo "OPENSSL_ROOT_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_INCLUDE_DIR=$sslRoot\include" >> $env:GITHUB_ENV
+            if (Test-Path "$sslRoot\lib\VC\x64\MD\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib\VC\x64\MD" >> $env:GITHUB_ENV
+            } elseif (Test-Path "$sslRoot\lib\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib" >> $env:GITHUB_ENV
+            }
+          } else {
+            vcpkg install openssl:x64-windows-static-md
+            echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+          }
+          vcpkg install opus:x64-windows-static-md
           echo "OPUS_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
-          echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build desktop & sidecar release
         shell: pwsh
         run: |
@@ -53,21 +72,42 @@ jobs:
           npm run build
           cd ../..
           cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
-      - name: Build Inno Setup installer
+      - name: Stage binaries, build Portable ZIP & Inno Setup installer
         shell: pwsh
         run: |
-          choco install innosetup -y
+          New-Item -ItemType Directory -Force -Path dist-win-stage, dist-release | Out-Null
+          Copy-Item -Force target\release\fastdesk-desktop.exe dist-win-stage\
+          Copy-Item -Force target\release\fastdesk-sidecar.exe dist-win-stage\
+          Copy-Item -Force installers\windows\bootstrap_host.ps1 dist-win-stage\
+          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll") {
+            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll" dist-win-stage\
+          }
+          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll") {
+            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll" dist-win-stage\
+          }
+          Compress-Archive -Path "dist-win-stage\*" -DestinationPath "dist-release\FastDesk-Windows-x64.zip" -Force
+
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installers\windows\FastDesk-Setup.iss
+          $exe = Get-ChildItem dist-release\FastDesk-Setup-*-x64.exe | Select-Object -First 1
+          if ($exe) {
+            Copy-Item -Force $exe.FullName "dist-release\FastDesk-Setup-x64.exe"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: fastdesk-windows
-          path: dist-release/*.exe
+          path: |
+            dist-release/*.exe
+            dist-release/*.zip
 
   linux-relay-server:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build fastdesk-server
         run: cargo build --release -p fastdesk-relay-server
       - name: Package fastdesk-server
@@ -90,12 +130,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
-      - name: Build Rust Android NDK libs
+      - name: Accept preinstalled Android SDK licenses & build NDK libs
         run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           cargo install cargo-ndk
           cd apps/mobile/rust-core
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
@@ -149,14 +189,61 @@ jobs:
           pattern: fastdesk-*
           merge-multiple: true
           path: release-assets
-      - name: Create GitHub Release and upload artifacts
+      - name: Generate SHA256SUMS.txt & latest.json manifest and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "FastDesk $TAG" --notes "Automated multi-platform release for $TAG"
+          mkdir -p release-assets
+          python3 - << 'PY'
+          import hashlib, json, os, datetime
+
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("vV")
+          repo = os.environ["REPO"]
+          root = "release-assets"
+          assets = []
+          sums = []
+
+          for fn in sorted(os.listdir(root)):
+              if fn in ("latest.json", "SHA256SUMS.txt"):
+                  continue
+              fp = os.path.join(root, fn)
+              if not os.path.isfile(fp):
+                  continue
+              h = hashlib.sha256()
+              with open(fp, "rb") as f:
+                  for chunk in iter(lambda: f.read(1048576), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              size = os.path.getsize(fp)
+              sums.append(f"{digest}  {fn}")
+              assets.append({
+                  "name": fn,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{fn}",
+                  "size": size,
+                  "sha256": digest,
+              })
+
+          with open(os.path.join(root, "SHA256SUMS.txt"), "w") as f:
+              f.write("\n".join(sums) + "\n")
+
+          manifest = {
+              "version": ver,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"FastDesk {tag}：内置应用内一键更新（SHA-256 校验 + 原地自动重启）、双端双向控制/被控一体化安装包。",
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+          }
+          with open(os.path.join(root, "latest.json"), "w") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+
+          NOTES="FastDesk ${TAG}：支持应用内一键检查与原地自动更新（SHA-256 校验保护），macOS (.dmg) / Windows (.exe & .zip) 控制端与被控端一体。"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "FastDesk $TAG" --notes "$NOTES"
           fi
           if ls release-assets/* >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
           fi

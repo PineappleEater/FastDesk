@@ -1515,3 +1515,117 @@ select {
   background: var(--border);
   margin: 4px 5px;
 }
+
+/* ================= IN-APP SELF UPDATER ================= */
+
+.fd-update-btn {
+  position: relative;
+}
+
+.fd-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: #2563eb;
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+
+.fd-update-card {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  padding: 12px;
+}
+
+.fd-update-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.fd-update-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fd-update-status-box {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fd-update-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-1);
+}
+
+.fd-release-notes {
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  padding: 9px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.fd-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fd-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.fd-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.fd-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 120ms linear;
+}
+
+.fd-update-error {
+  border-radius: 5px;
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  background: rgba(220, 38, 38, 0.07);
+  color: #dc2626;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}

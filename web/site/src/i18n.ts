@@ -1,0 +1,802 @@
+export type Lang = "zh" | "en";
+
+export interface SiteCopy {
+  pageTitle: string;
+  nav: {
+    demo: string;
+    mobile: string;
+    chroma: string;
+    advantages: string;
+    downloads: string;
+    toggleToEnTitle: string;
+    toggleToZhTitle: string;
+    themeToDark: string;
+    themeToLight: string;
+    githubTitle: string;
+    downloadMac: string;
+    downloadWin: string;
+    downloadAndroid: string;
+    downloadIos: string;
+  };
+  hero: {
+    title: string;
+    sub: string;
+    ctaDemo: string;
+    specs: [string, string, string, string];
+    tabConsole: string;
+    tabRemote: string;
+    windowTitle: string;
+    windowMeta: string;
+    myDevices: string;
+    allTools: string;
+    toolFiles: string;
+    toolClipboard: string;
+    toolPorts: string;
+    toolWorkspace: string;
+    toolPrivacy: string;
+    toolControlCenter: string;
+    sidebarFooter: string;
+    enterDesktop: string;
+    hostWinOs: string;
+    hostMacOs: string;
+    hostWinLink: string;
+    hostMacLink: string;
+    drawerFilesTitle: string;
+    drawerClipboardTitle: string;
+    drawerPortsTitle: string;
+    drawerWorkspaceTitle: string;
+    folderBadge: string;
+    downloadBtnPrefix: string;
+    transferNote: (name: string, size: string) => string;
+    clipboardSyncLabel: string;
+    copied: string;
+    copy: string;
+    portForwarded: string;
+    workspaceDesc: string;
+    roomVerified: string;
+    privacyBtn: string;
+    controlCenterBtn: string;
+    pinTopbar: string;
+    unpinTopbar: string;
+    exitRemote: string;
+    ccTitle: string;
+    ccResolution: string;
+    ccScale: string;
+    ccRateChroma: string;
+    ccChroma444: string;
+    ccChroma420: string;
+    ccPrivacyOn: string;
+    ccPrivacyOff: string;
+    ccOpenTaskMgr: string;
+    ccOpenActivityMon: string;
+  };
+  canvas: {
+    openAppTitle: string;
+    openTaskMgrTitle: string;
+    openActivityMonTitle: string;
+    searchWin: string;
+    searchMac: string;
+    startApps: [string, string, string, string];
+    taskMgrTitle: string;
+    activityMonTitle: string;
+    privacyHeading: string;
+    privacySub: string;
+    privacyRestore: string;
+    scaleLabel: string;
+    startMenuTooltip: string;
+    spotlightTooltip: string;
+    editorTooltip: string;
+    terminalTooltip: string;
+  };
+  mobile: {
+    heading: string;
+    lead: string;
+    formIphonePortrait: string;
+    formIphoneLandscape: string;
+    formIpad: string;
+    targetHost: string;
+    currentScreen: string;
+    screenDevices: string;
+    screenStream: string;
+    pointerMode: string;
+    modeTrackpad: string;
+    modeDirect: string;
+    spec1Title: string;
+    spec1Desc: string;
+    spec2Title: string;
+    spec2Desc: string;
+    spec3Title: string;
+    spec3Desc: string;
+    myDesktops: string;
+    roomReady: string;
+    lanBadge: string;
+    campusBadge: string;
+    connectBtn: string;
+    cursorLabel: string;
+    readyMsg: string;
+    draggingMsg: string;
+    trackpadMoveMsg: string;
+    trackpadHintTrackpad: string;
+    trackpadHintDirect: string;
+    leftClick: string;
+    dragLock: string;
+    dragLocked: string;
+    rightClick: string;
+    copyBtn: string;
+    taskMgr: string;
+    activityMon: string;
+    sheetCc: string;
+    sheetFiles: string;
+    sheetClipboard: string;
+    sheetChromaLabel: string;
+    sheetOn: string;
+    sheetPrivacyLabel: string;
+    sheetPrivacyOn: string;
+    sheetOff: string;
+    sheetClipboardNote: string;
+    landscapeSwitch420: string;
+    landscapeSwitch444: string;
+    landscapePrivacyOff: string;
+    landscapePrivacyOn: string;
+    restoreDisplay: string;
+  };
+  chroma: {
+    heading: string;
+    lead: string;
+    preset444: string;
+    preset5050: string;
+    preset420: string;
+    sidebarNoteCtrl: string;
+    sidebarNoteHost: string;
+    privacyReady: string;
+    badgeWarn: string;
+    codeComment: string;
+    denseRed: string;
+    denseCyan: string;
+    denseAmber: string;
+    leftTag: string;
+    rightTag: string;
+    loupeCap444: string;
+    loupeCap420: string;
+    loupeSample444: string;
+    loupeSample420: string;
+    stat1Num: string;
+    stat1Label: string;
+    stat2Num: string;
+    stat2Label: string;
+    stat3Num: string;
+    stat3Label: string;
+  };
+  adv: {
+    heading: string;
+    lead: string;
+    flipDirection: string;
+    roleController: string;
+    roleHost: string;
+    wireDirectLabel: (rtt: string) => string;
+    wireRelayLabel: string;
+    blindRelayBox: string;
+    hops: {
+      id: "lan" | "campus" | "quic" | "selfhost";
+      label: string;
+      rtt: string;
+      desc: string;
+    }[];
+    compareHeading: string;
+    compareKicker: string;
+    compareColMetric: string;
+    compareColOurs: string;
+    compareColTheirs: string;
+    compareRows: {
+      metric: string;
+      fastdesk: string;
+      commercial: string;
+    }[];
+    secHeading: string;
+    secCopy: string;
+    regenKey: string;
+    roomHashLabel: string;
+    relayHeading: string;
+    relayCopyBefore: string;
+    relayCopyMid: string;
+    relayCopyAfter: string;
+    copyCmd: string;
+    copiedCmd: string;
+  };
+  dl: {
+    heading: string;
+    lead: string;
+    recommendedTag: string;
+    bottomNote: string;
+    allReleases: string;
+    downloadExtPrefix: string;
+    items: Record<
+      "mac" | "windows" | "android" | "ios",
+      {
+        name: string;
+        role: string;
+        spec: string;
+        note: string;
+      }
+    >;
+  };
+  footer: {
+    left: string;
+    right: string;
+  };
+}
+
+export const COPY: Record<Lang, SiteCopy> = {
+  zh: {
+    pageTitle: "FastDesk · 120Hz 真彩点对点直连远程桌面",
+    nav: {
+      demo: "桌面演示",
+      mobile: "手机与平板",
+      chroma: "画质对比",
+      advantages: "核心优势",
+      downloads: "下载",
+      toggleToEnTitle: "Switch to English",
+      toggleToZhTitle: "切换为中文",
+      themeToDark: "切换到深色模式",
+      themeToLight: "切换到浅色模式",
+      githubTitle: "GitHub 仓库",
+      downloadMac: "下载 macOS 版",
+      downloadWin: "下载 Windows 版",
+      downloadAndroid: "下载 Android",
+      downloadIos: "下载 iOS",
+    },
+    hero: {
+      title: "120Hz 真彩，点对点直连",
+      sub: "HEVC 10-bit 4:4:4 不压缩文字色彩、默认 P2P 直接握手建连；每台电脑装完即可互相控制。",
+      ctaDemo: "试玩交互桌面",
+      specs: ["v0.1.0", "macOS · Windows · iOS · Android", "默认零中继 P2P", "开源构建"],
+      tabConsole: "控制台",
+      tabRemote: "16:10 实景远控",
+      windowTitle: "FastDesk · 本机同时作为控制端与被控端",
+      windowMeta: "Sidecar · 125-bit P2P",
+      myDevices: "我的设备",
+      allTools: "全部工具",
+      toolFiles: "文件快传",
+      toolClipboard: "剪贴板",
+      toolPorts: "端口映射",
+      toolWorkspace: "私密工作区",
+      toolPrivacy: "防窥黑屏",
+      toolControlCenter: "控制中心",
+      sidebarFooter: "直连优先 · 本机可被控",
+      enterDesktop: "进入桌面",
+      hostWinOs: "Windows 11 · NVENC HEVC 10-bit",
+      hostMacOs: "macOS Sequoia · VideoToolbox",
+      hostWinLink: "局域网直连",
+      hostMacLink: "校园网直连",
+      drawerFilesTitle: "文件快传",
+      drawerClipboardTitle: "跨设备剪贴板同步",
+      drawerPortsTitle: "本地开发端口隧道",
+      drawerWorkspaceTitle: "端到端私密工作区",
+      folderBadge: "文件夹",
+      downloadBtnPrefix: "下载",
+      transferNote: (name, size) => `已通过 P2P Stream 拉取 ${name} (${size})`,
+      clipboardSyncLabel: "自动双向同步文本与截图",
+      copied: "已复制",
+      copy: "复制",
+      portForwarded: "已通过 QUIC 加密转发",
+      workspaceDesc:
+        "125-bit 随机口令在本地派生 256-bit 加密通道密钥，扫码就能加入；只有本地 Ed25519 公钥白名单里的设备才能互相连接。",
+      roomVerified: "Ed25519 指纹已校验 · 无需注册第三方账号",
+      privacyBtn: "隐私屏",
+      controlCenterBtn: "控制中心",
+      pinTopbar: "固定顶栏",
+      unpinTopbar: "取消固定顶栏",
+      exitRemote: "退出远控",
+      ccTitle: "显示与画质控制中心",
+      ccResolution: "分辨率",
+      ccScale: "远端缩放",
+      ccRateChroma: "帧率与色度",
+      ccChroma444: "4:4:4 真彩",
+      ccChroma420: "4:2:0 省流",
+      ccPrivacyOn: "物理防窥屏已开启",
+      ccPrivacyOff: "开启防窥黑屏",
+      ccOpenTaskMgr: "打开任务管理器",
+      ccOpenActivityMon: "打开活动监视器",
+    },
+    canvas: {
+      openAppTitle: "打开应用",
+      openTaskMgrTitle: "打开任务管理器",
+      openActivityMonTitle: "打开活动监视器",
+      searchWin: "搜索应用、设置或终端...",
+      searchMac: "聚焦搜索 · FastDesk Host",
+      startApps: ["VS Code", "终端", "文件传输", "任务管理器"],
+      taskMgrTitle: "任务管理器 · 性能",
+      activityMonTitle: "活动监视器 · 能耗",
+      privacyHeading: "被控端物理屏幕已遮蔽",
+      privacySub: "主机显示器已熄灭防窥，当前仅在你的远控窗口可见",
+      privacyRestore: "恢复物理显示",
+      scaleLabel: "缩放",
+      startMenuTooltip: "开始菜单",
+      spotlightTooltip: "聚焦搜索",
+      editorTooltip: "编辑器",
+      terminalTooltip: "终端",
+    },
+    mobile: {
+      heading: "手机和平板，一样好用",
+      lead: "iOS（SwiftUI + VideoToolbox）与 Android（Kotlin + MediaCodec）共享同一套 Rust P2P 内核。出门在外，也能用虚拟触控板或画面直触流畅操作电脑。",
+      formIphonePortrait: "iPhone 竖屏",
+      formIphoneLandscape: "iPhone 横屏",
+      formIpad: "iPad Pro",
+      targetHost: "连接目标",
+      currentScreen: "当前页面",
+      screenDevices: "设备列表",
+      screenStream: "实景远控",
+      pointerMode: "指针方式",
+      modeTrackpad: "虚拟触控板",
+      modeDirect: "画面直触",
+      spec1Title: "单指精确光标与拖拽锁定",
+      spec1Desc: "在右侧手机下方触控板区域滑动即可控制光标，也可直接点按「Win」「任务管理器」操作远端窗口。",
+      spec2Title: "4:4:4 真彩与防窥屏随时开关",
+      spec2Desc: "弱网切 4:2:0 保流畅，办公写代码开 4:4:4 看清每个字符；点击控制中心可实时体验效果。",
+      spec3Title: "横竖屏与大屏平板适配",
+      spec3Desc: "支持切换到 iPhone 横屏 19.5:9 或 iPad 4:3 真实比例界面。",
+      myDesktops: "我的桌面",
+      roomReady: "P2P 房间就绪",
+      lanBadge: "局域网 1ms",
+      campusBadge: "校园网 4ms",
+      connectBtn: "连接",
+      cursorLabel: "光标",
+      readyMsg: "就绪 · 滑动下方移动光标",
+      draggingMsg: "拖拽锁定中",
+      trackpadMoveMsg: "触控板移动中",
+      trackpadHintTrackpad: "按住此处滑动以移动远端光标",
+      trackpadHintDirect: "已切为画面直触 · 点击上方画面直达坐标",
+      leftClick: "左键点击",
+      dragLock: "拖拽锁",
+      dragLocked: "拖拽已锁定",
+      rightClick: "右键",
+      copyBtn: "复制",
+      taskMgr: "任务管理器",
+      activityMon: "活动监视器",
+      sheetCc: "控制中心",
+      sheetFiles: "远端文件",
+      sheetClipboard: "共享剪贴板",
+      sheetChromaLabel: "HEVC 10-bit 4:4:4 真彩",
+      sheetOn: "开启",
+      sheetPrivacyLabel: "被控端物理防窥屏",
+      sheetPrivacyOn: "已遮蔽",
+      sheetOff: "关闭",
+      sheetClipboardNote: "已与工作区双向实时同步",
+      landscapeSwitch420: "切 4:2:0",
+      landscapeSwitch444: "切 4:4:4",
+      landscapePrivacyOff: "防窥屏",
+      landscapePrivacyOn: "关防窥屏",
+      restoreDisplay: "恢复显示",
+    },
+    chroma: {
+      heading: "红字、小字和代码，不再发虚",
+      lead: "普通远控常用的 4:2:0 会丢掉 75% 的色度像素，黑底红字和细笔画中文很容易发糊；FastDesk 默认走 HEVC 10-bit 4:4:4，不设会员解锁。",
+      preset444: "看 4:4:4 清晰度",
+      preset5050: "50 / 50 对比",
+      preset420: "看 4:2:0 模糊",
+      sidebarNoteCtrl: "主控端",
+      sidebarNoteHost: "被控端",
+      privacyReady: "防窥已就绪",
+      badgeWarn: "警告: 0 丢帧",
+      codeComment: "色度平面不降采样：暗底红字、青蓝关键字与小号中文维持本来边缘",
+      denseRed: "高饱和红字检测：文字边缘干脆无彩色重影",
+      denseCyan: "11px 蓝字与中文：横竖笔画粗细均匀",
+      denseAmber: "终端日志：[quic] direct_p2p established (1.4ms)",
+      leftTag: "FastDesk · HEVC 10-bit 4:4:4",
+      rightTag: "常规远控 · 8-bit 4:2:0",
+      loupeCap444: "4:4:4 原生像素采样（无色边）",
+      loupeCap420: "4:2:0 抽样损失（横竖发虚）",
+      loupeSample444: "红字 · fn encode_hevc_444()",
+      loupeSample420: "红字 · fn encode_hevc_420()",
+      stat1Num: "120 Hz",
+      stat1Label: "高刷显示器帧率直出，滚动代码与拖动窗口跟手不拖影。",
+      stat2Num: "10-bit 4:4:4",
+      stat2Label: "完整色度采样，深色主题编辑器里的红蓝语法高亮清楚好辨认。",
+      stat3Num: "无会员分级",
+      stat3Label: "真彩和 120Hz 是远程桌面的基础体验，安装就能直接打开。",
+    },
+    adv: {
+      heading: "不经过第三方服务器，两台电脑直接连",
+      lead: "安装时已经同时带上控制端与 Sidecar 被控服务，不用另下“被控端”；默认从最近的网络路径点对点直连。",
+      flipDirection: "调换主控与被控方向",
+      roleController: "主控发起",
+      roleHost: "Sidecar 被控",
+      wireDirectLabel: (rtt) => `QUIC 点对点直连 · ${rtt} · 无第三方服务器`,
+      wireRelayLabel: "端到端 QUIC -> 个人盲中继 -> 对端",
+      blindRelayBox: "私有盲中继",
+      hops: [
+        {
+          id: "lan",
+          label: "同局域网直连",
+          rtt: "1.2 ms",
+          desc: "同一 Wi-Fi 或有线内网下通过 UDP Beacon 自动发现对端，视频流和文件传满内网带宽。",
+        },
+        {
+          id: "campus",
+          label: "校园网跨子网",
+          rtt: "3.4 ms",
+          desc: "自动探测校内多网卡与直通路由，实验室到宿舍不必先绕公网兜一圈。",
+        },
+        {
+          id: "quic",
+          label: "跨网 QUIC 打洞",
+          rtt: "16 ms",
+          desc: "不同城市与运营商网络优先双向打洞直连，不卡在商业中继带宽上。",
+        },
+        {
+          id: "selfhost",
+          label: "可选个人盲中继",
+          rtt: "按个人 VPS",
+          desc: "遇到严格企业防火墙无法直连时，才经过你自己的 Linux 云主机转发密文，中继看不到画面与密码。",
+        },
+      ],
+      compareHeading: "和常见商业远控有什么不同",
+      compareKicker: "真实能力对比",
+      compareColMetric: "对比项",
+      compareColOurs: "FastDesk（默认直连 · 开源）",
+      compareColTheirs: "常见商业远控（账号 + 中继订阅）",
+      compareRows: [
+        {
+          metric: "画质与帧率",
+          fastdesk: "自带 HEVC 10-bit 4:4:4 与 120Hz，免费可用",
+          commercial: "免费版常限 30/60fps 4:2:0，真彩与高刷多为会员权益",
+        },
+        {
+          metric: "网络路径",
+          fastdesk: "同局域网 / 校园网 / 跨网默认 P2P 点对点直连",
+          commercial: "强绑定官方服务器，中继带宽与节点地区常受限",
+        },
+        {
+          metric: "电脑角色",
+          fastdesk: "Mac 与 Windows 装完均能互为主被控端",
+          commercial: "部分产品将控制与被控拆分，或限制免费设备台数",
+        },
+        {
+          metric: "隐私与隔离",
+          fastdesk: "125-bit 本地口令 + Ed25519 公钥白名单，同中继也不串台",
+          commercial: "设备列表和登录态托管在厂商云端账号下",
+        },
+        {
+          metric: "私有中继",
+          fastdesk: "附带 fastdesk-relay-setup 一键脚本，自建无门槛",
+          commercial: "私有化部署一般面向高价企业方案",
+        },
+      ],
+      secHeading: "125-bit 随机口令，不怕扫号撞车",
+      secCopy:
+        "短数字 ID 在公开中继上容易被扫描或碰撞。FastDesk 在首次打开时生成 125-bit 高熵口令，并在本地哈希出房间标识后，再校验对方设备的 Ed25519 公钥。只有你允许的设备才能进入桌面。",
+      regenKey: "重新生成",
+      roomHashLabel: "盲化房间哈希：",
+      relayHeading: "想帮朋友兜底？一条命令自建盲中继",
+      relayCopyBefore: "平时点对点直连不需要任何服务器。如果双方都在校园严格 NAT 后无法打洞，在自己的 Linux VPS 跑一遍内置的 ",
+      relayCopyMid: " 脚本，就会生成一个 ",
+      relayCopyAfter: " 导入链接；朋友用同一台机器中继时，也看不到你的任何电脑。",
+      copyCmd: "复制命令",
+      copiedCmd: "已复制",
+    },
+    dl: {
+      heading: "下载 FastDesk",
+      lead: "两台设备安装后扫码配对即可默认点对点直连，无广告与会员墙。",
+      recommendedTag: "当前设备推荐",
+      bottomNote: "开源构建 · 桌面端同时包含控制端与 Sidecar 被控端",
+      allReleases: "查看全部版本与 SHA256",
+      downloadExtPrefix: "下载",
+      items: {
+        mac: {
+          name: "macOS (Apple Silicon)",
+          role: "控制 + 被控一体",
+          spec: "macOS 13+ · .dmg",
+          note: "内置 VideoToolbox 120Hz 渲染与 Sidecar 服务；首次运行如提示未签名，请在「系统设置 - 隐私与安全性」点击一次「仍要打开」。",
+        },
+        windows: {
+          name: "Windows (x64)",
+          role: "控制 + 被控一体",
+          spec: "Windows 10/11 · .exe",
+          note: "整合 D3D11 客户端、Sidecar 后台服务与 Apollo 虚拟屏引导，安装即支持互控与物理防窥黑屏。",
+        },
+        android: {
+          name: "Android",
+          role: "移动端控制端",
+          spec: "Android 9+ · .apk",
+          note: "内置 Rust 零知识 P2P 内核、MediaCodec 低延迟解码、扫码加房与虚拟触控板。",
+        },
+        ios: {
+          name: "iOS / iPadOS",
+          role: "移动端控制端",
+          spec: "iOS 16+ · .ipa",
+          note: "SwiftUI + AVSampleBufferDisplayLayer 硬解，支持竖屏、横屏与 iPad 外接键鼠操作。",
+        },
+      },
+    },
+    footer: {
+      left: "FastDesk v0.1.0 · HEVC 10-bit 4:4:4 · 端到端 QUIC P2P",
+      right: "macOS · Windows · iOS · Android",
+    },
+  },
+  en: {
+    pageTitle: "FastDesk · 120Hz True-Color Direct P2P Remote Desktop",
+    nav: {
+      demo: "Desktop Demo",
+      mobile: "Mobile & iPad",
+      chroma: "4:4:4 Clarity",
+      advantages: "Why FastDesk",
+      downloads: "Download",
+      toggleToEnTitle: "Switch to English",
+      toggleToZhTitle: "切换为中文",
+      themeToDark: "Switch to Dark Theme",
+      themeToLight: "Switch to Light Theme",
+      githubTitle: "GitHub Repository",
+      downloadMac: "Download for macOS",
+      downloadWin: "Download for Windows",
+      downloadAndroid: "Download APK",
+      downloadIos: "Download IPA",
+    },
+    hero: {
+      title: "120Hz True Color, Direct P2P",
+      sub: "HEVC 10-bit 4:4:4 keeps code and fine typography razor crisp. Direct P2P by default, and every desktop acts as both controller and host.",
+      ctaDemo: "Try Interactive Desktop",
+      specs: ["v0.1.0", "macOS · Windows · iOS · Android", "Zero-Relay P2P Default", "Open Source"],
+      tabConsole: "Console",
+      tabRemote: "16:10 Remote Session",
+      windowTitle: "FastDesk · Symmetric Controller & Host",
+      windowMeta: "Sidecar · 125-bit P2P",
+      myDevices: "Devices",
+      allTools: "Utilities",
+      toolFiles: "File Transfer",
+      toolClipboard: "Clipboard",
+      toolPorts: "Port Forward",
+      toolWorkspace: "Private Workspace",
+      toolPrivacy: "Privacy Screen",
+      toolControlCenter: "Control Center",
+      sidebarFooter: "Direct-First · Host Ready",
+      enterDesktop: "Open Desktop",
+      hostWinOs: "Windows 11 · NVENC HEVC 10-bit",
+      hostMacOs: "macOS Sequoia · VideoToolbox",
+      hostWinLink: "LAN Direct",
+      hostMacLink: "Campus Direct",
+      drawerFilesTitle: "File Transfer",
+      drawerClipboardTitle: "Shared Clipboard History",
+      drawerPortsTitle: "Encrypted Port Tunnels",
+      drawerWorkspaceTitle: "End-to-End Workspace",
+      folderBadge: "Folder",
+      downloadBtnPrefix: "Download",
+      transferNote: (name, size) => `Pulled ${name} (${size}) over direct QUIC stream`,
+      clipboardSyncLabel: "Sync text and screenshots both ways",
+      copied: "Copied",
+      copy: "Copy",
+      portForwarded: "Forwarded via QUIC",
+      workspaceDesc:
+        "A 125-bit local passphrase derives your 256-bit tunnel keys and QR pairing payload. Only machines approved in your local Ed25519 allowlist can connect.",
+      roomVerified: "Ed25519 verified · No central account required",
+      privacyBtn: "Privacy",
+      controlCenterBtn: "Control Center",
+      pinTopbar: "Pin top bar",
+      unpinTopbar: "Unpin top bar",
+      exitRemote: "Disconnect",
+      ccTitle: "Display & Stream Quality",
+      ccResolution: "Resolution",
+      ccScale: "Remote Scale",
+      ccRateChroma: "Rate & Chroma",
+      ccChroma444: "4:4:4 10-bit",
+      ccChroma420: "4:2:0 Lite",
+      ccPrivacyOn: "Privacy Screen Active",
+      ccPrivacyOff: "Enable Privacy Screen",
+      ccOpenTaskMgr: "Open Task Manager",
+      ccOpenActivityMon: "Open Activity Monitor",
+    },
+    canvas: {
+      openAppTitle: "Open Launcher",
+      openTaskMgrTitle: "Open Task Manager",
+      openActivityMonTitle: "Open Activity Monitor",
+      searchWin: "Search apps, settings, terminal...",
+      searchMac: "Spotlight · FastDesk Host",
+      startApps: ["VS Code", "Terminal", "Files", "Task Manager"],
+      taskMgrTitle: "Task Manager · Performance",
+      activityMonTitle: "Activity Monitor · GPU",
+      privacyHeading: "Host Display Blacked Out",
+      privacySub: "Physical monitor output is hidden on site and visible only inside this encrypted session",
+      privacyRestore: "Restore Display",
+      scaleLabel: "Scale",
+      startMenuTooltip: "Start Menu",
+      spotlightTooltip: "Spotlight",
+      editorTooltip: "Editor",
+      terminalTooltip: "Terminal",
+    },
+    mobile: {
+      heading: "Built for Phone and iPad Too",
+      lead: "Native iOS (SwiftUI + VideoToolbox) and Android (Kotlin + MediaCodec) share the exact same Rust P2P engine. Glide with a trackpad or tap directly anywhere on screen.",
+      formIphonePortrait: "iPhone Portrait",
+      formIphoneLandscape: "iPhone Landscape",
+      formIpad: "iPad Pro",
+      targetHost: "Target Host",
+      currentScreen: "Active View",
+      screenDevices: "Device List",
+      screenStream: "Remote Screen",
+      pointerMode: "Pointer Input",
+      modeTrackpad: "Trackpad",
+      modeDirect: "Direct Touch",
+      spec1Title: "Precision virtual trackpad & drag lock",
+      spec1Desc: "Slide across the phone pad below or press Win / Task Manager keys to move and interact with real desktop windows.",
+      spec2Title: "Live 4:4:4 color & privacy screen toggles",
+      spec2Desc: "Switch between crisp 4:4:4 text rendering and low-bandwidth 4:2:0 from the bottom sheet Control Center.",
+      spec3Title: "True-proportion portrait, landscape & iPad",
+      spec3Desc: "Switch hardware form factors above to inspect mobile 9:19.5, 19.5:9, and tablet 4:3 ergonomics.",
+      myDesktops: "My Desktops",
+      roomReady: "P2P Room Ready",
+      lanBadge: "LAN 1ms",
+      campusBadge: "Campus 4ms",
+      connectBtn: "Connect",
+      cursorLabel: "Cursor",
+      readyMsg: "Ready · Slide pad below to aim",
+      draggingMsg: "Drag lock active",
+      trackpadMoveMsg: "Relative trackpad",
+      trackpadHintTrackpad: "Drag here to glide remote cursor",
+      trackpadHintDirect: "Direct touch active · Tap screen above",
+      leftClick: "Left Click",
+      dragLock: "Drag Lock",
+      dragLocked: "Locked",
+      rightClick: "Right Click",
+      copyBtn: "Copy",
+      taskMgr: "Task Mgr",
+      activityMon: "Activity Mon",
+      sheetCc: "Control Center",
+      sheetFiles: "Remote Files",
+      sheetClipboard: "Shared Clipboard",
+      sheetChromaLabel: "HEVC 10-bit 4:4:4",
+      sheetOn: "On",
+      sheetPrivacyLabel: "Host Privacy Blackout",
+      sheetPrivacyOn: "Masked",
+      sheetOff: "Off",
+      sheetClipboardNote: "Synced live with desktop host",
+      landscapeSwitch420: "4:2:0",
+      landscapeSwitch444: "4:4:4",
+      landscapePrivacyOff: "Privacy",
+      landscapePrivacyOn: "Unmask",
+      restoreDisplay: "Restore Display",
+    },
+    chroma: {
+      heading: "Sharp Code and Fine Text",
+      lead: "Standard 4:2:0 streaming discards 75% of chroma resolution, smearing red keywords and thin glyphs on dark themes. FastDesk streams full HEVC 10-bit 4:4:4 with zero paywalls.",
+      preset444: "Inspect 4:4:4",
+      preset5050: "50 / 50 Split",
+      preset420: "Inspect 4:2:0",
+      sidebarNoteCtrl: "Controller",
+      sidebarNoteHost: "Host",
+      privacyReady: "Privacy Ready",
+      badgeWarn: "0 dropped frames",
+      codeComment: "Full chroma resolution preserves crisp red/cyan tokens and fine strokes",
+      denseRed: "Saturated crimson text renders without horizontal color bleed",
+      denseCyan: "11px cyan & CJK text maintains uniform stroke weight",
+      denseAmber: "Terminal log: [quic] direct_p2p established (1.4ms)",
+      leftTag: "FastDesk · HEVC 10-bit 4:4:4",
+      rightTag: "Standard · 8-bit 4:2:0",
+      loupeCap444: "4:4:4 Native Chroma Pixels",
+      loupeCap420: "4:2:0 Subsampled Bleed",
+      loupeSample444: "red · fn encode_hevc_444()",
+      loupeSample420: "red · fn encode_hevc_420()",
+      stat1Num: "120 Hz",
+      stat1Label: "Full high-refresh capture and Metal / D3D11 zero-copy presentation.",
+      stat2Num: "10-bit 4:4:4",
+      stat2Label: "Zero chroma downsampling so syntax highlighting stays native sharp.",
+      stat3Num: "No Paywalls",
+      stat3Label: "120Hz and true color are built-in defaults rather than subscription tiers.",
+    },
+    adv: {
+      heading: "Direct Between Devices, Both Ways",
+      lead: "No separate host-only installer and no mandatory relay servers. Every Mac and Windows machine you set up can both control and accept incoming sessions over the shortest P2P path.",
+      flipDirection: "Reverse Control Direction",
+      roleController: "Controller",
+      roleHost: "Sidecar Host",
+      wireDirectLabel: (rtt) => `Direct QUIC Tunnel · ${rtt} · Zero Third-Party Hops`,
+      wireRelayLabel: "End-to-End QUIC -> Private Blind Relay -> Peer",
+      blindRelayBox: "Blind Relay",
+      hops: [
+        {
+          id: "lan",
+          label: "LAN mDNS",
+          rtt: "1.2 ms",
+          desc: "Local UDP beacons discover nearby machines instantly and stream at full gigabit/Wi-Fi LAN throughput.",
+        },
+        {
+          id: "campus",
+          label: "Campus Subnet",
+          rtt: "3.4 ms",
+          desc: "Multi-interface probing connects lab workstations directly across campus subnets without detours.",
+        },
+        {
+          id: "quic",
+          label: "QUIC Hole-Punch",
+          rtt: "16 ms",
+          desc: "Cross-carrier sessions exchange endpoint candidates and punch a direct bidirectional QUIC tunnel.",
+        },
+        {
+          id: "selfhost",
+          label: "Optional Private Relay",
+          rtt: "Own VPS",
+          desc: "Only strict symmetric NATs fall back to your own Linux VPS blind relay—which only sees encrypted QUIC packets.",
+        },
+      ],
+      compareHeading: "How FastDesk Compares",
+      compareKicker: "Architecture",
+      compareColMetric: "Dimension",
+      compareColOurs: "FastDesk (Direct P2P · Open Source)",
+      compareColTheirs: "Commercial Relay Tools (Subscription)",
+      compareRows: [
+        {
+          metric: "Chroma & Refresh Rate",
+          fastdesk: "HEVC 10-bit 4:4:4 & 120Hz included free",
+          commercial: "Free tiers often cap at 30/60fps 4:2:0",
+        },
+        {
+          metric: "Connection Path",
+          fastdesk: "Direct P2P over LAN, campus, and WAN by default",
+          commercial: "Bound to vendor login and commercial relay limits",
+        },
+        {
+          metric: "Host / Controller Roles",
+          fastdesk: "Single install handles both sending and receiving sessions",
+          commercial: "Often split or device-capped behind account plans",
+        },
+        {
+          metric: "Privacy & Isolation",
+          fastdesk: "125-bit local secret + Ed25519 peer allowlist",
+          commercial: "Device directory tied to central cloud account state",
+        },
+        {
+          metric: "Custom Relay",
+          fastdesk: "One-command Linux setup script, fastdesk:// URI import",
+          commercial: "Self-hosted relay restricted to enterprise licensing",
+        },
+      ],
+      secHeading: "125-bit Keys & Device Allowlists",
+      secCopy:
+        "Short numeric room codes invite brute-force collisions. FastDesk generates a 125-bit random secret locally, derives a blinded room hash, and verifies every peer against your Ed25519 allowlist—isolating your machines even if a friend shares a relay.",
+      regenKey: "Regenerate",
+      roomHashLabel: "Blinded Room ID:",
+      relayHeading: "Optional Private Relay in One Command",
+      relayCopyBefore: "No server is required by default. When strict corporate or campus firewalls block P2P hole-punching, run the bundled ",
+      relayCopyMid: " script on any Linux VPS to generate a ",
+      relayCopyAfter: " import URI without exposing host access.",
+      copyCmd: "Copy Command",
+      copiedCmd: "Copied",
+    },
+    dl: {
+      heading: "Download FastDesk",
+      lead: "Install on two machines, scan or paste your workspace pairing secret, and connect peer-to-peer.",
+      recommendedTag: "Recommended",
+      bottomNote: "Open source builds · Desktop installers bundle Controller + Sidecar Host",
+      allReleases: "All Releases & SHA256 Checksums",
+      downloadExtPrefix: "Download",
+      items: {
+        mac: {
+          name: "macOS (Apple Silicon)",
+          role: "Controller + Host",
+          spec: "macOS 13+ · .dmg",
+          note: "Bundles VideoToolbox 120Hz renderer & Sidecar. On first launch, allow once in Privacy & Security if prompted.",
+        },
+        windows: {
+          name: "Windows (x64)",
+          role: "Controller + Host",
+          spec: "Windows 10/11 · .exe",
+          note: "Includes D3D11 MediaFoundation client, Sidecar background host, and Apollo virtual display guidance.",
+        },
+        android: {
+          name: "Android",
+          role: "Mobile Controller",
+          spec: "Android 9+ · .apk",
+          note: "Ships the Rust zero-knowledge P2P engine, hardware MediaCodec decoder, QR pairing, and virtual trackpad.",
+        },
+        ios: {
+          name: "iOS / iPadOS",
+          role: "Mobile Controller",
+          spec: "iOS 16+ · .ipa",
+          note: "SwiftUI + AVSampleBufferDisplayLayer hardware decoding across portrait, landscape, and iPad Pro layouts.",
+        },
+      },
+    },
+    footer: {
+      left: "FastDesk v0.1.0 · HEVC 10-bit 4:4:4 · End-to-End QUIC P2P",
+      right: "macOS · Windows · iOS · Android",
+    },
+  },
+};

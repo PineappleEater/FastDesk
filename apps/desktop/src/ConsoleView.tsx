@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import QRCode from "qrcode";
 import {
   Monitor,
   Laptop,
   ArrowRight,
+  ArrowUpCircle,
+  CheckCircle2,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -48,6 +51,9 @@ import type {
   WorkspaceConfig,
   PassphraseStrength,
   LocalHostStatus,
+  AppVersionInfo,
+  AppUpdateInfo,
+  UpdateProgressEvent,
 } from "./types";
 
 interface ConsoleViewProps {
@@ -56,7 +62,7 @@ interface ConsoleViewProps {
   onChangeTheme: (next: ThemeMode) => void;
 }
 
-type DrawerKind = null | "settings" | "files" | "clipboard" | "ports" | "workspace";
+type DrawerKind = null | "settings" | "files" | "clipboard" | "ports" | "workspace" | "update";
 
 function WindowsFourPaneIcon() {
   return (
@@ -209,6 +215,61 @@ export default function ConsoleView({
   const [keyStrength, setKeyStrength] = useState<PassphraseStrength | null>(null);
   const [hostStatus, setHostStatus] = useState<LocalHostStatus | null>(null);
 
+  // Self-Update state
+  const [appVer, setAppVer] = useState<AppVersionInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string>("");
+  const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
+
+  async function checkAppUpdate(manual = false) {
+    if (updateChecking || updateInstalling) return;
+    setUpdateChecking(true);
+    setUpdateError("");
+    try {
+      const res = await invoke<AppUpdateInfo>("check_app_update");
+      setUpdateInfo(res);
+      setLastCheckedTime(new Date().toLocaleTimeString([], { hour12: false }));
+      if (manual) {
+        if (res.update_available) {
+          showToast(`发现新版本 v${res.latest_version}`);
+        } else {
+          showToast(`当前已是最新版本 v${res.current_version}`);
+        }
+      }
+    } catch (e) {
+      const errMsg = String(e);
+      setUpdateError(errMsg);
+      if (manual) {
+        showToast(`检查更新失败: ${errMsg}`);
+      }
+    } finally {
+      setUpdateChecking(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (updateInstalling) return;
+    setUpdateInstalling(true);
+    setUpdateError("");
+    setUpdateProgress({
+      phase: "checking",
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      percent: 1,
+      message: "正在准备下载更新包...",
+    });
+    try {
+      await invoke("install_app_update");
+    } catch (e) {
+      setUpdateInstalling(false);
+      setUpdateError(String(e));
+      showToast(`更新失败: ${String(e)}`);
+    }
+  }
+
   function showToast(msg: string) {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2400);
@@ -250,8 +311,29 @@ export default function ConsoleView({
         if (c) setWsConfig(c);
       })
       .catch(() => {});
+    invoke<AppVersionInfo>("get_app_version_info")
+      .then(setAppVer)
+      .catch(() => {});
     refreshLocalHostStatus();
     refreshDevices();
+
+    let unlistenUpdate: (() => void) | null = null;
+    listen<UpdateProgressEvent>("fastdesk-update-progress", (ev) => {
+      setUpdateProgress(ev.payload);
+      if (ev.payload.phase === "error") {
+        setUpdateInstalling(false);
+        setUpdateError(ev.payload.message);
+      }
+    })
+      .then((fn) => {
+        unlistenUpdate = fn;
+      })
+      .catch(() => {});
+
+    const bgCheckTimer = setTimeout(() => {
+      checkAppUpdate(false);
+    }, 2200);
+
     const t = setInterval(async () => {
       try {
         const res = await invoke<StreamTelemetry>("get_stream_telemetry");
@@ -260,7 +342,11 @@ export default function ConsoleView({
         // ignore outside tauri
       }
     }, 600);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      clearTimeout(bgCheckTimer);
+      if (unlistenUpdate) unlistenUpdate();
+    };
   }, []);
 
   useEffect(() => {
@@ -888,6 +974,27 @@ export default function ConsoleView({
             </button>
 
             <button
+              className={`fd-circle-btn fd-update-btn ${
+                drawer === "update" ? "active" : ""
+              }`}
+              title={
+                updateInfo?.update_available
+                  ? `发现新版本 v${updateInfo.latest_version} · 点击一键更新`
+                  : `检查软件更新（当前 v${appVer?.version || "0.2.0"}）`
+              }
+              onClick={() => {
+                const opening = drawer !== "update";
+                setDrawer(opening ? "update" : null);
+                if (opening && !updateInstalling) {
+                  checkAppUpdate(false);
+                }
+              }}
+            >
+              <ArrowUpCircle size={14.5} strokeWidth={1.7} />
+              {updateInfo?.update_available && <span className="fd-update-dot" />}
+            </button>
+
+            <button
               className={`fd-circle-btn ${
                 drawer === "settings" ? "active" : ""
               }`}
@@ -1173,7 +1280,7 @@ export default function ConsoleView({
                     value={themeMode}
                     onChange={(e) => onChangeTheme(e.target.value as ThemeMode)}
                   >
-                    <option value="system">跟随 macOS</option>
+                    <option value="system">跟随系统</option>
                     <option value="light">浅色模式</option>
                     <option value="dark">深色模式</option>
                   </select>
@@ -1277,6 +1384,29 @@ export default function ConsoleView({
                     <option value="office_smart">办公智能 (Cmd↔Ctrl)</option>
                     <option value="passthrough">物理键位直通</option>
                   </select>
+                </div>
+
+                <div className="fd-setting-row">
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    <span>软件版本</span>
+                    <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                      FastDesk v{appVer?.version || "0.2.0"}
+                    </span>
+                  </div>
+                  <button
+                    className={updateInfo?.update_available ? "fd-btn-primary" : "fd-btn-sm"}
+                    onClick={() => {
+                      setDrawer("update");
+                      checkAppUpdate(true);
+                    }}
+                  >
+                    <ArrowUpCircle size={12.5} />
+                    <span>
+                      {updateInfo?.update_available
+                        ? `升级至 v${updateInfo.latest_version}`
+                        : "检查更新"}
+                    </span>
+                  </button>
                 </div>
               </>
             )}
@@ -1968,6 +2098,181 @@ export default function ConsoleView({
                       </div>
                     ))
                   )}
+                </div>
+              </>
+            )}
+
+            {drawer === "update" && (
+              <>
+                <div className="fd-drawer-header">
+                  <span className="fd-drawer-title">软件版本与一键更新</span>
+                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="fd-update-card">
+                  <div className="fd-update-brand">
+                    <div className="fd-update-logo" aria-hidden="true">
+                      <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                        <path
+                          d="M12 18L36 10V46L12 54V18Z"
+                          fill="#2563EB"
+                          fillOpacity="0.92"
+                        />
+                        <path
+                          d="M22 20L52 14V44L22 50V20Z"
+                          fill="#0EA5E9"
+                          fillOpacity="0.82"
+                        />
+                        <path
+                          d="M22 20L36 17.2V46L22 50V20Z"
+                          fill="#1E3A8A"
+                        />
+                      </svg>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                        <strong style={{ fontSize: 14 }}>FastDesk</strong>
+                        <span className="fd-status-chip fd-mono">
+                          v{appVer?.version || updateInfo?.current_version || "0.2.0"}
+                        </span>
+                        <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
+                          {appVer?.is_installed_app ? "已安装应用" : "独立运行"}
+                        </span>
+                      </div>
+                      <span
+                        className="fd-mono"
+                        style={{
+                          fontSize: 11,
+                          color: "var(--text-3)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                        title={appVer?.install_target || ""}
+                      >
+                        {appVer?.install_target || "Applications / FastDesk"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="fd-update-status-box">
+                  {updateChecking && !updateInstalling ? (
+                    <div className="fd-update-row">
+                      <RefreshCw size={14} className="fd-spin" />
+                      <span>正在连接 GitHub Releases 检查最新版本...</span>
+                    </div>
+                  ) : updateInfo?.update_available ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div className="fd-update-row" style={{ justifyContent: "space-between" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          <span className="fd-status-dot online" />
+                          <strong style={{ fontSize: 13.5 }}>
+                            发现新版本 v{updateInfo.latest_version}
+                          </strong>
+                        </div>
+                        {updateInfo.asset_size > 0 && (
+                          <span className="fd-mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
+                            {formatBytes(updateInfo.asset_size)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="fd-chip-row">
+                        <span className="fd-status-chip">
+                          原地替换免重装配置
+                        </span>
+                        {updateInfo.asset_sha256 && (
+                          <span className="fd-status-chip ok">
+                            SHA-256 完整性校验
+                          </span>
+                        )}
+                      </div>
+
+                      {updateInfo.release_notes && (
+                        <div className="fd-release-notes">
+                          {updateInfo.release_notes}
+                        </div>
+                      )}
+
+                      {updateInstalling && updateProgress ? (
+                        <div className="fd-progress-wrap">
+                          <div className="fd-progress-meta">
+                            <span>{updateProgress.message}</span>
+                            <span className="fd-mono">
+                              {updateProgress.percent.toFixed(0)}%
+                            </span>
+                          </div>
+                          <div className="fd-progress-track">
+                            <div
+                              className="fd-progress-fill"
+                              style={{ width: `${Math.max(3, updateProgress.percent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          className="fd-btn-primary"
+                          style={{ height: 34, width: "100%" }}
+                          onClick={handleInstallUpdate}
+                        >
+                          <Download size={13.5} />
+                          <span>一键下载并重启更新至 v{updateInfo.latest_version}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div className="fd-update-row">
+                        <CheckCircle2 size={15} color="#10b981" />
+                        <span style={{ fontWeight: 550 }}>
+                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.0"}）
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.45 }}>
+                        后续发布新版本后，顶栏更新图标会自动亮起提示，点击即可在应用内直接完成校验、原地替换并自动重启，无需手动打开浏览器下载安装包。
+                      </span>
+                      {lastCheckedTime && (
+                        <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                          上次检查：{lastCheckedTime}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {updateError && (
+                    <div className="fd-update-error">
+                      {updateError}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className="fd-btn-sm"
+                    style={{ flex: 1, justifyContent: "center", height: 30 }}
+                    disabled={updateChecking || updateInstalling}
+                    onClick={() => checkAppUpdate(true)}
+                  >
+                    <RefreshCw size={12} className={updateChecking ? "fd-spin" : ""} />
+                    <span>重新检查更新</span>
+                  </button>
+                  <button
+                    className="fd-btn-sm"
+                    style={{ justifyContent: "center", height: 30 }}
+                    onClick={() =>
+                      invoke("open_external_url", {
+                        url:
+                          updateInfo?.release_url ||
+                          "https://github.com/PineappleEater/FastDesk/releases",
+                      })
+                    }
+                  >
+                    <ExternalLink size={12} />
+                    <span>发行说明</span>
+                  </button>
                 </div>
               </>
             )}

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod sidecar_client;
+mod updater;
 
 use base64::Engine;
 use fastdesk_moonlight_client::{
@@ -89,6 +90,7 @@ struct AppState {
     port_forwards: Mutex<HashMap<u16, PortForwardProc>>,
     local_sidecar: Mutex<Option<Child>>,
     local_sidecar_token: Mutex<Option<String>>,
+    update_in_progress: AtomicBool,
 }
 
 impl AppState {
@@ -273,12 +275,17 @@ fn ensure_local_sidecar(state: &AppState) -> Option<String> {
 
     if need_spawn {
         if let Some(bin) = find_sidecar_binary() {
-            if let Ok(child) = Command::new(bin)
-                .env("FASTDESK_SIDECAR_CONFIG", &cfg_path)
+            let mut cmd = Command::new(bin);
+            cmd.env("FASTDESK_SIDECAR_CONFIG", &cfg_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if let Ok(child) = cmd.spawn()
             {
                 if let Ok(mut sc) = state.local_sidecar.lock() {
                     *sc = Some(child);
@@ -1802,6 +1809,134 @@ fn local_os() -> OsKind {
     }
 }
 
+#[tauri::command]
+fn get_app_version_info() -> Value {
+    let (install_kind, target_path, is_installed_app) = updater::detect_install_target();
+    json!({
+        "version": updater::current_app_version(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "install_kind": install_kind,
+        "install_target": target_path.display().to_string(),
+        "is_installed_app": is_installed_app,
+    })
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<updater::AppUpdateInfo, String> {
+    updater::check_for_updates_with_version(updater::current_app_version()).await
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("更新正在进行中，请稍候".into());
+    }
+
+    let result: Result<(), String> = async {
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "checking".into(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 2.0,
+                message: "正在获取最新版本清单...".into(),
+            },
+        );
+
+        let info =
+            updater::check_for_updates_with_version(updater::current_app_version()).await?;
+        if info.download_url.trim().is_empty() {
+            return Err("当前版本未发布适用于本系统的自动更新包".into());
+        }
+
+        let dl_dir = std::env::temp_dir().join("fastdesk-updates");
+        let app_emit = app.clone();
+        let pkg_path = updater::download_and_verify_asset(
+            &info.download_url,
+            &info.asset_name,
+            info.asset_size,
+            info.asset_sha256.as_deref(),
+            &dl_dir,
+            move |ev| {
+                let _ = app_emit.emit("fastdesk-update-progress", ev);
+            },
+        )
+        .await?;
+
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "installing".into(),
+                downloaded_bytes: info.asset_size,
+                total_bytes: info.asset_size,
+                percent: 100.0,
+                message: "校验通过，正在原地替换应用并准备重启...".into(),
+            },
+        );
+
+        // Stop managed child sidecar cleanly before swapping binaries
+        if let Ok(mut sc) = state.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
+        let (_, target_path, _) = updater::detect_install_target();
+        #[cfg(target_os = "macos")]
+        updater::stage_and_spawn_macos_update(&pkg_path, &target_path)?;
+
+        #[cfg(target_os = "windows")]
+        updater::stage_and_spawn_windows_update(&pkg_path, &info.install_kind, &target_path)?;
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (&pkg_path, &target_path);
+            return Err("当前平台暂不支持自动替换".into());
+        }
+
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "restarting".into(),
+                downloaded_bytes: info.asset_size,
+                total_bytes: info.asset_size,
+                percent: 100.0,
+                message: "更新已完成，正在重新启动 FastDesk...".into(),
+            },
+        );
+
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        app.exit(0);
+        Ok(())
+    }
+    .await;
+
+    if let Err(ref e) = result {
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "error".into(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 0.0,
+                message: e.clone(),
+            },
+        );
+        state.update_in_progress.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
 fn main() {
     let initial_ws = load_workspace_config();
     tauri::Builder::default()
@@ -1822,6 +1957,7 @@ fn main() {
             port_forwards: Mutex::new(HashMap::new()),
             local_sidecar: Mutex::new(None),
             local_sidecar_token: Mutex::new(None),
+            update_in_progress: AtomicBool::new(false),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1879,6 +2015,9 @@ fn main() {
             open_external_url,
             get_stream_telemetry,
             local_os,
+            get_app_version_info,
+            check_app_update,
+            install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastDesk");

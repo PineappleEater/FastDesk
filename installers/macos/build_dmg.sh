@@ -7,8 +7,9 @@ APP_NAME="FastDesk.app"
 APP_DIR="$OUT_DIR/$APP_NAME"
 DMG_STAGING="$OUT_DIR/dmg-root"
 ARCH="$(uname -m)"
-VERSION="0.1.0"
+VERSION="${FASTDESK_VERSION:-0.2.0}"
 DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
+EVERGREEN_DMG="$OUT_DIR/FastDesk-macOS-${ARCH}.dmg"
 
 echo "[1/5] Building FastDesk frontend assets..."
 cd "$ROOT_DIR/apps/desktop"
@@ -57,7 +58,7 @@ cp "$SIDECAR_PATH" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
 cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
-cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
+cat > "$APP_DIR/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -79,9 +80,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -114,5 +115,6 @@ hdiutil create \
   "$DMG_PATH" >/dev/null
 rm -rf "$DMG_STAGING"
 
-ls -lh "$DMG_PATH"
+cp -f "$DMG_PATH" "$EVERGREEN_DMG"
+ls -lh "$DMG_PATH" "$EVERGREEN_DMG"
 echo "DONE: $DMG_PATH"
