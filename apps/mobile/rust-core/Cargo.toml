@@ -2,7 +2,7 @@
 
 [package]
 name = "fastdesk-mobile-core"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "FastDesk mobile core: zero-knowledge workspace crypto, blinded rendezvous, iroh QUIC tunnel, sidecar client, touch/trackpad translator, C ABI & JNI"

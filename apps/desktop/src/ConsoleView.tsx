@@ -1547,7 +1547,7 @@ export default function ConsoleView({
               title={
                 updateInfo?.update_available
                   ? `发现新版本 v${updateInfo.latest_version} · 点击一键更新`
-                  : `检查软件更新（当前 v${appVer?.version || "0.2.5"}）`
+                  : `检查软件更新（当前 v${appVer?.version || "0.2.6"}）`
               }
               onClick={() => {
                 const opening = drawer !== "update";
@@ -2519,7 +2519,7 @@ export default function ConsoleView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                     <span>软件版本</span>
                     <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                      FastDesk v{appVer?.version || "0.2.5"}
+                      FastDesk v{appVer?.version || "0.2.6"}
                     </span>
                   </div>
                   <button
@@ -3267,7 +3267,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.2.5"}
+                          v{appVer?.version || updateInfo?.current_version || "0.2.6"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? "已安装应用" : "独立运行"}
@@ -3360,7 +3360,7 @@ export default function ConsoleView({
                       <div className="fd-update-row">
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
-                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.5"}）
+                          当前已是最新版本（v{updateInfo?.latest_version || appVer?.version || "0.2.6"}）
                         </span>
                       </div>
                       <span style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.45 }}>

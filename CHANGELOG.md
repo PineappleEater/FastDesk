@@ -2,10 +2,19 @@
 
 All notable changes to FastDesk are documented in this file.
 
-## [0.2.5] - 2026-12-07
+## [0.2.6] - 2026-12-07
 
 ### Added
 - Native mobile live video streaming & real-time ENet input pipeline in `apps/mobile/rust-core` (zero-OpenSSL `moonlight-common-c` C bridge + pure-Rust `PlatformCrypto` shim + pure-Rust `rustls` mTLS Apollo/Sunshine pairing & launcher), wired end-to-end into iOS (`AVSampleBufferDisplayLayer`) and Android (`MediaCodec`) with live HUD telemetry and automated iOS/Android CI compilation checks.
+- Physical NIC VPN bypass (`crates/transport/src/net_bypass.rs`), 4 MiB QUIC datagram buffers & non-blocking P2P datagram path, 160/200 Mbps direct presets, and compact monospace telemetry HUD with adjustable opacity.
+- Redesigned studio workstation desktop demo on `fastdesk.pages.dev`, refreshed light/dark GitHub visual assets, and full open-source privacy hardening across docs, benchmarks, and UI.
+
+### Fixed
+- Eliminated WKWebView `backdrop-filter`/scale button stutter, stuck focus states, and clipped quick cards in desktop UI.
+
+## [0.2.5] - 2026-12-07
+
+### Added
 - Multi-route discovery per device (`LAN`, `FastDesk P2P`, `Tailscale`, `Encrypted Relay`) with pre-connect route selection, live in-session hot-switching, and automatic better-route upgrade prompts.
 - TOFU TLS certificate pinning (`moonlight_pinned_certs.json`) for direct LAN/Tailscale hosts, exclusive loopback stream-bridge locking, and serverless QR peer pairing on iOS & Android.
 - Architecture decision record & upgrade roadmap ([docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)).
