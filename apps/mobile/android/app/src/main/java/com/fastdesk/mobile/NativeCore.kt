@@ -137,4 +137,11 @@ object NativeCore {
 
     external fun touchResetZoomJson(handle: Long): String
     external fun shortcutEventsJson(shortcutName: String): String
+
+    external fun streamStart(requestJson: String): String
+    external fun streamStop()
+    external fun streamRequestIdr()
+    external fun streamStatusJson(): String
+    external fun streamSendInputJson(eventsJson: String): Int
+    external fun streamNextFrame(timeoutMs: Long): ByteArray?
 }

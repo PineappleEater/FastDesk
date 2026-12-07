@@ -10,8 +10,13 @@ use crate::sidecar::{
     get_display_scale, list_remote_files, push_clipboard, send_system_action, set_display_scale,
     set_privacy_screen, upload_remote_file,
 };
+use crate::stream_engine::{
+    poll_next_frame, request_idr_frame, send_input_events, start_stream, stop_stream,
+    stream_status, StreamStartRequest,
+};
 use crate::touch::{
-    shortcut_to_events, MobileShortcut, TouchInputTranslator, TouchMode, TouchPoint,
+    shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
+    TouchPoint,
 };
 use crate::{shared_runtime, tunnel_registry};
 use jni::objects::{JByteArray, JClass, JString};
@@ -674,4 +679,81 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_shortcutEventsJson(
         &mut env,
         serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
     )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStart(
+    mut env: JNIEnv,
+    _cls: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &request_json);
+    let req: StreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(&mut env, format!("parse StreamStartRequest: {e}")),
+    };
+    let session_gen = start_stream(req);
+    json_ok(&mut env, json!({ "ok": true, "session_gen": session_gen }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStop(
+    _env: JNIEnv,
+    _cls: JClass,
+) {
+    stop_stream();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamRequestIdr(
+    _env: JNIEnv,
+    _cls: JClass,
+) {
+    request_idr_frame();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStatusJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let snap = stream_status();
+    match serde_json::to_value(&snap) {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), Value::Bool(true));
+            }
+            json_ok(&mut env, val)
+        }
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamSendInputJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    events_json: JString,
+) -> jint {
+    let raw = get_str(&mut env, &events_json);
+    let events: Vec<MoonlightInputEvent> = serde_json::from_str(&raw).unwrap_or_default();
+    send_input_events(&events) as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamNextFrame(
+    env: JNIEnv,
+    _cls: JClass,
+    timeout_ms: jlong,
+) -> jni::sys::jbyteArray {
+    let ms = timeout_ms.clamp(0, 5000) as u64;
+    match poll_next_frame(ms) {
+        Some(frame) => {
+            let wire = frame.to_wire_bytes();
+            env.byte_array_from_slice(&wire)
+                .map(|arr| arr.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        }
+        None => std::ptr::null_mut(),
+    }
 }

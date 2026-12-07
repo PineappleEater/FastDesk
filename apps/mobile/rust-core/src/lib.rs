@@ -1,8 +1,11 @@
 pub mod crypto;
 pub mod ffi;
 pub mod jni_bridge;
+pub mod ml_client;
+pub mod ml_crypto;
 pub mod rendezvous;
 pub mod sidecar;
+pub mod stream_engine;
 pub mod touch;
 pub mod tunnel;
 
@@ -924,5 +927,61 @@ mod tests {
         ffi::fastdesk_mobile_free_string(rparsed_ptr);
         assert_eq!(rparsed["ok"], true);
         assert_eq!(rparsed["access_token"], "tok-99");
+    }
+
+    #[test]
+    fn test_stream_c_abi_status_callback_and_poll_roundtrip() {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. Stream status JSON C ABI smoke check
+        let st_ptr = ffi::fastdesk_mobile_stream_status();
+        let st: Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(st_ptr) }.to_str().unwrap(),
+        )
+        .unwrap();
+        ffi::fastdesk_mobile_free_string(st_ptr);
+        assert_eq!(st["ok"], true);
+        assert!(st["stage"].is_string());
+
+        // 2. Callback registration + clearing roundtrip
+        static CB_HITS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn on_frame(
+            _user: *mut c_void,
+            _ptr: *const u8,
+            len: usize,
+            _pts: u64,
+            _flags: u8,
+            w: u32,
+            h: u32,
+        ) {
+            if len > 0 && w == 1920 && h == 1080 {
+                CB_HITS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        ffi::fastdesk_mobile_stream_set_video_callback(Some(on_frame), std::ptr::null_mut());
+        ffi::fastdesk_mobile_stream_set_video_callback(None, std::ptr::null_mut());
+
+        // 3. Poll frame returns empty buffer cleanly on 0ms timeout when idle
+        let empty = ffi::fastdesk_mobile_stream_poll_frame(0);
+        assert!(empty.ptr.is_null());
+        assert_eq!(empty.len, 0);
+        ffi::fastdesk_mobile_free_bytes(empty);
+
+        // 4. Send input when disconnected safely returns 0 without crashing
+        let ev = ffi::FdInputEvent {
+            kind: 0,
+            a: 10,
+            b: -5,
+            c: 0,
+            d: 0,
+            u8_a: 0,
+            u8_b: 0,
+            f_a: 0.0,
+            f_b: 0.0,
+            f_c: 0.0,
+        };
+        assert_eq!(ffi::fastdesk_mobile_stream_send_input(&ev, 1), 0);
+        ffi::fastdesk_mobile_stream_stop();
     }
 }

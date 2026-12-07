@@ -1,4 +1,3 @@
-import Network
 import SwiftUI
 import UIKit
 
@@ -76,63 +75,6 @@ private struct RemoteKeyboardProxy: UIViewRepresentable {
     }
 }
 
-/// Lightweight UDP loopback sender forwarding translated `DecodedInputEvent`s
-/// into the Rust core's `local_control_udp_port` (`channel_id = 2` -> iroh datagram).
-final class LoopbackControlChannel {
-    private var connection: NWConnection?
-
-    init(port: UInt16) {
-        guard port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .udp)
-        conn.start(queue: .global(qos: .userInteractive))
-        self.connection = conn
-    }
-
-    deinit {
-        connection?.cancel()
-    }
-
-    func send(_ events: [DecodedInputEvent]) {
-        guard let conn = connection, !events.isEmpty else { return }
-        for ev in events {
-            let packet = encodeWirePacket(ev)
-            conn.send(content: packet, completion: .idempotent)
-        }
-    }
-
-    private func encodeWirePacket(_ ev: DecodedInputEvent) -> Data {
-        var data = Data()
-        switch ev {
-        case .mouseMoveRel(let dx, let dy):
-            data.append(0x01)
-            withUnsafeBytes(of: dx.bigEndian) { data.append(contentsOf: $0) }
-            withUnsafeBytes(of: dy.bigEndian) { data.append(contentsOf: $0) }
-        case .mouseMoveAbs(let x, let y, let refW, let refH):
-            data.append(0x02)
-            withUnsafeBytes(of: x.bigEndian) { data.append(contentsOf: $0) }
-            withUnsafeBytes(of: y.bigEndian) { data.append(contentsOf: $0) }
-            withUnsafeBytes(of: refW.bigEndian) { data.append(contentsOf: $0) }
-            withUnsafeBytes(of: refH.bigEndian) { data.append(contentsOf: $0) }
-        case .mouseButton(let pressed, let button):
-            data.append(0x03)
-            data.append(pressed ? 0x07 : 0x08)
-            data.append(button)
-        case .highResScroll(let dv, let dh):
-            data.append(0x04)
-            withUnsafeBytes(of: dv.bigEndian) { data.append(contentsOf: $0) }
-            withUnsafeBytes(of: dh.bigEndian) { data.append(contentsOf: $0) }
-        case .keyboard(let vk, let down, let mods):
-            data.append(0x05)
-            withUnsafeBytes(of: vk.bigEndian) { data.append(contentsOf: $0) }
-            data.append(down ? 0x03 : 0x04)
-            data.append(mods)
-        case .viewportChanged:
-            break
-        }
-        return data
-    }
-}
-
 struct StreamView: View {
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
@@ -155,7 +97,12 @@ struct StreamView: View {
     @State private var showClipboard: Bool = false
     @State private var toastMessage: String?
 
-    @State private var controlChannel: LoopbackControlChannel?
+    @State private var streamStatus: StreamStatusModel?
+    @State private var streamRetryToken: Int = 0
+
+    private var streamConfigKey: String {
+        "\(options.resolutionWidth)x\(options.resolutionHeight)@\(options.fps)-\(options.chroma444)-\(options.preset.rawValue)-\(streamRetryToken)"
+    }
 
     var body: some View {
         ZStack {
@@ -163,7 +110,7 @@ struct StreamView: View {
 
             RemoteKeyboardProxy(isActive: $systemKeyboardActive) { vk, mods in
                 let combinedMods = mods | activeStickyMask()
-                controlChannel?.send([
+                RustCoreBridge.sendStreamInput([
                     .keyboard(vk: vk, down: true, modifiers: combinedMods),
                     .keyboard(vk: vk, down: false, modifiers: 0),
                 ])
@@ -174,20 +121,24 @@ struct StreamView: View {
             MetalVideoCanvas(
                 touchMode: options.touchMode,
                 streamSize: CGSize(
-                    width: options.resolutionWidth,
-                    height: options.resolutionHeight
+                    width: Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth,
+                    height: Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
                 ),
                 dragLock: options.dragLock,
                 resetZoomToken: resetZoomToken,
                 onInputEvents: { events in
                     let modified = applyStickyModifiers(events)
-                    controlChannel?.send(modified)
+                    RustCoreBridge.sendStreamInput(modified)
                 },
                 onZoomChanged: { zoom in
                     currentZoom = zoom
                 }
             )
             .ignoresSafeArea()
+
+            if (streamStatus?.frames_received ?? 0) == 0 {
+                streamLoadingOverlay
+            }
 
             // Top floating HUD bar
             VStack {
@@ -234,11 +185,17 @@ struct StreamView: View {
             }
         }
         .statusBarHidden(!showHUD)
-        .onAppear {
-            controlChannel = LoopbackControlChannel(port: tunnel.local_control_udp_port)
+        .task(id: streamConfigKey) {
+            startLiveStream()
+        }
+        .task {
+            while !Task.isCancelled {
+                streamStatus = RustCoreBridge.streamStatus()
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
         }
         .onDisappear {
-            controlChannel = nil
+            RustCoreBridge.stopStream()
         }
         .sheet(isPresented: $showControlCenter) {
             ControlCenterSheet(
@@ -291,7 +248,7 @@ struct StreamView: View {
                         .padding(.vertical, 2)
                         .background(peer.linkBadgeColor.opacity(0.85), in: Capsule())
                 }
-                Text("\(options.resolutionWidth)×\(options.resolutionHeight) · \(options.fps)Hz · \(options.chroma444 ? "4:4:4 10-bit" : "4:2:0")")
+                Text(hudTelemetryText)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.72))
             }
@@ -542,9 +499,91 @@ struct StreamView: View {
         }
     }
 
+    private var hudTelemetryText: String {
+        let w = Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth
+        let h = Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
+        let codec = streamStatus?.codec ?? (options.chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 4:2:0")
+        if let fps = streamStatus?.live_fps, fps > 0.5 {
+            let mbps = streamStatus?.bitrate_mbps ?? 0
+            let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
+            return String(format: "%d×%d · %.0f fps · %.1f Mbps · %dms · %@", w, h, fps, mbps, rtt, codec)
+        }
+        return "\(w)×\(h) · \(options.fps)Hz · \(codec)"
+    }
+
+    private var streamLoadingOverlay: some View {
+        VStack(spacing: 12) {
+            if streamStatus?.stage == "error" {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundColor(.orange)
+                Text(streamStatus?.status_text ?? "视频流连接失败")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 12) {
+                    Button("重试连接") {
+                        streamRetryToken += 1
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button("返回") {
+                        onDisconnect()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .controlSize(.small)
+                }
+            } else {
+                ProgressView()
+                    .tint(.white)
+                Text(streamStatus?.status_text ?? "正在建立视频流...")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white.opacity(0.9))
+                Text("\(peer.hostname) · \(peer.linkBadgeText)")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.6))
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+        )
+        .padding(.horizontal, 32)
+    }
+
+    private func startLiveStream() {
+        let req = StreamStartRequestModel(
+            host_ip: "127.0.0.1",
+            media_http_port: tunnel.local_media_http_port,
+            media_https_port: tunnel.local_media_https_port,
+            rtsp_port: tunnel.local_rtsp_port,
+            sidecar_base_url: tunnel.sidecarBaseURL,
+            trust_token: trustToken,
+            device_name: UIDevice.current.name,
+            storage_dir: RustCoreBridge.identityStorageDir,
+            width: UInt32(options.resolutionWidth),
+            height: UInt32(options.resolutionHeight),
+            fps: UInt32(options.fps),
+            bitrate_kbps: options.bitrateKbps,
+            chroma444: options.chroma444,
+            virtual_display: true,
+            wire_format: UInt8(FD_WIRE_HVCC_AVCC)
+        )
+        do {
+            _ = try RustCoreBridge.startStream(req)
+        } catch {
+            flash("启动串流失败: \(error.localizedDescription)")
+        }
+    }
+
     private func sendShortcut(_ name: String, label: String) {
         let evs = applyStickyModifiers(RustCoreBridge.shortcutEvents(name: name))
-        controlChannel?.send(evs)
+        RustCoreBridge.sendStreamInput(evs)
         flash("已发送 \(label)")
     }
 

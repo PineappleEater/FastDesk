@@ -3,6 +3,7 @@ package com.fastdesk.mobile
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -27,6 +28,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,27 +38,90 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+
+private const val FD_FRAME_FLAG_CONFIG = 0x01
+private const val FD_FRAME_FLAG_HEVC = 0x04
 
 /**
- * Hardware low-latency HEVC / H.264 MediaCodec wrapper bound to an Android SurfaceView.
+ * Thread-safe hardware low-latency HEVC / H.264 MediaCodec wrapper bound to an Android Surface.
+ * Automatically reconfigures when the negotiated codec or resolution changes.
  */
 class MediaCodecVideoDecoder(
-    private val mimeType: String = MediaFormat.MIMETYPE_VIDEO_HEVC,
-    private val width: Int = 2560,
-    private val height: Int = 1600
+    initialWidth: Int = 2560,
+    initialHeight: Int = 1600
 ) {
     private var codec: MediaCodec? = null
+    private var activeSurface: Surface? = null
+    private var currentMime: String = MediaFormat.MIMETYPE_VIDEO_HEVC
+    private var currentWidth: Int = initialWidth.coerceAtLeast(64)
+    private var currentHeight: Int = initialHeight.coerceAtLeast(64)
+    private var cachedConfig: ByteArray? = null
 
-    fun configure(surface: android.view.Surface) {
-        release()
+    @Synchronized
+    fun attachSurface(surface: Surface) {
+        activeSurface = surface
+        configureLocked(currentMime, currentWidth, currentHeight)
+        cachedConfig?.let { queueLocked(it, 0L, true) }
+        NativeCore.streamRequestIdr()
+    }
+
+    @Synchronized
+    fun detachSurface() {
+        releaseLocked()
+        activeSurface = null
+    }
+
+    @Synchronized
+    fun submitWirePacket(packet: ByteArray) {
+        if (packet.size <= 17) return
+        val flags = packet[0].toInt() and 0xFF
+        val bb = ByteBuffer.wrap(packet, 1, 16)
+        val w = bb.int
+        val h = bb.int
+        val ptsUs = bb.long
+        val payload = packet.copyOfRange(17, packet.size)
+        val isConfig = (flags and FD_FRAME_FLAG_CONFIG) != 0
+        val isHevc = (flags and FD_FRAME_FLAG_HEVC) != 0
+        val targetMime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val targetW = if (w > 0) w else currentWidth
+        val targetH = if (h > 0) h else currentHeight
+
+        if (isConfig) {
+            cachedConfig = payload
+        }
+
+        val needsReconfig = codec == null ||
+            targetMime != currentMime ||
+            targetW != currentWidth ||
+            targetH != currentHeight
+        if (needsReconfig) {
+            currentMime = targetMime
+            currentWidth = targetW
+            currentHeight = targetH
+            if (activeSurface != null) {
+                configureLocked(currentMime, currentWidth, currentHeight)
+                if (!isConfig) {
+                    cachedConfig?.let { queueLocked(it, 0L, true) }
+                }
+            }
+        }
+
+        if (codec != null) {
+            queueLocked(payload, ptsUs, isConfig)
+        }
+    }
+
+    private fun configureLocked(mimeType: String, width: Int, height: Int) {
+        releaseLocked()
+        val surface = activeSurface ?: return
         val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
@@ -69,89 +134,66 @@ class MediaCodecVideoDecoder(
         }
     }
 
-    fun submitFrame(nalPayload: ByteArray, ptsUs: Long, isConfig: Boolean) {
+    private fun queueLocked(nalPayload: ByteArray, ptsUs: Long, isConfig: Boolean) {
         val instance = codec ?: return
-        val inIdx = runCatching { instance.dequeueInputBuffer(0) }.getOrDefault(-1)
+        val inIdx = runCatching { instance.dequeueInputBuffer(8_000L) }.getOrDefault(-1)
         if (inIdx >= 0) {
             val buf: ByteBuffer? = instance.getInputBuffer(inIdx)
             buf?.clear()
-            buf?.put(nalPayload)
-            val flags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
-            runCatching { instance.queueInputBuffer(inIdx, 0, nalPayload.size, ptsUs, flags) }
+            if (buf != null && buf.remaining() >= nalPayload.size) {
+                buf.put(nalPayload)
+                val flags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                runCatching { instance.queueInputBuffer(inIdx, 0, nalPayload.size, ptsUs, flags) }
+            }
         }
         val info = MediaCodec.BufferInfo()
-        var outIdx = runCatching { instance.dequeueOutputBuffer(info, 0) }.getOrDefault(-1)
+        var outIdx = runCatching { instance.dequeueOutputBuffer(info, 0L) }.getOrDefault(-1)
         while (outIdx >= 0) {
             runCatching { instance.releaseOutputBuffer(outIdx, true) }
-            outIdx = runCatching { instance.dequeueOutputBuffer(info, 0) }.getOrDefault(-1)
+            outIdx = runCatching { instance.dequeueOutputBuffer(info, 0L) }.getOrDefault(-1)
         }
     }
 
-    fun release() {
+    private fun releaseLocked() {
         runCatching {
             codec?.stop()
             codec?.release()
         }
         codec = null
     }
+
+    @Synchronized
+    fun release() {
+        releaseLocked()
+        activeSurface = null
+        cachedConfig = null
+    }
 }
 
-class LoopbackUdpControlSender(private val port: Int) {
-    private val socket = DatagramSocket()
-    private val localhost = InetAddress.getByName("127.0.0.1")
-
-    fun sendEvents(events: List<MoonlightInputEventDto>) {
-        if (port <= 0 || events.isEmpty()) return
-        for (ev in events) {
-            val bytes = encodePacket(ev) ?: continue
-            runCatching {
-                val pkt = DatagramPacket(bytes, bytes.size, localhost, port)
-                socket.send(pkt)
-            }
-        }
+/**
+ * Serializes translated input events into Rust's live Moonlight ENet input channel
+ * so touches, trackpad deltas, and keyboard chords arrive in strict FIFO order.
+ */
+class MoonlightInputDispatcher {
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fastdesk-input").apply { isDaemon = true }
     }
 
-    private fun encodePacket(ev: MoonlightInputEventDto): ByteArray? {
-        val buf = ByteBuffer.allocate(16)
-        when (ev.kind) {
-            "mouse_move_rel" -> {
-                buf.put(0x01)
-                buf.putShort(ev.dx)
-                buf.putShort(ev.dy)
+    fun sendEvents(events: List<MoonlightInputEventDto>) {
+        if (events.isEmpty()) return
+        val payload = NativeCore.json.encodeToString(
+            ListSerializer(MoonlightInputEventDto.serializer()),
+            events
+        )
+        runCatching {
+            executor.execute {
+                NativeCore.streamSendInputJson(payload)
             }
-            "mouse_move_abs" -> {
-                buf.put(0x02)
-                buf.putShort(ev.x)
-                buf.putShort(ev.y)
-                buf.putShort(ev.ref_w)
-                buf.putShort(ev.ref_h)
-            }
-            "mouse_button" -> {
-                buf.put(0x03)
-                buf.put(ev.action.toByte())
-                buf.put(ev.button.toByte())
-            }
-            "high_res_scroll" -> {
-                buf.put(0x04)
-                buf.putShort(ev.delta_v)
-                buf.putShort(ev.delta_h)
-            }
-            "keyboard" -> {
-                buf.put(0x05)
-                buf.putShort(ev.vk)
-                buf.put(if (ev.down) 0x03 else 0x04)
-                buf.put(ev.modifiers.toByte())
-            }
-            else -> return null
         }
-        val out = ByteArray(buf.position())
-        buf.flip()
-        buf.get(out)
-        return out
     }
 
     fun close() {
-        runCatching { socket.close() }
+        executor.shutdownNow()
     }
 }
 
@@ -162,7 +204,7 @@ fun StreamScreen(
     trustToken: String,
     onDisconnect: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var options by remember { mutableStateOf(StreamSessionOptions()) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
@@ -180,9 +222,12 @@ fun StreamScreen(
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
+    var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
+    var retryToken by remember { mutableIntStateOf(0) }
 
-    val udpSender = remember(tunnel.local_control_udp_port) {
-        LoopbackUdpControlSender(tunnel.local_control_udp_port)
+    val inputDispatcher = remember { MoonlightInputDispatcher() }
+    val videoDecoder = remember {
+        MediaCodecVideoDecoder(initialWidth = options.width, initialHeight = options.height)
     }
     val touchHandle = remember {
         NativeCore.touchCreate(
@@ -200,14 +245,74 @@ fun StreamScreen(
         }
     }
 
-    DisposableEffect(udpSender) {
+    DisposableEffect(inputDispatcher, videoDecoder) {
         onDispose {
-            udpSender.close()
+            NativeCore.streamStop()
+            videoDecoder.release()
+            inputDispatcher.close()
         }
     }
 
     val latestOptions by rememberUpdatedState(options)
     var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
+
+    // Start / hot-restart Moonlight video stream whenever stream quality parameters or retryToken change
+    LaunchedEffect(
+        tunnel.session_id,
+        options.width,
+        options.height,
+        options.fps,
+        options.chroma444,
+        options.preset,
+        retryToken
+    ) {
+        val req = StreamStartRequestDto(
+            host_ip = "127.0.0.1",
+            media_http_port = tunnel.local_media_http_port,
+            media_https_port = tunnel.local_media_https_port,
+            rtsp_port = tunnel.local_rtsp_port,
+            sidecar_base_url = tunnel.sidecarBaseUrl(),
+            trust_token = trustToken,
+            device_name = Build.MODEL.ifBlank { "FastDesk Android" },
+            storage_dir = context.filesDir.absolutePath,
+            width = options.width,
+            height = options.height,
+            fps = options.fps,
+            bitrate_kbps = options.bitrateKbps(),
+            chroma444 = options.chroma444,
+            virtual_display = true,
+            wire_format = 1
+        )
+        val reqJson = NativeCore.json.encodeToString(StreamStartRequestDto.serializer(), req)
+        withContext(Dispatchers.IO) {
+            NativeCore.streamStart(reqJson)
+        }
+    }
+
+    // Dedicated background hardware decode loop draining Annex-B frames from Rust core
+    LaunchedEffect(videoDecoder) {
+        withContext(Dispatchers.IO) {
+            while (isActive) {
+                val packet = NativeCore.streamNextFrame(50L)
+                if (packet != null && packet.size > 17) {
+                    videoDecoder.submitWirePacket(packet)
+                }
+            }
+        }
+    }
+
+    // Live stream telemetry poller (500ms)
+    LaunchedEffect(tunnel.session_id) {
+        while (isActive) {
+            val raw = withContext(Dispatchers.IO) { NativeCore.streamStatusJson() }
+            runCatching {
+                NativeCore.json.decodeFromString(StreamStatusResp.serializer(), raw)
+            }.getOrNull()?.let { st ->
+                streamStatus = st
+            }
+            delay(500)
+        }
+    }
 
     LaunchedEffect(options.touchMode) {
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
@@ -216,18 +321,21 @@ fun StreamScreen(
                 NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
             }.getOrDefault(emptyList())
             if (evs.isNotEmpty()) {
-                scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+                inputDispatcher.sendEvents(evs)
             }
         }
     }
 
-    LaunchedEffect(options.width, options.height, surfaceSize) {
+    val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
+    val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: options.height
+
+    LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
             touchHandle,
             surfaceSize.first.coerceAtLeast(1f),
             surfaceSize.second.coerceAtLeast(1f),
-            options.width,
-            options.height
+            effectiveStreamW,
+            effectiveStreamH
         )
     }
 
@@ -241,7 +349,7 @@ fun StreamScreen(
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
                 if (evs.isNotEmpty()) {
-                    scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+                    inputDispatcher.sendEvents(evs)
                 }
             }
         }
@@ -264,7 +372,7 @@ fun StreamScreen(
                 ev
             }
         }
-        scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+        inputDispatcher.sendEvents(evs)
         toastMsg = "已发送 $label"
     }
 
@@ -294,7 +402,7 @@ fun StreamScreen(
             MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
             MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = 0)
         )
-        scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+        inputDispatcher.sendEvents(evs)
     }
 
     LaunchedEffect(systemKeyboardActive) {
@@ -319,7 +427,7 @@ fun StreamScreen(
                         MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = true, modifiers = 0),
                         MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = false, modifiers = 0)
                     )
-                    scope.launch(Dispatchers.IO) { udpSender.sendEvents(bs) }
+                    inputDispatcher.sendEvents(bs)
                 } else if (next.length > kbdTextBuffer.length) {
                     next.substring(kbdTextBuffer.length).forEach { sendTypedChar(it) }
                 }
@@ -334,10 +442,6 @@ fun StreamScreen(
         )
         AndroidView(
             factory = { ctx ->
-                val decoder = MediaCodecVideoDecoder(
-                    width = latestOptions.width,
-                    height = latestOptions.height
-                )
                 TextureView(ctx).apply {
                     isOpaque = true
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -358,7 +462,7 @@ fun StreamScreen(
                             )
                             val surface = Surface(surfaceTexture)
                             activeSurface = surface
-                            decoder.configure(surface)
+                            videoDecoder.attachSurface(surface)
                         }
 
                         override fun onSurfaceTextureSizeChanged(
@@ -377,7 +481,7 @@ fun StreamScreen(
                         }
 
                         override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-                            decoder.release()
+                            videoDecoder.detachSurface()
                             activeSurface?.release()
                             activeSurface = null
                             return true
@@ -459,7 +563,7 @@ fun StreamScreen(
                             }
                         }
                         if (forwarded.isNotEmpty()) {
-                            scope.launch(Dispatchers.IO) { udpSender.sendEvents(forwarded) }
+                            inputDispatcher.sendEvents(forwarded)
                         }
                         true
                     }
@@ -467,6 +571,64 @@ fun StreamScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Connecting / error overlay shown until the first hardware-decoded frame arrives
+        if ((streamStatus?.frames_received ?: 0L) == 0L) {
+            Surface(
+                color = Color(0xCC151820),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (streamStatus?.stage == "error") {
+                        Icon(
+                            Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            streamStatus?.status_text?.ifBlank { "视频流连接失败" } ?: "视频流连接失败",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = { retryToken += 1 }) {
+                                Text("重试连接", fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = onDisconnect) {
+                                Text("返回", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            streamStatus?.status_text?.ifBlank { "正在建立视频流..." } ?: "正在建立视频流...",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "${peer.hostname} · ${peer.linkBadgeText()}",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
 
         // Top HUD Liquid Glass capsule
         if (showHud) {
@@ -495,8 +657,27 @@ fun StreamScreen(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
+                        val telemetryLine = run {
+                            val st = streamStatus
+                            val codecLbl = st?.codec?.takeIf { it.isNotBlank() }
+                                ?: if (options.chroma444) "HEVC 10-bit 4:4:4" else "HEVC 4:2:0"
+                            if (st != null && st.live_fps > 0.5f) {
+                                val rtt = if (st.rtt_ms > 0) st.rtt_ms else tunnel.rtt_ms
+                                String.format(
+                                    "%d×%d · %.0f fps · %.1f Mbps · %dms · %s",
+                                    effectiveStreamW,
+                                    effectiveStreamH,
+                                    st.live_fps,
+                                    st.bitrate_mbps,
+                                    rtt,
+                                    codecLbl
+                                )
+                            } else {
+                                "${effectiveStreamW}×${effectiveStreamH} · ${options.fps}Hz · $codecLbl"
+                            }
+                        }
                         Text(
-                            "${options.width}×${options.height} · ${options.fps}Hz · ${if (options.chroma444) "4:4:4" else "4:2:0"}",
+                            telemetryLine,
                             color = Color.White.copy(alpha = 0.7f),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp
@@ -631,7 +812,7 @@ fun StreamScreen(
                                 val evs = runCatching {
                                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
                                 }.getOrDefault(emptyList())
-                                scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+                                inputDispatcher.sendEvents(evs)
                             },
                             colors = darkGlassChipColors,
                             border = null,

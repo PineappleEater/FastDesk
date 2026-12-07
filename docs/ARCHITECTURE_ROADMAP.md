@@ -48,6 +48,13 @@
   - **Windows 原生解码器确定性管线**：`MfSessionGuard` 自动调用 `CoIncrementMTAUsage` 避免工作线程 COM 未初始化；`MFTEnumEx` 严格筛选 `SYNCMFT | LOCALMFT` 并过滤异步 OEM MFT（同时预检激活能力决定是否协商 HEVC）；CPU 回退路径改为 `USAGE_STAGING -> CopyResource -> USAGE_DEFAULT`（兼容 `NV12`/`P010`、`IMF2DBuffer::Lock2D` 与显示裁切区），彻底根除 `USAGE_DYNAMIC` 触发 D3D11 视频处理器黑屏问题；`WasapiOut` 改用跨线程安全 MTA 引用计数，`NativeWinHost::drop` 严格比对 `ML_GATE` 内部会话代数保证无泄漏异步清理。
   - **移动端全链路闭环**：iOS / Android 补齐无服务器二维码直连配对（持久化 `known_peers`、`fastdesk://relay` 深度链接与扫码）、`invite_code` + 工作区中继回退透传、`media_ready` 预检、异步 PBKDF2 派生、Android `TextureView` 防缩放溢出与触摸模式切换防左键粘连。
 
+### ADR-08：移动端零 OpenSSL 嵌入式串流内核与原生硬解闭环（2026-12-07）
+- **背景**：`moonlight-common-c` 默认依赖 OpenSSL（`PlatformCrypto.c`），在 iOS (`aarch64-apple-ios`) 与 Android (`arm64-v8a`/`x86_64`) 上交叉编译 OpenSSL 链路重且极易破坏 CI 稳定性。
+- **决策**：
+  - **纯 Rust 替换 `PlatformCrypto.h`**：在 `apps/mobile/rust-core/src/ml_crypto.rs` 用 `aes` + `aes-gcm`（同时支持 12B 与 16B IV、512-bit 防重放滑窗与流式 AES-CBC PKCS7）实现全部 5 个 C 符号，经 `build.rs` 直接编译 `moonlight-common-c` + `enet` + `nanors`（跳过 `PlatformCrypto.c`），实现跨平台 **0 OpenSSL / 0 CMake 依赖** 静态链接。
+  - **纯 Rust Gen7 配对与 `rustls` mTLS 推流握手**：在 `ml_client.rs` 用 `rsa` + `rcgen` + `x509-parser` + `tokio-rustls`（含 SHA-256 证书指纹校验）完成 RSA-2048 身份持久化、Sidecar `/v1/auto-pair` + `/v1/grant-full-perm` 零浏览器配对及 `/launch` 会话启动，并在回环隧道模式下将 `sessionUrl0` 自动重写为 `127.0.0.1:<local_rtsp_port>`，同时在 `tunnel.rs` 优先绑定与远端同号的本地回环 TCP/UDP 端口。
+  - **双线格式硬解输出与实时控制回传**：`csrc/ml_bridge.c` 先完整拼接所有 `LENTRY` `BUFFER_TYPE_PICDATA` 分片再送入 `stream_engine.rs` 分割 Annex-B NAL；iOS 走零拷贝 C 回调 + `HVCC/AVCC` 直入 `AVSampleBufferDisplayLayer`，Android 走有界二进制帧队列 + `Annex-B` 直入 `MediaCodec`（支持 HEVC/H.264 动态重配与低延迟丢帧保活），全部触摸/触控板/键盘/快捷键经 Moonlight ENet 控制信道实时下发。
+
 ---
 
 ## 二、未来升级空间（Prioritized Upgrade Backlog）
@@ -85,7 +92,7 @@
 - **Wake-on-LAN（局域网远程唤醒）**：记录同局域网主机 MAC 地址，离线时一键发 Magic Packet 唤醒。
 
 ### 升级 5（跨端与工程分发）
-- **移动端嵌入式媒体引擎闭环（Stage 2）**：当前 `apps/mobile/ios` 与 `apps/mobile/android` 已具备 `VideoToolbox`/`MediaCodec` 渲染视图、触摸手势翻译器及 `iroh` QUIC 隧道（含 Jumbo UDP UniStream），下一步在 `apps/mobile/rust-core` 接入 `moonlight-common-c`（或未来 `fastdesk-host` 原生协议）直接驱动原生视频帧解码与控制信道，并完善 TestFlight / Release APK 签名分发。
+- **移动端音频与商店签名分发**：移动端已完成零 OpenSSL `moonlight-common-c` 硬件视频解码与实时输入闭环（ADR-08），下一步补充移动端 Opus 音频解码回放（AVAudioEngine / AudioTrack），并接入 Apple Developer TestFlight 公测与正式签名 Android Release APK。
 - **应用签名、Ed25519 发布清单与增量差量更新**：接入 Apple Developer 公证与 Windows 代码签名消除首次拦截；为 release manifest 引入离线 Ed25519 签名验证（在当前强制 SHA-256 + HTTPS 白名单之上增加供应链抗劫持能力）；升级二进制差量补丁（bsdiff/zstd）将每次热更新下载体积从 ~16MB 降至 ~1–2MB。
 - **零知识 KDF v2 与中继计费防滥用**：工作区密钥派生平滑演进至 `Argon2id`（按 `v=2` 协议版本兼容旧密钥）；私有盲化中继增加 `DeviceAnnouncement` Ed25519 签名验证与实测转发字节计量（将 `quota_bytes` 接入实际中继流量统计）。
 - **自研多路径拥塞控制与码率自适应（ABR）**：根据实测 RTT 抖动与丢包率在会话内动态平滑调整编码码率，而不只在固定档位间跳变。

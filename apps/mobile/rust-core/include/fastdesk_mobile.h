@@ -283,6 +283,56 @@ size_t fastdesk_mobile_shortcut_events(
     size_t out_capacity
 );
 
+/* =========================================================================
+ * Live Moonlight Video Streaming & Real-Time ENet Input
+ * ========================================================================= */
+
+#define FD_WIRE_HVCC_AVCC    0
+#define FD_WIRE_ANNEX_B      1
+
+#define FD_FRAME_FLAG_CONFIG 0x01
+#define FD_FRAME_FLAG_IDR    0x02
+#define FD_FRAME_FLAG_HEVC   0x04
+
+typedef void (*FdVideoFrameCallback)(
+    void *user_data,
+    const uint8_t *data_ptr,
+    size_t data_len,
+    uint64_t pts_us,
+    uint8_t flags,
+    uint32_t width,
+    uint32_t height
+);
+
+/* Registers (or clears with NULL) a zero-copy push callback for decoded access units. */
+void fastdesk_mobile_stream_set_video_callback(
+    FdVideoFrameCallback cb,
+    void *user_data
+);
+
+/* Starts or restarts a live Moonlight streaming session asynchronously.
+ * request_json: StreamStartRequest JSON. Returns {"ok":true,"session_gen":N}. */
+char *fastdesk_mobile_stream_start(const char *request_json);
+
+/* Stops the active Moonlight streaming session cleanly. */
+void fastdesk_mobile_stream_stop(void);
+
+/* Requests an immediate IDR keyframe from the remote encoder. */
+void fastdesk_mobile_stream_request_idr(void);
+
+/* Returns live StreamStatusSnapshot JSON (stage, connected, codec, fps, bitrate, rtt_ms). */
+char *fastdesk_mobile_stream_status(void);
+
+/* Sends translated input events directly over the Moonlight ENet control channel. */
+size_t fastdesk_mobile_stream_send_input(
+    const FdInputEvent *events_ptr,
+    size_t events_len
+);
+
+/* Polls next queued video frame ([u8 flags][u32 BE w][u32 BE h][u64 BE pts_us][payload...]).
+ * Free the returned buffer via fastdesk_mobile_free_bytes(). */
+FdByteBuffer fastdesk_mobile_stream_poll_frame(uint64_t timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

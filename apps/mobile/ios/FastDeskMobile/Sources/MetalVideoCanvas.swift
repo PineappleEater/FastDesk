@@ -122,12 +122,63 @@ final class HardwareSampleVideoDecoder {
         DispatchQueue.main.async {
             if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
                 displayLayer.flush()
+                RustCoreBridge.requestIdrFrame()
             }
             if displayLayer.isReadyForMoreMediaData {
                 displayLayer.enqueue(sampleBuffer)
             }
         }
     }
+
+    /// Parses a binary parameter-set packet emitted by Rust (`[u32 BE count][u32 BE len][nal]...`)
+    /// or enqueues an HVCC/AVCC access unit directly onto `AVSampleBufferDisplayLayer`.
+    func handleRustFrame(
+        dataPtr: UnsafePointer<UInt8>,
+        length: Int,
+        flags: UInt8,
+        displayLayer: AVSampleBufferDisplayLayer
+    ) {
+        guard length > 0 else { return }
+        let isConfig = (flags & UInt8(FD_FRAME_FLAG_CONFIG)) != 0
+        let isHEVC = (flags & UInt8(FD_FRAME_FLAG_HEVC)) != 0
+        let payload = Data(bytes: dataPtr, count: length)
+
+        if isConfig {
+            guard payload.count >= 4 else { return }
+            var offset = 0
+            let count = Int(Self.readUInt32BE(payload, at: offset))
+            offset += 4
+            var paramSets: [Data] = []
+            paramSets.reserveCapacity(count)
+            for _ in 0..<count {
+                guard offset + 4 <= payload.count else { break }
+                let psLen = Int(Self.readUInt32BE(payload, at: offset))
+                offset += 4
+                guard psLen > 0, offset + psLen <= payload.count else { break }
+                paramSets.append(payload.subdata(in: offset..<(offset + psLen)))
+                offset += psLen
+            }
+            if !paramSets.isEmpty {
+                _ = updateFormatDescription(parameterSets: paramSets, isHEVC: isHEVC)
+            }
+        } else {
+            enqueueAccessUnit(payload, to: displayLayer)
+        }
+    }
+
+    private static func readUInt32BE(_ data: Data, at offset: Int) -> UInt32 {
+        let b0 = UInt32(data[offset]) << 24
+        let b1 = UInt32(data[offset + 1]) << 16
+        let b2 = UInt32(data[offset + 2]) << 8
+        let b3 = UInt32(data[offset + 3])
+        return b0 | b1 | b2 | b3
+    }
+}
+
+private let rustVideoFrameTrampoline: FdVideoFrameCallback = { userData, dataPtr, dataLen, _, flags, _, _ in
+    guard let userData, let dataPtr, dataLen > 0 else { return }
+    let view = Unmanaged<VideoCanvasUIView>.fromOpaque(userData).takeUnretainedValue()
+    view.receiveRustVideoFrame(dataPtr: dataPtr, length: dataLen, flags: flags)
 }
 
 private extension Array where Element == Data {
@@ -211,6 +262,9 @@ final class VideoCanvasUIView: UIView {
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(displayLayer)
+
+        let rawSelf = Unmanaged.passUnretained(self).toOpaque()
+        RustCoreBridge.setVideoFrameCallback(rustVideoFrameTrampoline, userData: rawSelf)
     }
 
     @available(*, unavailable)
@@ -219,7 +273,17 @@ final class VideoCanvasUIView: UIView {
     }
 
     deinit {
+        RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
         stopLongPressTimer()
+    }
+
+    func receiveRustVideoFrame(dataPtr: UnsafePointer<UInt8>, length: Int, flags: UInt8) {
+        decoder.handleRustFrame(
+            dataPtr: dataPtr,
+            length: length,
+            flags: flags,
+            displayLayer: displayLayer
+        )
     }
 
     private func updateViewportIfNeeded() {

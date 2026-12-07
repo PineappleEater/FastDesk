@@ -8,13 +8,17 @@ use crate::sidecar::{
     fetch_preview, get_clipboard, get_display_scale, list_remote_files, push_clipboard,
     send_system_action, set_display_scale, set_privacy_screen, upload_remote_file,
 };
+use crate::stream_engine::{
+    poll_next_frame, register_video_callback, request_idr_frame, send_input_events, start_stream,
+    stop_stream, stream_status, FdVideoFrameCallback, StreamStartRequest,
+};
 use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
     TouchPhase, TouchPoint,
 };
 use crate::{shared_runtime, tunnel_registry};
 use serde_json::{json, Value};
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::null_mut;
 
 #[repr(C)]
@@ -892,4 +896,119 @@ pub extern "C" fn fastdesk_mobile_shortcut_events(
         _ => return 0,
     };
     write_c_events(shortcut_to_events(shortcut), out_events_ptr, out_capacity)
+}
+
+/* =========================================================================
+ * Live Moonlight Video Streaming & Real-Time ENet Input C ABI
+ * ========================================================================= */
+
+fn from_c_event(ev: FdInputEvent) -> Option<MoonlightInputEvent> {
+    match ev.kind {
+        0 => Some(MoonlightInputEvent::MouseMoveRel { dx: ev.a, dy: ev.b }),
+        1 => Some(MoonlightInputEvent::MouseMoveAbs {
+            x: ev.a,
+            y: ev.b,
+            ref_w: ev.c,
+            ref_h: ev.d,
+        }),
+        2 => Some(MoonlightInputEvent::MouseButton {
+            action: ev.u8_a,
+            button: ev.u8_b,
+        }),
+        3 => Some(MoonlightInputEvent::HighResScroll {
+            delta_v: ev.a,
+            delta_h: ev.b,
+        }),
+        4 => Some(MoonlightInputEvent::Keyboard {
+            vk: ev.a,
+            down: ev.u8_a != 0,
+            modifiers: ev.u8_b,
+        }),
+        5 => Some(MoonlightInputEvent::ViewportChanged {
+            zoom: ev.f_a,
+            pan_x: ev.f_b,
+            pan_y: ev.f_c,
+        }),
+        _ => None,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_set_video_callback(
+    cb: Option<FdVideoFrameCallback>,
+    user_data: *mut c_void,
+) {
+    register_video_callback(cb, user_data);
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_start(request_json: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(request_json) else {
+        return json_err("invalid request_json");
+    };
+    let req: StreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(format!("parse StreamStartRequest: {e}")),
+    };
+    let session_gen = start_stream(req);
+    json_ok(json!({ "ok": true, "session_gen": session_gen }))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_stop() {
+    stop_stream();
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_request_idr() {
+    request_idr_frame();
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_status() -> *mut c_char {
+    let snap = stream_status();
+    match serde_json::to_value(&snap) {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), Value::Bool(true));
+            }
+            json_ok(val)
+        }
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_send_input(
+    events_ptr: *const FdInputEvent,
+    events_len: usize,
+) -> usize {
+    if events_ptr.is_null() || events_len == 0 {
+        return 0;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(events_ptr, events_len) };
+    let events: Vec<MoonlightInputEvent> = slice.iter().copied().filter_map(from_c_event).collect();
+    send_input_events(&events)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBuffer {
+    match poll_next_frame(timeout_ms) {
+        Some(frame) => {
+            let data = frame.to_wire_bytes();
+            let len = data.len();
+            let boxed: Box<[u8]> = data.into_boxed_slice();
+            let ptr = Box::into_raw(boxed) as *mut u8;
+            FdByteBuffer {
+                ptr,
+                len,
+                error: null_mut(),
+            }
+        }
+        None => FdByteBuffer {
+            ptr: null_mut(),
+            len: 0,
+            error: null_mut(),
+        },
+    }
 }

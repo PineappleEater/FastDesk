@@ -336,9 +336,12 @@ async fn spawn_tcp_forwarder(
     tx_bytes: Arc<AtomicU64>,
     rx_bytes: Arc<AtomicU64>,
 ) -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("bind tcp loopback for port {remote_port}: {e}"))?;
+    let listener = match TcpListener::bind(("127.0.0.1", remote_port)).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("bind tcp loopback for port {remote_port}: {e}"))?,
+    };
     let local_port = listener
         .local_addr()
         .map_err(|e| format!("tcp local_addr: {e}"))?
@@ -434,9 +437,12 @@ struct UdpChannelSlot {
 }
 
 async fn bind_udp_slot(remote_port: u16) -> Result<(u16, Arc<UdpChannelSlot>), String> {
-    let sock = UdpSocket::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("bind udp loopback for {remote_port}: {e}"))?;
+    let sock = match UdpSocket::bind(("127.0.0.1", remote_port)).await {
+        Ok(s) => s,
+        Err(_) => UdpSocket::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("bind udp loopback for {remote_port}: {e}"))?,
+    };
     let port = sock
         .local_addr()
         .map_err(|e| format!("udp local_addr: {e}"))?

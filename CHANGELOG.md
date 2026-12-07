@@ -5,6 +5,7 @@ All notable changes to FastDesk are documented in this file.
 ## [0.2.5] - 2026-12-07
 
 ### Added
+- Native mobile live video streaming & real-time ENet input pipeline in `apps/mobile/rust-core` (zero-OpenSSL `moonlight-common-c` C bridge + pure-Rust `PlatformCrypto` shim + pure-Rust `rustls` mTLS Apollo/Sunshine pairing & launcher), wired end-to-end into iOS (`AVSampleBufferDisplayLayer`) and Android (`MediaCodec`) with live HUD telemetry and automated iOS/Android CI compilation checks.
 - Multi-route discovery per device (`LAN`, `FastDesk P2P`, `Tailscale`, `Encrypted Relay`) with pre-connect route selection, live in-session hot-switching, and automatic better-route upgrade prompts.
 - TOFU TLS certificate pinning (`moonlight_pinned_certs.json`) for direct LAN/Tailscale hosts, exclusive loopback stream-bridge locking, and serverless QR peer pairing on iOS & Android.
 - Architecture decision record & upgrade roadmap ([docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)).

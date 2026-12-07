@@ -315,6 +315,52 @@ struct StreamSessionOptions: Equatable {
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
     var dragLock: Bool = false
+
+    var bitrateKbps: UInt32 {
+        switch preset {
+        case .trueColorOffice: return 60000
+        case .lowLatencyGaming: return 45000
+        case .smoothLowBandwidth: return 18000
+        }
+    }
+}
+
+struct StreamStartRequestModel: Codable {
+    var host_ip: String
+    var media_http_port: UInt16
+    var media_https_port: UInt16
+    var rtsp_port: UInt16
+    var sidecar_base_url: String
+    var trust_token: String
+    var device_name: String
+    var storage_dir: String?
+    var width: UInt32
+    var height: UInt32
+    var fps: UInt32
+    var bitrate_kbps: UInt32
+    var chroma444: Bool
+    var virtual_display: Bool
+    var wire_format: UInt8
+}
+
+struct StreamStatusModel: Codable, Equatable {
+    var ok: Bool
+    var running: Bool?
+    var connected: Bool?
+    var stage: String?
+    var status_text: String?
+    var last_error: String?
+    var codec: String?
+    var is_hevc: Bool?
+    var width: UInt32?
+    var height: UInt32?
+    var target_fps: UInt32?
+    var live_fps: Float?
+    var bitrate_mbps: Float?
+    var rtt_ms: UInt32?
+    var frames_received: UInt64?
+    var idr_frames: UInt64?
+    var error: String?
 }
 
 enum DecodedInputEvent: Equatable {

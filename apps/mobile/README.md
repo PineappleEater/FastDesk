@@ -9,11 +9,17 @@ apps/mobile/
 ├── README.md
 ├── rust-core/                 # Independent Cargo [workspace] (staticlib, cdylib, rlib)
 │   ├── Cargo.toml
+│   ├── build.rs               # Compiles moonlight-common-c + ENet + NanoRS (zero OpenSSL)
+│   ├── csrc/
+│   │   └── ml_bridge.c        # Limelight C callback & LENTRY Annex-B reassembly bridge
 │   ├── include/
 │   │   └── fastdesk_mobile.h  # C ABI for iOS / Swift & native consumers
 │   └── src/
 │       ├── lib.rs             # Shared Tokio runtime, TunnelRegistry, full unit & e2e tests
 │       ├── crypto.rs          # PBKDF2-HMAC-SHA256 + BLAKE3 + ChaCha20Poly1305 + QR + Tunnel HMAC
+│       ├── ml_crypto.rs       # Pure-Rust PlatformCrypto.h shim (AES-GCM 12B/16B IV + CBC + replay)
+│       ├── ml_client.rs       # Pure-Rust Apollo/Sunshine Gen7 pairing, rustls mTLS & /launch
+│       ├── stream_engine.rs   # Annex-B splitter, HVCC/AVCC + Annex-B output, live ENet input
 │       ├── rendezvous.rs      # Blinded Rendezvous HTTP API (/v1/rooms/{ns}/announce|peers)
 │       ├── tunnel.rs          # iroh 1.6.0 ALPN + Stream #0 auth + TCP/UDP loopback proxies
 │       ├── sidecar.rs         # Sidecar :27995 REST client (preview, clipboard, files, DPI, actions)
@@ -58,9 +64,10 @@ apps/mobile/
 
 ### 1. Rust Core (`rust-core/`)
 
-Run all unit, HTTP integration, and end-to-end `iroh` loopback tunnel tests:
+Clone `moonlight-common-c` once at the repository root (no OpenSSL required — `src/ml_crypto.rs` and `src/ml_client.rs` implement all crypto and mTLS in pure Rust), then run all unit, mTLS, HTTP integration, and end-to-end `iroh` loopback tunnel tests:
 
 ```bash
+git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
 cd apps/mobile/rust-core
 RUSTFLAGS="-D warnings" cargo test --all-targets
 cargo build --release

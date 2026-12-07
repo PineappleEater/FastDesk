@@ -482,6 +482,81 @@ enum RustCoreBridge {
             return nil
         }
     }
+
+    static func encodeCEvent(_ ev: DecodedInputEvent) -> FdInputEvent? {
+        switch ev {
+        case .mouseMoveRel(let dx, let dy):
+            return FdInputEvent(kind: UInt8(FD_INPUT_MOUSE_MOVE_REL), a: dx, b: dy, c: 0, d: 0, u8_a: 0, u8_b: 0, f_a: 0, f_b: 0, f_c: 0)
+        case .mouseMoveAbs(let x, let y, let refW, let refH):
+            return FdInputEvent(kind: UInt8(FD_INPUT_MOUSE_MOVE_ABS), a: x, b: y, c: refW, d: refH, u8_a: 0, u8_b: 0, f_a: 0, f_b: 0, f_c: 0)
+        case .mouseButton(let pressed, let button):
+            return FdInputEvent(kind: UInt8(FD_INPUT_MOUSE_BUTTON), a: 0, b: 0, c: 0, d: 0, u8_a: pressed ? 0x07 : 0x08, u8_b: button, f_a: 0, f_b: 0, f_c: 0)
+        case .highResScroll(let dv, let dh):
+            return FdInputEvent(kind: UInt8(FD_INPUT_HIGH_RES_SCROLL), a: dv, b: dh, c: 0, d: 0, u8_a: 0, u8_b: 0, f_a: 0, f_b: 0, f_c: 0)
+        case .keyboard(let vk, let down, let mods):
+            return FdInputEvent(kind: UInt8(FD_INPUT_KEYBOARD), a: vk, b: 0, c: 0, d: 0, u8_a: down ? 1 : 0, u8_b: mods, f_a: 0, f_b: 0, f_c: 0)
+        case .viewportChanged:
+            return nil
+        }
+    }
+
+    private static let inputQueue = DispatchQueue(label: "com.fastdesk.mobile.input", qos: .userInteractive)
+
+    static var identityStorageDir: String? {
+        guard let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url.path
+    }
+
+    static func setVideoFrameCallback(_ cb: FdVideoFrameCallback?, userData: UnsafeMutableRawPointer?) {
+        fastdesk_mobile_stream_set_video_callback(cb, userData)
+    }
+
+    @discardableResult
+    static func startStream(_ request: StreamStartRequestModel) throws -> UInt64 {
+        let data = try JSONEncoder().encode(request)
+        guard let jsonStr = String(data: data, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode StreamStartRequestModel")
+        }
+        let raw = jsonStr.withCString { cJson in
+            consumeString(fastdesk_mobile_stream_start(cJson))
+        }
+        struct StartResp: Codable {
+            var ok: Bool
+            var session_gen: UInt64?
+            var error: String?
+        }
+        let resp = try decodeJSON(raw, as: StartResp.self)
+        guard resp.ok else {
+            throw RustBridgeError.message(resp.error ?? "启动串流失败")
+        }
+        return resp.session_gen ?? 0
+    }
+
+    static func stopStream() {
+        fastdesk_mobile_stream_stop()
+    }
+
+    static func requestIdrFrame() {
+        fastdesk_mobile_stream_request_idr()
+    }
+
+    static func streamStatus() -> StreamStatusModel? {
+        let raw = consumeString(fastdesk_mobile_stream_status())
+        return try? decodeJSON(raw, as: StreamStatusModel.self)
+    }
+
+    static func sendStreamInput(_ events: [DecodedInputEvent]) {
+        let encoded = events.compactMap(encodeCEvent)
+        guard !encoded.isEmpty else { return }
+        inputQueue.async {
+            encoded.withUnsafeBufferPointer { buf in
+                _ = fastdesk_mobile_stream_send_input(buf.baseAddress, buf.count)
+            }
+        }
+    }
 }
 
 final class TouchTranslatorWrapper {

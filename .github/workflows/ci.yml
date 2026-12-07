@@ -53,10 +53,68 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/mobile/rust-core
       - name: Run mobile Rust core tests
         working-directory: apps/mobile/rust-core
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test --all-targets
+
+  mobile-ios-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+      - name: Build Rust iOS staticlib
+        working-directory: apps/mobile/rust-core
+        run: cargo build --release --target aarch64-apple-ios
+      - name: Build unsigned iOS app
+        working-directory: apps/mobile/ios
+        run: |
+          xcodegen generate
+          xcodebuild -project FastDeskMobile.xcodeproj -scheme FastDeskMobile -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR=build clean build
+
+  mobile-android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+      - name: Build Android NDK lib & debug APK
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          cd apps/mobile/rust-core
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
+          cd ../android
+          gradle assembleDebug

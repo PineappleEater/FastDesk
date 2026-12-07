@@ -335,4 +335,50 @@ data class StreamSessionOptions(
     val dpiPercent: Int = 150,
     val touchMode: TouchControlMode = TouchControlMode.DIRECT_TOUCH,
     val dragLock: Boolean = false
+) {
+    fun bitrateKbps(): Int = when (preset) {
+        StreamPreset.TRUE_COLOR_OFFICE -> 60000
+        StreamPreset.LOW_LATENCY_GAMING -> 45000
+        StreamPreset.SMOOTH_LOW_BANDWIDTH -> 18000
+    }
+}
+
+@Serializable
+data class StreamStartRequestDto(
+    val host_ip: String = "127.0.0.1",
+    val media_http_port: Int,
+    val media_https_port: Int = 0,
+    val rtsp_port: Int = 0,
+    val sidecar_base_url: String = "",
+    val trust_token: String = "",
+    val device_name: String = "FastDesk Android",
+    val storage_dir: String? = null,
+    val width: Int = 2560,
+    val height: Int = 1600,
+    val fps: Int = 120,
+    val bitrate_kbps: Int = 60000,
+    val chroma444: Boolean = true,
+    val virtual_display: Boolean = true,
+    val wire_format: Int = 1
+)
+
+@Serializable
+data class StreamStatusResp(
+    val ok: Boolean = false,
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val stage: String = "idle",
+    val status_text: String = "",
+    val last_error: String? = null,
+    val codec: String = "",
+    val is_hevc: Boolean = true,
+    val width: Int = 0,
+    val height: Int = 0,
+    val target_fps: Int = 60,
+    val live_fps: Float = 0f,
+    val bitrate_mbps: Float = 0f,
+    val rtt_ms: Int = 0,
+    val frames_received: Long = 0L,
+    val idr_frames: Long = 0L,
+    val error: String? = null
 )
