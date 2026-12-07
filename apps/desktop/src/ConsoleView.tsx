@@ -131,6 +131,36 @@ function routeKindShortName(kind: RouteKind): string {
   }
 }
 
+function quickCardRouteSummary(dev: PeerDevice): string {
+  if (!dev.online) return "设备离线";
+  if (dev.is_self) return "本机服务就绪";
+  const pref = dev.preferred_route || "auto";
+  const active =
+    (pref !== "auto" && dev.routes?.find((r) => r.kind === pref && r.available)) ||
+    dev.routes?.find((r) => r.available) ||
+    null;
+  const rtt = active?.rtt_ms ?? dev.rtt_ms;
+  const rttTxt = rtt != null ? ` ${rtt}ms` : "";
+  const lm = active?.link_mode || dev.link_mode;
+  const kind = active?.kind;
+  if (kind === "lan_direct") {
+    return `${lm === "campus" ? "UDP LAN · 校园直连" : "UDP LAN · 局域网"}${rttTxt}`;
+  }
+  if (kind === "tailscale") {
+    if (lm === "relay") return `UDP Relay · DERP中继${rttTxt}`;
+    return `${lm === "campus" ? "UDP Tailscale · 校园" : "UDP Tailscale · 直连"}${rttTxt}`;
+  }
+  if (kind === "p2p_relay" || lm === "relay") {
+    return `UDP Relay · 加密中继${rttTxt}`;
+  }
+  if (kind === "p2p_direct") {
+    if (lm === "lan") return `UDP P2P · 局域网${rttTxt}`;
+    if (lm === "campus") return `UDP P2P · 校园直连${rttTxt}`;
+    return `UDP P2P · 直连${rttTxt}`;
+  }
+  return linkLabel(dev);
+}
+
 function formatPeerEndpoint(ip: string, port: number): string {
   if (ip.length > 24 && !ip.includes(".")) {
     return `${ip.slice(0, 6)}…${ip.slice(-4)}:${port}`;
@@ -493,9 +523,12 @@ export default function ConsoleView({
     const t0 = performance.now();
     try {
       await probeAllPeerRoutes(dev, true);
+      // Align spin stop to a full 650ms cycle so RefreshCw never snaps abruptly mid-turn
       const elapsed = performance.now() - t0;
-      if (elapsed < 220) {
-        await new Promise((r) => setTimeout(r, 220 - elapsed));
+      const rem = 650 - (elapsed % 650);
+      if (elapsed < 650 || rem < 280) {
+        const waitMs = elapsed < 650 ? 650 - elapsed : rem;
+        await new Promise((r) => setTimeout(r, waitMs));
       }
       if (latencyBadgeTimer.current) {
         window.clearTimeout(latencyBadgeTimer.current);
@@ -517,6 +550,14 @@ export default function ConsoleView({
       // ignore outside tauri
     }
   }
+
+  // Clear focus on underlying buttons whenever drawers/popovers open or close to prevent stuck pressed states
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.tagName === "BUTTON") {
+      active.blur();
+    }
+  }, [drawer, routePopoverOpen, terminalPopover]);
 
   useEffect(() => {
     invoke<WorkspaceConfig>("get_workspace_config")
@@ -2231,10 +2272,7 @@ export default function ConsoleView({
                           {telemetry?.active &&
                           telemetry.host_name === currentDevice.name
                             ? `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`
-                            : `${linkLabel(currentDevice)} · ${formatPeerEndpoint(
-                                currentDevice.ip,
-                                currentDevice.media_port
-                              )}`}
+                            : quickCardRouteSummary(currentDevice)}
                         </span>
                       </button>
                       <button
@@ -2247,12 +2285,12 @@ export default function ConsoleView({
                         <span className="fd-quick-sub">
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
-                            : resOption}{" "}
+                            : resOption.replace("x", "×")}{" "}
                           ·{" "}
                           {preset === "smooth_low_bandwidth"
                             ? "60Hz 4:2:0"
                             : "120Hz 4:4:4"}{" "}
-                          · {privacyScreen ? "防窥开" : "防窥关"}
+                          · {privacyScreen ? "防窥" : "无防窥"}
                         </span>
                       </button>
                       <button
@@ -2268,7 +2306,7 @@ export default function ConsoleView({
                         <span className="fd-quick-sub">
                           {forwards.length > 0
                             ? `已活跃 ${forwards.length} 条本地转发`
-                            : "映射 Jupyter / TensorBoard / SSH 至本机"}
+                            : "Jupyter / TensorBoard / SSH 转发"}
                         </span>
                       </button>
                     </div>
