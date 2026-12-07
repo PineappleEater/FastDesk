@@ -29,22 +29,14 @@ pub fn find_peer_in_catalog(
 
 pub fn route_label_for_kind(kind: RouteKind, link_mode: &str, relay_region: &str) -> String {
     match kind {
-        RouteKind::LanDirect => {
-            if link_mode == "campus" {
-                "校园内网直连".into()
-            } else {
-                "局域网直连".into()
-            }
-        }
+        RouteKind::LanDirect => "局域网直连".into(),
         RouteKind::P2pDirect => match link_mode {
             "lan" => "FastDesk P2P · 局域网".into(),
-            "campus" => "FastDesk P2P · 校园直连".into(),
             "relay" => "FastDesk P2P (中继)".into(),
             _ => "FastDesk P2P 直连".into(),
         },
         RouteKind::Tailscale => match link_mode {
             "lan" => "Tailscale 局域网".into(),
-            "campus" => "Tailscale 校园直连".into(),
             "relay" => {
                 if relay_region.is_empty() || relay_region == "p2p-direct" {
                     "Tailscale 中继".into()
@@ -70,16 +62,9 @@ pub fn route_label_for_kind(kind: RouteKind, link_mode: &str, relay_region: &str
 
 pub fn ui_lane_for_route(kind: RouteKind, link_mode: &str) -> String {
     match kind {
-        RouteKind::LanDirect => {
-            if link_mode == "campus" {
-                "campus".into()
-            } else {
-                "lan".into()
-            }
-        }
+        RouteKind::LanDirect => "lan".into(),
         RouteKind::P2pDirect => match link_mode {
             "lan" => "lan".into(),
-            "campus" => "campus".into(),
             "relay" => "relay".into(),
             _ => "direct".into(),
         },
@@ -91,7 +76,10 @@ pub fn ui_lane_for_route(kind: RouteKind, link_mode: &str) -> String {
             }
         }
         RouteKind::P2pRelay => "relay".into(),
-        RouteKind::Auto => link_mode.to_string(),
+        RouteKind::Auto => match link_mode {
+            "lan" | "direct" | "tailscale" | "relay" => link_mode.to_string(),
+            _ => "direct".into(),
+        },
     }
 }
 
@@ -113,7 +101,7 @@ pub fn should_offer_upgrade(
 
     let cur_is_relay = cur_kind == RouteKind::P2pRelay || cur_link_mode == "relay";
     if cur_is_relay {
-        // Any healthy direct route (LAN, Tailscale direct/campus, P2P direct) is strictly better than relay
+        // Any healthy direct route (LAN, Tailscale direct, P2P direct) is strictly better than relay
         return true;
     }
 
@@ -152,7 +140,7 @@ mod tests {
 
     #[test]
     fn offers_upgrade_from_relay_to_any_direct_route() {
-        let ts_direct = mk_cand(RouteKind::Tailscale, "campus", Some(4), true);
+        let ts_direct = mk_cand(RouteKind::Tailscale, "direct", Some(4), true);
         let p2p_direct = mk_cand(RouteKind::P2pDirect, "direct", Some(8), true);
         let ts_relay = mk_cand(RouteKind::Tailscale, "relay", Some(40), true);
         assert!(should_offer_upgrade(RouteKind::P2pRelay, "relay", Some(50), &ts_direct));
@@ -163,8 +151,8 @@ mod tests {
     #[test]
     fn suppresses_minor_jitter_on_fast_direct_link() {
         let lan = mk_cand(RouteKind::LanDirect, "lan", Some(2), true);
-        // Already at 4ms Tailscale campus direct -> do not annoy user for 2ms diff
-        assert!(!should_offer_upgrade(RouteKind::Tailscale, "campus", Some(4), &lan));
+        // Already at 4ms Tailscale direct -> do not annoy user for 2ms diff
+        assert!(!should_offer_upgrade(RouteKind::Tailscale, "direct", Some(4), &lan));
         // But from 38ms direct -> 2ms LAN IS a meaningful upgrade
         assert!(should_offer_upgrade(RouteKind::P2pDirect, "direct", Some(38), &lan));
     }

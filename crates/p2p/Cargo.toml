@@ -11,6 +11,7 @@ bytes = "1.11"
 chacha20poly1305 = "0.10"
 dirs = "6"
 fastdesk-proto = { path = "../proto" }
+fastdesk-transport = { path = "../transport" }
 hex = "0.4"
 hmac = "0.12"
 iroh = "1.6.0"
@@ -23,6 +24,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+socket2 = "0.6"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 

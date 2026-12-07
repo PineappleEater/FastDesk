@@ -112,7 +112,6 @@ function linkLabel(dev: PeerDevice): string {
     return dev.rtt_ms ? `加密中继 ${dev.rtt_ms}ms` : "加密中继";
   }
   if (dev.link_mode === "lan") return dev.rtt_ms ? `局域网 ${dev.rtt_ms}ms` : "局域网直连";
-  if (dev.link_mode === "campus") return dev.rtt_ms ? `校园直连 ${dev.rtt_ms}ms` : "校园网直连";
   return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : "P2P 直连";
 }
 
@@ -129,6 +128,36 @@ function routeKindShortName(kind: RouteKind): string {
     default:
       return "自动优选";
   }
+}
+
+function quickCardRouteSummary(dev: PeerDevice): string {
+  if (!dev.online) return "设备离线";
+  if (dev.is_self) return "本机服务就绪";
+  const pref = dev.preferred_route || "auto";
+  const active =
+    (pref !== "auto" && dev.routes?.find((r) => r.kind === pref && r.available)) ||
+    dev.routes?.find((r) => r.available) ||
+    null;
+  const rtt = active?.rtt_ms ?? dev.rtt_ms;
+  const rttTxt = rtt != null ? ` ${rtt}ms` : "";
+  const lm = active?.link_mode || dev.link_mode;
+  const kind = active?.kind;
+  if (kind === "lan_direct") {
+    return `UDP LAN · 局域网${rttTxt}`;
+  }
+  if (kind === "tailscale") {
+    if (lm === "relay") return `UDP Relay · DERP中继${rttTxt}`;
+    if (lm === "lan") return `UDP Tailscale · 局域网${rttTxt}`;
+    return `UDP Tailscale · 直连${rttTxt}`;
+  }
+  if (kind === "p2p_relay" || lm === "relay") {
+    return `UDP Relay · 加密中继${rttTxt}`;
+  }
+  if (kind === "p2p_direct") {
+    if (lm === "lan") return `UDP P2P · 局域网${rttTxt}`;
+    return `UDP P2P · 直连${rttTxt}`;
+  }
+  return linkLabel(dev);
 }
 
 function formatPeerEndpoint(ip: string, port: number): string {
@@ -202,7 +231,7 @@ export default function ConsoleView({
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
   const [resOption, setResOption] = useState<string>("2560x1600");
   const [dpiOption, setDpiOption] = useState<number>(0); // 0 = keep remote current
-  const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (80M direct / 20M relay)
+  const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (160M direct 4:4:4 / 20M relay)
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
@@ -493,9 +522,12 @@ export default function ConsoleView({
     const t0 = performance.now();
     try {
       await probeAllPeerRoutes(dev, true);
+      // Align spin stop to a full 650ms cycle so RefreshCw never snaps abruptly mid-turn
       const elapsed = performance.now() - t0;
-      if (elapsed < 220) {
-        await new Promise((r) => setTimeout(r, 220 - elapsed));
+      const rem = 650 - (elapsed % 650);
+      if (elapsed < 650 || rem < 280) {
+        const waitMs = elapsed < 650 ? 650 - elapsed : rem;
+        await new Promise((r) => setTimeout(r, waitMs));
       }
       if (latencyBadgeTimer.current) {
         window.clearTimeout(latencyBadgeTimer.current);
@@ -517,6 +549,14 @@ export default function ConsoleView({
       // ignore outside tauri
     }
   }
+
+  // Clear focus on underlying buttons whenever drawers/popovers open or close to prevent stuck pressed states
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.tagName === "BUTTON") {
+      active.blur();
+    }
+  }, [drawer, routePopoverOpen, terminalPopover]);
 
   useEffect(() => {
     invoke<WorkspaceConfig>("get_workspace_config")
@@ -1893,8 +1933,8 @@ export default function ConsoleView({
                               ? `局域网直连${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
-                              : connectProbe.link_mode === "campus"
-                              ? `校园网直连${
+                              : connectProbe.link_mode === "tailscale"
+                              ? `Tailscale 直连${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
                               : connectProbe.link_mode === "relay"
@@ -1963,15 +2003,10 @@ export default function ConsoleView({
 
                             {/* 4 Filleted Orthogonal Route Tracks */}
                             {[
-                              { id: "lan", label: "局域网 mDNS", y: 15, match: ["lan"] },
-                              { id: "campus", label: "校园网三层", y: 44, match: ["campus"] },
-                              { id: "direct", label: "QUIC 直连", y: 74, match: ["direct", "p2p"] },
-                              {
-                                id: "tailscale",
-                                label: "组网 / 中继",
-                                y: 103,
-                                match: ["tailscale", "relay"],
-                              },
+                              { id: "lan", label: "局域网直连", y: 15, match: ["lan"] },
+                              { id: "direct", label: "FastDesk P2P", y: 44, match: ["direct", "p2p", "campus"] },
+                              { id: "tailscale", label: "Tailscale 组网", y: 74, match: ["tailscale"] },
+                              { id: "relay", label: "加密中继", y: 103, match: ["relay"] },
                             ].map((lane) => {
                               const mode = connectProbe?.link_mode || "probing";
                               const isProbing = mode === "probing";
@@ -2231,10 +2266,7 @@ export default function ConsoleView({
                           {telemetry?.active &&
                           telemetry.host_name === currentDevice.name
                             ? `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`
-                            : `${linkLabel(currentDevice)} · ${formatPeerEndpoint(
-                                currentDevice.ip,
-                                currentDevice.media_port
-                              )}`}
+                            : quickCardRouteSummary(currentDevice)}
                         </span>
                       </button>
                       <button
@@ -2247,12 +2279,12 @@ export default function ConsoleView({
                         <span className="fd-quick-sub">
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
-                            : resOption}{" "}
+                            : resOption.replace("x", "×")}{" "}
                           ·{" "}
                           {preset === "smooth_low_bandwidth"
                             ? "60Hz 4:2:0"
                             : "120Hz 4:4:4"}{" "}
-                          · {privacyScreen ? "防窥开" : "防窥关"}
+                          · {privacyScreen ? "防窥" : "无防窥"}
                         </span>
                       </button>
                       <button
@@ -2268,7 +2300,7 @@ export default function ConsoleView({
                         <span className="fd-quick-sub">
                           {forwards.length > 0
                             ? `已活跃 ${forwards.length} 条本地转发`
-                            : "映射 Jupyter / TensorBoard / SSH 至本机"}
+                            : "Jupyter / TensorBoard / SSH 转发"}
                         </span>
                       </button>
                     </div>
@@ -2416,7 +2448,9 @@ export default function ConsoleView({
                     value={bitrateOption}
                     onChange={(e) => setBitrateOption(Number(e.target.value))}
                   >
-                    <option value={0}>自动（直连 80M / 中继 20M）</option>
+                    <option value={0}>自动（直连 160M / 中继 20M）</option>
+                    <option value={200000}>200 Mbps（无损极限）</option>
+                    <option value={160000}>160 Mbps（推荐 4:4:4）</option>
                     <option value={120000}>120 Mbps</option>
                     <option value={80000}>80 Mbps</option>
                     <option value={40000}>40 Mbps</option>

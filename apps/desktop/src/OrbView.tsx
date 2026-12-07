@@ -49,8 +49,8 @@ type SubmenuKey =
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
   network: 348,
   screen: 332,
-  quality: 390,
-  window: 340,
+  quality: 458,
+  window: 396,
   audio: 112,
   security: 146,
   peripheral: 204,
@@ -103,7 +103,20 @@ export default function OrbView() {
   const [fsPinTopbar, setFsPinTopbar] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
-  const [showHud, setShowHud] = useState(true);
+  const [showHud, setShowHud] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("fastdesk_show_hud") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [hudOpacity, setHudOpacity] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem("fastdesk_hud_opacity"));
+      if (Number.isFinite(raw) && raw >= 20 && raw <= 100) return Math.round(raw);
+    } catch {}
+    return 88;
+  });
 
   const [muted, setMuted] = useState(false);
   const [hostMuted, setHostMuted] = useState(false);
@@ -132,9 +145,13 @@ export default function OrbView() {
   const menuOpenRef = useRef(false);
   const betterOfferRef = useRef<BetterRouteEvent | null>(null);
   const dismissedOffers = useRef<Set<string>>(new Set());
+  const showHudRef = useRef(showHud);
+  const hudOpacityRef = useRef(hudOpacity);
 
   menuOpenRef.current = menuOpen;
   betterOfferRef.current = betterRouteOffer;
+  showHudRef.current = showHud;
+  hudOpacityRef.current = hudOpacity;
 
   async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean) {
     if (isMenuOpen) {
@@ -293,7 +310,6 @@ export default function OrbView() {
           setPrivacyScreen(res.privacy_screen);
           setVirtualDisplay(res.virtual_display);
           setScreenLabel(res.virtual_display ? "虚拟屏" : "物理屏");
-          setShowHud(res.show_hud);
           setAlwaysOnTop(res.always_on_top);
           setMiniMode(res.mini_mode);
           setReadOnly(res.read_only);
@@ -339,6 +355,10 @@ export default function OrbView() {
             );
             refreshRemoteDpi();
             refreshSessionRoutes(false);
+            invoke("set_hud_prefs", {
+              showHud: showHudRef.current,
+              opacity: hudOpacityRef.current / 100,
+            }).catch(() => {});
           }
         } else {
           if (dpiFetched.current || menuOpenRef.current || betterOfferRef.current) {
@@ -461,6 +481,38 @@ export default function OrbView() {
     const clamped = Math.max(0, Math.min(desired, maxBottom - h));
     setSubmenuTop(clamped);
     setSubmenu(key);
+  }
+
+  function toggleShowHud() {
+    const next = !showHud;
+    setShowHud(next);
+    showHudRef.current = next;
+    try {
+      localStorage.setItem("fastdesk_show_hud", String(next));
+    } catch {}
+    invoke("set_hud_prefs", { showHud: next }).catch(() => {});
+  }
+
+  function handleHudOpacityChange(nextPct: number) {
+    const clamped = Math.max(20, Math.min(100, Math.round(nextPct)));
+    setHudOpacity(clamped);
+    hudOpacityRef.current = clamped;
+    try {
+      localStorage.setItem("fastdesk_hud_opacity", String(clamped));
+    } catch {}
+    if (!showHudRef.current) {
+      setShowHud(true);
+      showHudRef.current = true;
+      try {
+        localStorage.setItem("fastdesk_show_hud", "true");
+      } catch {}
+      invoke("set_hud_prefs", {
+        showHud: true,
+        opacity: clamped / 100,
+      }).catch(() => {});
+    } else {
+      invoke("set_hud_prefs", { opacity: clamped / 100 }).catch(() => {});
+    }
   }
 
   async function pushStreamOptions(patch: {
@@ -658,18 +710,31 @@ export default function OrbView() {
   const activeResDisplay =
     tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
   const isRelayLink = tel?.link_mode === "relay" || activeRouteKind === "p2p_relay";
-  const baseLinkBadge =
-    tel?.active_route_label && tel.active_route_label.trim().length > 0
-      ? tel.active_route_label
-      : tel?.link_mode === "relay"
-      ? "加密中继"
-      : tel?.link_mode === "lan"
-      ? "局域网"
-      : tel?.link_mode === "campus"
-      ? "校园直连"
-      : "直连";
-  const linkBadge =
-    tel?.active_rtt_ms != null ? `${baseLinkBadge} ${tel.active_rtt_ms}ms` : baseLinkBadge;
+  const topbarRouteBadge = (() => {
+    const rk = tel?.active_route_kind || activeRouteKind;
+    const lm = tel?.link_mode || "";
+    if (rk === "lan_direct") {
+      return "UDP LAN · 局域网";
+    }
+    if (rk === "p2p_direct") {
+      if (lm === "relay") return "UDP Relay · P2P中继";
+      if (lm === "lan") return "UDP P2P · 局域网";
+      return "UDP P2P · 直连";
+    }
+    if (rk === "tailscale") {
+      if (lm === "relay") return "UDP Relay · DERP中继";
+      if (lm === "lan") return "UDP Tailscale · 局域网";
+      return "UDP Tailscale · 直连";
+    }
+    if (rk === "p2p_relay" || lm === "relay") {
+      return "UDP Relay · 加密中继";
+    }
+    if (tel?.active_route_label && tel.active_route_label.trim().length > 0) {
+      return `UDP · ${tel.active_route_label.trim()}`;
+    }
+    return lm === "lan" ? "UDP LAN · 局域网" : "UDP P2P · 直连";
+  })();
+  const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms}ms` : "--ms";
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
 
   // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
@@ -748,8 +813,9 @@ export default function OrbView() {
               }
             >
               <SignalBarsIcon relay={isRelayLink} />
-              <span>{linkBadge}</span>
-              <span className="fd-mono">
+              <span className="topbar-route-label">{topbarRouteBadge}</span>
+              <span className="topbar-rtt-slot fd-mono">{topbarRttText}</span>
+              <span className="topbar-time-slot fd-mono">
                 {formatDuration(tel?.elapsed_secs ?? 0)}
               </span>
             </button>
@@ -1078,7 +1144,9 @@ export default function OrbView() {
                 <div className="cc-divider" />
                 <div className="cc-section-label">目标码率上限</div>
                 {[
-                  [0, "自动（直连 80M / 中继 20M）"],
+                  [0, "自动（直连 160M / 中继 20M）"],
+                  [200000, "200 Mbps（无损极限）"],
+                  [160000, "160 Mbps（推荐 4:4:4）"],
                   [120000, "120 Mbps"],
                   [80000, "80 Mbps"],
                   [40000, "40 Mbps"],
@@ -1151,11 +1219,26 @@ export default function OrbView() {
                 </button>
                 <button
                   className="cc-item"
-                  onClick={() => pushStreamOptions({ showHud: !showHud })}
+                  onClick={toggleShowHud}
                 >
                   <span>右下角实时性能浮窗 (HUD)</span>
                   {showHud && <Check size={13.5} />}
                 </button>
+                <div className={`cc-slider-row ${showHud ? "" : "dimmed"}`}>
+                  <div className="cc-slider-head">
+                    <span>浮窗透明度</span>
+                    <span className="cc-slider-val">{hudOpacity}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="cc-range"
+                    min={20}
+                    max={100}
+                    step={5}
+                    value={hudOpacity}
+                    onChange={(e) => handleHudOpacityChange(Number(e.target.value))}
+                  />
+                </div>
               </div>
             )}
 
@@ -1360,7 +1443,7 @@ export default function OrbView() {
                 </span>
                 <span className="cc-item-right">
                   <span className={`cc-mini-tag ${isRelayLink ? "relay" : ""}`}>
-                    {baseLinkBadge}
+                    {topbarRouteBadge}
                   </span>
                   <ChevronRight size={14} color="var(--text-3)" />
                 </span>

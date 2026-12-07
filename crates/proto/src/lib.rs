@@ -41,7 +41,7 @@ pub struct RouteCandidate {
     pub label: String,
     pub target: String,
     pub detail: String,
-    pub link_mode: String, // "lan" | "campus" | "direct" | "tailscale" | "relay"
+    pub link_mode: String, // "lan" | "direct" | "tailscale" | "relay"
     pub available: bool,
     pub rtt_ms: Option<u32>,
     #[serde(default)]

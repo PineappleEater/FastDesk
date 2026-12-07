@@ -35,6 +35,11 @@ struct FastDeskMacStats {
     read_only: bool,
     fs_pin_topbar: bool,
     scale_mode: i32,
+    net_rtt_ms: u32,
+    net_rtt_var_ms: u32,
+    host_proc_ms: f64,
+    rx_assemble_ms: f64,
+    loss_pct: f64,
     status_text: [c_char; 128],
     codec_label: [c_char; 64],
 }
@@ -59,6 +64,11 @@ impl Default for FastDeskMacStats {
             read_only: false,
             fs_pin_topbar: false,
             scale_mode: 0,
+            net_rtt_ms: 0,
+            net_rtt_var_ms: 0,
+            host_proc_ms: 0.0,
+            rx_assemble_ms: 0.0,
+            loss_pct: 0.0,
             status_text: [0; 128],
             codec_label: [0; 64],
         }
@@ -118,6 +128,14 @@ extern "C" {
     fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
     fn fastdesk_mac_stop_moonlight_sync();
+    fn fastdesk_mac_set_hud_meta(
+        handle: *mut c_void,
+        route_label: *const c_char,
+        target_bitrate_kbps: u32,
+        fallback_rtt_ms: u32,
+        is_relay: bool,
+    );
+    fn fastdesk_mac_set_hud_opacity(handle: *mut c_void, opacity: f32);
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -156,6 +174,30 @@ fn safe_cstring(s: &str) -> CString {
         let clean: String = s.chars().filter(|&c| c != '\0').collect();
         CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap())
     })
+}
+
+/// Format compact universal transport + path label for the native telemetry HUD:
+/// e.g. `UDP LAN`, `UDP P2P · LAN`, `UDP P2P · Direct`, `UDP Tailscale · Direct`, `UDP Relay`.
+fn hud_transport_badge(route_kind: &str, link_mode: &str, _route_label: &str) -> String {
+    match (route_kind, link_mode) {
+        ("lan_direct", _) => "UDP LAN".into(),
+        ("p2p_direct", "lan") => "UDP P2P · LAN".into(),
+        ("p2p_direct", "relay") => "UDP Relay".into(),
+        ("p2p_direct", _) => "UDP P2P · Direct".into(),
+        ("tailscale", "lan") => "UDP Tailscale · LAN".into(),
+        ("tailscale", "relay") => "UDP Relay · DERP".into(),
+        ("tailscale", _) => "UDP Tailscale · Direct".into(),
+        ("p2p_relay", _) => "UDP Relay".into(),
+        _ => {
+            if link_mode == "relay" {
+                "UDP Relay".into()
+            } else if link_mode == "lan" {
+                "UDP LAN".into()
+            } else {
+                "UDP P2P · Direct".into()
+            }
+        }
+    }
 }
 
 fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
@@ -302,6 +344,8 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         launch: Option<&LaunchSessionInfo>,
     ) -> Self {
+        let init_badge = hud_transport_badge("", &link_mode, "");
+        let init_is_relay = link_mode == "relay";
         let (host_ip, https_port) = launch
             .map(|l| (l.ip.clone(), l.https_port))
             .unwrap_or_default();
@@ -379,7 +423,11 @@ impl MacStreamHandle {
             }
         };
 
-        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false) };
+        unsafe {
+            fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false);
+            let c_init = safe_cstring(&init_badge);
+            fastdesk_mac_set_hud_meta(raw, c_init.as_ptr(), target_bitrate_kbps, 0, init_is_relay);
+        }
         Self {
             raw,
             cb_state,
@@ -433,6 +481,28 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+        let flags = if let Ok(mut g) = self.cb_state.lock() {
+            if let Some(vis) = show_hud {
+                g.show_hud = vis;
+            }
+            Some((g.privacy_screen, g.chroma444, g.show_hud, g.audio_muted))
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            if let (Some(_), Some((priv_s, c444, vis, muted))) = (show_hud, flags) {
+                fastdesk_mac_set_visual_flags(self.raw, priv_s, c444, vis, muted);
+            }
+            if let Some(op) = opacity {
+                fastdesk_mac_set_hud_opacity(self.raw, op.clamp(0.15, 1.0));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (flags, opacity);
+    }
+
     pub fn set_appearance(&self, theme_mode: i32) {
         #[cfg(target_os = "macos")]
         unsafe {
@@ -476,14 +546,19 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         l: &LaunchSessionInfo,
     ) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_state.lock() {
             g.host_ip = l.ip.clone();
             g.https_port = l.https_port;
             g.virtual_display = virtual_display;
             g.chroma444 = chroma444;
             g.target_fps = target_fps;
             g.target_bitrate_kbps = target_bitrate_kbps;
-        }
+            let badge = hud_transport_badge(&g.active_route_kind, &g.link_mode, &g.active_route_label);
+            let is_relay = g.link_mode == "relay" || g.active_route_kind == "p2p_relay";
+            (g.active_rtt_ms.unwrap_or(0), badge, is_relay)
+        } else {
+            (0, String::new(), false)
+        };
         #[cfg(target_os = "macos")]
         {
             let c_addr = safe_cstring(l.ip.as_str());
@@ -505,6 +580,14 @@ impl MacStreamHandle {
                 rikey_id: l.rikey_id,
             };
             unsafe {
+                let c_badge = safe_cstring(&keep_badge);
+                fastdesk_mac_set_hud_meta(
+                    self.raw,
+                    c_badge.as_ptr(),
+                    target_bitrate_kbps,
+                    keep_rtt,
+                    keep_relay,
+                );
                 fastdesk_mac_restart_stream(self.raw, &ml_params);
             }
         }
@@ -518,12 +601,28 @@ impl MacStreamHandle {
         route_label: String,
         rtt_ms: Option<u32>,
     ) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        let badge = hud_transport_badge(&route_kind, &link_mode, &route_label);
+        let is_relay = link_mode == "relay" || route_kind == "p2p_relay";
+        let cap_kbps = if let Ok(mut g) = self.cb_state.lock() {
             g.link_mode = link_mode;
             g.relay_region = relay_region;
             g.active_route_kind = route_kind;
             g.active_route_label = route_label;
             g.active_rtt_ms = rtt_ms;
+            g.target_bitrate_kbps
+        } else {
+            0
+        };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let c_lbl = safe_cstring(&badge);
+            fastdesk_mac_set_hud_meta(
+                self.raw,
+                c_lbl.as_ptr(),
+                cap_kbps,
+                rtt_ms.unwrap_or(0),
+                is_relay,
+            );
         }
     }
 
@@ -606,7 +705,11 @@ impl MacStreamHandle {
             target_bitrate_kbps: g.target_bitrate_kbps,
             active_route_kind: g.active_route_kind.clone(),
             active_route_label: g.active_route_label.clone(),
-            active_rtt_ms: g.active_rtt_ms,
+            active_rtt_ms: if stats.net_rtt_ms > 0 {
+                Some(stats.net_rtt_ms)
+            } else {
+                g.active_rtt_ms
+            },
             auto_switch_better_route: false,
             audio_muted: g.audio_muted,
             host_muted: false,

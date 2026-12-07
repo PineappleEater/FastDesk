@@ -30,6 +30,9 @@ static _Atomic uint32_t g_vid_h = 0;
 static _Atomic double g_dec_fps = 0.0;
 static _Atomic double g_dec_frame_ms = 0.0;
 static _Atomic double g_dec_mbps = 0.0;
+static _Atomic double g_host_proc_ms = 0.0;
+static _Atomic double g_rx_assemble_ms = 0.0;
+static _Atomic double g_loss_pct = 0.0;
 static char g_status_text[128] = "待连接";
 static char g_codec_label[64] = "HEVC 10-bit 4:4:4";
 
@@ -38,8 +41,12 @@ static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
 static _Atomic bool g_first_idr_shown = false;
 static uint64_t g_last_frame_tick = 0;
 static uint64_t g_stat_win_tick = 0;
+static uint64_t g_loss_win_tick = 0;
 static int g_stat_frames = 0;
 static uint64_t g_stat_bytes = 0;
+static int g_last_frame_num = -1;
+static uint64_t g_loss_rx_frames = 0;
+static uint64_t g_loss_drop_frames = 0;
 
 // Persistent VPS/SPS/PPS storage for IDR format description rebuild
 static NSMutableArray<NSData *> *g_vps_list = nil;
@@ -132,8 +139,15 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     g_pps_list = [NSMutableArray array];
     g_last_frame_tick = mach_absolute_time();
     g_stat_win_tick = g_last_frame_tick;
+    g_loss_win_tick = g_last_frame_tick;
     g_stat_frames = 0;
     g_stat_bytes = 0;
+    g_last_frame_num = -1;
+    g_loss_rx_frames = 0;
+    g_loss_drop_frames = 0;
+    atomic_store(&g_host_proc_ms, 0.0);
+    atomic_store(&g_rx_assemble_ms, 0.0);
+    atomic_store(&g_loss_pct, 0.0);
 
     fprintf(stderr, "[FastDesk] ml_dr_setup: format=0x%x %dx%d @ %dHz\n",
             videoFormat, width, height, redrawRate);
@@ -386,13 +400,45 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             }
         }
 
-        // Update real decoded FPS, frame interval ms, and bitrate Mbps
+        // Update real decoded FPS, frame interval ms, bitrate Mbps, host encode latency,
+        // frame receive/reassembly ms, and frame-gap loss %.
         uint64_t now = mach_absolute_time();
         double dt = ml_ticks_ms(now - g_last_frame_tick);
         g_last_frame_tick = now;
         if (dt > 0.2 && dt < 250.0) {
             double prev = atomic_load(&g_dec_frame_ms);
             atomic_store(&g_dec_frame_ms, prev > 0.0 ? (prev * 0.85 + dt * 0.15) : dt);
+        }
+        if (du->frameHostProcessingLatency > 0) {
+            double hms = (double)du->frameHostProcessingLatency / 10.0;
+            if (hms > 0.0 && hms < 200.0) {
+                double prevH = atomic_load(&g_host_proc_ms);
+                atomic_store(&g_host_proc_ms, prevH > 0.0 ? (prevH * 0.85 + hms * 0.15) : hms);
+            }
+        }
+        if (du->enqueueTimeUs >= du->receiveTimeUs && du->receiveTimeUs > 0) {
+            double rms = (double)(du->enqueueTimeUs - du->receiveTimeUs) / 1000.0;
+            if (rms >= 0.0 && rms < 200.0) {
+                double prevR = atomic_load(&g_rx_assemble_ms);
+                atomic_store(&g_rx_assemble_ms, prevR > 0.0 ? (prevR * 0.85 + rms * 0.15) : rms);
+            }
+        }
+        if (g_last_frame_num >= 0 && du->frameNumber > g_last_frame_num) {
+            int gap = du->frameNumber - g_last_frame_num;
+            if (gap > 1 && gap < 120) {
+                g_loss_drop_frames += (uint64_t)(gap - 1);
+            }
+        }
+        g_last_frame_num = du->frameNumber;
+        g_loss_rx_frames++;
+        double lossWinMs = ml_ticks_ms(now - g_loss_win_tick);
+        if (lossWinMs >= 1000.0) {
+            uint64_t tot = g_loss_rx_frames + g_loss_drop_frames;
+            double pct = (tot > 0) ? ((double)g_loss_drop_frames * 100.0 / (double)tot) : 0.0;
+            atomic_store(&g_loss_pct, pct);
+            g_loss_rx_frames = 0;
+            g_loss_drop_frames = 0;
+            g_loss_win_tick = now;
         }
         g_stat_frames++;
         g_stat_bytes += (uint64_t)du->fullLength;
@@ -809,14 +855,29 @@ void fd_ml_send_special_combo(int combo_id) {
 
 void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, double *mbps,
                             uint32_t *vid_w, uint32_t *vid_h,
+                            uint32_t *rtt_ms, uint32_t *rtt_var_ms,
+                            double *host_proc_ms, double *rx_ms, double *loss_pct,
                             char *status_buf, size_t status_sz,
                             char *codec_buf, size_t codec_sz) {
-    if (connected) *connected = atomic_load(&g_connected);
+    bool conn = atomic_load(&g_connected);
+    if (connected) *connected = conn;
     if (fps) *fps = atomic_load(&g_dec_fps);
     if (frame_ms) *frame_ms = atomic_load(&g_dec_frame_ms);
     if (mbps) *mbps = atomic_load(&g_dec_mbps);
     if (vid_w) *vid_w = atomic_load(&g_vid_w);
     if (vid_h) *vid_h = atomic_load(&g_vid_h);
+    if (host_proc_ms) *host_proc_ms = atomic_load(&g_host_proc_ms);
+    if (rx_ms) *rx_ms = atomic_load(&g_rx_assemble_ms);
+    if (loss_pct) *loss_pct = atomic_load(&g_loss_pct);
+    uint32_t estRtt = 0, estVar = 0;
+    if (conn) {
+        if (!LiGetEstimatedRttInfo(&estRtt, &estVar)) {
+            estRtt = 0;
+            estVar = 0;
+        }
+    }
+    if (rtt_ms) *rtt_ms = estRtt;
+    if (rtt_var_ms) *rtt_var_ms = estVar;
     pthread_mutex_lock(&g_ml_lock);
     if (status_buf && status_sz > 0) snprintf(status_buf, status_sz, "%s", g_status_text);
     if (codec_buf && codec_sz > 0) snprintf(codec_buf, codec_sz, "%s", g_codec_label);

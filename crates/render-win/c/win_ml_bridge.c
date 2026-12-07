@@ -270,3 +270,13 @@ void fd_win_ml_stop(void) {
     LiStopConnection();
     memset(&g_cbs, 0, sizeof(g_cbs));
 }
+
+bool fd_win_ml_get_rtt(uint32_t *rtt_ms, uint32_t *rtt_var_ms) {
+    uint32_t r = 0, rv = 0;
+    if (!LiGetEstimatedRttInfo(&r, &rv) || r == 0) {
+        return false;
+    }
+    if (rtt_ms) *rtt_ms = r;
+    if (rtt_var_ms) *rtt_var_ms = rv;
+    return true;
+}

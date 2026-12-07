@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
 
 pub const TUNNEL_ALPN: &[u8] = b"fastdesk/tunnel/1";
 
@@ -95,6 +95,8 @@ pub struct P2pNode {
     pub secret_key: SecretKey,
     pub invite_code: Option<String>,
     pub direct_only: bool,
+    pub bound_physical_nic: Option<String>,
+    pub bound_physical_ip: Option<Ipv4Addr>,
 }
 
 impl P2pNode {
@@ -105,20 +107,25 @@ impl P2pNode {
             load_or_create_secret_key(opts.key_path.as_deref())?
         };
 
-        let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
-        transport_cfg = transport_cfg
-            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
-            .datagram_send_buffer_size(2 * 1024 * 1024);
+        let make_transport_cfg = || {
+            iroh::endpoint::QuicTransportConfig::builder()
+                // Large receive buffer absorbs post-glitch bursts; 512 KiB send buffer fits 160 Mbps
+                // IDR frames while bounding bufferbloat to <=25ms during Wi-Fi stalls.
+                .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+                .datagram_send_buffer_size(512 * 1024)
+                .default_path_keep_alive_interval(Duration::from_secs(4))
+                .allow_spin(true)
+                .build()
+        };
 
-        let mut custom_relay_url = None;
         let clean_invite = opts
             .invite_code
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let relay_mode = if opts.direct_only {
-            RelayMode::Disabled
+        let (relay_mode, custom_relay_url) = if opts.direct_only {
+            (RelayMode::Disabled, None)
         } else if let Some(raw_url) = opts
             .relay_url
             .as_deref()
@@ -128,27 +135,121 @@ impl P2pNode {
             let parsed: RelayUrl = raw_url
                 .parse()
                 .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
-            custom_relay_url = Some(parsed.clone());
-            let mut rcfg = RelayConfig::new(parsed, None);
+            let mut rcfg = RelayConfig::new(parsed.clone(), None);
             if let Some(ref code) = clean_invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
-            RelayMode::Custom(rmap)
+            (RelayMode::Custom(rmap), Some(parsed))
         } else {
-            RelayMode::Default
+            (RelayMode::Default, None)
         };
 
-        let builder = Endpoint::builder(presets::N0)
-            .secret_key(secret_key.clone())
-            .alpns(vec![TUNNEL_ALPN.to_vec()])
-            .relay_mode(relay_mode)
-            .transport_config(transport_cfg.build());
+        // Bypass active VPN/TUN route hijacking (e.g. CorpLink utun5 / MihomoTun) by binding
+        // iroh's IPv4 UDP transport directly to the active physical NIC's IPv4 address.
+        let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+        let mut bound_physical_nic = None;
+        let mut bound_physical_ip = None;
 
-        let endpoint = builder
-            .bind()
-            .await
-            .map_err(|e| format!("iroh endpoint bind: {e:#}"))?;
+        let make_default_builder = || {
+            Endpoint::builder(presets::N0)
+                .secret_key(secret_key.clone())
+                .alpns(vec![TUNNEL_ALPN.to_vec()])
+                .relay_mode(relay_mode.clone())
+                .transport_config(make_transport_cfg())
+        };
+
+        let endpoint = if bypass.vpn_active {
+            if let Some(ref primary) = bypass.primary_nic {
+                let mut configured_primary = false;
+                let mut builder = match make_default_builder()
+                    .clear_ip_transports()
+                    .bind_addr_with_opts(
+                        (primary.ip, 0u16),
+                        iroh::endpoint::BindOpts::default()
+                            .set_prefix_len(0)
+                            .set_is_default_route(true)
+                            .set_is_required(true),
+                    ) {
+                    Ok(b) => {
+                        configured_primary = true;
+                        b
+                    }
+                    Err(_) => make_default_builder(),
+                };
+
+                if configured_primary {
+                    for sec in bypass.all_nics.iter().filter(|n| n.ip != primary.ip) {
+                        if sec.prefix_len > 0 && sec.prefix_len <= 32 {
+                            match builder.bind_addr_with_opts(
+                                (sec.ip, 0u16),
+                                iroh::endpoint::BindOpts::default()
+                                    .set_prefix_len(sec.prefix_len)
+                                    .set_is_default_route(false)
+                                    .set_is_required(false),
+                            ) {
+                                Ok(b2) => builder = b2,
+                                Err(_) => {
+                                    // Rebuild clean primary-only builder if secondary failed
+                                    builder = make_default_builder()
+                                        .clear_ip_transports()
+                                        .bind_addr_with_opts(
+                                            (primary.ip, 0u16),
+                                            iroh::endpoint::BindOpts::default()
+                                                .set_prefix_len(0)
+                                                .set_is_default_route(true)
+                                                .set_is_required(true),
+                                        )
+                                        .unwrap_or_else(|_| {
+                                            configured_primary = false;
+                                            make_default_builder()
+                                        });
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                match builder.bind().await {
+                    Ok(ep) => {
+                        if configured_primary {
+                            bound_physical_nic = Some(primary.friendly_name.clone());
+                            bound_physical_ip = Some(primary.ip);
+                            tracing::info!(
+                                nic = %primary.friendly_name,
+                                ip = %primary.ip,
+                                vpn = ?bypass.vpn_ifaces,
+                                "iroh bound to physical NIC to bypass VPN hijack"
+                            );
+                        }
+                        ep
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            nic = %primary.friendly_name,
+                            ip = %primary.ip,
+                            error = %e,
+                            "physical NIC iroh bind failed; falling back to default 0.0.0.0"
+                        );
+                        make_default_builder()
+                            .bind()
+                            .await
+                            .map_err(|e2| format!("iroh endpoint bind: {e2:#}"))?
+                    }
+                }
+            } else {
+                make_default_builder()
+                    .bind()
+                    .await
+                    .map_err(|e| format!("iroh endpoint bind: {e:#}"))?
+            }
+        } else {
+            make_default_builder()
+                .bind()
+                .await
+                .map_err(|e| format!("iroh endpoint bind: {e:#}"))?
+        };
 
         let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.online()).await;
 
@@ -158,6 +259,8 @@ impl P2pNode {
             secret_key,
             invite_code: clean_invite,
             direct_only: opts.direct_only,
+            bound_physical_nic,
+            bound_physical_ip,
         })
     }
 
@@ -172,8 +275,10 @@ impl P2pNode {
         }
         let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
         transport_cfg = transport_cfg
-            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
-            .datagram_send_buffer_size(2 * 1024 * 1024);
+            .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+            .datagram_send_buffer_size(512 * 1024)
+            .default_path_keep_alive_interval(Duration::from_secs(4))
+            .allow_spin(true);
 
         let mut target_relay = self.relay_url.clone();
         if let Some(raw) = relay_override.map(str::trim).filter(|s| !s.is_empty()) {
@@ -267,8 +372,34 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     out
 }
 
-async fn send_udp_over_conn(
+/// Bind an IPv4 loopback UDP socket with large OS receive/send buffers (up to 4 MiB,
+/// falling back gracefully if kernel caps are lower) to eliminate Windows' 64 KB default
+/// UDP buffer drops during 160 Mbps 120Hz HEVC IDR bursts.
+fn bind_high_throughput_udp(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    for &sz in &[4 * 1024 * 1024usize, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024] {
+        if sock.set_recv_buffer_size(sz).is_ok() {
+            break;
+        }
+    }
+    for &sz in &[4 * 1024 * 1024usize, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024] {
+        if sock.set_send_buffer_size(sz).is_ok() {
+            break;
+        }
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&socket2::SockAddr::from(addr))?;
+    let std_udp: std::net::UdpSocket = sock.into();
+    UdpSocket::from_std(std_udp)
+}
+
+fn send_udp_over_conn_nonblocking(
     conn: &iroh::endpoint::Connection,
+    jumbo_sem: &Arc<Semaphore>,
     channel_id: u8,
     port: u16,
     payload: &[u8],
@@ -282,31 +413,41 @@ async fn send_udp_over_conn(
             match conn.send_datagram(Bytes::from(frame)) {
                 Ok(()) => return Ok(()),
                 Err(_) if conn.close_reason().is_none() => {
-                    // Transient PMTU drop / TooLarge / Disabled — fall through to jumbo UniStream
+                    // Transient PMTU drop / TooLarge — fall through to non-blocking jumbo UniStream
                 }
                 Err(e) => return Err(format!("send_datagram: {e}")),
             }
         }
     }
 
-    let mut uni = conn
-        .open_uni()
-        .await
-        .map_err(|e| format!("open_uni jumbo udp: {e}"))?;
-    let mut hdr = [0u8; 7];
-    hdr[0] = MAGIC_AUTH_REQ;
-    hdr[1] = KIND_UDP_JUMBO;
-    hdr[2] = channel_id;
-    hdr[3..5].copy_from_slice(&port.to_be_bytes());
-    let len16 = payload.len().min(u16::MAX as usize) as u16;
-    hdr[5..7].copy_from_slice(&len16.to_be_bytes());
-    uni.write_all(&hdr)
-        .await
-        .map_err(|e| format!("uni hdr write: {e}"))?;
-    uni.write_all(&payload[..len16 as usize])
-        .await
-        .map_err(|e| format!("uni body write: {e}"))?;
-    let _ = uni.finish();
+    // Offload jumbo UniStream fallback onto a bounded background task so the UDP recv loop
+    // NEVER stalls waiting for QUIC stream creation / flow control (eliminates cascading drops).
+    let Ok(permit) = Arc::clone(jumbo_sem).try_acquire_owned() else {
+        // Bounded concurrency saturated — drop stale media packet instead of HoL-blocking
+        return Ok(());
+    };
+    let conn_bg = conn.clone();
+    let len16 = payload.len().min(u16::MAX as usize);
+    let data_owned = payload[..len16].to_vec();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let Ok(mut uni) = conn_bg.open_uni().await else {
+            return;
+        };
+        let mut hdr = [0u8; 7];
+        hdr[0] = MAGIC_AUTH_REQ;
+        hdr[1] = KIND_UDP_JUMBO;
+        hdr[2] = channel_id;
+        hdr[3..5].copy_from_slice(&port.to_be_bytes());
+        hdr[5..7].copy_from_slice(&(len16 as u16).to_be_bytes());
+        if uni.write_all(&hdr).await.is_err() {
+            return;
+        }
+        if uni.write_all(&data_owned).await.is_err() {
+            return;
+        }
+        let _ = uni.finish();
+    });
     Ok(())
 }
 
@@ -561,7 +702,8 @@ async fn handle_host_connection(
             if let Some(existing) = guard.get(&(ch, port)) {
                 Arc::clone(existing)
             } else {
-                let Ok(s) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await else {
+                let Ok(s) = bind_high_throughput_udp(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                else {
                     return;
                 };
                 if s.connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
@@ -572,6 +714,7 @@ async fn handle_host_connection(
 
                 let s_rx = Arc::clone(&s);
                 let conn_rx = conn.clone();
+                let jumbo_sem = Arc::new(Semaphore::new(64));
                 let handle = tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     loop {
@@ -579,8 +722,7 @@ async fn handle_host_connection(
                             res = s_rx.recv(&mut buf) => {
                                 match res {
                                     Ok(n) => {
-                                        if send_udp_over_conn(&conn_rx, ch, port, &buf[..n])
-                                            .await
+                                        if send_udp_over_conn_nonblocking(&conn_rx, &jumbo_sem, ch, port, &buf[..n])
                                             .is_err()
                                             && conn_rx.close_reason().is_some()
                                         {
@@ -599,7 +741,11 @@ async fn handle_host_connection(
                 s
             }
         };
-        let _ = sock.send(payload).await;
+        if let Err(e) = sock.try_send(payload) {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                let _ = sock.send(payload).await;
+            }
+        }
     }
 
     // Task B: Datagram receiver
@@ -675,7 +821,7 @@ pub enum TunnelDialMode {
 
 #[derive(Debug, Clone)]
 pub struct TunnelPathStatus {
-    pub link_mode: String, // "lan" | "campus" | "direct" | "relay"
+    pub link_mode: String, // "lan" | "direct" | "relay"
     pub rtt_ms: Option<u32>,
     pub remote_addr: Option<String>,
     pub is_relay: bool,
@@ -689,26 +835,22 @@ pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'st
     match addr.ip() {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
-            // Exclude Tailscale CGNAT (100.64/10) and proxy TUN (198.18/15) from LAN/campus
+            // Exclude Tailscale CGNAT (100.64/10) and proxy TUN (198.18/15) from LAN
             if (oct[0] == 100 && (64..=127).contains(&oct[1]))
                 || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
             {
                 return "direct";
             }
-            if v4.is_loopback() || (oct[0] == 192 && oct[1] == 168) {
+            if v4.is_loopback()
+                || (oct[0] == 192 && oct[1] == 168)
+                || oct[0] == 10
+                || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+            {
                 if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
                     "direct"
                 } else {
                     "lan"
                 }
-            } else if oct[0] == 10 || (oct[0] == 172 && (16..=31).contains(&oct[1])) {
-                if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
-                    "direct"
-                } else {
-                    "campus"
-                }
-            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
-                "campus"
             } else {
                 "direct"
             }
@@ -716,8 +858,6 @@ pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'st
         IpAddr::V6(v6) => {
             if v6.is_loopback() || v6.is_unique_local() || (v6.segments()[0] & 0xffc0 == 0xfe80) {
                 "lan"
-            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
-                "campus"
             } else {
                 "direct"
             }
@@ -1128,10 +1268,10 @@ impl TunnelBridge {
             HashMap::new();
         let mut bound_udp = HashMap::new();
         for (ch, port) in udp_channels {
-            let sock_res = match UdpSocket::bind((bind_ip, port)).await {
+            let sock_res = match bind_high_throughput_udp(SocketAddr::from((bind_ip, port))) {
                 Ok(s) => Ok(s),
                 Err(e) if require_exact_media_ports => Err(e),
-                Err(_) => UdpSocket::bind((bind_ip, 0)).await,
+                Err(_) => bind_high_throughput_udp(SocketAddr::from((bind_ip, 0))),
             };
             match sock_res {
                 Ok(sock) => {
@@ -1143,6 +1283,7 @@ impl TunnelBridge {
 
                     let sock_tx = Arc::clone(&sock);
                     let conn_tx = conn.clone();
+                    let jumbo_sem = Arc::new(Semaphore::new(64));
                     let mut rx_stop = shutdown_rx.clone();
                     let client_ref = Arc::clone(&last_client);
                     tasks.push(tokio::spawn(async move {
@@ -1155,7 +1296,7 @@ impl TunnelBridge {
                                             if let Ok(mut g) = client_ref.lock() {
                                                 *g = Some(src);
                                             }
-                                            if send_udp_over_conn(&conn_tx, ch, port, &buf[..n]).await.is_err()
+                                            if send_udp_over_conn_nonblocking(&conn_tx, &jumbo_sem, ch, port, &buf[..n]).is_err()
                                                 && conn_tx.close_reason().is_some()
                                             {
                                                 break;
@@ -1201,7 +1342,11 @@ impl TunnelBridge {
                         if let Some((sock, last_cli)) = targets_dg.get(&(ch, port)) {
                             let target = last_cli.lock().ok().and_then(|g| *g);
                             if let Some(addr) = target {
-                                let _ = sock.send_to(&dgram[3..], addr).await;
+                                if let Err(e) = sock.try_send_to(&dgram[3..], addr) {
+                                    if e.kind() == std::io::ErrorKind::WouldBlock {
+                                        let _ = sock.send_to(&dgram[3..], addr).await;
+                                    }
+                                }
                             }
                         }
                     }

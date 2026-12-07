@@ -46,6 +46,11 @@ typedef struct {
     bool read_only;
     bool fs_pin_topbar;
     int scale_mode;
+    uint32_t net_rtt_ms;
+    uint32_t net_rtt_var_ms;
+    double host_proc_ms;
+    double rx_assemble_ms;
+    double loss_pct;
     char status_text[128];
     char codec_label[64];
 } FastDeskMacStats;
@@ -85,5 +90,7 @@ void fd_ml_send_key(short vk, bool down, char mods);
 void fd_ml_send_special_combo(int combo_id);
 void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, double *mbps,
                             uint32_t *vid_w, uint32_t *vid_h,
+                            uint32_t *rtt_ms, uint32_t *rtt_var_ms,
+                            double *host_proc_ms, double *rx_ms, double *loss_pct,
                             char *status_buf, size_t status_sz,
                             char *codec_buf, size_t codec_sz);

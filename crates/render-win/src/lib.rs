@@ -64,6 +64,7 @@ impl WinStreamHandle {
             chroma444,
             codec_label: String::new(),
             show_hud: true,
+            hud_opacity: 0.88,
             audio_muted: false,
             audio_muted_flag: Arc::new(AtomicBool::new(false)),
             last_shortcut: String::new(),
@@ -73,6 +74,7 @@ impl WinStreamHandle {
             active_route_kind: String::new(),
             active_route_label: String::new(),
             active_rtt_ms: None,
+            live_net_rtt_ms: None,
             target_fps,
             target_bitrate_kbps,
             measured_fps: 0.0,
@@ -162,6 +164,17 @@ impl WinStreamHandle {
         }
     }
 
+    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(vis) = show_hud {
+                g.show_hud = vis;
+            }
+            if let Some(op) = opacity {
+                g.hud_opacity = op.clamp(0.15, 1.0);
+            }
+        }
+    }
+
     pub fn set_appearance(&self, theme_mode: i32) {
         #[cfg(target_os = "windows")]
         self.native.set_appearance(theme_mode);
@@ -234,6 +247,7 @@ impl WinStreamHandle {
             g.active_route_kind = route_kind;
             g.active_route_label = route_label;
             g.active_rtt_ms = rtt_ms;
+            g.live_net_rtt_ms = None;
         }
     }
 

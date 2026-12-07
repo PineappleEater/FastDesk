@@ -59,7 +59,7 @@ export interface PeerDevice {
   apollo_ready: boolean;
   codec_summary: string;
   transport_kind: string;
-  link_mode: string; // "lan" | "campus" | "direct" | "relay" | "local" | "offline"
+  link_mode: string; // "lan" | "direct" | "relay" | "local" | "offline"
   relay_region: string;
   rtt_ms: number | null;
   endpoint_id?: string | null;

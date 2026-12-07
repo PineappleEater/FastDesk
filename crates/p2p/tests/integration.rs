@@ -422,12 +422,24 @@ async fn verify_live_paired_peer_p2p_and_relay() {
         .expect("at least one known_peer in workspace.json");
     let keys = derive_workspace_keys(&cfg.passphrase).expect("derive workspace keys");
 
+    let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+    println!(
+        "[NET BYPASS] vpn_active={} vpn_ifaces={:?} primary_nic={:?}",
+        bypass.vpn_active, bypass.vpn_ifaces, bypass.primary_nic
+    );
+
     let node = P2pNode::bind(NodeOptions {
         ephemeral_key: false,
         ..Default::default()
     })
     .await
     .expect("bind local node");
+    println!(
+        "[LOCAL NODE] bound_physical_nic={:?} bound_physical_ip={:?} direct_addrs={:?}",
+        node.bound_physical_nic,
+        node.bound_physical_ip,
+        node.direct_addrs()
+    );
 
     let pw_direct = TunnelBridge::prewarm_connect(
         &node,
@@ -440,14 +452,33 @@ async fn verify_live_paired_peer_p2p_and_relay() {
     .await
     .expect("live DirectPreferred connect to paired peer");
     println!(
-        "[LIVE P2P DirectPreferred] peer={} link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        "[LIVE P2P DirectPreferred initial] peer={} link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
         peer.name,
         pw_direct.status.link_mode,
         pw_direct.status.is_relay,
         pw_direct.status.rtt_ms,
         pw_direct.status.remote_addr
     );
-    pw_direct.close();
+    let br = TunnelBridge::activate_prewarmed(pw_direct, peer.media_port, peer.sidecar_port)
+        .await
+        .expect("activate live direct bridge");
+    let local_sp = br.local_tcp_port(peer.sidecar_port);
+    for i in 1..=5 {
+        let t0 = std::time::Instant::now();
+        if let Ok(mut s) = tokio::net::TcpStream::connect(format!("{}:{local_sp}", br.local_ip)).await {
+            let _ = s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+            let mut buf = vec![0u8; 512];
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut buf)).await;
+            let dt = t0.elapsed().as_secs_f64() * 1000.0;
+            let st = br.path_status();
+            println!(
+                "  [P2P ping #{i}] app_rtt={dt:.2}ms path_rtt={:?}ms link={} remote={:?}",
+                st.rtt_ms, st.link_mode, st.remote_addr
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    br.close().await;
 
     let pw_relay = TunnelBridge::prewarm_connect(
         &node,
