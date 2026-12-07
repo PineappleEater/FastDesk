@@ -37,7 +37,8 @@ fn main() {
 
     if !is_windows {
         build
-            .flag_if_supported("-std=c11")
+            .flag_if_supported("-std=gnu11")
+            .define("_GNU_SOURCE", None)
             .define("HAS_FCNTL", "1")
             .define("HAS_IOCTL", "1")
             .define("HAS_POLL", "1")
