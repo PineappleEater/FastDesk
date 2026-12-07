@@ -79,6 +79,7 @@ extern "C" {
     ) -> c_int;
     fn fd_win_ml_interrupt();
     fn fd_win_ml_stop();
+    fn fd_win_ml_get_rtt(rtt_ms: *mut u32, rtt_var_ms: *mut u32) -> bool;
     fn LiSendMousePositionEvent(x: c_short, y: c_short, ref_w: c_short, ref_h: c_short) -> c_int;
     fn LiSendMouseButtonEvent(action: c_char, button: c_int) -> c_int;
     fn LiSendHighResScrollEvent(scroll_amount: c_short) -> c_int;
@@ -315,10 +316,23 @@ extern "C" fn cb_video(
         acc.bytes_acc += len as u64;
         let dt = acc.win_start.elapsed().as_secs_f64();
         if dt >= 0.5 {
+            let mut rtt_val = 0u32;
+            let mut rtt_var = 0u32;
+            let live_rtt = if ML_CONNECTED.load(Ordering::Relaxed)
+                && unsafe { fd_win_ml_get_rtt(&mut rtt_val, &mut rtt_var) }
+                && rtt_val > 0
+            {
+                Some(rtt_val)
+            } else {
+                None
+            };
             if let Ok(mut g) = st.shared.lock() {
                 g.measured_fps = (acc.frame_cnt as f64) / dt;
                 g.frame_time_ms = (dt * 1000.0) / (acc.frame_cnt.max(1) as f64);
                 g.bitrate_mbps = (acc.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
+                if live_rtt.is_some() {
+                    g.live_net_rtt_ms = live_rtt;
+                }
             }
             acc.frame_cnt = 0;
             acc.bytes_acc = 0;

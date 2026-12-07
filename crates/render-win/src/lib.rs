@@ -73,6 +73,7 @@ impl WinStreamHandle {
             active_route_kind: String::new(),
             active_route_label: String::new(),
             active_rtt_ms: None,
+            live_net_rtt_ms: None,
             target_fps,
             target_bitrate_kbps,
             measured_fps: 0.0,
@@ -234,6 +235,7 @@ impl WinStreamHandle {
             g.active_route_kind = route_kind;
             g.active_route_label = route_label;
             g.active_rtt_ms = rtt_ms;
+            g.live_net_rtt_ms = None;
         }
     }
 

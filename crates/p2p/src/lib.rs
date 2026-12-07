@@ -708,6 +708,18 @@ impl P2pRuntime {
         }
     }
 
+    /// Returns true if the local VPN/physical-NIC state changed since this `P2pNode` bound,
+    /// meaning an idle runtime should rebind to stay off VPN routes or track a new Wi-Fi IP.
+    pub fn physical_bypass_stale(&self) -> bool {
+        let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+        let desired_ip = if bypass.vpn_active {
+            bypass.primary_nic.map(|n| n.ip)
+        } else {
+            None
+        };
+        desired_ip != self.node.bound_physical_ip
+    }
+
     pub async fn ensure_tunnel_for_peer(
         &self,
         endpoint_id: &str,

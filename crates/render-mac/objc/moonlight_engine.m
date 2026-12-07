@@ -809,14 +809,25 @@ void fd_ml_send_special_combo(int combo_id) {
 
 void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, double *mbps,
                             uint32_t *vid_w, uint32_t *vid_h,
+                            uint32_t *rtt_ms, uint32_t *rtt_var_ms,
                             char *status_buf, size_t status_sz,
                             char *codec_buf, size_t codec_sz) {
-    if (connected) *connected = atomic_load(&g_connected);
+    bool conn = atomic_load(&g_connected);
+    if (connected) *connected = conn;
     if (fps) *fps = atomic_load(&g_dec_fps);
     if (frame_ms) *frame_ms = atomic_load(&g_dec_frame_ms);
     if (mbps) *mbps = atomic_load(&g_dec_mbps);
     if (vid_w) *vid_w = atomic_load(&g_vid_w);
     if (vid_h) *vid_h = atomic_load(&g_vid_h);
+    uint32_t estRtt = 0, estVar = 0;
+    if (conn) {
+        if (!LiGetEstimatedRttInfo(&estRtt, &estVar)) {
+            estRtt = 0;
+            estVar = 0;
+        }
+    }
+    if (rtt_ms) *rtt_ms = estRtt;
+    if (rtt_var_ms) *rtt_var_ms = estVar;
     pthread_mutex_lock(&g_ml_lock);
     if (status_buf && status_sz > 0) snprintf(status_buf, status_sz, "%s", g_status_text);
     if (codec_buf && codec_sz > 0) snprintf(codec_buf, codec_sz, "%s", g_codec_label);

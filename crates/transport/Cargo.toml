@@ -5,5 +5,7 @@ edition.workspace = true
 
 [dependencies]
 fastdesk-proto = { path = "../proto" }
+netdev = "0.48"
 serde.workspace = true
 serde_json.workspace = true
+socket2 = "0.6"

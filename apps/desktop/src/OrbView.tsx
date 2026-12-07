@@ -49,7 +49,7 @@ type SubmenuKey =
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
   network: 348,
   screen: 332,
-  quality: 390,
+  quality: 458,
   window: 340,
   audio: 112,
   security: 146,
@@ -1078,7 +1078,9 @@ export default function OrbView() {
                 <div className="cc-divider" />
                 <div className="cc-section-label">目标码率上限</div>
                 {[
-                  [0, "自动（直连 80M / 中继 20M）"],
+                  [0, "自动（直连 160M / 中继 20M）"],
+                  [200000, "200 Mbps（无损极限）"],
+                  [160000, "160 Mbps（推荐 4:4:4）"],
                   [120000, "120 Mbps"],
                   [80000, "80 Mbps"],
                   [40000, "40 Mbps"],

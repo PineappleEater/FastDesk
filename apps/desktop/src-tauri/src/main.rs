@@ -537,10 +537,26 @@ async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String>
     let sidecar_tok = ensure_local_sidecar(state);
     let mut guard = state.p2p.lock().await;
     if let Some(rt) = guard.as_ref() {
-        if sidecar_tok.is_some() {
-            rt.set_local_sidecar_token(sidecar_tok).await;
+        let has_active_stream = state
+            .meta
+            .lock()
+            .ok()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let has_host_conns = rt
+            .active_host_conns
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false);
+        if !has_active_stream && !has_host_conns && rt.physical_bypass_stale() {
+            // Wi-Fi or VPN state changed while idle: rebind iroh onto the fresh physical NIC
+            *guard = None;
+        } else {
+            if sidecar_tok.is_some() {
+                rt.set_local_sidecar_token(sidecar_tok).await;
+            }
+            return Ok(Arc::clone(rt));
         }
-        return Ok(Arc::clone(rt));
     }
     let cfg = state.workspace_cfg.lock().unwrap().clone();
     let rt = P2pRuntime::start_with_sidecar(cfg, sidecar_tok).await?;
@@ -2328,9 +2344,9 @@ async fn execute_route_switch(
         if new_link_mode == "relay" {
             20_000
         } else if chroma444 {
-            80_000
+            160_000
         } else {
-            30_000
+            60_000
         }
     } else {
         cur_cfg.bitrate_kbps
@@ -3126,14 +3142,15 @@ async fn open_stream_window(
         steps[1].state = "active".into();
         steps[1].meta = "握手中".into();
 
-        // Auto bitrate adapts to direct vs relay so relay stays smooth and frugal
+        // Auto bitrate adapts to direct vs relay so direct 4:4:4 gets full 160 Mbps VBR headroom
+        // while relay stays smooth and frugal at 20 Mbps
         let effective_bitrate = if config.bitrate_kbps == 0 {
             if link_mode == "relay" {
                 20_000
             } else if chroma444 {
-                80_000
+                160_000
             } else {
-                30_000
+                60_000
             }
         } else {
             config.bitrate_kbps
@@ -3595,9 +3612,9 @@ async fn reconfigure_stream(
             if link_mode == "relay" {
                 20_000
             } else if chroma444 {
-                80_000
+                160_000
             } else {
-                30_000
+                60_000
             }
         } else {
             bitrate_kbps

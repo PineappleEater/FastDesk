@@ -35,6 +35,8 @@ struct FastDeskMacStats {
     read_only: bool,
     fs_pin_topbar: bool,
     scale_mode: i32,
+    net_rtt_ms: u32,
+    net_rtt_var_ms: u32,
     status_text: [c_char; 128],
     codec_label: [c_char; 64],
 }
@@ -59,6 +61,8 @@ impl Default for FastDeskMacStats {
             read_only: false,
             fs_pin_topbar: false,
             scale_mode: 0,
+            net_rtt_ms: 0,
+            net_rtt_var_ms: 0,
             status_text: [0; 128],
             codec_label: [0; 64],
         }
@@ -118,6 +122,12 @@ extern "C" {
     fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
     fn fastdesk_mac_stop_moonlight_sync();
+    fn fastdesk_mac_set_hud_meta(
+        handle: *mut c_void,
+        route_label: *const c_char,
+        target_bitrate_kbps: u32,
+        fallback_rtt_ms: u32,
+    );
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -379,7 +389,11 @@ impl MacStreamHandle {
             }
         };
 
-        unsafe { fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false) };
+        unsafe {
+            fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false);
+            let c_empty = safe_cstring("");
+            fastdesk_mac_set_hud_meta(raw, c_empty.as_ptr(), target_bitrate_kbps, 0);
+        }
         Self {
             raw,
             cb_state,
@@ -476,14 +490,17 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         l: &LaunchSessionInfo,
     ) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        let keep_rtt = if let Ok(mut g) = self.cb_state.lock() {
             g.host_ip = l.ip.clone();
             g.https_port = l.https_port;
             g.virtual_display = virtual_display;
             g.chroma444 = chroma444;
             g.target_fps = target_fps;
             g.target_bitrate_kbps = target_bitrate_kbps;
-        }
+            g.active_rtt_ms.unwrap_or(0)
+        } else {
+            0
+        };
         #[cfg(target_os = "macos")]
         {
             let c_addr = safe_cstring(l.ip.as_str());
@@ -505,6 +522,8 @@ impl MacStreamHandle {
                 rikey_id: l.rikey_id,
             };
             unsafe {
+                let c_empty = safe_cstring("");
+                fastdesk_mac_set_hud_meta(self.raw, c_empty.as_ptr(), target_bitrate_kbps, keep_rtt);
                 fastdesk_mac_restart_stream(self.raw, &ml_params);
             }
         }
@@ -518,12 +537,20 @@ impl MacStreamHandle {
         route_label: String,
         rtt_ms: Option<u32>,
     ) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        let cap_kbps = if let Ok(mut g) = self.cb_state.lock() {
             g.link_mode = link_mode;
             g.relay_region = relay_region;
             g.active_route_kind = route_kind;
-            g.active_route_label = route_label;
+            g.active_route_label = route_label.clone();
             g.active_rtt_ms = rtt_ms;
+            g.target_bitrate_kbps
+        } else {
+            0
+        };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let c_lbl = safe_cstring(route_label.as_str());
+            fastdesk_mac_set_hud_meta(self.raw, c_lbl.as_ptr(), cap_kbps, rtt_ms.unwrap_or(0));
         }
     }
 
@@ -606,7 +633,11 @@ impl MacStreamHandle {
             target_bitrate_kbps: g.target_bitrate_kbps,
             active_route_kind: g.active_route_kind.clone(),
             active_route_label: g.active_route_label.clone(),
-            active_rtt_ms: g.active_rtt_ms,
+            active_rtt_ms: if stats.net_rtt_ms > 0 {
+                Some(stats.net_rtt_ms)
+            } else {
+                g.active_rtt_ms
+            },
             auto_switch_better_route: false,
             audio_muted: g.audio_muted,
             host_muted: false,

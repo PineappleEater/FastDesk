@@ -2,9 +2,11 @@ use fastdesk_proto::{OsKind, PeerDevice, RouteCandidate, RouteKind};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+pub mod net_bypass;
 
 #[derive(Debug, Deserialize)]
 struct TsStatus {
@@ -149,7 +151,8 @@ pub fn probe_fast_lan_candidate_verified(
             std::thread::spawn(move || {
                 let sa = SocketAddr::from((ip, media_port));
                 let t0 = Instant::now();
-                let Ok(mut stream) = TcpStream::connect_timeout(&sa, Duration::from_millis(240))
+                let Ok(mut stream) =
+                    net_bypass::connect_tcp_with_physical_bypass(sa, Duration::from_millis(240))
                 else {
                     return None;
                 };
@@ -396,7 +399,9 @@ pub fn probe_apollo(ip: &str, ports: &[u16]) -> Option<(u16, String, u32)> {
     for &port in ports {
         let addr: SocketAddr = format!("{host_part}:{port}").parse().ok()?;
         let t0 = Instant::now();
-        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) else {
+        let Ok(mut stream) =
+            net_bypass::connect_tcp_with_physical_bypass(addr, Duration::from_millis(600))
+        else {
             continue;
         };
         let rtt_ms = (t0.elapsed().as_millis() as u32).max(1);

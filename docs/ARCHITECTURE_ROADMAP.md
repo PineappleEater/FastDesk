@@ -48,6 +48,13 @@
   - **Windows 原生解码器确定性管线**：`MfSessionGuard` 自动调用 `CoIncrementMTAUsage` 避免工作线程 COM 未初始化；`MFTEnumEx` 严格筛选 `SYNCMFT | LOCALMFT` 并过滤异步 OEM MFT（同时预检激活能力决定是否协商 HEVC）；CPU 回退路径改为 `USAGE_STAGING -> CopyResource -> USAGE_DEFAULT`（兼容 `NV12`/`P010`、`IMF2DBuffer::Lock2D` 与显示裁切区），彻底根除 `USAGE_DYNAMIC` 触发 D3D11 视频处理器黑屏问题；`WasapiOut` 改用跨线程安全 MTA 引用计数，`NativeWinHost::drop` 严格比对 `ML_GATE` 内部会话代数保证无泄漏异步清理。
   - **移动端全链路闭环**：iOS / Android 补齐无服务器二维码直连配对（持久化 `known_peers`、`fastdesk://relay` 深度链接与扫码）、`invite_code` + 工作区中继回退透传、`media_ready` 预检、异步 PBKDF2 派生、Android `TextureView` 防缩放溢出与触摸模式切换防左键粘连。
 
+### ADR-08：物理网卡 VPN 旁路、HUD 真值遥测与 160 Mbps 超低延迟调优（2026-12-07 落地，原升级 2）
+- **实测痛点**：在 HKUST 校园网实测中，企业/代理 VPN（如 Mac CorpLink `utun5` 接管 `128.0.0.0/1`、Windows `MihomoTun` + `CorpLink Tunnel`）会把默认 `0.0.0.0:0` 的 UDP/TCP 流量劫持至海外出口（`143.89.147.100` 飙升至 `328.9 ms`，STUN `167 ms`），而直走物理网卡仅 `4–5 ms`；同时右下角 HUD 将 `1000/122 ≈ 8.1 ms` 帧间隔与硬编码 `"UDP P2P"` 展示在表面，未暴露真实 ENet UDP RTT 与目标码率上限，且自动码率停留在 `80 Mbps`、Apollo 默认启用了 `P4 + two-pass`。
+- **决策与实现**：
+  1. **跨平台物理网卡旁路（`crates/transport/src/net_bypass.rs` + `crates/p2p/src/tunnel.rs`）**：借助 `netdev` 自动识别活跃非 Tailscale VPN/TUN 网卡与带网关的主物理网卡（`en0` / `WLAN` / `eth0`），在检测到 VPN 劫持时：① 将 `iroh` IPv4 UDP 传输直接绑定至主物理网卡 IP（辅以其他物理网卡子网路由、失败回退 `0.0.0.0:0`，空闲切网自动重绑 `physical_bypass_stale()`），并将 QUIC Datagram 收发缓冲扩至 `4 MiB`；② 直连 TCP 探针通过 `IP_BOUND_IF`（macOS）/ `IP_UNICAST_IF`（Windows）/ `SO_BINDTODEVICE`（Linux）+ 源 IP 绑定绕开 VPN，物理口不通时回退系统默认路由以兼容纯 VPN 内网目标。
+  2. **HUD 真值遥测与高码率档位**：macOS/Windows 均接入 `LiGetEstimatedRttInfo()` 实时端到端 UDP RTT，HUD 去除硬编码 `"UDP P2P"`，改为实时显示真实链路名、`RTT · FPS`、`实时 / 上限 Mbps` 与帧间隔；直连 4:4:4 自动码率上限提升至 `160 Mbps`（支持手动 `200 / 160 / 120 / 80 / 40 / 20 Mbps`）。
+  3. **被控端低延迟编码参数**：`win5090` Apollo NVENC 切换至 `nvenc_preset = 1` + `nvenc_twopass = disabled`，消除两遍编码额外缓冲延迟。
+
 ---
 
 ## 二、未来升级空间（Prioritized Upgrade Backlog）
@@ -62,14 +69,8 @@
   - 外层载体可在 `IrohQuicBackend` 与 `DirectUdpBackend`（携带轻量会话头 + AEAD 认证）之间原子切换，Apollo 端完全无感；若切后 1 秒内丢包率超阈值可毫秒级回滚原链路。
 - **前置评估**：需实测本机回环多一次拷贝在 `120Hz 120Mbps` 下的 CPU 增量与尾延迟（预计 `<0.5 ms`）。
 
-### 升级 2（网络穿透 · 对应实测 CorpLink 路由坑）：物理网卡显式绑定旁路（Bypass VPN Hijack）
-- **实测痛点**：在 HKUST 校园网实测中，企业 VPN（如 CorpLink `utun5`）接管默认路由会导致普通直连校园 IP（`143.89.147.100`）绕路高达 `323 ms`，而绑定物理 Wi-Fi 口 `en0` 直连仅 **`3.6 ms`**。
-- **升级方案**：
-  - 在 `crates/transport` 与 `crates/p2p` 的直连探针及 `iroh` 绑定中，枚举活跃物理网卡（排除 `utun*` / `Tailscale` / `MihomoTun` / `CorpLink`），通过操作系统底层 socket 选项显式绑定出口接口：
-    - macOS: `setsockopt(IP_BOUND_IF)`
-    - Windows: `setsockopt(IP_UNICAST_IF)`
-    - Linux: `setsockopt(SO_BINDTODEVICE)`
-  - 这样即使开着公司/校园全局 VPN，FastDesk 的裸 LAN 与 `iroh` P2P 也能像 Tailscale 一样自动绕开慢 VPN 隧道直走物理网卡。
+### 升级 2（已完成，见 ADR-08）：物理网卡显式绑定旁路（Bypass VPN Hijack）
+- **状态**：已于 2026-12-07 落地至 `crates/transport/src/net_bypass.rs` 与 `crates/p2p/src/tunnel.rs`；后续可按需补充动态路由表监听（无需等空闲即可热迁 `iroh` 绑定口）。
 
 ### 升级 3（被控端去依赖 · Stage 3）：原生一体化 `fastdesk-host` 引擎
 - **目标**：彻底移除对外部 Apollo / Sunshine 的依赖，双端单程序开箱即用。

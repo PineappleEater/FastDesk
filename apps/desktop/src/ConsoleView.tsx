@@ -202,7 +202,7 @@ export default function ConsoleView({
   const [preset, setPreset] = useState<QualityPreset>("true_color_office");
   const [resOption, setResOption] = useState<string>("2560x1600");
   const [dpiOption, setDpiOption] = useState<number>(0); // 0 = keep remote current
-  const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (80M direct / 20M relay)
+  const [bitrateOption, setBitrateOption] = useState<number>(0); // 0 = auto (160M direct 4:4:4 / 20M relay)
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
   const [virtualDisplay, setVirtualDisplay] = useState(true);
@@ -2416,7 +2416,9 @@ export default function ConsoleView({
                     value={bitrateOption}
                     onChange={(e) => setBitrateOption(Number(e.target.value))}
                   >
-                    <option value={0}>自动（直连 80M / 中继 20M）</option>
+                    <option value={0}>自动（直连 160M / 中继 20M）</option>
+                    <option value={200000}>200 Mbps（无损极限）</option>
+                    <option value={160000}>160 Mbps（推荐 4:4:4）</option>
                     <option value={120000}>120 Mbps</option>
                     <option value={80000}>80 Mbps</option>
                     <option value={40000}>40 Mbps</option>

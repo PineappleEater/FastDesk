@@ -95,6 +95,8 @@ pub struct P2pNode {
     pub secret_key: SecretKey,
     pub invite_code: Option<String>,
     pub direct_only: bool,
+    pub bound_physical_nic: Option<String>,
+    pub bound_physical_ip: Option<Ipv4Addr>,
 }
 
 impl P2pNode {
@@ -105,20 +107,21 @@ impl P2pNode {
             load_or_create_secret_key(opts.key_path.as_deref())?
         };
 
-        let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
-        transport_cfg = transport_cfg
-            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
-            .datagram_send_buffer_size(2 * 1024 * 1024);
+        let make_transport_cfg = || {
+            iroh::endpoint::QuicTransportConfig::builder()
+                .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+                .datagram_send_buffer_size(4 * 1024 * 1024)
+                .build()
+        };
 
-        let mut custom_relay_url = None;
         let clean_invite = opts
             .invite_code
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let relay_mode = if opts.direct_only {
-            RelayMode::Disabled
+        let (relay_mode, custom_relay_url) = if opts.direct_only {
+            (RelayMode::Disabled, None)
         } else if let Some(raw_url) = opts
             .relay_url
             .as_deref()
@@ -128,27 +131,121 @@ impl P2pNode {
             let parsed: RelayUrl = raw_url
                 .parse()
                 .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
-            custom_relay_url = Some(parsed.clone());
-            let mut rcfg = RelayConfig::new(parsed, None);
+            let mut rcfg = RelayConfig::new(parsed.clone(), None);
             if let Some(ref code) = clean_invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
-            RelayMode::Custom(rmap)
+            (RelayMode::Custom(rmap), Some(parsed))
         } else {
-            RelayMode::Default
+            (RelayMode::Default, None)
         };
 
-        let builder = Endpoint::builder(presets::N0)
-            .secret_key(secret_key.clone())
-            .alpns(vec![TUNNEL_ALPN.to_vec()])
-            .relay_mode(relay_mode)
-            .transport_config(transport_cfg.build());
+        // Bypass active VPN/TUN route hijacking (e.g. CorpLink utun5 / MihomoTun) by binding
+        // iroh's IPv4 UDP transport directly to the active physical NIC's IPv4 address.
+        let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+        let mut bound_physical_nic = None;
+        let mut bound_physical_ip = None;
 
-        let endpoint = builder
-            .bind()
-            .await
-            .map_err(|e| format!("iroh endpoint bind: {e:#}"))?;
+        let make_default_builder = || {
+            Endpoint::builder(presets::N0)
+                .secret_key(secret_key.clone())
+                .alpns(vec![TUNNEL_ALPN.to_vec()])
+                .relay_mode(relay_mode.clone())
+                .transport_config(make_transport_cfg())
+        };
+
+        let endpoint = if bypass.vpn_active {
+            if let Some(ref primary) = bypass.primary_nic {
+                let mut configured_primary = false;
+                let mut builder = match make_default_builder()
+                    .clear_ip_transports()
+                    .bind_addr_with_opts(
+                        (primary.ip, 0u16),
+                        iroh::endpoint::BindOpts::default()
+                            .set_prefix_len(0)
+                            .set_is_default_route(true)
+                            .set_is_required(true),
+                    ) {
+                    Ok(b) => {
+                        configured_primary = true;
+                        b
+                    }
+                    Err(_) => make_default_builder(),
+                };
+
+                if configured_primary {
+                    for sec in bypass.all_nics.iter().filter(|n| n.ip != primary.ip) {
+                        if sec.prefix_len > 0 && sec.prefix_len <= 32 {
+                            match builder.bind_addr_with_opts(
+                                (sec.ip, 0u16),
+                                iroh::endpoint::BindOpts::default()
+                                    .set_prefix_len(sec.prefix_len)
+                                    .set_is_default_route(false)
+                                    .set_is_required(false),
+                            ) {
+                                Ok(b2) => builder = b2,
+                                Err(_) => {
+                                    // Rebuild clean primary-only builder if secondary failed
+                                    builder = make_default_builder()
+                                        .clear_ip_transports()
+                                        .bind_addr_with_opts(
+                                            (primary.ip, 0u16),
+                                            iroh::endpoint::BindOpts::default()
+                                                .set_prefix_len(0)
+                                                .set_is_default_route(true)
+                                                .set_is_required(true),
+                                        )
+                                        .unwrap_or_else(|_| {
+                                            configured_primary = false;
+                                            make_default_builder()
+                                        });
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                match builder.bind().await {
+                    Ok(ep) => {
+                        if configured_primary {
+                            bound_physical_nic = Some(primary.friendly_name.clone());
+                            bound_physical_ip = Some(primary.ip);
+                            tracing::info!(
+                                nic = %primary.friendly_name,
+                                ip = %primary.ip,
+                                vpn = ?bypass.vpn_ifaces,
+                                "iroh bound to physical NIC to bypass VPN hijack"
+                            );
+                        }
+                        ep
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            nic = %primary.friendly_name,
+                            ip = %primary.ip,
+                            error = %e,
+                            "physical NIC iroh bind failed; falling back to default 0.0.0.0"
+                        );
+                        make_default_builder()
+                            .bind()
+                            .await
+                            .map_err(|e2| format!("iroh endpoint bind: {e2:#}"))?
+                    }
+                }
+            } else {
+                make_default_builder()
+                    .bind()
+                    .await
+                    .map_err(|e| format!("iroh endpoint bind: {e:#}"))?
+            }
+        } else {
+            make_default_builder()
+                .bind()
+                .await
+                .map_err(|e| format!("iroh endpoint bind: {e:#}"))?
+        };
 
         let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.online()).await;
 
@@ -158,6 +255,8 @@ impl P2pNode {
             secret_key,
             invite_code: clean_invite,
             direct_only: opts.direct_only,
+            bound_physical_nic,
+            bound_physical_ip,
         })
     }
 
@@ -172,8 +271,8 @@ impl P2pNode {
         }
         let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
         transport_cfg = transport_cfg
-            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
-            .datagram_send_buffer_size(2 * 1024 * 1024);
+            .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+            .datagram_send_buffer_size(4 * 1024 * 1024);
 
         let mut target_relay = self.relay_url.clone();
         if let Some(raw) = relay_override.map(str::trim).filter(|s| !s.is_empty()) {

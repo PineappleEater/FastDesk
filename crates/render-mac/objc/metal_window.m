@@ -209,6 +209,10 @@ typedef struct {
     FastDeskPassThroughView *_hudBox;
     NSTextField *_hudLabel;
     NSTimer *_hudTimer;
+    os_unfair_lock _hudMetaLock;
+    char _routeLabel[96];
+    _Atomic uint32_t _targetBitrateKbps;
+    _Atomic uint32_t _fallbackRttMs;
 }
 - (void)renderFrame;
 - (void)stopDisplayLink;
@@ -402,15 +406,19 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         }
 
         // Bottom-right UU-style click-through monospace HUD (tight 4px radius)
-        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 144, 12, 132, 126)];
+        _hudMetaLock = OS_UNFAIR_LOCK_INIT;
+        snprintf(_routeLabel, sizeof(_routeLabel), "%s", "直连");
+        atomic_store(&_targetBitrateKbps, 0);
+        atomic_store(&_fallbackRttMs, 0);
+        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 176, 12, 164, 130)];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         _hudBox.wantsLayer = YES;
-        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.74].CGColor;
+        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.76].CGColor;
         _hudBox.layer.cornerRadius = 4.0;
         _hudBox.layer.zPosition = 100.0;
 
         _hudLabel = [NSTextField labelWithString:@"00:00:00\n连接中..."];
-        _hudLabel.frame = NSMakeRect(9, 5, 116, 116);
+        _hudLabel.frame = NSMakeRect(10, 6, 146, 118);
         _hudLabel.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
         _hudLabel.textColor = [NSColor colorWithWhite:0.96 alpha:0.95];
         _hudLabel.backgroundColor = [NSColor clearColor];
@@ -435,15 +443,28 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 
             bool mlConn = false;
             double mlFps = 0, mlFrm = 0, mlMbps = 0;
-            uint32_t vw = 0, vh = 0;
+            uint32_t vw = 0, vh = 0, mlRtt = 0, mlRttVar = 0;
             char statusBuf[128] = {0}, codecBuf[64] = {0};
             fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
+                                   &mlRtt, &mlRttVar,
                                    statusBuf, sizeof(statusBuf), codecBuf, sizeof(codecBuf));
 
             if (mlConn && vw > 0) {
+                char routeBuf[96] = {0};
+                os_unfair_lock_lock(&s->_hudMetaLock);
+                snprintf(routeBuf, sizeof(routeBuf), "%s", s->_routeLabel[0] ? s->_routeLabel : "直连");
+                os_unfair_lock_unlock(&s->_hudMetaLock);
+                uint32_t dispRtt = (mlRtt > 0) ? mlRtt : atomic_load(&s->_fallbackRttMs);
+                uint32_t capKbps = atomic_load(&s->_targetBitrateKbps);
+                NSString *rttLine = (dispRtt > 0)
+                    ? [NSString stringWithFormat:@"%u ms RTT · %.0f fps", dispRtt, mlFps]
+                    : [NSString stringWithFormat:@"-- ms RTT · %.0f fps", mlFps];
+                NSString *bwLine = (capKbps > 0)
+                    ? [NSString stringWithFormat:@"%.1f / %.0f Mbps", mlMbps, (double)capKbps / 1000.0]
+                    : [NSString stringWithFormat:@"%.1f Mbps", mlMbps];
                 s->_hudLabel.stringValue = [NSString stringWithFormat:
-                    @"%02llu:%02llu:%02llu\nUDP P2P\n%.0f fps\n%.1f Mbps\n%.1f ms frm.\n%s\n%ux%u",
-                    hh, mm, ss, mlFps, mlMbps, mlFrm, codecBuf, vw, vh];
+                    @"%02llu:%02llu:%02llu\n%s\n%@\n%@\n%.1f ms frm.\n%s\n%ux%u",
+                    hh, mm, ss, routeBuf, rttLine, bwLine, mlFrm, codecBuf, vw, vh];
             } else {
                 double fps = atomic_load(&s->_measuredFps);
                 double frm = atomic_load(&s->_frameTimeMs);
@@ -1499,6 +1520,24 @@ void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {
     if (out_h) *out_h = ph;
 }
 
+void fastdesk_mac_set_hud_meta(void *handle, const char *route_label, uint32_t target_bitrate_kbps, uint32_t fallback_rtt_ms) {
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    os_unfair_lock_lock(&ctrl->_statsLock);
+    FastDeskMetalView *mv = ctrl->_metalView;
+    os_unfair_lock_unlock(&ctrl->_statsLock);
+    if (!mv) return;
+    if (route_label && route_label[0]) {
+        os_unfair_lock_lock(&mv->_hudMetaLock);
+        snprintf(mv->_routeLabel, sizeof(mv->_routeLabel), "%s", route_label);
+        os_unfair_lock_unlock(&mv->_hudMetaLock);
+    }
+    if (target_bitrate_kbps > 0) {
+        atomic_store(&mv->_targetBitrateKbps, target_bitrate_kbps);
+    }
+    atomic_store(&mv->_fallbackRttMs, fallback_rtt_ms);
+}
+
 void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -1517,8 +1556,9 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
         out->scale_mode = atomic_load(&mv->_scaleMode);
         bool mlConn = false;
         double mlFps = 0, mlFrm = 0, mlMbps = 0;
-        uint32_t vw = 0, vh = 0;
+        uint32_t vw = 0, vh = 0, mlRtt = 0, mlRttVar = 0;
         fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
+                               &mlRtt, &mlRttVar,
                                out->status_text, sizeof(out->status_text),
                                out->codec_label, sizeof(out->codec_label));
         out->stream_connected = mlConn;
@@ -1527,6 +1567,8 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
         out->bitrate_mbps = mlMbps;
         out->width = (mlConn && vw > 0) ? vw : atomic_load(&mv->_drawableW);
         out->height = (mlConn && vh > 0) ? vh : atomic_load(&mv->_drawableH);
+        out->net_rtt_ms = mlRtt;
+        out->net_rtt_var_ms = mlRttVar;
         out->mouse_inside = atomic_load(&mv->_mouseInside);
         out->mouse_norm_x = atomic_load(&mv->_mouseX);
         out->mouse_norm_y = atomic_load(&mv->_mouseY);
