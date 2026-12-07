@@ -37,6 +37,9 @@ struct FastDeskMacStats {
     scale_mode: i32,
     net_rtt_ms: u32,
     net_rtt_var_ms: u32,
+    host_proc_ms: f64,
+    rx_assemble_ms: f64,
+    loss_pct: f64,
     status_text: [c_char; 128],
     codec_label: [c_char; 64],
 }
@@ -63,6 +66,9 @@ impl Default for FastDeskMacStats {
             scale_mode: 0,
             net_rtt_ms: 0,
             net_rtt_var_ms: 0,
+            host_proc_ms: 0.0,
+            rx_assemble_ms: 0.0,
+            loss_pct: 0.0,
             status_text: [0; 128],
             codec_label: [0; 64],
         }
@@ -127,6 +133,7 @@ extern "C" {
         route_label: *const c_char,
         target_bitrate_kbps: u32,
         fallback_rtt_ms: u32,
+        is_relay: bool,
     );
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
@@ -166,6 +173,38 @@ fn safe_cstring(s: &str) -> CString {
         let clean: String = s.chars().filter(|&c| c != '\0').collect();
         CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap())
     })
+}
+
+/// Format UU-style explicit transport + path label for the native telemetry HUD:
+/// e.g. `UDP LAN · 局域网`, `UDP P2P · 校园直连`, `UDP Tailscale · 校园直连`, `UDP Relay · 加密中继`.
+fn hud_transport_badge(route_kind: &str, link_mode: &str, route_label: &str) -> String {
+    match (route_kind, link_mode) {
+        ("lan_direct", "lan") => "UDP LAN · 局域网".into(),
+        ("lan_direct", "campus") => "UDP LAN · 校园直连".into(),
+        ("lan_direct", _) => "UDP LAN · 直连".into(),
+        ("p2p_direct", "lan") => "UDP P2P · 局域网".into(),
+        ("p2p_direct", "campus") => "UDP P2P · 校园直连".into(),
+        ("p2p_direct", "relay") => "UDP Relay · P2P中继".into(),
+        ("p2p_direct", _) => "UDP P2P · 直连".into(),
+        ("tailscale", "lan") => "UDP Tailscale · 局域网".into(),
+        ("tailscale", "campus") => "UDP Tailscale · 校园直连".into(),
+        ("tailscale", "relay") => "UDP Relay · DERP中继".into(),
+        ("tailscale", _) => "UDP Tailscale · 直连".into(),
+        ("p2p_relay", _) => "UDP Relay · 加密中继".into(),
+        _ => {
+            if link_mode == "relay" {
+                "UDP Relay · 加密中继".into()
+            } else if !route_label.trim().is_empty() {
+                format!("UDP · {}", route_label.trim())
+            } else if link_mode == "lan" {
+                "UDP LAN · 局域网".into()
+            } else if link_mode == "campus" {
+                "UDP P2P · 校园直连".into()
+            } else {
+                "UDP P2P · 直连".into()
+            }
+        }
+    }
 }
 
 fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
@@ -312,6 +351,8 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         launch: Option<&LaunchSessionInfo>,
     ) -> Self {
+        let init_badge = hud_transport_badge("", &link_mode, "");
+        let init_is_relay = link_mode == "relay";
         let (host_ip, https_port) = launch
             .map(|l| (l.ip.clone(), l.https_port))
             .unwrap_or_default();
@@ -391,8 +432,8 @@ impl MacStreamHandle {
 
         unsafe {
             fastdesk_mac_set_visual_flags(raw, privacy_screen, chroma444, true, false);
-            let c_empty = safe_cstring("");
-            fastdesk_mac_set_hud_meta(raw, c_empty.as_ptr(), target_bitrate_kbps, 0);
+            let c_init = safe_cstring(&init_badge);
+            fastdesk_mac_set_hud_meta(raw, c_init.as_ptr(), target_bitrate_kbps, 0, init_is_relay);
         }
         Self {
             raw,
@@ -490,16 +531,18 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         l: &LaunchSessionInfo,
     ) {
-        let keep_rtt = if let Ok(mut g) = self.cb_state.lock() {
+        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_state.lock() {
             g.host_ip = l.ip.clone();
             g.https_port = l.https_port;
             g.virtual_display = virtual_display;
             g.chroma444 = chroma444;
             g.target_fps = target_fps;
             g.target_bitrate_kbps = target_bitrate_kbps;
-            g.active_rtt_ms.unwrap_or(0)
+            let badge = hud_transport_badge(&g.active_route_kind, &g.link_mode, &g.active_route_label);
+            let is_relay = g.link_mode == "relay" || g.active_route_kind == "p2p_relay";
+            (g.active_rtt_ms.unwrap_or(0), badge, is_relay)
         } else {
-            0
+            (0, String::new(), false)
         };
         #[cfg(target_os = "macos")]
         {
@@ -522,8 +565,14 @@ impl MacStreamHandle {
                 rikey_id: l.rikey_id,
             };
             unsafe {
-                let c_empty = safe_cstring("");
-                fastdesk_mac_set_hud_meta(self.raw, c_empty.as_ptr(), target_bitrate_kbps, keep_rtt);
+                let c_badge = safe_cstring(&keep_badge);
+                fastdesk_mac_set_hud_meta(
+                    self.raw,
+                    c_badge.as_ptr(),
+                    target_bitrate_kbps,
+                    keep_rtt,
+                    keep_relay,
+                );
                 fastdesk_mac_restart_stream(self.raw, &ml_params);
             }
         }
@@ -537,11 +586,13 @@ impl MacStreamHandle {
         route_label: String,
         rtt_ms: Option<u32>,
     ) {
+        let badge = hud_transport_badge(&route_kind, &link_mode, &route_label);
+        let is_relay = link_mode == "relay" || route_kind == "p2p_relay";
         let cap_kbps = if let Ok(mut g) = self.cb_state.lock() {
             g.link_mode = link_mode;
             g.relay_region = relay_region;
             g.active_route_kind = route_kind;
-            g.active_route_label = route_label.clone();
+            g.active_route_label = route_label;
             g.active_rtt_ms = rtt_ms;
             g.target_bitrate_kbps
         } else {
@@ -549,8 +600,14 @@ impl MacStreamHandle {
         };
         #[cfg(target_os = "macos")]
         unsafe {
-            let c_lbl = safe_cstring(route_label.as_str());
-            fastdesk_mac_set_hud_meta(self.raw, c_lbl.as_ptr(), cap_kbps, rtt_ms.unwrap_or(0));
+            let c_lbl = safe_cstring(&badge);
+            fastdesk_mac_set_hud_meta(
+                self.raw,
+                c_lbl.as_ptr(),
+                cap_kbps,
+                rtt_ms.unwrap_or(0),
+                is_relay,
+            );
         }
     }
 

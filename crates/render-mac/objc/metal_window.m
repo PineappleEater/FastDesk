@@ -170,6 +170,27 @@ typedef struct {
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
+@interface FastDeskHudBox : FastDeskPassThroughView
+@end
+@implementation FastDeskHudBox
+- (BOOL)isFlipped { return YES; }
+@end
+
+static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color, NSTextAlignment align) {
+    NSTextField *tf = [NSTextField labelWithString:@""];
+    tf.frame = frame;
+    tf.font = font;
+    tf.textColor = color;
+    tf.alignment = align;
+    tf.backgroundColor = [NSColor clearColor];
+    tf.bezeled = NO;
+    tf.editable = NO;
+    tf.selectable = NO;
+    tf.usesSingleLineMode = YES;
+    tf.lineBreakMode = NSLineBreakByTruncatingTail;
+    return tf;
+}
+
 @class FastDeskWindowController;
 
 @interface FastDeskMetalView : NSView <FastDeskVideoTarget> {
@@ -206,13 +227,19 @@ typedef struct {
     void *_cbCtx;
     __weak FastDeskWindowController *_controller;
     NSTrackingArea *_trackingArea;
-    FastDeskPassThroughView *_hudBox;
-    NSTextField *_hudLabel;
+    FastDeskHudBox *_hudBox;
+    NSView *_hudDot;
+    NSTextField *_hudProtoLbl;
+    NSTextField *_hudClockLbl;
+    NSTextField *_hudRttVal;
+    NSTextField *_hudLossVal;
+    NSTextField *_hudFpsVal;
+    NSTextField *_hudFrmVal;
+    NSTextField *_hudBwVal;
+    NSTextField *_hudEncVal;
+    NSTextField *_hudRxVal;
+    NSTextField *_hudSpecLbl;
     NSTimer *_hudTimer;
-    os_unfair_lock _hudMetaLock;
-    char _routeLabel[96];
-    _Atomic uint32_t _targetBitrateKbps;
-    _Atomic uint32_t _fallbackRttMs;
 }
 - (void)renderFrame;
 - (void)stopDisplayLink;
@@ -244,6 +271,11 @@ typedef struct {
     _Atomic bool _active;
     FastDeskClosedCallback _closedCb;
     void *_cbCtx;
+    // HUD metadata stored on controller under _statsLock so updates before _metalView mounts are never dropped
+    char _hudRouteLabel[96];
+    uint32_t _hudTargetBitrateKbps;
+    uint32_t _hudFallbackRttMs;
+    bool _hudIsRelay;
 }
 - (void)layoutViews;
 - (void)onPointerDistFromTop:(CGFloat)dist;
@@ -405,27 +437,92 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             _pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&err];
         }
 
-        // Bottom-right UU-style click-through monospace HUD (tight 4px radius)
-        _hudMetaLock = OS_UNFAIR_LOCK_INIT;
-        snprintf(_routeLabel, sizeof(_routeLabel), "%s", "直连");
-        atomic_store(&_targetBitrateKbps, 0);
-        atomic_store(&_fallbackRttMs, 0);
-        _hudBox = [[FastDeskPassThroughView alloc] initWithFrame:NSMakeRect(frame.size.width - 176, 12, 164, 130)];
+        // Bottom-right UU-style structured click-through telemetry HUD (248x138, tabular digits, zero layout wobble)
+        _hudBox = [[FastDeskHudBox alloc] initWithFrame:NSMakeRect(frame.size.width - 262, 14, 248, 138)];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         _hudBox.wantsLayer = YES;
-        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.76].CGColor;
-        _hudBox.layer.cornerRadius = 4.0;
+        _hudBox.layer.backgroundColor = [NSColor colorWithRed:0.045 green:0.052 blue:0.072 alpha:0.84].CGColor;
+        _hudBox.layer.cornerRadius = 8.0;
+        _hudBox.layer.borderWidth = 0.75;
+        _hudBox.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.12].CGColor;
         _hudBox.layer.zPosition = 100.0;
 
-        _hudLabel = [NSTextField labelWithString:@"00:00:00\n连接中..."];
-        _hudLabel.frame = NSMakeRect(10, 6, 146, 118);
-        _hudLabel.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
-        _hudLabel.textColor = [NSColor colorWithWhite:0.96 alpha:0.95];
-        _hudLabel.backgroundColor = [NSColor clearColor];
-        _hudLabel.bezeled = NO;
-        _hudLabel.editable = NO;
-        _hudLabel.selectable = NO;
-        [_hudBox addSubview:_hudLabel];
+        NSFont *fHead = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+        NSFont *fKey  = [NSFont systemFontOfSize:10.0 weight:NSFontWeightRegular];
+        NSFont *fVal  = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+        NSFont *fFoot = [NSFont monospacedDigitSystemFontOfSize:9.8 weight:NSFontWeightRegular];
+        NSColor *cHi   = [NSColor colorWithWhite:0.97 alpha:0.96];
+        NSColor *cKey  = [NSColor colorWithWhite:0.70 alpha:0.68];
+        NSColor *cSub  = [NSColor colorWithWhite:0.84 alpha:0.78];
+
+        _hudDot = [[NSView alloc] initWithFrame:NSMakeRect(11, 13, 6, 6)];
+        _hudDot.wantsLayer = YES;
+        _hudDot.layer.cornerRadius = 3.0;
+        _hudDot.layer.backgroundColor = [NSColor colorWithRed:0.204 green:0.827 blue:0.600 alpha:1.0].CGColor;
+        [_hudBox addSubview:_hudDot];
+
+        _hudProtoLbl = fd_make_hud_label(NSMakeRect(22, 8, 162, 16), fHead, cHi, NSTextAlignmentLeft);
+        _hudProtoLbl.stringValue = @"UDP 连接中...";
+        _hudClockLbl = fd_make_hud_label(NSMakeRect(184, 8, 53, 16), fVal, cKey, NSTextAlignmentRight);
+        _hudClockLbl.stringValue = @"00:00:00";
+        [_hudBox addSubview:_hudProtoLbl];
+        [_hudBox addSubview:_hudClockLbl];
+
+        NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(11, 29, 226, 1)];
+        div.wantsLayer = YES;
+        div.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.10].CGColor;
+        [_hudBox addSubview:div];
+
+        // Row 1: Network RTT + Jitter | Packet/Frame Loss
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(11, 36, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"延迟";
+        _hudRttVal = fd_make_hud_label(NSMakeRect(36, 36, 94, 15), fVal, cHi, NSTextAlignmentRight);
+        _hudRttVal.stringValue = @"-- ms";
+        [_hudBox addSubview:_hudRttVal];
+
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(142, 36, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"丢包";
+        _hudLossVal = fd_make_hud_label(NSMakeRect(168, 36, 69, 15), fVal, cHi, NSTextAlignmentRight);
+        _hudLossVal.stringValue = @"0.0%";
+        [_hudBox addSubview:_hudLossVal];
+
+        // Row 2: FPS | Frame Interval
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(11, 55, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"帧率";
+        _hudFpsVal = fd_make_hud_label(NSMakeRect(36, 55, 94, 15), fVal, cHi, NSTextAlignmentRight);
+        _hudFpsVal.stringValue = @"-- fps";
+        [_hudBox addSubview:_hudFpsVal];
+
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(142, 55, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"帧距";
+        _hudFrmVal = fd_make_hud_label(NSMakeRect(168, 55, 69, 15), fVal, cHi, NSTextAlignmentRight);
+        _hudFrmVal.stringValue = @"-- ms";
+        [_hudBox addSubview:_hudFrmVal];
+
+        // Row 3: Live Bitrate / Target Ceiling
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(11, 74, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"码率";
+        _hudBwVal = fd_make_hud_label(NSMakeRect(42, 74, 195, 15), fVal, cHi, NSTextAlignmentRight);
+        _hudBwVal.stringValue = @"-- Mbps";
+        [_hudBox addSubview:_hudBwVal];
+
+        // Row 4: Host NVENC Encode | Network Frame Receive
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(11, 93, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"编码";
+        _hudEncVal = fd_make_hud_label(NSMakeRect(36, 93, 94, 15), fVal, cSub, NSTextAlignmentRight);
+        _hudEncVal.stringValue = @"-- ms";
+        [_hudBox addSubview:_hudEncVal];
+
+        [_hudBox addSubview:fd_make_hud_label(NSMakeRect(142, 93, 26, 15), fKey, cKey, NSTextAlignmentLeft)];
+        ((NSTextField *)_hudBox.subviews.lastObject).stringValue = @"收包";
+        _hudRxVal = fd_make_hud_label(NSMakeRect(168, 93, 69, 15), fVal, cSub, NSTextAlignmentRight);
+        _hudRxVal.stringValue = @"-- ms";
+        [_hudBox addSubview:_hudRxVal];
+
+        // Row 5: Codec & Resolution Footer
+        _hudSpecLbl = fd_make_hud_label(NSMakeRect(11, 114, 226, 15), fFoot, cSub, NSTextAlignmentLeft);
+        _hudSpecLbl.stringValue = @"HEVC 10-bit 4:4:4";
+        [_hudBox addSubview:_hudSpecLbl];
         [self addSubview:_hudBox];
 
         __weak FastDeskMetalView *weakSelf = self;
@@ -433,47 +530,95 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             (void)t;
             FastDeskMetalView *s = weakSelf;
             if (!s) return;
-            bool isMini = (s->_controller && s->_controller->_miniMode) || (s.bounds.size.width < 580.0);
+            FastDeskWindowController *ctrl = s->_controller;
+            bool isMini = (ctrl && ctrl->_miniMode) || (s.bounds.size.width < 580.0);
             bool visible = atomic_load(&s->_showHud) && !isMini;
             s->_hudBox.hidden = !visible;
             if (!visible) return;
 
             uint64_t secs = (uint64_t)(fd_ticks_to_ms(mach_absolute_time() - s->_startTick) / 1000.0);
             uint64_t hh = secs / 3600, mm = (secs % 3600) / 60, ss = secs % 60;
+            s->_hudClockLbl.stringValue = [NSString stringWithFormat:@"%02llu:%02llu:%02llu", hh, mm, ss];
 
             bool mlConn = false;
-            double mlFps = 0, mlFrm = 0, mlMbps = 0;
+            double mlFps = 0, mlFrm = 0, mlMbps = 0, hostMs = 0, rxMs = 0, lossPct = 0;
             uint32_t vw = 0, vh = 0, mlRtt = 0, mlRttVar = 0;
             char statusBuf[128] = {0}, codecBuf[64] = {0};
             fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
-                                   &mlRtt, &mlRttVar,
+                                   &mlRtt, &mlRttVar, &hostMs, &rxMs, &lossPct,
                                    statusBuf, sizeof(statusBuf), codecBuf, sizeof(codecBuf));
 
+            char routeBuf[96] = {0};
+            uint32_t capKbps = 0, fallbackRtt = 0;
+            bool isRelay = false;
+            if (ctrl) {
+                os_unfair_lock_lock(&ctrl->_statsLock);
+                snprintf(routeBuf, sizeof(routeBuf), "%s", ctrl->_hudRouteLabel);
+                capKbps = ctrl->_hudTargetBitrateKbps;
+                fallbackRtt = ctrl->_hudFallbackRttMs;
+                isRelay = ctrl->_hudIsRelay;
+                os_unfair_lock_unlock(&ctrl->_statsLock);
+            }
+            NSString *routeStr = (routeBuf[0] ? [NSString stringWithUTF8String:routeBuf] : nil) ?: @"UDP 直连";
+            NSString *codecStr = (codecBuf[0] ? [NSString stringWithUTF8String:codecBuf] : nil) ?: @"HEVC";
+            NSString *statusStr = (statusBuf[0] ? [NSString stringWithUTF8String:statusBuf] : nil) ?: @"连接中...";
+
+            NSColor *colGreen = [NSColor colorWithRed:0.204 green:0.827 blue:0.600 alpha:1.0];
+            NSColor *colAmber = [NSColor colorWithRed:0.961 green:0.620 blue:0.043 alpha:1.0];
+            NSColor *colRed   = [NSColor colorWithRed:0.973 green:0.443 blue:0.443 alpha:1.0];
+            NSColor *colWhite = [NSColor colorWithWhite:0.97 alpha:0.96];
+
             if (mlConn && vw > 0) {
-                char routeBuf[96] = {0};
-                os_unfair_lock_lock(&s->_hudMetaLock);
-                snprintf(routeBuf, sizeof(routeBuf), "%s", s->_routeLabel[0] ? s->_routeLabel : "直连");
-                os_unfair_lock_unlock(&s->_hudMetaLock);
-                uint32_t dispRtt = (mlRtt > 0) ? mlRtt : atomic_load(&s->_fallbackRttMs);
-                uint32_t capKbps = atomic_load(&s->_targetBitrateKbps);
-                NSString *rttLine = (dispRtt > 0)
-                    ? [NSString stringWithFormat:@"%u ms RTT · %.0f fps", dispRtt, mlFps]
-                    : [NSString stringWithFormat:@"-- ms RTT · %.0f fps", mlFps];
-                NSString *bwLine = (capKbps > 0)
+                uint32_t dispRtt = (mlRtt > 0) ? mlRtt : fallbackRtt;
+                s->_hudProtoLbl.stringValue = routeStr;
+
+                if (dispRtt > 0 && mlRttVar > 0) {
+                    s->_hudRttVal.stringValue = [NSString stringWithFormat:@"%u ms ±%u", dispRtt, mlRttVar];
+                } else if (dispRtt > 0) {
+                    s->_hudRttVal.stringValue = [NSString stringWithFormat:@"%u ms", dispRtt];
+                } else {
+                    s->_hudRttVal.stringValue = @"-- ms";
+                }
+                s->_hudRttVal.textColor = (dispRtt >= 60) ? colRed : ((dispRtt >= 25 || isRelay) ? colAmber : colWhite);
+
+                s->_hudLossVal.stringValue = [NSString stringWithFormat:@"%.1f%%", lossPct];
+                s->_hudLossVal.textColor = (lossPct >= 2.0) ? colRed : ((lossPct >= 0.5) ? colAmber : colGreen);
+
+                s->_hudDot.layer.backgroundColor = (lossPct >= 2.0 || dispRtt >= 80)
+                    ? colRed.CGColor
+                    : ((isRelay || dispRtt >= 25 || lossPct >= 0.5) ? colAmber.CGColor : colGreen.CGColor);
+
+                s->_hudFpsVal.stringValue = [NSString stringWithFormat:@"%.0f fps", mlFps];
+                s->_hudFrmVal.stringValue = [NSString stringWithFormat:@"%.1f ms", mlFrm];
+                s->_hudBwVal.stringValue = (capKbps > 0)
                     ? [NSString stringWithFormat:@"%.1f / %.0f Mbps", mlMbps, (double)capKbps / 1000.0]
                     : [NSString stringWithFormat:@"%.1f Mbps", mlMbps];
-                s->_hudLabel.stringValue = [NSString stringWithFormat:
-                    @"%02llu:%02llu:%02llu\n%s\n%@\n%@\n%.1f ms frm.\n%s\n%ux%u",
-                    hh, mm, ss, routeBuf, rttLine, bwLine, mlFrm, codecBuf, vw, vh];
+                s->_hudEncVal.stringValue = (hostMs > 0.01)
+                    ? [NSString stringWithFormat:@"%.1f ms", hostMs]
+                    : @"-- ms";
+                s->_hudRxVal.stringValue = (rxMs > 0.01)
+                    ? [NSString stringWithFormat:@"%.1f ms", rxMs]
+                    : @"<0.1 ms";
+                s->_hudSpecLbl.stringValue = [NSString stringWithFormat:@"%@ · %u×%u", codecStr, vw, vh];
             } else {
                 double fps = atomic_load(&s->_measuredFps);
                 double frm = atomic_load(&s->_frameTimeMs);
                 uint32_t dw = atomic_load(&s->_drawableW);
                 uint32_t dh = atomic_load(&s->_drawableH);
-                s->_hudLabel.stringValue = [NSString stringWithFormat:
-                    @"%02llu:%02llu:%02llu\n%s\n%.0f fps\n%.1f ms frm.\n%ux%u",
-                    hh, mm, ss, statusBuf[0] ? statusBuf : "本地 120Hz",
-                    fps > 0 ? fps : 120.0, frm > 0 ? frm : 8.3, dw, dh];
+                s->_hudProtoLbl.stringValue = statusStr;
+                s->_hudDot.layer.backgroundColor = colAmber.CGColor;
+                s->_hudRttVal.stringValue = fallbackRtt > 0
+                    ? [NSString stringWithFormat:@"%u ms", fallbackRtt]
+                    : @"-- ms";
+                s->_hudRttVal.textColor = colWhite;
+                s->_hudLossVal.stringValue = @"--";
+                s->_hudLossVal.textColor = colWhite;
+                s->_hudFpsVal.stringValue = [NSString stringWithFormat:@"%.0f fps", fps > 0 ? fps : 120.0];
+                s->_hudFrmVal.stringValue = [NSString stringWithFormat:@"%.1f ms", frm > 0 ? frm : 8.3];
+                s->_hudBwVal.stringValue = @"-- Mbps";
+                s->_hudEncVal.stringValue = @"-- ms";
+                s->_hudRxVal.stringValue = @"-- ms";
+                s->_hudSpecLbl.stringValue = [NSString stringWithFormat:@"%@ · %u×%u", routeStr, dw, dh];
             }
         }];
 
@@ -1520,22 +1665,21 @@ void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {
     if (out_h) *out_h = ph;
 }
 
-void fastdesk_mac_set_hud_meta(void *handle, const char *route_label, uint32_t target_bitrate_kbps, uint32_t fallback_rtt_ms) {
+void fastdesk_mac_set_hud_meta(void *handle, const char *route_label, uint32_t target_bitrate_kbps, uint32_t fallback_rtt_ms, bool is_relay) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     os_unfair_lock_lock(&ctrl->_statsLock);
-    FastDeskMetalView *mv = ctrl->_metalView;
-    os_unfair_lock_unlock(&ctrl->_statsLock);
-    if (!mv) return;
     if (route_label && route_label[0]) {
-        os_unfair_lock_lock(&mv->_hudMetaLock);
-        snprintf(mv->_routeLabel, sizeof(mv->_routeLabel), "%s", route_label);
-        os_unfair_lock_unlock(&mv->_hudMetaLock);
+        snprintf(ctrl->_hudRouteLabel, sizeof(ctrl->_hudRouteLabel), "%s", route_label);
     }
     if (target_bitrate_kbps > 0) {
-        atomic_store(&mv->_targetBitrateKbps, target_bitrate_kbps);
+        ctrl->_hudTargetBitrateKbps = target_bitrate_kbps;
     }
-    atomic_store(&mv->_fallbackRttMs, fallback_rtt_ms);
+    if (fallback_rtt_ms > 0) {
+        ctrl->_hudFallbackRttMs = fallback_rtt_ms;
+    }
+    ctrl->_hudIsRelay = is_relay;
+    os_unfair_lock_unlock(&ctrl->_statsLock);
 }
 
 void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
@@ -1555,10 +1699,10 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
         out->read_only = atomic_load(&mv->_readOnly);
         out->scale_mode = atomic_load(&mv->_scaleMode);
         bool mlConn = false;
-        double mlFps = 0, mlFrm = 0, mlMbps = 0;
+        double mlFps = 0, mlFrm = 0, mlMbps = 0, hostMs = 0, rxMs = 0, lossPct = 0;
         uint32_t vw = 0, vh = 0, mlRtt = 0, mlRttVar = 0;
         fd_ml_get_stream_state(&mlConn, &mlFps, &mlFrm, &mlMbps, &vw, &vh,
-                               &mlRtt, &mlRttVar,
+                               &mlRtt, &mlRttVar, &hostMs, &rxMs, &lossPct,
                                out->status_text, sizeof(out->status_text),
                                out->codec_label, sizeof(out->codec_label));
         out->stream_connected = mlConn;
@@ -1569,6 +1713,9 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
         out->height = (mlConn && vh > 0) ? vh : atomic_load(&mv->_drawableH);
         out->net_rtt_ms = mlRtt;
         out->net_rtt_var_ms = mlRttVar;
+        out->host_proc_ms = hostMs;
+        out->rx_assemble_ms = rxMs;
+        out->loss_pct = lossPct;
         out->mouse_inside = atomic_load(&mv->_mouseInside);
         out->mouse_norm_x = atomic_load(&mv->_mouseX);
         out->mouse_norm_y = atomic_load(&mv->_mouseY);
