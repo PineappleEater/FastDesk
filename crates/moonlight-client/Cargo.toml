@@ -10,6 +10,7 @@ vendored-openssl = ["openssl/vendored"]
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 openssl = "0.10"
 dirs = "6"
 rand = "0.8"

@@ -1,9 +1,12 @@
 #![cfg(target_os = "android")]
 
-use crate::crypto::{build_qr_uri, generate_passphrase, parse_qr_uri, DeviceAnnouncement, QrPairingPayload, WorkspaceKeys};
+use crate::crypto::{
+    build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
+    QrPairingPayload, WorkspaceKeys,
+};
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
-    build_text_clipboard_payload, download_remote_file, fetch_preview, get_clipboard,
+    build_text_clipboard_payload, download_remote_file, fetch_health, fetch_preview, get_clipboard,
     get_display_scale, list_remote_files, push_clipboard, send_system_action, set_display_scale,
     set_privacy_screen, upload_remote_file,
 };
@@ -85,6 +88,35 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_parseQrUri(
                 "rendezvous_url": p.rendezvous_url,
                 "relay_url": p.relay_url,
                 "invite_code": p.invite_code,
+                "peer_endpoint_id": p.peer_endpoint_id,
+                "peer_name": p.peer_name,
+                "peer_os": p.peer_os,
+                "peer_direct_addrs": p.peer_direct_addrs,
+                "peer_media_port": p.peer_media_port,
+                "peer_sidecar_port": p.peer_sidecar_port,
+            }),
+        ),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_parseRelayUri(
+    mut env: JNIEnv,
+    _cls: JClass,
+    uri: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &uri);
+    match parse_relay_uri(&raw) {
+        Ok(p) => json_ok(
+            &mut env,
+            json!({
+                "ok": true,
+                "v": p.v,
+                "relay_url": p.relay_url,
+                "rendezvous_url": p.rendezvous_url,
+                "access_token": p.access_token,
+                "region_label": p.region_label,
             }),
         ),
         Err(e) => json_err(&mut env, e),
@@ -161,6 +193,18 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeers(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ConnectPeerEnvelope {
+    #[serde(flatten)]
+    peer: DiscoveredPeer,
+    #[serde(default)]
+    invite_code: Option<String>,
+    #[serde(default)]
+    secret_key_hex: Option<String>,
+    #[serde(default)]
+    workspace_relay_url: Option<String>,
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
     mut env: JNIEnv,
@@ -174,11 +218,22 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
-    let peer: DiscoveredPeer = match serde_json::from_str(&peer_raw) {
+    let req: ConnectPeerEnvelope = match serde_json::from_str(&peer_raw) {
         Ok(p) => p,
         Err(e) => return json_err(&mut env, e),
     };
-    match shared_runtime().block_on(tunnel_registry().connect_peer(&keys, &peer)) {
+    let sk = req
+        .secret_key_hex
+        .as_deref()
+        .and_then(|s| hex::decode(s.trim()).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b).ok());
+    match shared_runtime().block_on(tunnel_registry().connect_peer_with_options(
+        &keys,
+        &req.peer,
+        req.invite_code.as_deref(),
+        sk,
+        req.workspace_relay_url.as_deref(),
+    )) {
         Ok(res) => match serde_json::to_value(&res) {
             Ok(mut val) => {
                 if let Some(obj) = val.as_object_mut() {
@@ -188,6 +243,21 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
             }
             Err(e) => json_err(&mut env, e),
         },
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarHealth(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    match shared_runtime().block_on(fetch_health(&base, &tok)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
         Err(e) => json_err(&mut env, e),
     }
 }
@@ -318,12 +388,13 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarDownloadFile(
     let base = get_str(&mut env, &base_url);
     let tok = get_str(&mut env, &trust_token);
     let rpath = get_str(&mut env, &remote_path);
-    let data = shared_runtime()
-        .block_on(download_remote_file(&base, &tok, &rpath))
-        .unwrap_or_default();
-    env.byte_array_from_slice(&data)
-        .map(|arr| arr.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    match shared_runtime().block_on(download_remote_file(&base, &tok, &rpath)) {
+        Ok(data) => env
+            .byte_array_from_slice(&data)
+            .map(|arr| arr.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -443,12 +514,33 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetMode(
     mode: jint,
 ) {
     if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
-        t.set_mode(if mode == 1 {
+        let _ = t.set_mode_releasing(if mode == 1 {
             TouchMode::DirectTouch
         } else {
             TouchMode::TrackpadRelative
         });
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetModeReleasingJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    mode: jint,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "[]".into());
+    };
+    let events = t.set_mode_releasing(if mode == 1 {
+        TouchMode::DirectTouch
+    } else {
+        TouchMode::TrackpadRelative
+    });
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
 }
 
 #[no_mangle]

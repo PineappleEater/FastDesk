@@ -1,10 +1,13 @@
 use crate::crypto::{
-    WorkspaceKeys, FRAME_AUTH_DENIED, FRAME_AUTH_OK, FRAME_MAGIC, FRAME_TCP_PROXY,
+    WorkspaceKeys, FRAME_AUTH_DENIED, FRAME_AUTH_OK, FRAME_MAGIC, FRAME_TCP_PROXY, FRAME_UDP_JUMBO,
 };
 use crate::rendezvous::DiscoveredPeer;
 use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
+    TransportAddr,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -105,19 +108,43 @@ pub async fn build_iroh_endpoint(
     relay_url: Option<&str>,
     listen_alpn: bool,
 ) -> Result<Endpoint, String> {
-    let mut builder = Endpoint::builder(presets::N0);
+    build_iroh_endpoint_with_opts(relay_url, None, None, listen_alpn).await
+}
+
+pub async fn build_iroh_endpoint_with_opts(
+    relay_url: Option<&str>,
+    invite_code: Option<&str>,
+    secret_key_bytes: Option<[u8; 32]>,
+    listen_alpn: bool,
+) -> Result<Endpoint, String> {
+    let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
+    transport_cfg = transport_cfg
+        .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
+        .datagram_send_buffer_size(2 * 1024 * 1024);
+
+    let mut builder = Endpoint::builder(presets::N0).transport_config(transport_cfg.build());
+    if let Some(sk) = secret_key_bytes {
+        builder = builder.secret_key(SecretKey::from_bytes(&sk));
+    }
     if listen_alpn {
         builder = builder.alpns(vec![FASTDESK_TUNNEL_ALPN.to_vec()]);
     }
     if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(url) = parse_relay_url(raw_relay)? {
-            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from_iter([url])));
+            let mut rcfg = RelayConfig::new(url, None);
+            if let Some(code) = invite_code.map(str::trim).filter(|s| !s.is_empty()) {
+                rcfg = rcfg.with_auth_token(code);
+            }
+            let rmap: RelayMap = rcfg.into();
+            builder = builder.relay_mode(RelayMode::Custom(rmap));
         }
     }
-    builder
+    let ep = builder
         .bind()
         .await
-        .map_err(|e| format!("iroh endpoint bind failed: {e}"))
+        .map_err(|e| format!("iroh endpoint bind failed: {e}"))?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
+    Ok(ep)
 }
 
 pub fn build_endpoint_addr(
@@ -151,12 +178,15 @@ pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
         if let TransportAddr::Ip(sa) = p.remote_addr() {
             match sa.ip() {
                 IpAddr::V4(v4) => {
-                    if v4.is_private() || v4.is_loopback() || v4.is_link_local() {
+                    let o = v4.octets();
+                    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+                    let is_bench = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+                    if !is_cgnat
+                        && !is_bench
+                        && (v4.is_private() || v4.is_loopback() || v4.is_link_local())
+                        && rtt_ms <= 25
+                    {
                         return ("lan".into(), rtt_ms);
-                    }
-                    let octets = v4.octets();
-                    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
-                        return ("campus".into(), rtt_ms);
                     }
                 }
                 IpAddr::V6(v6) => {
@@ -421,6 +451,40 @@ async fn bind_udp_slot(remote_port: u16) -> Result<(u16, Arc<UdpChannelSlot>), S
     ))
 }
 
+async fn send_udp_over_conn(
+    conn: &Connection,
+    channel_id: u8,
+    port: u16,
+    payload: &[u8],
+) -> Result<(), String> {
+    let max_dgram = conn.max_datagram_size().unwrap_or(1150);
+    if 3 + payload.len() <= max_dgram {
+        let frame = encode_udp_datagram_frame(channel_id, port, payload);
+        conn.send_datagram(frame)
+            .map_err(|e| format!("send_datagram: {e}"))?;
+        return Ok(());
+    }
+    let mut uni = conn
+        .open_uni()
+        .await
+        .map_err(|e| format!("open_uni jumbo udp: {e}"))?;
+    let len16 = payload.len().min(u16::MAX as usize) as u16;
+    let mut hdr = [0u8; 7];
+    hdr[0] = FRAME_MAGIC;
+    hdr[1] = FRAME_UDP_JUMBO;
+    hdr[2] = channel_id;
+    hdr[3..5].copy_from_slice(&port.to_be_bytes());
+    hdr[5..7].copy_from_slice(&len16.to_be_bytes());
+    uni.write_all(&hdr)
+        .await
+        .map_err(|e| format!("uni jumbo hdr: {e}"))?;
+    uni.write_all(&payload[..len16 as usize])
+        .await
+        .map_err(|e| format!("uni jumbo body: {e}"))?;
+    let _ = uni.finish();
+    Ok(())
+}
+
 fn spawn_udp_uplink(
     channel_id: u8,
     slot: Arc<UdpChannelSlot>,
@@ -438,8 +502,7 @@ fn spawn_udp_uplink(
                     if let Ok(mut guard) = slot.peer_addr.lock() {
                         *guard = Some(src);
                     }
-                    let frame = encode_udp_datagram_frame(channel_id, slot.remote_port, &buf[..n]);
-                    if conn.send_datagram(frame).is_ok() {
+                    if send_udp_over_conn(&conn, channel_id, slot.remote_port, &buf[..n]).await.is_ok() {
                         tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
                     }
                 }
@@ -456,27 +519,77 @@ fn spawn_udp_downlink(
     shutdown: Arc<Notify>,
     rx_bytes: Arc<AtomicU64>,
 ) {
+    // 1. QUIC datagrams (fast path for packets <= MTU)
+    let conn_dg = conn.clone();
+    let vs1 = video_slot.clone();
+    let cs1 = control_slot.clone();
+    let as1 = audio_slot.clone();
+    let sd1 = shutdown.clone();
+    let rx1 = rx_bytes.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = shutdown.notified() => break,
-                res = conn.read_datagram() => {
+                _ = sd1.notified() => break,
+                res = conn_dg.read_datagram() => {
                     let Ok(bytes) = res else { break; };
                     let Ok((channel_id, _port, payload)) = decode_udp_datagram_frame(&bytes) else {
                         continue;
                     };
                     let target_slot = match channel_id {
-                        CHANNEL_VIDEO => &video_slot,
-                        CHANNEL_CONTROL => &control_slot,
-                        CHANNEL_AUDIO => &audio_slot,
+                        CHANNEL_VIDEO => &vs1,
+                        CHANNEL_CONTROL => &cs1,
+                        CHANNEL_AUDIO => &as1,
                         _ => continue,
                     };
                     let peer_opt = target_slot.peer_addr.lock().ok().and_then(|g| *g);
                     if let Some(peer) = peer_opt {
                         if target_slot.socket.send_to(payload, peer).await.is_ok() {
-                            rx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                            rx1.fetch_add(payload.len() as u64, Ordering::Relaxed);
                         }
                     }
+                }
+            }
+        }
+    });
+
+    // 2. QUIC UniStream jumbo UDP receiver (packets exceeding QUIC datagram MTU, e.g., 1392B RTP video)
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                res = conn.accept_uni() => {
+                    let Ok(mut rx) = res else { break; };
+                    let vs = video_slot.clone();
+                    let cs = control_slot.clone();
+                    let as_ = audio_slot.clone();
+                    let rx_b = rx_bytes.clone();
+                    tokio::spawn(async move {
+                        let mut hdr = [0u8; 7];
+                        if rx.read_exact(&mut hdr).await.is_err() {
+                            return;
+                        }
+                        if hdr[0] != FRAME_MAGIC || hdr[1] != FRAME_UDP_JUMBO {
+                            return;
+                        }
+                        let ch = hdr[2];
+                        let len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
+                        let mut body = vec![0u8; len];
+                        if rx.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let target_slot = match ch {
+                            CHANNEL_VIDEO => &vs,
+                            CHANNEL_CONTROL => &cs,
+                            CHANNEL_AUDIO => &as_,
+                            _ => return,
+                        };
+                        let peer_opt = target_slot.peer_addr.lock().ok().and_then(|g| *g);
+                        if let Some(peer) = peer_opt {
+                            if target_slot.socket.send_to(&body, peer).await.is_ok() {
+                                rx_b.fetch_add(body.len() as u64, Ordering::Relaxed);
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -507,12 +620,25 @@ impl TunnelRegistry {
         keys: &WorkspaceKeys,
         peer: &DiscoveredPeer,
     ) -> Result<TunnelConnectResult, String> {
-        let relay_opt = if peer.relay_url.trim().is_empty() {
-            None
+        self.connect_peer_with_options(keys, peer, None, None, None)
+            .await
+    }
+
+    pub async fn connect_peer_with_options(
+        &self,
+        keys: &WorkspaceKeys,
+        peer: &DiscoveredPeer,
+        invite_code: Option<&str>,
+        secret_key_bytes: Option<[u8; 32]>,
+        relay_url_fallback: Option<&str>,
+    ) -> Result<TunnelConnectResult, String> {
+        let relay_opt = if !peer.relay_url.trim().is_empty() {
+            Some(peer.relay_url.trim())
         } else {
-            Some(peer.relay_url.as_str())
+            relay_url_fallback.map(str::trim).filter(|s| !s.is_empty())
         };
-        let endpoint = build_iroh_endpoint(relay_opt, false).await?;
+        let endpoint =
+            build_iroh_endpoint_with_opts(relay_opt, invite_code, secret_key_bytes, false).await?;
         let addr = build_endpoint_addr(&peer.endpoint_id, &peer.direct_addrs, relay_opt)?;
         let host_id = addr.id;
 
@@ -694,10 +820,35 @@ pub async fn serve_test_host_connection(
         while let Ok(bytes) = conn_for_udp.read_datagram().await {
             if let Ok((channel_id, port, payload)) = decode_udp_datagram_frame(&bytes) {
                 if udp_echo {
-                    let reply = encode_udp_datagram_frame(channel_id, port, payload);
-                    let _ = conn_for_udp.send_datagram(reply);
+                    let _ = send_udp_over_conn(&conn_for_udp, channel_id, port, payload).await;
                 }
             }
+        }
+    });
+
+    let conn_for_uni = conn.clone();
+    let uni_task = tokio::spawn(async move {
+        while let Ok(mut rx) = conn_for_uni.accept_uni().await {
+            let c = conn_for_uni.clone();
+            tokio::spawn(async move {
+                let mut hdr = [0u8; 7];
+                if rx.read_exact(&mut hdr).await.is_err() {
+                    return;
+                }
+                if hdr[0] != FRAME_MAGIC || hdr[1] != FRAME_UDP_JUMBO {
+                    return;
+                }
+                let ch = hdr[2];
+                let port = u16::from_be_bytes([hdr[3], hdr[4]]);
+                let len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
+                let mut body = vec![0u8; len];
+                if rx.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                if udp_echo {
+                    let _ = send_udp_over_conn(&c, ch, port, &body).await;
+                }
+            });
         }
     });
 
@@ -740,5 +891,6 @@ pub async fn serve_test_host_connection(
     }
 
     udp_task.abort();
+    uni_task.abort();
     Ok(())
 }

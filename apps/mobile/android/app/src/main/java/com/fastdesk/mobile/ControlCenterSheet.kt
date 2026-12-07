@@ -158,12 +158,21 @@ fun ControlCenterSheet(
                 Switch(
                     checked = options.privacyScreen,
                     onCheckedChange = { enabled ->
+                        val prev = options.privacyScreen
                         onOptionsChange(options.copy(privacyScreen = enabled))
                         scope.launch {
-                            withContext(Dispatchers.IO) {
+                            val raw = withContext(Dispatchers.IO) {
                                 NativeCore.sidecarSetPrivacy(sidecarBaseUrl, trustToken, enabled)
                             }
-                            notice = if (enabled) "远端隐私屏已开启" else "远端显示器已恢复"
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                            }.getOrNull()
+                            if (res?.ok == true) {
+                                notice = if (enabled) "远端隐私屏已开启" else "远端显示器已恢复"
+                            } else {
+                                onOptionsChange(options.copy(privacyScreen = prev))
+                                notice = res?.error ?: "远端隐私屏切换失败"
+                            }
                         }
                     }
                 )
@@ -190,15 +199,23 @@ fun ControlCenterSheet(
                 Switch(
                     checked = options.hostAudioMuted,
                     onCheckedChange = { muted ->
+                        val prev = options.hostAudioMuted
                         onOptionsChange(options.copy(hostAudioMuted = muted))
                         scope.launch {
-                            withContext(Dispatchers.IO) {
+                            val raw = withContext(Dispatchers.IO) {
                                 NativeCore.sidecarSystemAction(
                                     sidecarBaseUrl,
                                     trustToken,
                                     "mute_host",
                                     if (muted) 1 else 0
                                 )
+                            }
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                            }.getOrNull()
+                            if (res?.ok != true) {
+                                onOptionsChange(options.copy(hostAudioMuted = prev))
+                                notice = res?.error ?: "主机静音设置失败"
                             }
                         }
                     }
@@ -213,12 +230,21 @@ fun ControlCenterSheet(
                             FilterChip(
                                 selected = options.dpiPercent == pct,
                                 onClick = {
+                                    val prev = options.dpiPercent
                                     onOptionsChange(options.copy(dpiPercent = pct))
                                     scope.launch {
-                                        withContext(Dispatchers.IO) {
+                                        val raw = withContext(Dispatchers.IO) {
                                             NativeCore.sidecarSetDisplayScale(sidecarBaseUrl, trustToken, pct)
                                         }
-                                        notice = "远端 DPI 已设为 $pct%"
+                                        val res = runCatching {
+                                            NativeCore.json.decodeFromString(DisplayScaleResp.serializer(), raw)
+                                        }.getOrNull()
+                                        if (res?.ok == true) {
+                                            notice = "远端 DPI 已设为 $pct%"
+                                        } else {
+                                            onOptionsChange(options.copy(dpiPercent = prev))
+                                            notice = res?.error ?: "设置远端 DPI 失败"
+                                        }
                                     }
                                 },
                                 label = { Text("$pct%") }
@@ -245,10 +271,13 @@ fun ControlCenterSheet(
                 OutlinedButton(
                     onClick = {
                         scope.launch {
-                            withContext(Dispatchers.IO) {
+                            val raw = withContext(Dispatchers.IO) {
                                 NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "taskmgr", -1)
                             }
-                            notice = "已发送任务管理器指令"
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                            }.getOrNull()
+                            notice = if (res?.ok == true) "已发送任务管理器指令" else (res?.error ?: "发送指令失败")
                         }
                     },
                     modifier = Modifier.weight(1f)
@@ -258,10 +287,13 @@ fun ControlCenterSheet(
                 OutlinedButton(
                     onClick = {
                         scope.launch {
-                            withContext(Dispatchers.IO) {
+                            val raw = withContext(Dispatchers.IO) {
                                 NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "lock", -1)
                             }
-                            notice = "远端已锁屏"
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                            }.getOrNull()
+                            notice = if (res?.ok == true) "远端已锁屏" else (res?.error ?: "锁屏指令失败")
                         }
                     },
                     modifier = Modifier.weight(1f)

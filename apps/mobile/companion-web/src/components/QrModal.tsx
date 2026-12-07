@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { Check, Copy, QrCode, ScanLine, X } from "lucide-react";
-import { buildQrUri, parseQrUri } from "../cryptoSim";
+import { buildQrUri, parseQrUri, parseRelayUri } from "../cryptoSim";
 import type { WorkspaceConfig } from "../types";
 
 interface QrModalProps {
@@ -40,12 +40,24 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
 
   function handleImport(raw: string) {
     try {
-      const parsed = parseQrUri(raw);
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("fastdesk://relay?")) {
+        const relay = parseRelayUri(trimmed);
+        onImport({
+          ...config,
+          relayUrl: relay.relay_url || config.relayUrl,
+          rendezvousUrl: relay.rendezvous_url || config.rendezvousUrl,
+          inviteCode: relay.access_token || config.inviteCode,
+        });
+        onClose();
+        return;
+      }
+      const parsed = parseQrUri(trimmed);
       onImport({
         passphrase: parsed.passphrase,
         rendezvousUrl: parsed.rendezvous_url || config.rendezvousUrl,
         relayUrl: parsed.relay_url || config.relayUrl,
-        inviteCode: parsed.invite_code,
+        inviteCode: parsed.invite_code || config.inviteCode,
       });
       onClose();
     } catch (e) {
@@ -108,7 +120,7 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
               className="primary-btn"
               disabled={!generatedUri}
               onClick={() => {
-                navigator.clipboard?.writeText(generatedUri);
+                navigator.clipboard?.writeText(generatedUri).catch(() => {});
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1600);
               }}
@@ -140,11 +152,11 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
             </div>
 
             <div className="field-group">
-              <label className="field-label">粘贴 fastdesk://join?data=... 链接</label>
+              <label className="field-label">粘贴 fastdesk://join 或 fastdesk://relay 链接</label>
               <div className="field-input-wrap">
                 <input
                   className="field-input mono"
-                  placeholder="fastdesk://join?data=eyJ2IjoxLC..."
+                  placeholder="fastdesk://join?data=... 或 fastdesk://relay?data=..."
                   value={uriInput}
                   onChange={(e) => {
                     setUriInput(e.target.value);
@@ -165,7 +177,7 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
                     passphrase: "7K4QP-9MZ2X-H8RTV-3NW6D-B5YFC",
                     rendezvous_url: "",
                     relay_url: "",
-                    invite_code: "STUDIO-LAB-2026",
+                    invite_code: "",
                   });
                   setUriInput(demoUri);
                   setErr("");

@@ -49,7 +49,20 @@ pub fn load_or_create_secret_key(path: Option<&Path>) -> Result<SecretKey, Strin
         fs::create_dir_all(parent).map_err(|e| format!("create p2p dir: {e}"))?;
     }
     let key = SecretKey::from_bytes(&rand::random::<[u8; 32]>());
-    fs::write(&target, key.to_bytes()).map_err(|e| format!("write p2p key: {e}"))?;
+    let tmp = target.with_extension(format!("tmp.{}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("create p2p key tmp: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(&key.to_bytes())
+            .map_err(|e| format!("write p2p key: {e}"))?;
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp, &target).map_err(|e| format!("rename p2p key: {e}"))?;
     Ok(key)
 }
 
@@ -79,6 +92,9 @@ impl Default for NodeOptions {
 pub struct P2pNode {
     pub endpoint: Endpoint,
     pub relay_url: Option<RelayUrl>,
+    pub secret_key: SecretKey,
+    pub invite_code: Option<String>,
+    pub direct_only: bool,
 }
 
 impl P2pNode {
@@ -95,6 +111,12 @@ impl P2pNode {
             .datagram_send_buffer_size(2 * 1024 * 1024);
 
         let mut custom_relay_url = None;
+        let clean_invite = opts
+            .invite_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let relay_mode = if opts.direct_only {
             RelayMode::Disabled
         } else if let Some(raw_url) = opts
@@ -108,12 +130,7 @@ impl P2pNode {
                 .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
             custom_relay_url = Some(parsed.clone());
             let mut rcfg = RelayConfig::new(parsed, None);
-            if let Some(code) = opts
-                .invite_code
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(ref code) = clean_invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
@@ -123,7 +140,7 @@ impl P2pNode {
         };
 
         let builder = Endpoint::builder(presets::N0)
-            .secret_key(secret_key)
+            .secret_key(secret_key.clone())
             .alpns(vec![TUNNEL_ALPN.to_vec()])
             .relay_mode(relay_mode)
             .transport_config(transport_cfg.build());
@@ -138,7 +155,55 @@ impl P2pNode {
         Ok(Self {
             endpoint,
             relay_url: custom_relay_url,
+            secret_key,
+            invite_code: clean_invite,
+            direct_only: opts.direct_only,
         })
+    }
+
+    /// Spawn a temporary relay-only client Endpoint reusing this node's Ed25519 identity
+    /// so it passes peer allowlists while strictly disabling direct IP UDP transports.
+    pub async fn bind_relay_only_client(
+        &self,
+        relay_override: Option<&str>,
+    ) -> Result<(Endpoint, Option<RelayUrl>), String> {
+        if self.direct_only {
+            return Err("工作区已开启「仅限纯直连」，关闭该开关后可使用加密中继".into());
+        }
+        let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
+        transport_cfg = transport_cfg
+            .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
+            .datagram_send_buffer_size(2 * 1024 * 1024);
+
+        let mut target_relay = self.relay_url.clone();
+        if let Some(raw) = relay_override.map(str::trim).filter(|s| !s.is_empty()) {
+            let parsed: RelayUrl = raw
+                .parse()
+                .map_err(|e| format!("invalid relay url {raw}: {e}"))?;
+            target_relay = Some(parsed);
+        }
+
+        let relay_mode = if let Some(ref url) = target_relay {
+            let mut rcfg = RelayConfig::new(url.clone(), None);
+            if let Some(ref code) = self.invite_code {
+                rcfg = rcfg.with_auth_token(code);
+            }
+            let rmap: RelayMap = rcfg.into();
+            RelayMode::Custom(rmap)
+        } else {
+            RelayMode::Default
+        };
+
+        let ep = Endpoint::builder(presets::N0)
+            .secret_key(self.secret_key.clone())
+            .clear_ip_transports()
+            .relay_mode(relay_mode)
+            .transport_config(transport_cfg.build())
+            .bind()
+            .await
+            .map_err(|e| format!("bind relay-only iroh endpoint: {e:#}"))?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
+        Ok((ep, target_relay))
     }
 
     pub fn endpoint_id(&self) -> EndpointId {
@@ -208,15 +273,20 @@ async fn send_udp_over_conn(
     port: u16,
     payload: &[u8],
 ) -> Result<(), String> {
-    let max_dgram = conn.max_datagram_size().unwrap_or(1150);
-    if 3 + payload.len() <= max_dgram {
-        let mut frame = Vec::with_capacity(3 + payload.len());
-        frame.push(channel_id);
-        frame.extend_from_slice(&port.to_be_bytes());
-        frame.extend_from_slice(payload);
-        conn.send_datagram(Bytes::from(frame))
-            .map_err(|e| format!("send_datagram: {e}"))?;
-        return Ok(());
+    if let Some(max_dgram) = conn.max_datagram_size() {
+        if 3 + payload.len() <= max_dgram {
+            let mut frame = Vec::with_capacity(3 + payload.len());
+            frame.push(channel_id);
+            frame.extend_from_slice(&port.to_be_bytes());
+            frame.extend_from_slice(payload);
+            match conn.send_datagram(Bytes::from(frame)) {
+                Ok(()) => return Ok(()),
+                Err(_) if conn.close_reason().is_none() => {
+                    // Transient PMTU drop / TooLarge / Disabled — fall through to jumbo UniStream
+                }
+                Err(e) => return Err(format!("send_datagram: {e}")),
+            }
+        }
     }
 
     let mut uni = conn
@@ -238,6 +308,16 @@ async fn send_udp_over_conn(
         .map_err(|e| format!("uni body write: {e}"))?;
     let _ = uni.finish();
     Ok(())
+}
+
+fn is_transient_udp_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+    )
 }
 
 // ========================= HOST INCOMING ACCEPTOR =========================
@@ -284,26 +364,80 @@ impl HostTunnelConfig {
     }
 }
 
+async fn read_http_request_head(
+    remote_rx: &mut iroh::endpoint::RecvStream,
+) -> Result<Vec<u8>, String> {
+    const MAX_HEADER_BYTES: usize = 32 * 1024;
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 2048];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            return Ok(buf);
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err("sidecar HTTP header exceeds 32 KiB".into());
+        }
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            return Err("sidecar HTTP header read timed out".into());
+        }
+        let n_opt = tokio::time::timeout(rem, remote_rx.read(&mut tmp))
+            .await
+            .map_err(|_| "sidecar HTTP header read timed out".to_string())?
+            .map_err(|e| format!("sidecar HTTP header read error: {e}"))?;
+        let Some(n) = n_opt else {
+            return Err("sidecar HTTP header truncated before CRLFCRLF".into());
+        };
+        if n == 0 {
+            continue;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
 pub fn spawn_host_acceptor(
     endpoint: Endpoint,
     cfg: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
 ) -> tokio::task::JoinHandle<()> {
+    let conns = Arc::new(Mutex::new(Vec::new()));
+    spawn_host_acceptor_tracked(endpoint, cfg, conns)
+}
+
+pub fn spawn_host_acceptor_tracked(
+    endpoint: Endpoint,
+    cfg: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
+    active_conns: Arc<Mutex<Vec<iroh::endpoint::Connection>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
-            let Ok(conn) = incoming.await else {
-                continue;
-            };
             let local_ep = endpoint.id();
             let cfg_clone = Arc::clone(&cfg);
+            let conns_clone = Arc::clone(&active_conns);
             tokio::spawn(async move {
-                let maybe_cfg = cfg_clone.lock().await.clone();
-                let Some(host_cfg) = maybe_cfg else {
-                    conn.close(1u32.into(), b"host_mode_disabled");
+                let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(8), incoming).await
+                else {
                     return;
+                };
+                let host_cfg = {
+                    let cfg_guard = cfg_clone.lock().await;
+                    let Some(c) = cfg_guard.clone() else {
+                        conn.close(1u32.into(), b"host_mode_disabled");
+                        return;
+                    };
+                    // Register connection while holding cfg_guard so apply_config cannot miss it
+                    if let Ok(mut g) = conns_clone.lock() {
+                        g.retain(|existing| existing.close_reason().is_none());
+                        g.push(conn.clone());
+                    }
+                    c
                 };
                 if let Err(e) = handle_host_connection(conn.clone(), local_ep, host_cfg).await {
                     tracing::debug!("host tunnel connection ended: {e}");
                     conn.close(0u32.into(), b"closed");
+                }
+                if let Ok(mut g) = conns_clone.lock() {
+                    g.retain(|c| c.close_reason().is_none());
                 }
             });
         }
@@ -317,15 +451,15 @@ async fn handle_host_connection(
 ) -> Result<(), String> {
     let remote_ep = conn.remote_id();
 
-    // Stream #0 MUST authenticate with Workspace HMAC
-    let (mut send0, mut recv0) = conn
-        .accept_bi()
+    // Stream #0 MUST authenticate with Workspace HMAC within 6 seconds
+    let (mut send0, mut recv0) = tokio::time::timeout(Duration::from_secs(6), conn.accept_bi())
         .await
+        .map_err(|_| "auth stream accept timed out".to_string())?
         .map_err(|e| format!("accept auth stream: {e}"))?;
     let mut auth_buf = [0u8; 42];
-    recv0
-        .read_exact(&mut auth_buf)
+    tokio::time::timeout(Duration::from_secs(6), recv0.read_exact(&mut auth_buf))
         .await
+        .map_err(|_| "auth frame read timed out".to_string())?
         .map_err(|e| format!("read auth frame: {e}"))?;
     if auth_buf[0] != MAGIC_AUTH_REQ || auth_buf[1] != KIND_AUTH {
         let _ = send0.write_all(&[MAGIC_AUTH_REQ, AUTH_DENY]).await;
@@ -362,6 +496,8 @@ async fn handle_host_connection(
     let cfg = Arc::new(cfg);
     let udp_map: Arc<AsyncMutex<HashMap<(u8, u16), Arc<UdpSocket>>>> =
         Arc::new(AsyncMutex::new(HashMap::new()));
+    let udp_reply_tasks: Arc<AsyncMutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(AsyncMutex::new(Vec::new()));
 
     // Task A: Accept BiStreams for TCP proxy
     let conn_tcp = conn.clone();
@@ -371,7 +507,12 @@ async fn handle_host_connection(
             let cfg_inner = Arc::clone(&cfg_tcp);
             tokio::spawn(async move {
                 let mut hdr = [0u8; 4];
-                if remote_rx.read_exact(&mut hdr).await.is_err() {
+                if tokio::time::timeout(Duration::from_secs(5), remote_rx.read_exact(&mut hdr))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .is_none()
+                {
                     return;
                 }
                 if hdr[0] != MAGIC_AUTH_REQ || hdr[1] != KIND_TCP_PROXY {
@@ -387,14 +528,12 @@ async fn handle_host_connection(
                 };
                 if port == cfg_inner.sidecar_port {
                     if let Some(ref tok) = cfg_inner.sidecar_trust_token {
-                        let mut first = vec![0u8; 16 * 1024];
-                        if let Ok(n) = remote_rx.read(&mut first).await {
-                            if let Some(n) = n {
-                                let patched = inject_sidecar_auth_headers(&first[..n], tok);
-                                if local_tcp.write_all(&patched).await.is_err() {
-                                    return;
-                                }
-                            }
+                        let Ok(head_buf) = read_http_request_head(&mut remote_rx).await else {
+                            return;
+                        };
+                        let patched = inject_sidecar_auth_headers(&head_buf, tok);
+                        if local_tcp.write_all(&patched).await.is_err() {
+                            return;
                         }
                     }
                 }
@@ -409,11 +548,12 @@ async fn handle_host_connection(
         conn: &iroh::endpoint::Connection,
         cfg: &HostTunnelConfig,
         udp_map: &AsyncMutex<HashMap<(u8, u16), Arc<UdpSocket>>>,
+        udp_tasks: &AsyncMutex<Vec<tokio::task::JoinHandle<()>>>,
         ch: u8,
         port: u16,
         payload: &[u8],
     ) {
-        if !cfg.allowed_udp_ports.contains(&port) {
+        if !(1..=3).contains(&ch) || !cfg.allowed_udp_ports.contains(&port) {
             return;
         }
         let sock = {
@@ -432,17 +572,30 @@ async fn handle_host_connection(
 
                 let s_rx = Arc::clone(&s);
                 let conn_rx = conn.clone();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
-                    while let Ok(n) = s_rx.recv(&mut buf).await {
-                        if send_udp_over_conn(&conn_rx, ch, port, &buf[..n])
-                            .await
-                            .is_err()
-                        {
-                            break;
+                    loop {
+                        tokio::select! {
+                            res = s_rx.recv(&mut buf) => {
+                                match res {
+                                    Ok(n) => {
+                                        if send_udp_over_conn(&conn_rx, ch, port, &buf[..n])
+                                            .await
+                                            .is_err()
+                                            && conn_rx.close_reason().is_some()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(ref e) if is_transient_udp_error(e) => continue,
+                                    Err(_) => break,
+                                }
+                            }
+                            _ = conn_rx.closed() => break,
                         }
                     }
                 });
+                udp_tasks.lock().await.push(handle);
                 s
             }
         };
@@ -453,6 +606,7 @@ async fn handle_host_connection(
     let conn_dg = conn.clone();
     let cfg_dg = Arc::clone(&cfg);
     let map_dg = Arc::clone(&udp_map);
+    let tasks_dg = Arc::clone(&udp_reply_tasks);
     let dg_task = tokio::spawn(async move {
         while let Ok(dgram) = conn_dg.read_datagram().await {
             if dgram.len() < 4 {
@@ -460,7 +614,8 @@ async fn handle_host_connection(
             }
             let ch = dgram[0];
             let port = u16::from_be_bytes([dgram[1], dgram[2]]);
-            forward_udp_to_local(&conn_dg, &cfg_dg, &map_dg, ch, port, &dgram[3..]).await;
+            forward_udp_to_local(&conn_dg, &cfg_dg, &map_dg, &tasks_dg, ch, port, &dgram[3..])
+                .await;
         }
     });
 
@@ -468,11 +623,13 @@ async fn handle_host_connection(
     let conn_uni = conn.clone();
     let cfg_uni = Arc::clone(&cfg);
     let map_uni = Arc::clone(&udp_map);
+    let tasks_uni = Arc::clone(&udp_reply_tasks);
     let uni_task = tokio::spawn(async move {
         while let Ok(mut rx) = conn_uni.accept_uni().await {
             let conn_in = conn_uni.clone();
             let cfg_in = Arc::clone(&cfg_uni);
             let map_in = Arc::clone(&map_uni);
+            let tasks_in = Arc::clone(&tasks_uni);
             tokio::spawn(async move {
                 let mut hdr = [0u8; 7];
                 if rx.read_exact(&mut hdr).await.is_err() {
@@ -488,7 +645,7 @@ async fn handle_host_connection(
                 if rx.read_exact(&mut buf).await.is_err() {
                     return;
                 }
-                forward_udp_to_local(&conn_in, &cfg_in, &map_in, ch, port, &buf).await;
+                forward_udp_to_local(&conn_in, &cfg_in, &map_in, &tasks_in, ch, port, &buf).await;
             });
         }
     });
@@ -497,25 +654,60 @@ async fn handle_host_connection(
     tcp_task.abort();
     dg_task.abort();
     uni_task.abort();
+    for h in udp_reply_tasks.lock().await.drain(..) {
+        h.abort();
+    }
+    udp_map.lock().await.clear();
     Ok(())
 }
 
 // ========================= CLIENT LOOPBACK TUNNEL BRIDGE =========================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelDialMode {
+    /// Race direct hole-punching and relay; iroh automatically migrates to direct when ready.
+    Auto,
+    /// Prefer direct P2P hole-punching (waits briefly for CallMeMaybe direct upgrade before returning).
+    DirectPreferred,
+    /// Strictly force traffic over Relay (`clear_ip_transports`), disallowing direct UDP paths.
+    RelayOnly,
+}
 
 #[derive(Debug, Clone)]
 pub struct TunnelPathStatus {
     pub link_mode: String, // "lan" | "campus" | "direct" | "relay"
     pub rtt_ms: Option<u32>,
     pub remote_addr: Option<String>,
+    pub is_relay: bool,
 }
 
 pub fn classify_ip_addr(addr: &SocketAddr) -> &'static str {
+    classify_ip_addr_with_rtt(addr, None)
+}
+
+pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'static str {
     match addr.ip() {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
+            // Exclude Tailscale CGNAT (100.64/10) and proxy TUN (198.18/15) from LAN/campus
+            if (oct[0] == 100 && (64..=127).contains(&oct[1]))
+                || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
+            {
+                return "direct";
+            }
             if v4.is_loopback() || (oct[0] == 192 && oct[1] == 168) {
-                "lan"
+                if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
+                    "direct"
+                } else {
+                    "lan"
+                }
             } else if oct[0] == 10 || (oct[0] == 172 && (16..=31).contains(&oct[1])) {
+                if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
+                    "direct"
+                } else {
+                    "campus"
+                }
+            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
                 "campus"
             } else {
                 "direct"
@@ -524,6 +716,8 @@ pub fn classify_ip_addr(addr: &SocketAddr) -> &'static str {
         IpAddr::V6(v6) => {
             if v6.is_loopback() || v6.is_unique_local() || (v6.segments()[0] & 0xffc0 == 0xfe80) {
                 "lan"
+            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
+                "campus"
             } else {
                 "direct"
             }
@@ -538,42 +732,244 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
         let selected = p.is_selected();
         let rtt = Some((p.rtt().as_millis() as u32).max(1));
         if let TransportAddr::Ip(sa) = p.remote_addr() {
-            let mode = classify_ip_addr(sa).to_string();
-                let st = TunnelPathStatus {
-                    link_mode: mode,
-                    rtt_ms: rtt,
-                    remote_addr: Some(sa.to_string()),
-                };
-                if selected {
-                    return st;
-                }
-                best_fallback = Some(st);
+            let mode = classify_ip_addr_with_rtt(sa, rtt).to_string();
+            let st = TunnelPathStatus {
+                link_mode: mode,
+                rtt_ms: rtt,
+                remote_addr: Some(sa.to_string()),
+                is_relay: false,
+            };
+            if selected {
+                return st;
+            }
+            best_fallback = Some(st);
         } else if p.is_relay() && (selected || best_fallback.is_none()) {
-            best_fallback = Some(TunnelPathStatus {
+            let st = TunnelPathStatus {
                 link_mode: "relay".into(),
                 rtt_ms: rtt,
                 remote_addr: None,
-            });
+                is_relay: true,
+            };
+            if selected {
+                return st;
+            }
+            best_fallback = Some(st);
         }
     }
     best_fallback.unwrap_or(TunnelPathStatus {
         link_mode: "relay".into(),
         rtt_ms: None,
         remote_addr: None,
+        is_relay: true,
     })
+}
+
+/// An authenticated iroh connection pre-warmed in the background without binding any local
+/// loopback ports yet, preventing TCP/UDP port collisions during live mid-session route switches.
+pub struct PrewarmedTunnel {
+    pub host_endpoint_id: String,
+    pub conn: iroh::endpoint::Connection,
+    pub owned_endpoint: Option<Endpoint>,
+    pub dial_mode: TunnelDialMode,
+    pub status: TunnelPathStatus,
+    activated: bool,
+}
+
+impl PrewarmedTunnel {
+    pub fn close(mut self) {
+        self.activated = true;
+        self.conn.close(0u32.into(), b"prewarm_cancelled");
+        if let Some(ep) = self.owned_endpoint.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    ep.close().await;
+                });
+            }
+        }
+    }
+}
+
+impl Drop for PrewarmedTunnel {
+    fn drop(&mut self) {
+        if !self.activated {
+            self.conn.close(0u32.into(), b"prewarm_dropped");
+            if let Some(ep) = self.owned_endpoint.take() {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        ep.close().await;
+                    });
+                }
+            }
+        }
+    }
+}
+
+struct EndpointDropGuard(Option<Endpoint>);
+impl Drop for EndpointDropGuard {
+    fn drop(&mut self) {
+        if let Some(ep) = self.0.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    ep.close().await;
+                });
+            }
+        }
+    }
 }
 
 pub struct TunnelBridge {
     pub local_ip: String,
     pub host_endpoint_id: String,
     pub conn: iroh::endpoint::Connection,
+    owned_endpoint: Mutex<Option<Endpoint>>,
+    dial_mode: TunnelDialMode,
     shutdown_tx: watch::Sender<bool>,
     tcp_bound_ports: Mutex<HashMap<u16, u16>>,
     udp_bound_ports: HashMap<u16, u16>,
+    listener_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     bind_ip: Ipv4Addr,
 }
 
 impl TunnelBridge {
+    /// Dial and HMAC-authenticate an iroh connection without binding local loopback ports.
+    pub async fn prewarm_connect(
+        node: &P2pNode,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        auth_key: &[u8; 32],
+        dial_mode: TunnelDialMode,
+    ) -> Result<PrewarmedTunnel, String> {
+        let host_ep: EndpointId = host_endpoint_id_str
+            .trim()
+            .parse()
+            .map_err(|e| format!("invalid host endpoint_id: {e}"))?;
+
+        let (conn, mut ep_guard) = match dial_mode {
+            TunnelDialMode::RelayOnly => {
+                let (relay_ep, resolved_relay) = node.bind_relay_only_client(relay_url).await?;
+                let guard = EndpointDropGuard(Some(relay_ep));
+                let mut addrs: Vec<TransportAddr> = Vec::new();
+                if let Some(r_url) = resolved_relay {
+                    addrs.push(TransportAddr::Relay(r_url));
+                }
+                let target_addr = EndpointAddr::from_parts(host_ep, addrs);
+                let conn = tokio::time::timeout(
+                    Duration::from_secs(9),
+                    guard.0.as_ref().unwrap().connect(target_addr, TUNNEL_ALPN),
+                )
+                .await
+                .map_err(|_| "中继连接超时".to_string())?
+                .map_err(|e| format!("中继连接失败: {e:#}"))?;
+                (conn, guard)
+            }
+            TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
+                let mut addrs: Vec<TransportAddr> = direct_addrs
+                    .iter()
+                    .filter_map(|s| s.parse::<SocketAddr>().ok())
+                    .filter(|sa| sa.port() != 0)
+                    .map(TransportAddr::Ip)
+                    .collect();
+
+                if !node.direct_only {
+                    if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Ok(r_url) = r_str.parse::<RelayUrl>() {
+                            addrs.push(TransportAddr::Relay(r_url));
+                        }
+                    } else if let Some(ref own_relay) = node.relay_url {
+                        addrs.push(TransportAddr::Relay(own_relay.clone()));
+                    }
+                }
+
+                let target_addr = EndpointAddr::from_parts(host_ep, addrs);
+                let conn = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    node.endpoint.connect(target_addr, TUNNEL_ALPN),
+                )
+                .await
+                .map_err(|_| "iroh connect timed out".to_string())?
+                .map_err(|e| format!("iroh connect failed: {e:#}"))?;
+                (conn, EndpointDropGuard(None))
+            }
+        };
+
+        // Stream #0 Workspace HMAC authentication (bounded by 6s timeout)
+        let auth_res: Result<[u8; 2], String> = tokio::time::timeout(Duration::from_secs(6), async {
+            let (mut send0, mut recv0) = conn
+                .open_bi()
+                .await
+                .map_err(|e| format!("open auth stream: {e}"))?;
+            let now = now_unix_secs();
+            let hmac_tag = compute_tunnel_hmac(
+                auth_key,
+                node.endpoint_id().as_bytes(),
+                host_ep.as_bytes(),
+                now,
+            );
+            let mut frame = [0u8; 42];
+            frame[0] = MAGIC_AUTH_REQ;
+            frame[1] = KIND_AUTH;
+            frame[2..10].copy_from_slice(&now.to_be_bytes());
+            frame[10..42].copy_from_slice(&hmac_tag);
+            send0
+                .write_all(&frame)
+                .await
+                .map_err(|e| format!("send auth frame: {e}"))?;
+            let _ = send0.finish();
+
+            let mut reply = [0u8; 2];
+            recv0
+                .read_exact(&mut reply)
+                .await
+                .map_err(|e| format!("read auth reply: {e}"))?;
+            Ok(reply)
+        })
+        .await
+        .map_err(|_| {
+            conn.close(2u32.into(), b"auth_timeout");
+            "工作区握手鉴权超时".to_string()
+        })?;
+        let reply = match auth_res {
+            Ok(r) => r,
+            Err(e) => {
+                conn.close(2u32.into(), b"auth_err");
+                return Err(e);
+            }
+        };
+        if reply != [MAGIC_AUTH_REQ, AUTH_OK] {
+            conn.close(2u32.into(), b"auth_rejected");
+            return Err("远端拒绝接入：工作区口令不匹配".into());
+        }
+
+        // For DirectPreferred and Auto, allow a short settle window for iroh CallMeMaybe
+        // hole-punching to promote from initial relay handshake to direct IP before reporting status.
+        let mut status = inspect_connection_path(&conn);
+        let settle_ticks = match dial_mode {
+            TunnelDialMode::DirectPreferred => 14,
+            TunnelDialMode::Auto => 8,
+            TunnelDialMode::RelayOnly => 0,
+        };
+        if settle_ticks > 0 && status.is_relay {
+            for _ in 0..settle_ticks {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let next = inspect_connection_path(&conn);
+                status = next;
+                if !status.is_relay {
+                    break;
+                }
+            }
+        }
+
+        Ok(PrewarmedTunnel {
+            host_endpoint_id: host_endpoint_id_str.trim().to_string(),
+            conn,
+            owned_endpoint: ep_guard.0.take(),
+            dial_mode,
+            status,
+            activated: false,
+        })
+    }
+
     pub async fn connect(
         node: &P2pNode,
         host_endpoint_id_str: &str,
@@ -583,95 +979,142 @@ impl TunnelBridge {
         media_port: u16,
         sidecar_port: u16,
     ) -> Result<Self, String> {
-        let host_ep: EndpointId = host_endpoint_id_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("invalid host endpoint_id: {e}"))?;
-
-        let mut addrs: Vec<TransportAddr> = direct_addrs
-            .iter()
-            .filter_map(|s| s.parse::<SocketAddr>().ok())
-            .filter(|sa| sa.port() != 0)
-            .map(TransportAddr::Ip)
-            .collect();
-
-        if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(r_url) = r_str.parse::<RelayUrl>() {
-                addrs.push(TransportAddr::Relay(r_url));
-            }
-        } else if let Some(ref own_relay) = node.relay_url {
-            addrs.push(TransportAddr::Relay(own_relay.clone()));
-        }
-
-        let target_addr = EndpointAddr::from_parts(host_ep, addrs);
-        let conn = tokio::time::timeout(
-            Duration::from_secs(8),
-            node.endpoint.connect(target_addr, TUNNEL_ALPN),
+        Self::connect_with_mode(
+            node,
+            host_endpoint_id_str,
+            direct_addrs,
+            relay_url,
+            auth_key,
+            media_port,
+            sidecar_port,
+            TunnelDialMode::Auto,
         )
         .await
-        .map_err(|_| "iroh connect timed out".to_string())?
-        .map_err(|e| format!("iroh connect failed: {e:#}"))?;
+    }
 
-        // Stream #0 Workspace HMAC authentication
-        let (mut send0, mut recv0) = conn
-            .open_bi()
-            .await
-            .map_err(|e| format!("open auth stream: {e}"))?;
-        let now = now_unix_secs();
-        let hmac_tag = compute_tunnel_hmac(auth_key, node.endpoint_id().as_bytes(), host_ep.as_bytes(), now);
-        let mut frame = [0u8; 42];
-        frame[0] = MAGIC_AUTH_REQ;
-        frame[1] = KIND_AUTH;
-        frame[2..10].copy_from_slice(&now.to_be_bytes());
-        frame[10..42].copy_from_slice(&hmac_tag);
-        send0
-            .write_all(&frame)
-            .await
-            .map_err(|e| format!("send auth frame: {e}"))?;
-        let _ = send0.finish();
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_with_mode(
+        node: &P2pNode,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        auth_key: &[u8; 32],
+        media_port: u16,
+        sidecar_port: u16,
+        dial_mode: TunnelDialMode,
+    ) -> Result<Self, String> {
+        let prewarmed = Self::prewarm_connect(
+            node,
+            host_endpoint_id_str,
+            direct_addrs,
+            relay_url,
+            auth_key,
+            dial_mode,
+        )
+        .await?;
+        Self::activate_prewarmed(prewarmed, media_port, sidecar_port).await
+    }
 
-        let mut reply = [0u8; 2];
-        recv0
-            .read_exact(&mut reply)
-            .await
-            .map_err(|e| format!("read auth reply: {e}"))?;
-        if reply != [MAGIC_AUTH_REQ, AUTH_OK] {
-            conn.close(2u32.into(), b"auth_rejected");
-            return Err("远端拒绝接入：工作区口令不匹配".into());
-        }
+    pub async fn activate_prewarmed(
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<Self, String> {
+        Self::activate_prewarmed_inner(prewarmed, media_port, sidecar_port, false).await
+    }
 
-        // Choose loopback bind IP: on Windows 127.0.0.0/8 is natively routed so 127.0.0.2 avoids
-        // local Apollo conflicts cleanly; on macOS/Linux 127.0.0.1 is always routed and per-port ephemeral fallback is used.
+    /// Strict activation for streaming sessions: requires exact loopback bindings on
+    /// HTTPS/RTSP TCP ports and Video/Control/Audio UDP ports so Moonlight never
+    /// silently falls back to ephemeral ports or misroutes onto another peer's sockets.
+    pub async fn activate_prewarmed_strict(
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<Self, String> {
+        Self::activate_prewarmed_inner(prewarmed, media_port, sidecar_port, true).await
+    }
+
+    async fn activate_prewarmed_inner(
+        mut prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+        require_exact_media_ports: bool,
+    ) -> Result<Self, String> {
+        prewarmed.activated = true;
+        let host_endpoint_id = prewarmed.host_endpoint_id.clone();
+        let conn = prewarmed.conn.clone();
+        let owned_endpoint = prewarmed.owned_endpoint.take();
+        let dial_mode = prewarmed.dial_mode;
+
+        // Choose loopback bind IP: on Windows 127.0.0.0/8 is natively routed; strictly start at 127.0.0.2
+        // (NEVER 127.0.0.1!) because Windows allows 127.0.0.1:<port> to bind over 0.0.0.0:<port> and
+        // silently hijack local fastdesk-sidecar (:27995) and local Apollo (:27989)!
+        // On macOS/Linux 127.0.0.1 is always routed (and sidecar always binds ephemeral :0).
         #[cfg(target_os = "windows")]
         let bind_ip = {
             let mut chosen = None;
-            for cand in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3)] {
-                if let Ok(t1) = TcpListener::bind((cand, sidecar_port)).await {
-                    drop(t1);
-                    if TcpListener::bind((cand, media_port)).await.is_ok() {
-                        chosen = Some(cand);
-                        break;
-                    }
+            for octet in 2u8..=32u8 {
+                let cand = Ipv4Addr::new(127, 0, 0, octet);
+                let tcp_ok = TcpListener::bind((cand, media_port.saturating_sub(5))).await.is_ok()
+                    && TcpListener::bind((cand, media_port)).await.is_ok()
+                    && TcpListener::bind((cand, media_port.saturating_add(21))).await.is_ok();
+                let udp_ok = UdpSocket::bind((cand, media_port.saturating_add(9))).await.is_ok()
+                    && UdpSocket::bind((cand, media_port.saturating_add(10))).await.is_ok()
+                    && UdpSocket::bind((cand, media_port.saturating_add(11))).await.is_ok();
+                if tcp_ok && udp_ok {
+                    chosen = Some(cand);
+                    break;
                 }
             }
-            chosen.unwrap_or(Ipv4Addr::LOCALHOST)
+            chosen.unwrap_or(Ipv4Addr::new(127, 0, 0, 2))
         };
         #[cfg(not(target_os = "windows"))]
         let bind_ip = Ipv4Addr::LOCALHOST;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
+        let https_port = media_port.saturating_sub(5);
+        let rtsp_port = media_port.saturating_add(21);
+        // (remote_port, must_exact, ephemeral_only)
+        // Sidecar and HTTP media_port ALWAYS bind ephemeral local ports (all callers use
+        // bridge.local_tcp_port(...)) so a client TunnelBridge never shadows local :27995
+        // or tricks local detect_local_media_backend (:27989/:47989) into seeing a remote host!
         let tcp_ports = vec![
-            sidecar_port,
-            media_port.saturating_sub(5),
-            media_port,
-            media_port.saturating_add(1),
-            media_port.saturating_add(21),
+            (sidecar_port, false, true),
+            (https_port, require_exact_media_ports, false),
+            (media_port, false, true),
+            (media_port.saturating_add(1), false, true),
+            (rtsp_port, require_exact_media_ports, false),
         ];
         let mut bound_tcp = HashMap::new();
-        for p in tcp_ports {
-            if let Ok(local_p) = Self::spawn_tcp_listener(conn.clone(), bind_ip, p, shutdown_rx.clone()).await {
-                bound_tcp.insert(p, local_p);
+        for (p, must_exact, ephemeral_only) in tcp_ports {
+            match Self::spawn_tcp_listener(
+                conn.clone(),
+                bind_ip,
+                p,
+                shutdown_rx.clone(),
+                must_exact,
+                ephemeral_only,
+            )
+            .await
+            {
+                Ok((local_p, h)) => {
+                    bound_tcp.insert(p, local_p);
+                    tasks.push(h);
+                }
+                Err(e) if must_exact => {
+                    let _ = shutdown_tx.send(true);
+                    conn.close(0u32.into(), b"bind_failed");
+                    for h in tasks {
+                        h.abort();
+                    }
+                    if let Some(ep) = owned_endpoint {
+                        ep.close().await;
+                    }
+                    return Err(format!("本地媒体端口 {bind_ip}:{p} 被占用，无法建立独占串流隧道: {e}"));
+                }
+                Err(_) => {}
             }
         }
 
@@ -687,36 +1130,58 @@ impl TunnelBridge {
         for (ch, port) in udp_channels {
             let sock_res = match UdpSocket::bind((bind_ip, port)).await {
                 Ok(s) => Ok(s),
+                Err(e) if require_exact_media_ports => Err(e),
                 Err(_) => UdpSocket::bind((bind_ip, 0)).await,
             };
-            if let Ok(sock) = sock_res {
-                let actual_local = sock.local_addr().map(|a| a.port()).unwrap_or(port);
-                bound_udp.insert(port, actual_local);
-                let sock = Arc::new(sock);
-                let last_client = Arc::new(Mutex::new(None));
-                udp_client_targets.insert((ch, port), (Arc::clone(&sock), Arc::clone(&last_client)));
+            match sock_res {
+                Ok(sock) => {
+                    let actual_local = sock.local_addr().map(|a| a.port()).unwrap_or(port);
+                    bound_udp.insert(port, actual_local);
+                    let sock = Arc::new(sock);
+                    let last_client = Arc::new(Mutex::new(None));
+                    udp_client_targets.insert((ch, port), (Arc::clone(&sock), Arc::clone(&last_client)));
 
-                let sock_tx = Arc::clone(&sock);
-                let conn_tx = conn.clone();
-                let mut rx_stop = shutdown_rx.clone();
-                let client_ref = Arc::clone(&last_client);
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 4096];
-                    loop {
-                        tokio::select! {
-                            res = sock_tx.recv_from(&mut buf) => {
-                                let Ok((n, src)) = res else { break };
-                                if let Ok(mut g) = client_ref.lock() {
-                                    *g = Some(src);
+                    let sock_tx = Arc::clone(&sock);
+                    let conn_tx = conn.clone();
+                    let mut rx_stop = shutdown_rx.clone();
+                    let client_ref = Arc::clone(&last_client);
+                    tasks.push(tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        loop {
+                            tokio::select! {
+                                res = sock_tx.recv_from(&mut buf) => {
+                                    match res {
+                                        Ok((n, src)) => {
+                                            if let Ok(mut g) = client_ref.lock() {
+                                                *g = Some(src);
+                                            }
+                                            if send_udp_over_conn(&conn_tx, ch, port, &buf[..n]).await.is_err()
+                                                && conn_tx.close_reason().is_some()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        Err(ref e) if is_transient_udp_error(e) => continue,
+                                        Err(_) => break,
+                                    }
                                 }
-                                if send_udp_over_conn(&conn_tx, ch, port, &buf[..n]).await.is_err() {
-                                    break;
-                                }
+                                _ = rx_stop.changed() => break,
                             }
-                            _ = rx_stop.changed() => break,
                         }
+                    }));
+                }
+                Err(e) if require_exact_media_ports => {
+                    let _ = shutdown_tx.send(true);
+                    conn.close(0u32.into(), b"udp_bind_failed");
+                    for h in tasks {
+                        h.abort();
                     }
-                });
+                    if let Some(ep) = owned_endpoint {
+                        ep.close().await;
+                    }
+                    return Err(format!("本地 UDP 媒体端口 {bind_ip}:{port} 被占用: {e}"));
+                }
+                Err(_) => {}
             }
         }
 
@@ -725,7 +1190,7 @@ impl TunnelBridge {
         let conn_dg = conn.clone();
         let targets_dg = Arc::clone(&targets);
         let mut dg_stop = shutdown_rx.clone();
-        tokio::spawn(async move {
+        tasks.push(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     res = conn_dg.read_datagram() => {
@@ -743,30 +1208,45 @@ impl TunnelBridge {
                     _ = dg_stop.changed() => break,
                 }
             }
-        });
+        }));
 
         let conn_uni = conn.clone();
-        let targets_uni = Arc::clone(&targets);
-        let mut uni_stop = shutdown_rx;
-        tokio::spawn(async move {
+        let targets_uni = Arc::downgrade(&targets);
+        let mut uni_stop = shutdown_rx.clone();
+        tasks.push(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     res = conn_uni.accept_uni() => {
                         let Ok(mut rx) = res else { break };
-                        let targets_in = Arc::clone(&targets_uni);
+                        // Use Weak so detached jumbo-UDP tasks NEVER keep UdpSocket bindings alive past close()
+                        let targets_weak = targets_uni.clone();
+                        let mut stop_in = uni_stop.clone();
                         tokio::spawn(async move {
                             let mut hdr = [0u8; 7];
-                            if rx.read_exact(&mut hdr).await.is_err() { return; }
-                            if hdr[0] != MAGIC_AUTH_REQ || hdr[1] != KIND_UDP_JUMBO { return; }
+                            let read_hdr = tokio::select! {
+                                r = rx.read_exact(&mut hdr) => r.is_ok(),
+                                _ = stop_in.changed() => false,
+                            };
+                            if !read_hdr || hdr[0] != MAGIC_AUTH_REQ || hdr[1] != KIND_UDP_JUMBO {
+                                return;
+                            }
                             let ch = hdr[2];
                             let port = u16::from_be_bytes([hdr[3], hdr[4]]);
                             let len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
                             let mut buf = vec![0u8; len];
-                            if rx.read_exact(&mut buf).await.is_err() { return; }
-                            if let Some((sock, last_cli)) = targets_in.get(&(ch, port)) {
-                                let target = last_cli.lock().ok().and_then(|g| *g);
-                                if let Some(addr) = target {
-                                    let _ = sock.send_to(&buf, addr).await;
+                            let read_body = tokio::select! {
+                                r = rx.read_exact(&mut buf) => r.is_ok(),
+                                _ = stop_in.changed() => false,
+                            };
+                            if !read_body {
+                                return;
+                            }
+                            if let Some(t_arc) = targets_weak.upgrade() {
+                                if let Some((sock, last_cli)) = t_arc.get(&(ch, port)) {
+                                    let target = last_cli.lock().ok().and_then(|g| *g);
+                                    if let Some(addr) = target {
+                                        let _ = sock.send_to(&buf, addr).await;
+                                    }
                                 }
                             }
                         });
@@ -774,15 +1254,19 @@ impl TunnelBridge {
                     _ = uni_stop.changed() => break,
                 }
             }
-        });
+        }));
+        drop(targets);
 
         Ok(Self {
             local_ip: bind_ip.to_string(),
-            host_endpoint_id: host_endpoint_id_str.trim().to_string(),
+            host_endpoint_id,
             conn,
+            owned_endpoint: Mutex::new(owned_endpoint),
+            dial_mode,
             shutdown_tx,
             tcp_bound_ports: Mutex::new(bound_tcp),
             udp_bound_ports: bound_udp,
+            listener_tasks: Mutex::new(tasks),
             bind_ip,
         })
     }
@@ -792,18 +1276,29 @@ impl TunnelBridge {
         bind_ip: Ipv4Addr,
         remote_port: u16,
         mut shutdown_rx: watch::Receiver<bool>,
-    ) -> Result<u16, String> {
-        let listener = match TcpListener::bind((bind_ip, remote_port)).await {
-            Ok(l) => l,
-            Err(_) => TcpListener::bind((bind_ip, 0))
+        require_exact: bool,
+        ephemeral_only: bool,
+    ) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
+        let listener = if ephemeral_only {
+            TcpListener::bind((bind_ip, 0))
                 .await
-                .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?,
+                .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?
+        } else {
+            match TcpListener::bind((bind_ip, remote_port)).await {
+                Ok(l) => l,
+                Err(e) if require_exact => {
+                    return Err(format!("exact bind {bind_ip}:{remote_port} failed: {e}"));
+                }
+                Err(_) => TcpListener::bind((bind_ip, 0))
+                    .await
+                    .map_err(|e| format!("bind {bind_ip}:0 (for {remote_port}): {e}"))?,
+            }
         };
         let local_port = listener
             .local_addr()
             .map(|a| a.port())
             .unwrap_or(remote_port);
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     res = listener.accept() => {
@@ -826,7 +1321,7 @@ impl TunnelBridge {
                 }
             }
         });
-        Ok(local_port)
+        Ok((local_port, handle))
     }
 
     pub fn local_tcp_port(&self, remote_port: u16) -> u16 {
@@ -846,32 +1341,101 @@ impl TunnelBridge {
 
     /// Ensure an extra TCP port (e.g., dynamically reported RTSP port) is forwarded locally.
     pub async fn ensure_tcp_port(&self, remote_port: u16) -> Result<u16, String> {
-        if let Some(&existing) = self.tcp_bound_ports.lock().unwrap().get(&remote_port) {
+        if *self.shutdown_tx.borrow() {
+            return Err("tunnel bridge already closed".into());
+        }
+        if let Some(&existing) = self
+            .tcp_bound_ports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&remote_port)
+        {
             return Ok(existing);
         }
-        let local_port = Self::spawn_tcp_listener(
+        let (local_port, handle) = Self::spawn_tcp_listener(
             self.conn.clone(),
             self.bind_ip,
             remote_port,
             self.shutdown_tx.subscribe(),
+            false,
+            false,
         )
         .await?;
-        self.tcp_bound_ports
-            .lock()
-            .unwrap()
-            .insert(remote_port, local_port);
+        if *self.shutdown_tx.borrow() {
+            handle.abort();
+            return Err("tunnel bridge closed during port bind".into());
+        }
+        let mut map = self.tcp_bound_ports.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&existing) = map.get(&remote_port) {
+            handle.abort();
+            return Ok(existing);
+        }
+        map.insert(remote_port, local_port);
+        drop(map);
+        if let Ok(mut g) = self.listener_tasks.lock() {
+            if *self.shutdown_tx.borrow() {
+                handle.abort();
+                return Err("tunnel bridge closed during port registration".into());
+            }
+            g.push(handle);
+        }
         Ok(local_port)
+    }
+
+    /// Synchronously stop and await release of all local TCP/UDP loopback bindings before
+    /// activating a replacement bridge (eliminates EADDRINUSE collisions on hot-switch).
+    pub async fn close(&self) {
+        let _ = self.shutdown_tx.send(true);
+        // Close QUIC connection FIRST so any blocked accept_uni / read_exact / read_datagram wakes immediately
+        self.conn.close(0u32.into(), b"bridge_closed");
+        let handles: Vec<_> = self
+            .listener_tasks
+            .lock()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        for h in &handles {
+            h.abort();
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+        let ep = self.owned_endpoint.lock().ok().and_then(|mut g| g.take());
+        if let Some(ep) = ep {
+            ep.close().await;
+        }
     }
 
     pub fn path_status(&self) -> TunnelPathStatus {
         inspect_connection_path(&self.conn)
+    }
+
+    pub fn dial_mode(&self) -> TunnelDialMode {
+        self.dial_mode
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.conn.close_reason().is_some()
     }
 }
 
 impl Drop for TunnelBridge {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
+        if let Ok(mut g) = self.listener_tasks.lock() {
+            for h in g.drain(..) {
+                h.abort();
+            }
+        }
         self.conn.close(0u32.into(), b"bridge_dropped");
+        if let Ok(mut g) = self.owned_endpoint.lock() {
+            if let Some(ep) = g.take() {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        ep.close().await;
+                    });
+                }
+            }
+        }
     }
 }
 

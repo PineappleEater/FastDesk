@@ -3,17 +3,19 @@ use openssl::bn::BigNum;
 use openssl::hash::MessageDigest;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
-use openssl::sign::Signer;
+use openssl::sign::{Signer, Verifier};
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
 use openssl::symm::{Cipher, Crypter, Mode};
 use openssl::x509::{X509Builder, X509NameBuilder, X509};
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostServerInfo {
@@ -61,8 +63,30 @@ pub struct ClientIdentity {
     pub pkey: PKey<Private>,
 }
 
+static IDENTITY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn write_file_atomic(path: &Path, bytes: &[u8], secret: bool) -> Result<(), String> {
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut f = fs::File::create(&tmp).map_err(|e| format!("create tmp {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    f.write_all(bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    let _ = f.sync_all();
+    drop(f);
+    fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
 impl ClientIdentity {
     pub fn load_or_create() -> Result<Self, String> {
+        let _guard = IDENTITY_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let base = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("FastDesk")
@@ -109,7 +133,14 @@ impl ClientIdentity {
         builder.set_subject_name(&name).map_err(|e| e.to_string())?;
         builder.set_issuer_name(&name).map_err(|e| e.to_string())?;
         builder.set_pubkey(&pkey).map_err(|e| e.to_string())?;
-        let not_before = Asn1Time::days_from_now(0).map_err(|e| e.to_string())?;
+        // Backdate not_before by 1 day to avoid clock-skew rejection on remote hosts
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let not_before = Asn1Time::from_unix((now_secs - 86_400).max(0))
+            .or_else(|_| Asn1Time::days_from_now(0))
+            .map_err(|e| e.to_string())?;
         let not_after = Asn1Time::days_from_now(3650).map_err(|e| e.to_string())?;
         builder.set_not_before(&not_before).map_err(|e| e.to_string())?;
         builder.set_not_after(&not_after).map_err(|e| e.to_string())?;
@@ -125,9 +156,9 @@ impl ClientIdentity {
         rand::thread_rng().fill_bytes(&mut uid_bytes);
         let unique_id = hex::encode(uid_bytes);
 
-        fs::write(&cert_path, &cert_pem).map_err(|e| format!("write cert: {e}"))?;
-        fs::write(&key_path, &key_pem).map_err(|e| format!("write key: {e}"))?;
-        fs::write(&uid_path, &unique_id).map_err(|e| format!("write uid: {e}"))?;
+        write_file_atomic(&cert_path, &cert_pem, false)?;
+        write_file_atomic(&key_path, &key_pem, true)?;
+        write_file_atomic(&uid_path, unique_id.as_bytes(), false)?;
 
         Ok(Self {
             unique_id,
@@ -156,25 +187,168 @@ fn rand_uuid() -> String {
     )
 }
 
+fn resolve_socket_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    (trimmed, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {trimmed}:{port} failed: {e}"))?
+        .next()
+        .ok_or_else(|| format!("no socket address resolved for {trimmed}:{port}"))
+}
+
+fn format_host_header(host: &str, port: u16) -> String {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.contains(':') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
 fn http_get_plain(ip: &str, port: u16, path: &str, timeout_secs: u64) -> Result<String, String> {
-    let addr: SocketAddr = format!("{ip}:{port}")
-        .parse()
-        .map_err(|e| format!("invalid addr {ip}:{port}: {e}"))?;
+    let addr = resolve_socket_addr(ip, port)?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("TCP connect {ip}:{port} failed: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n");
+    let host_hdr = format_host_header(ip, port);
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("HTTP write: {e}"))?;
 
     let mut raw = Vec::new();
     stream
+        .take(2 * 1024 * 1024)
         .read_to_end(&mut raw)
         .map_err(|e| format!("HTTP read: {e}"))?;
     extract_http_body(&raw)
+}
+
+fn pinned_certs_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("FastDesk")
+        .join("moonlight_pinned_certs.json")
+}
+
+fn load_pinned_certs() -> HashMap<String, String> {
+    let p = pinned_certs_path();
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub const CERT_PIN_MISMATCH_PREFIX: &str = "CERT_PIN_MISMATCH:";
+
+pub fn is_cert_pin_mismatch(err: &str) -> bool {
+    err.starts_with(CERT_PIN_MISMATCH_PREFIX)
+}
+
+fn is_loopback_host(ip: &str) -> bool {
+    let clean = ip.trim().trim_matches(&['[', ']'][..]);
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_unspecified(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| v4.is_loopback() || v4.is_unspecified())
+                    .unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn has_pinned_cert(ip: &str, https_port: u16) -> bool {
+    if is_loopback_host(ip) {
+        return false;
+    }
+    let clean_ip = ip.trim().trim_matches(&['[', ']'][..]);
+    let key = format!("{clean_ip}:{https_port}");
+    let _guard = IDENTITY_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    load_pinned_certs().contains_key(&key)
+}
+
+fn save_pinned_cert(ip: &str, port: u16, sha256_hex: &str) {
+    if is_loopback_host(ip) {
+        // Loopback bridges multiplex multiple iroh peers (already authenticated by Ed25519 + HMAC)
+        return;
+    }
+    let clean_ip = ip.trim().trim_matches(&['[', ']'][..]);
+    let _guard = IDENTITY_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut map = load_pinned_certs();
+    let key = format!("{clean_ip}:{port}");
+    if map.get(&key).map(|v| v.as_str()) == Some(sha256_hex) {
+        return;
+    }
+    map.insert(key, sha256_hex.to_string());
+    let p = pinned_certs_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+        let _ = write_file_atomic(&p, &bytes, true);
+    }
+}
+
+fn verify_or_pin_peer_cert(
+    ip: &str,
+    port: u16,
+    peer_cert: &X509,
+    explicit_expected_sha256: Option<&str>,
+) -> Result<(), String> {
+    let der = peer_cert
+        .to_der()
+        .map_err(|e| format!("peer cert der: {e}"))?;
+    let actual_hex = hex::encode(sha256(&der));
+    if let Some(expected) = explicit_expected_sha256 {
+        if actual_hex != expected {
+            return Err(format!(
+                "{CERT_PIN_MISMATCH_PREFIX}HTTPS 服务端证书与配对握手证书不一致，疑似中间人劫持，已中止连接"
+            ));
+        }
+        save_pinned_cert(ip, port, &actual_hex);
+        return Ok(());
+    }
+    if is_loopback_host(ip) {
+        return Ok(());
+    }
+    let clean_ip = ip.trim().trim_matches(&['[', ']'][..]);
+    let key = format!("{clean_ip}:{port}");
+    let pinned = {
+        let _guard = IDENTITY_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        load_pinned_certs().get(&key).cloned()
+    };
+    if let Some(expected) = pinned {
+        if expected != actual_hex {
+            return Err(format!(
+                "{CERT_PIN_MISMATCH_PREFIX}被控端 TLS 证书指纹发生变化（与已配对证书不匹配），如对方重装过 Apollo/Sunshine 请手动重新配对"
+            ));
+        }
+    } else {
+        // Legacy already-paired host before TOFU pinning: pin on first verified TLS session
+        save_pinned_cert(ip, port, &actual_hex);
+    }
+    Ok(())
 }
 
 fn http_get_tls(
@@ -183,6 +357,17 @@ fn http_get_tls(
     port: u16,
     path: &str,
     timeout_secs: u64,
+) -> Result<String, String> {
+    http_get_tls_pinned(id, ip, port, path, timeout_secs, None)
+}
+
+fn http_get_tls_pinned(
+    id: &ClientIdentity,
+    ip: &str,
+    port: u16,
+    path: &str,
+    timeout_secs: u64,
+    expected_cert_sha256: Option<&str>,
 ) -> Result<String, String> {
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|e| format!("ssl ctx: {e}"))?;
     builder.set_verify(SslVerifyMode::NONE);
@@ -194,9 +379,7 @@ fn http_get_tls(
         .map_err(|e| format!("set client key: {e}"))?;
     let connector = builder.build();
 
-    let addr: SocketAddr = format!("{ip}:{port}")
-        .parse()
-        .map_err(|e| format!("invalid addr {ip}:{port}: {e}"))?;
+    let addr = resolve_socket_addr(ip, port)?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("HTTPS TCP connect {ip}:{port} failed: {e}"))?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(timeout_secs)));
@@ -206,39 +389,110 @@ fn http_get_tls(
         .configure()
         .map_err(|e| format!("ssl configure: {e}"))?
         .verify_hostname(false)
-        .connect(ip, tcp)
+        .connect(ip.trim_matches(&['[', ']'][..]), tcp)
         .map_err(|e| format!("TLS handshake {ip}:{port} failed: {e}"))?;
 
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n");
+    let peer_cert = ssl
+        .ssl()
+        .peer_certificate()
+        .ok_or_else(|| "TLS peer presented no certificate".to_string())?;
+    verify_or_pin_peer_cert(ip, port, &peer_cert, expected_cert_sha256)?;
+
+    let host_hdr = format_host_header(ip, port);
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n");
     ssl.write_all(req.as_bytes())
         .map_err(|e| format!("HTTPS write: {e}"))?;
 
     let mut raw = Vec::new();
-    let _ = ssl.read_to_end(&mut raw);
+    let read_res = ssl.take(2 * 1024 * 1024).read_to_end(&mut raw);
+    if let Err(e) = read_res {
+        // OpenSSL 3 frequently reports UnexpectedEof on HTTP/1.1 Connection: close from Sunshine/Apollo
+        // when the server closes TCP without TLS close_notify; reject timeouts/incomplete reads.
+        let is_eof_like = matches!(
+            e.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+        );
+        if !is_eof_like || !http_response_looks_complete(&raw) {
+            return Err(format!("HTTPS read failed: {e}"));
+        }
+    }
     extract_http_body(&raw)
 }
 
-fn extract_http_body(raw: &[u8]) -> Result<String, String> {
-    let text = String::from_utf8_lossy(raw);
-    let Some(pos) = text.find("\r\n\r\n") else {
-        return Err(format!("malformed HTTP response: {}", text.chars().take(120).collect::<String>()));
+fn parse_http_headers(headers: &str) -> (Option<usize>, bool) {
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in headers.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let name = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_ascii_lowercase();
+            if name == "content-length" {
+                content_length = val.parse::<usize>().ok();
+            } else if name == "transfer-encoding"
+                && val.split(',').any(|tok| tok.trim() == "chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+    (content_length, is_chunked)
+}
+
+fn http_response_looks_complete(raw: &[u8]) -> bool {
+    let Some(pos) = find_bytes(raw, b"\r\n\r\n") else {
+        return false;
     };
-    let headers = &text[..pos];
-    let body = &text[pos + 4..];
-    if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        Ok(decode_chunked(body))
+    let headers = String::from_utf8_lossy(&raw[..pos]);
+    let body = &raw[pos + 4..];
+    let (cl, is_chunked) = parse_http_headers(&headers);
+    if is_chunked {
+        find_bytes(body, b"0\r\n\r\n").is_some()
+    } else if let Some(expected) = cl {
+        body.len() >= expected
     } else {
-        Ok(body.to_string())
+        !body.is_empty()
     }
 }
 
-fn decode_chunked(mut s: &str) -> String {
-    let mut out = String::new();
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_http_body(raw: &[u8]) -> Result<String, String> {
+    let Some(pos) = find_bytes(raw, b"\r\n\r\n") else {
+        let preview = String::from_utf8_lossy(&raw[..raw.len().min(120)]);
+        return Err(format!("malformed HTTP response: {preview}"));
+    };
+    let headers = String::from_utf8_lossy(&raw[..pos]);
+    let status_line = headers.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code < 200 || status_code >= 300 {
+        return Err(format!("HTTP error status: {status_line}"));
+    }
+    let body_bytes = &raw[pos + 4..];
+    let (_cl, is_chunked) = parse_http_headers(&headers);
+    if is_chunked {
+        let decoded = decode_chunked_bytes(body_bytes);
+        Ok(String::from_utf8_lossy(&decoded).into_owned())
+    } else {
+        Ok(String::from_utf8_lossy(body_bytes).into_owned())
+    }
+}
+
+fn decode_chunked_bytes(mut s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     loop {
-        let Some(crlf) = s.find("\r\n") else {
+        let Some(crlf) = find_bytes(s, b"\r\n") else {
             break;
         };
-        let len_str = s[..crlf].trim().split(';').next().unwrap_or("0");
+        let len_line = String::from_utf8_lossy(&s[..crlf]);
+        let len_str = len_line.trim().split(';').next().unwrap_or("0").trim();
         let Ok(len) = usize::from_str_radix(len_str, 16) else {
             break;
         };
@@ -247,11 +501,11 @@ fn decode_chunked(mut s: &str) -> String {
         }
         let rest = &s[crlf + 2..];
         if rest.len() < len {
-            out.push_str(rest);
+            out.extend_from_slice(rest);
             break;
         }
-        out.push_str(&rest[..len]);
-        s = rest.get(len + 2..).unwrap_or("");
+        out.extend_from_slice(&rest[..len]);
+        s = rest.get(len + 2..).unwrap_or(&[]);
     }
     out
 }
@@ -261,7 +515,14 @@ pub fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
     let end = xml[start..].find(&close)? + start;
-    Some(xml[start..end].to_string())
+    Some(
+        xml[start..end]
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
 }
 
 fn xml_status_code(xml: &str) -> Option<i32> {
@@ -290,17 +551,31 @@ fn aes128_ecb_no_pad(key: &[u8; 16], data: &[u8], encrypt: bool) -> Result<Vec<u
 
 /// Query `/serverinfo` over HTTPS if paired (fallback to plain HTTP to detect unpaired state).
 pub fn fetch_server_info(ip: &str, http_port: u16) -> Result<HostServerInfo, String> {
+    fetch_server_info_with_https(ip, http_port, None)
+}
+
+/// Same as `fetch_server_info`, allowing an explicit local forwarded HTTPS port override
+/// (prevents cross-peer loopback HTTPS collisions when multiple non-exclusive bridges share 127.0.0.1).
+pub fn fetch_server_info_with_https(
+    ip: &str,
+    http_port: u16,
+    https_port_override: Option<u16>,
+) -> Result<HostServerInfo, String> {
     let id = ClientIdentity::load_or_create()?;
     let path = format!("/serverinfo?uniqueid={}&uuid={}", id.unique_id, rand_uuid());
 
     let plain_xml = http_get_plain(ip, http_port, &path, 5)?;
-    let https_port = xml_tag(&plain_xml, "HttpsPort")
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(http_port.saturating_sub(5));
+    let https_port = https_port_override.filter(|&p| p > 0).unwrap_or_else(|| {
+        xml_tag(&plain_xml, "HttpsPort")
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(http_port.saturating_sub(5))
+    });
 
     // Try authenticated HTTPS `/serverinfo` so Apollo recognizes our client certificate and returns PairStatus=1!
+    // Never swallow a TOFU certificate pin mismatch — propagate immediately to block silent MITM fallback.
     let xml = match http_get_tls(&id, ip, https_port, &path, 5) {
         Ok(tls_xml) if tls_xml.contains("<root") => tls_xml,
+        Err(e) if is_cert_pin_mismatch(&e) => return Err(e),
         _ => plain_xml,
     };
 
@@ -322,27 +597,83 @@ pub fn fetch_server_info(ip: &str, http_port: u16) -> Result<HostServerInfo, Str
     })
 }
 
-/// Generate a fresh random 4-digit PIN for pairing.
+/// Generate a fresh unbiased random 4-digit PIN for pairing.
 pub fn generate_pin() -> String {
-    let mut b = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut b);
+    let mut rng = rand::thread_rng();
     format!(
         "{}{}{}{}",
-        b[0] % 10,
-        b[1] % 10,
-        b[2] % 10,
-        b[3] % 10
+        rng.gen_range(0..10u8),
+        rng.gen_range(0..10u8),
+        rng.gen_range(0..10u8),
+        rng.gen_range(0..10u8)
     )
+}
+
+fn unpair_quiet(id: &ClientIdentity, ip: &str, http_port: u16) {
+    let path = format!("/unpair?uniqueid={}&uuid={}", id.unique_id, rand_uuid());
+    let _ = http_get_plain(ip, http_port, &path, 3);
 }
 
 /// Complete Gen7 Sunshine/Apollo pairing handshake using the 4-digit PIN entered in Web UI.
 /// Note: step 1 (`getservercert`) blocks up to 120s waiting for the user to submit the PIN on the host.
 pub fn pair_with_host(ip: &str, http_port: u16, pin: &str) -> Result<String, String> {
+    pair_with_host_opts(ip, http_port, pin, None, true)
+}
+
+pub fn pair_with_host_with_https(
+    ip: &str,
+    http_port: u16,
+    pin: &str,
+    https_port_override: Option<u16>,
+) -> Result<String, String> {
+    pair_with_host_opts(ip, http_port, pin, https_port_override, true)
+}
+
+/// Automatic silent pairing via Sidecar — refuses to overwrite an existing TOFU cert pin.
+pub fn pair_with_host_auto(
+    ip: &str,
+    http_port: u16,
+    pin: &str,
+    https_port_override: Option<u16>,
+) -> Result<String, String> {
+    pair_with_host_opts(ip, http_port, pin, https_port_override, false)
+}
+
+fn pair_with_host_opts(
+    ip: &str,
+    http_port: u16,
+    pin: &str,
+    https_port_override: Option<u16>,
+    allow_overwrite_pin: bool,
+) -> Result<String, String> {
     let id = ClientIdentity::load_or_create()?;
-    let info = fetch_server_info(ip, http_port)?;
-    if info.paired {
-        return Ok("already_paired".into());
-    }
+    let https_port = match fetch_server_info_with_https(ip, http_port, https_port_override) {
+        Ok(info) => {
+            if info.paired {
+                return Ok("already_paired".into());
+            }
+            if !allow_overwrite_pin && has_pinned_cert(ip, info.https_port) {
+                return Err(format!(
+                    "{CERT_PIN_MISMATCH_PREFIX}目标主机已有已固定的 TLS 证书，为防中间人劫持已拒绝静默覆盖，请确认主机状态后手动重新配对"
+                ));
+            }
+            info.https_port
+        }
+        Err(e) if is_cert_pin_mismatch(&e) => {
+            if !allow_overwrite_pin {
+                return Err(e);
+            }
+            // Explicit manual PIN re-pairing: read plain HTTP /serverinfo to discover HttpsPort
+            let path = format!("/serverinfo?uniqueid={}&uuid={}", id.unique_id, rand_uuid());
+            let plain_xml = http_get_plain(ip, http_port, &path, 5)?;
+            https_port_override.filter(|&p| p > 0).unwrap_or_else(|| {
+                xml_tag(&plain_xml, "HttpsPort")
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .unwrap_or(http_port.saturating_sub(5))
+            })
+        }
+        Err(e) => return Err(e),
+    };
 
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
@@ -424,10 +755,12 @@ pub fn pair_with_host(ip: &str, http_port: u16, pin: &str) -> Result<String, Str
     let pairing_secret_hex = xml_tag(&r3, "pairingsecret")
         .ok_or_else(|| "missing pairingsecret".to_string())?;
     let pairing_secret = hex::decode(pairing_secret_hex.trim()).map_err(|e| e.to_string())?;
-    if pairing_secret.len() < 16 {
-        return Err("server pairingsecret too short".into());
+    if pairing_secret.len() <= 16 {
+        unpair_quiet(&id, ip, http_port);
+        return Err("server pairingsecret missing RSA signature".into());
     }
     let server_secret = &pairing_secret[0..16];
+    let server_sig = &pairing_secret[16..];
 
     // Verify server response hash matches SHA256(client_challenge || server_cert_sig || server_secret)
     let mut verify_in = Vec::with_capacity(16 + server_cert_sig.len() + 16);
@@ -436,7 +769,20 @@ pub fn pair_with_host(ip: &str, http_port: u16, pin: &str) -> Result<String, Str
     verify_in.extend_from_slice(server_secret);
     let expected_hash = sha256(&verify_in);
     if expected_hash != server_response_hash {
+        unpair_quiet(&id, ip, http_port);
         return Err("PIN 校验失败（服务端摘要不匹配，请确认输入的 4 位 PIN 一致）".into());
+    }
+
+    // Verify server's RSA-SHA256 signature over server_secret against server_cert public key (prevents MITM)
+    let server_pubkey = server_cert
+        .public_key()
+        .map_err(|e| format!("server cert pubkey: {e}"))?;
+    let mut verifier =
+        Verifier::new(MessageDigest::sha256(), &server_pubkey).map_err(|e| e.to_string())?;
+    verifier.update(server_secret).map_err(|e| e.to_string())?;
+    if !verifier.verify(server_sig).unwrap_or(false) {
+        unpair_quiet(&id, ip, http_port);
+        return Err("服务端证书签名验证失败，已中止配对".into());
     }
 
     // Step 4: clientpairingsecret = client_secret || RSA_SHA256_SIGN(client_secret)
@@ -458,13 +804,17 @@ pub fn pair_with_host(ip: &str, http_port: u16, pin: &str) -> Result<String, Str
         return Err(format!("配对阶段 4 (clientpairingsecret) 失败: {r4}"));
     }
 
-    // Step 5: HTTPS pairchallenge
+    // Step 5: HTTPS pairchallenge (strictly pin against the exact server_cert verified in Steps 1-3)
+    let server_cert_sha256 = server_cert
+        .to_der()
+        .map(|d| hex::encode(sha256(&d)))
+        .map_err(|e| format!("server cert der: {e}"))?;
     let p5 = format!(
         "/pair?uniqueid={}&uuid={}&devicename=FastDesk&updateState=1&phrase=pairchallenge",
         id.unique_id,
         rand_uuid()
     );
-    let r5 = http_get_tls(&id, ip, info.https_port, &p5, 15)?;
+    let r5 = http_get_tls_pinned(&id, ip, https_port, &p5, 15, Some(&server_cert_sha256))?;
     if xml_tag(&r5, "paired").as_deref() != Some("1") {
         return Err(format!("配对阶段 5 (HTTPS pairchallenge) 失败: {r5}"));
     }

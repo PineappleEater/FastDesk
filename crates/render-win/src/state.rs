@@ -1,4 +1,7 @@
 use fastdesk_proto::{KeymapMode, MouseMode, OsKind, StreamTelemetry};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoViewportRect {
@@ -53,7 +56,6 @@ pub fn compute_video_rect(
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct WinSharedState {
     pub active: bool,
     pub stream_connected: bool,
@@ -66,11 +68,17 @@ pub struct WinSharedState {
     pub privacy_screen: bool,
     pub virtual_display: bool,
     pub chroma444: bool,
+    pub codec_label: String,
     pub show_hud: bool,
     pub audio_muted: bool,
+    pub audio_muted_flag: Arc<AtomicBool>,
     pub last_shortcut: String,
+    pub last_shortcut_at: Option<Instant>,
     pub link_mode: String,
     pub relay_region: String,
+    pub active_route_kind: String,
+    pub active_route_label: String,
+    pub active_rtt_ms: Option<u32>,
     pub target_fps: u32,
     pub target_bitrate_kbps: u32,
     pub measured_fps: f64,
@@ -88,7 +96,11 @@ pub struct WinSharedState {
     pub read_only: bool,
     pub fs_pin_topbar: bool,
     pub scale_mode: i32,
+    pub orb_height: i32,
+    pub orb_expanded: bool,
+    pub hover_topbar: bool,
     pub closed: bool,
+    pub on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl WinSharedState {
@@ -99,6 +111,10 @@ impl WinSharedState {
             _ => "fit",
         }
         .to_string();
+        let fresh_shortcut = self
+            .last_shortcut_at
+            .map(|t| t.elapsed() < Duration::from_millis(1800))
+            .unwrap_or(false);
         StreamTelemetry {
             active: self.active && !self.closed,
             host_name: self.host_name.clone(),
@@ -107,7 +123,9 @@ impl WinSharedState {
             bitrate_mbps: (self.bitrate_mbps * 10.0).round() / 10.0,
             width: self.video_w,
             height: self.video_h,
-            chroma: if self.chroma444 {
+            chroma: if !self.codec_label.is_empty() {
+                self.codec_label.clone()
+            } else if self.chroma444 {
                 "HEVC 10-bit 4:4:4".into()
             } else {
                 "HEVC 4:2:0".into()
@@ -117,7 +135,11 @@ impl WinSharedState {
             mouse_norm_y: (self.mouse_norm_y * 1000.0).round() / 1000.0,
             elapsed_secs: self.elapsed_secs,
             show_hud: self.show_hud,
-            last_shortcut: self.last_shortcut.clone(),
+            last_shortcut: if fresh_shortcut {
+                self.last_shortcut.clone()
+            } else {
+                String::new()
+            },
             mouse_mode: format!("{:?}", self.mouse_mode),
             keymap_mode: format!("{:?}", self.keymap_mode),
             privacy_screen: self.privacy_screen,
@@ -132,6 +154,13 @@ impl WinSharedState {
             relay_region: self.relay_region.clone(),
             target_fps: self.target_fps,
             target_bitrate_kbps: self.target_bitrate_kbps,
+            active_route_kind: self.active_route_kind.clone(),
+            active_route_label: self.active_route_label.clone(),
+            active_rtt_ms: self.active_rtt_ms,
+            auto_switch_better_route: false,
+            audio_muted: self.audio_muted,
+            host_muted: false,
+            auto_lock_on_disconnect: false,
         }
     }
 }

@@ -2,6 +2,7 @@ fn main() {
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=c/win_ml_bridge.c");
+        println!("cargo:rerun-if-env-changed=OPUS_ROOT_DIR");
         let mut build = cc::Build::new();
         build.file("c/win_ml_bridge.c");
         if let Ok(inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_INCLUDE") {

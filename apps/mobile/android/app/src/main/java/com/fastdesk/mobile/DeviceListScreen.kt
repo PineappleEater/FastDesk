@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DeviceListScreen(
     config: WorkspaceConfig,
+    knownPeers: List<PeerDevice>,
     namespaceId: String,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
@@ -47,8 +49,9 @@ fun DeviceListScreen(
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-mobile"
     }
 
-    var peers by remember { mutableStateOf<List<PeerDevice>>(emptyList()) }
+    var peers by remember { mutableStateOf<List<PeerDevice>>(knownPeers) }
     var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshing by remember { mutableStateOf(false) }
     var connectingId by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -59,9 +62,28 @@ fun DeviceListScreen(
     var showFilesSheet by remember { mutableStateOf(false) }
     var showClipboardSheet by remember { mutableStateOf(false) }
 
+    fun cleanupUtilityTunnelIfIdle(filesOpen: Boolean, clipOpen: Boolean) {
+        if (!filesOpen && !clipOpen) {
+            val tun = utilityTunnel
+            utilityTunnel = null
+            utilityPeer = null
+            if (tun != null) {
+                scope.launch(Dispatchers.IO) {
+                    NativeCore.disconnectPeer(tun.session_id)
+                }
+            }
+        }
+    }
+
     fun refreshPeers() {
         scope.launch {
             refreshing = true
+            if (config.rendezvousUrl.isBlank()) {
+                peers = knownPeers
+                errorMsg = null
+                refreshing = false
+                return@launch
+            }
             val raw = withContext(Dispatchers.IO) {
                 NativeCore.rendezvousPeers(
                     config.rendezvousUrl,
@@ -74,16 +96,33 @@ fun DeviceListScreen(
                 NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
             }.getOrNull()
             if (parsed?.ok == true) {
-                peers = parsed.peers
+                val existingEps = parsed.peers.map { it.endpoint_id }.toSet()
+                peers = parsed.peers + knownPeers.filter { it.endpoint_id !in existingEps }
                 errorMsg = null
             } else {
+                if (knownPeers.isNotEmpty()) {
+                    peers = knownPeers
+                }
                 errorMsg = parsed?.error ?: "发现设备失败"
             }
             refreshing = false
         }
     }
 
-    LaunchedEffect(namespaceId) {
+    DisposableEffect(Unit) {
+        onDispose {
+            val tun = utilityTunnel
+            utilityTunnel = null
+            utilityPeer = null
+            if (tun != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    NativeCore.disconnectPeer(tun.session_id)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(namespaceId, knownPeers, config.rendezvousUrl) {
         refreshPeers()
     }
 
@@ -215,21 +254,45 @@ fun DeviceListScreen(
                     peer = peer,
                     previewBitmap = previews[peer.device_id],
                     connecting = connectingId == peer.device_id,
+                    previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
                     onConnect = {
                         scope.launch {
                             connectingId = peer.device_id
-                            val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
+                            val envJson = NativeCore.json.encodeToString(
+                                ConnectPeerEnvelopeDto.serializer(),
+                                ConnectPeerEnvelopeDto.from(peer, config)
+                            )
                             val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeer(config.passphrase, peerJson)
+                                NativeCore.connectPeer(config.passphrase, envJson)
                             }
                             val res = runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
                             }.getOrNull()
-                            connectingId = null
                             if (res?.ok == true) {
-                                onConnectPeer(peer, res)
+                                val health = withContext(Dispatchers.IO) {
+                                    val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
+                                    runCatching {
+                                        NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
+                                    }.getOrNull()
+                                }
+                                if (health?.ok == true && health.media_ready == false) {
+                                    withContext(Dispatchers.IO) {
+                                        NativeCore.disconnectPeer(res.session_id)
+                                    }
+                                    connectingId = null
+                                    val hint = if (peer.os.contains("mac", ignoreCase = true)) {
+                                        "Sunshine (:47989)"
+                                    } else {
+                                        "Apollo / Sunshine"
+                                    }
+                                    errorMsg = "${peer.hostname} 尚未启动桌面画面服务（需安装并运行 $hint），当前仅可使用文件传输与剪贴板。"
+                                } else {
+                                    connectingId = null
+                                    onConnectPeer(peer, res)
+                                }
                             } else {
+                                connectingId = null
                                 errorMsg = res?.error ?: "连接失败"
                             }
                         }
@@ -237,7 +300,7 @@ fun DeviceListScreen(
                     onOpenFiles = {
                         scope.launch {
                             connectingId = peer.device_id
-                            val tun = ensureUtilityTunnel(config.passphrase, peer, utilityPeer, utilityTunnel)
+                            val tun = ensureUtilityTunnel(config, peer, utilityPeer, utilityTunnel)
                             connectingId = null
                             if (tun != null) {
                                 utilityPeer = peer
@@ -251,7 +314,7 @@ fun DeviceListScreen(
                     onOpenClipboard = {
                         scope.launch {
                             connectingId = peer.device_id
-                            val tun = ensureUtilityTunnel(config.passphrase, peer, utilityPeer, utilityTunnel)
+                            val tun = ensureUtilityTunnel(config, peer, utilityPeer, utilityTunnel)
                             connectingId = null
                             if (tun != null) {
                                 utilityPeer = peer
@@ -263,32 +326,48 @@ fun DeviceListScreen(
                         }
                     },
                     onRefreshPreview = {
+                        if (peer.device_id in previewingIds) return@PeerCard
                         scope.launch {
-                            val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
-                            val bmp = withContext(Dispatchers.IO) {
-                                val connRaw = NativeCore.connectPeer(config.passphrase, peerJson)
-                                val tun = runCatching {
-                                    NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
-                                }.getOrNull() ?: return@withContext null
-                                try {
-                                    val prevRaw = NativeCore.sidecarPreview(
-                                        tun.sidecarBaseUrl(),
-                                        config.trustToken,
-                                        true,
-                                        640
-                                    )
-                                    val prev = runCatching {
-                                        NativeCore.json.decodeFromString(PreviewResp.serializer(), prevRaw)
-                                    }.getOrNull()
-                                    val b64 = prev?.data_base64 ?: return@withContext null
-                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                } finally {
-                                    NativeCore.disconnectPeer(tun.session_id)
+                            previewingIds = previewingIds + peer.device_id
+                            try {
+                                val reused = if (utilityPeer?.device_id == peer.device_id) utilityTunnel else null
+                                val envJson = NativeCore.json.encodeToString(
+                                    ConnectPeerEnvelopeDto.serializer(),
+                                    ConnectPeerEnvelopeDto.from(peer, config)
+                                )
+                                val bmp = withContext(Dispatchers.IO) {
+                                    val tun = reused ?: run {
+                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                                        runCatching {
+                                            NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
+                                        }.getOrNull()?.takeIf { it.ok }
+                                    } ?: return@withContext null
+                                    try {
+                                        val prevRaw = NativeCore.sidecarPreview(
+                                            tun.sidecarBaseUrl(),
+                                            config.trustToken,
+                                            true,
+                                            640
+                                        )
+                                        val prev = runCatching {
+                                            NativeCore.json.decodeFromString(PreviewResp.serializer(), prevRaw)
+                                        }.getOrNull()
+                                        val b64 = prev?.data_base64 ?: return@withContext null
+                                        runCatching {
+                                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                        }.getOrNull()
+                                    } finally {
+                                        if (reused == null) {
+                                            NativeCore.disconnectPeer(tun.session_id)
+                                        }
+                                    }
                                 }
-                            }
-                            if (bmp != null) {
-                                previews = previews + (peer.device_id to bmp)
+                                if (bmp != null) {
+                                    previews = previews + (peer.device_id to bmp)
+                                }
+                            } finally {
+                                previewingIds = previewingIds - peer.device_id
                             }
                         }
                     }
@@ -306,7 +385,10 @@ fun DeviceListScreen(
             hostName = utilityPeer!!.hostname,
             baseUrl = utilityTunnel!!.sidecarBaseUrl(),
             trustToken = config.trustToken,
-            onDismiss = { showFilesSheet = false }
+            onDismiss = {
+                showFilesSheet = false
+                cleanupUtilityTunnelIfIdle(filesOpen = false, clipOpen = showClipboardSheet)
+            }
         )
     }
 
@@ -315,13 +397,16 @@ fun DeviceListScreen(
             hostName = utilityPeer!!.hostname,
             baseUrl = utilityTunnel!!.sidecarBaseUrl(),
             trustToken = config.trustToken,
-            onDismiss = { showClipboardSheet = false }
+            onDismiss = {
+                showClipboardSheet = false
+                cleanupUtilityTunnelIfIdle(filesOpen = showFilesSheet, clipOpen = false)
+            }
         )
     }
 }
 
 private suspend fun ensureUtilityTunnel(
-    passphrase: String,
+    config: WorkspaceConfig,
     peer: PeerDevice,
     currentPeer: PeerDevice?,
     currentTunnel: TunnelConnectResp?
@@ -329,9 +414,17 @@ private suspend fun ensureUtilityTunnel(
     if (currentTunnel != null && currentPeer?.device_id == peer.device_id) {
         return currentTunnel
     }
-    val peerJson = NativeCore.json.encodeToString(PeerDevice.serializer(), peer)
+    if (currentTunnel != null) {
+        withContext(Dispatchers.IO) {
+            NativeCore.disconnectPeer(currentTunnel.session_id)
+        }
+    }
+    val envJson = NativeCore.json.encodeToString(
+        ConnectPeerEnvelopeDto.serializer(),
+        ConnectPeerEnvelopeDto.from(peer, config)
+    )
     val raw = withContext(Dispatchers.IO) {
-        NativeCore.connectPeer(passphrase, peerJson)
+        NativeCore.connectPeer(config.passphrase, envJson)
     }
     return runCatching {
         NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
@@ -343,6 +436,7 @@ private fun PeerCard(
     peer: PeerDevice,
     previewBitmap: Bitmap?,
     connecting: Boolean,
+    previewing: Boolean,
     busy: Boolean,
     onConnect: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -456,6 +550,13 @@ private fun PeerCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (peer.media_ready == false) {
+                        Text(
+                            "远端未启用媒体服务（仅支持文件与剪贴板）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD97706)
+                        )
+                    }
                 }
                 Button(
                     onClick = onConnect,
@@ -499,10 +600,14 @@ private fun PeerCard(
                 }
                 OutlinedButton(
                     onClick = onRefreshPreview,
-                    enabled = peer.online && !busy,
+                    enabled = peer.online && !busy && !previewing,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
+                    if (previewing) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }

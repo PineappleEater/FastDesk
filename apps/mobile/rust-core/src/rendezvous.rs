@@ -36,6 +36,10 @@ pub struct DiscoveredPeer {
     pub sidecar_port: u16,
     pub codec_summary: String,
     pub ssh_user: String,
+    #[serde(default)]
+    pub media_ready: Option<bool>,
+    #[serde(default)]
+    pub media_engine: String,
     pub updated_at: u64,
     pub online: bool,
     pub link_mode: String,
@@ -71,13 +75,11 @@ pub fn classify_announced_link(direct_addrs: &[String], relay_url: &str, online:
         if let Some(ip) = ip_opt {
             match ip {
                 IpAddr::V4(v4) => {
-                    if v4.is_private() || v4.is_loopback() || v4.is_link_local() {
+                    let o = v4.octets();
+                    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+                    let is_bench = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+                    if !is_cgnat && !is_bench && (v4.is_private() || v4.is_loopback() || v4.is_link_local()) {
                         return "lan".into();
-                    }
-                    // CGNAT 100.64.0.0/10 or routed institutional networks
-                    let octets = v4.octets();
-                    if octets[0] == 100 && (64..=127).contains(&octets[1]) {
-                        return "campus".into();
                     }
                     has_public = true;
                 }
@@ -118,10 +120,12 @@ pub async fn announce_self(
     };
     let url = format!("{base}/v1/rooms/{}/announce", keys.namespace_id());
     let client = build_http_client(8)?;
-    let resp = client
-        .post(&url)
-        .header("X-Invite-Code", invite_code.trim())
-        .json(&body)
+    let mut req = client.post(&url).json(&body);
+    let clean_invite = invite_code.trim();
+    if !clean_invite.is_empty() {
+        req = req.header("X-Invite-Code", clean_invite);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("POST {url} failed: {e}"))?;
@@ -146,9 +150,12 @@ pub async fn fetch_peers(
     }
     let url = format!("{base}/v1/rooms/{}/peers", keys.namespace_id());
     let client = build_http_client(8)?;
-    let resp = client
-        .get(&url)
-        .header("X-Invite-Code", invite_code.trim())
+    let mut req = client.get(&url);
+    let clean_invite = invite_code.trim();
+    if !clean_invite.is_empty() {
+        req = req.header("X-Invite-Code", clean_invite);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("GET {url} failed: {e}"))?;
@@ -177,18 +184,21 @@ pub async fn fetch_peers(
             continue;
         };
         let online = rec.updated_at == 0 || now.saturating_sub(rec.updated_at) <= 180;
-        let link_mode = classify_announced_link(&ann.direct_addrs, &ann.relay_url, online);
+        let relay_str = ann.relay_url.unwrap_or_default();
+        let link_mode = classify_announced_link(&ann.direct_addrs, &relay_str, online);
         out.push(DiscoveredPeer {
             device_id: ann.device_id,
             hostname: ann.hostname,
             os: ann.os,
             endpoint_id: ann.endpoint_id,
             direct_addrs: ann.direct_addrs,
-            relay_url: ann.relay_url,
+            relay_url: relay_str,
             media_port: ann.media_port,
             sidecar_port: ann.sidecar_port,
             codec_summary: ann.codec_summary,
-            ssh_user: ann.ssh_user,
+            ssh_user: ann.ssh_user.unwrap_or_default(),
+            media_ready: ann.media_ready,
+            media_engine: ann.media_engine,
             updated_at: rec.updated_at,
             online,
             link_mode,

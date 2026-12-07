@@ -3,21 +3,15 @@ import SwiftUI
 struct WorkspaceOnboardingView: View {
     @Binding var config: WorkspaceConfig
     @Binding var themePreference: ThemePreference
+    let onAddKnownPeer: (PeerDevice) -> Void
     let onJoinWorkspace: (String) -> Void
 
     @State private var revealPassphrase: Bool = false
     @State private var showScanner: Bool = false
     @State private var showQRGenerator: Bool = false
     @State private var errorMessage: String?
-
-    private var derivedNamespacePreview: String {
-        guard !config.passphrase.isEmpty,
-              let ns = try? RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
-        else {
-            return "未派生"
-        }
-        return "\(ns.prefix(8))…\(ns.suffix(6))"
-    }
+    @State private var derivedNamespacePreview: String = "未派生"
+    @State private var isJoining: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -33,9 +27,9 @@ struct WorkspaceOnboardingView: View {
                                 .foregroundColor(.accentColor)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("零知识加密工作区")
+                            Text("工作区与设备配对")
                                 .font(.headline)
-                            Text("PBKDF2 100k + BLAKE3 + ChaCha20Poly1305，服务端只见盲化房间号。")
+                            Text("设备名称与会话密钥均在本地派生加密，支持局域网与点对点直连。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -43,15 +37,15 @@ struct WorkspaceOnboardingView: View {
                     .padding(.vertical, 4)
                 }
 
-                Section("工作区密语与校验") {
+                Section("工作区密钥") {
                     HStack {
                         if revealPassphrase {
-                            TextField("输入或生成工作区密语", text: $config.passphrase)
+                            TextField("输入或生成工作区密钥", text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.body, design: .monospaced))
                         } else {
-                            SecureField("输入或生成工作区密语", text: $config.passphrase)
+                            SecureField("输入或生成工作区密钥", text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -69,33 +63,33 @@ struct WorkspaceOnboardingView: View {
                             config.passphrase = RustCoreBridge.generatePassphrase()
                             errorMessage = nil
                         } label: {
-                            Label("随机生成密语", systemImage: "wand.and.stars")
+                            Label("随机生成密钥", systemImage: "wand.and.stars")
                         }
                         Spacer()
-                        Text("房间指纹 \(derivedNamespacePreview)")
+                        Text("工作区标识 \(derivedNamespacePreview)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
 
-                    TextField("私有中继访问令牌（仅自建中继需要，留空默认直连）", text: $config.inviteCode)
+                    TextField("中继访问令牌（可选，留空使用直连）", text: $config.inviteCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
 
-                Section("P2P 与可选自建中继") {
-                    TextField("Rendezvous 服务地址（留空使用局域网与 P2P 直连）", text: $config.rendezvousURL)
+                Section("网络与自建中继（可选）") {
+                    TextField("Rendezvous 地址（可选）", text: $config.rendezvousURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.subheadline, design: .monospaced))
 
-                    TextField("私有中继 Relay 地址（可选）", text: $config.relayURL)
+                    TextField("Relay 中继地址（可选）", text: $config.relayURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.subheadline, design: .monospaced))
 
-                    SecureField("Sidecar Trust Token (办公侧通道鉴权)", text: $config.trustToken)
+                    SecureField("Sidecar 访问令牌（可选）", text: $config.trustToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
@@ -119,7 +113,7 @@ struct WorkspaceOnboardingView: View {
                             Spacer()
                         }
                     }
-                    .disabled(config.passphrase.isEmpty)
+                    .disabled(config.passphrase.isEmpty || isJoining)
 
                     Button {
                         showScanner = true
@@ -132,7 +126,7 @@ struct WorkspaceOnboardingView: View {
                     } label: {
                         Label("生成我的端到端二维码", systemImage: "qrcode")
                     }
-                    .disabled(config.passphrase.isEmpty)
+                    .disabled(config.passphrase.isEmpty || isJoining)
                 }
             }
             .navigationTitle("FastDesk Mobile")
@@ -159,12 +153,37 @@ struct WorkspaceOnboardingView: View {
             .sheet(isPresented: $showQRGenerator) {
                 QRGeneratorSheet(config: config)
             }
+            .task(id: config.passphrase) {
+                let pass = config.passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !pass.isEmpty else {
+                    derivedNamespacePreview = "未派生"
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 160_000_000)
+                guard !Task.isCancelled else { return }
+                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
+                   ns.count >= 16
+                {
+                    derivedNamespacePreview = "\(ns.prefix(8))…\(ns.suffix(6))"
+                } else {
+                    derivedNamespacePreview = "未派生"
+                }
+            }
         }
     }
 
     private func importScannedURI(_ uri: String) {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let parsed = try RustCoreBridge.parseQrURI(uri)
+            if trimmed.hasPrefix("fastdesk://relay") {
+                let relay = try RustCoreBridge.parseRelayURI(trimmed)
+                if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
+                if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
+                if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
+                errorMessage = nil
+                return
+            }
+            let parsed = try RustCoreBridge.parseQrURI(trimmed)
             config.passphrase = parsed.passphrase
             if !parsed.rendezvous_url.isEmpty {
                 config.rendezvousURL = parsed.rendezvous_url
@@ -172,7 +191,12 @@ struct WorkspaceOnboardingView: View {
             if !parsed.relay_url.isEmpty {
                 config.relayURL = parsed.relay_url
             }
-            config.inviteCode = parsed.invite_code
+            if !parsed.invite_code.isEmpty {
+                config.inviteCode = parsed.invite_code
+            }
+            if let directPeer = PeerDevice.fromQrPayload(parsed) {
+                onAddKnownPeer(directPeer)
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -180,12 +204,18 @@ struct WorkspaceOnboardingView: View {
     }
 
     private func joinNow() {
-        do {
-            let ns = try RustCoreBridge.deriveNamespaceId(passphrase: config.passphrase)
-            errorMessage = nil
-            onJoinWorkspace(ns)
-        } catch {
-            errorMessage = error.localizedDescription
+        guard !isJoining else { return }
+        isJoining = true
+        let pass = config.passphrase
+        Task { @MainActor in
+            defer { isJoining = false }
+            do {
+                let ns = try await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass)
+                errorMessage = nil
+                onJoinWorkspace(ns)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

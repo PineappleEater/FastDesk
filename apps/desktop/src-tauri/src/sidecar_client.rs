@@ -1,12 +1,14 @@
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
-use fastdesk_moonlight_client::{generate_pin, pair_with_host};
+use fastdesk_moonlight_client::{generate_pin, pair_with_host_auto};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn load_trust_token() -> Option<String> {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -23,33 +25,51 @@ pub fn load_trust_token_or_placeholder() -> String {
     load_trust_token().unwrap_or_else(|| "workspace-tunneled".to_string())
 }
 
+fn format_host_port(ip: &str, port: u16) -> String {
+    let clean = ip.trim().trim_matches(&['[', ']'][..]);
+    if clean.contains(':') {
+        format!("[{clean}]:{port}")
+    } else {
+        format!("{clean}:{port}")
+    }
+}
+
+fn sidecar_url(ip: &str, port: u16, path: &str) -> String {
+    format!("http://{}{path}", format_host_port(ip, port))
+}
+
 fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
+        // Disable keep-alive pooling: P2P Sidecar tunnel forces Connection: close per HTTP request,
+        // so pooling idle loopback sockets risks reusing half-closed TCP connections.
+        .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
 
+pub async fn fetch_sidecar_health(ip: &str, sidecar_port: u16) -> Option<Value> {
+    let client = build_http(2).ok()?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/health");
+    let resp = client.get(&url).send().await.ok()?;
+    let val = resp.json::<Value>().await.ok()?;
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 pub async fn is_sidecar_online(ip: &str, sidecar_port: u16) -> bool {
-    let Ok(client) = build_http(2) else {
-        return false;
-    };
-    let url = format!("http://{ip}:{sidecar_port}/v1/health");
-    let Ok(resp) = client.get(&url).send().await else {
-        return false;
-    };
-    let Ok(val) = resp.json::<Value>().await else {
-        return false;
-    };
-    val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+    fetch_sidecar_health(ip, sidecar_port).await.is_some()
 }
 
 pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
     let Ok(client) = build_http(2) else {
         return false;
     };
-    let url = format!("http://{ip}:{sidecar_port}/v1/health");
+    let url = sidecar_url(ip, sidecar_port, "/v1/health");
     let Ok(resp) = client.get(&url).send().await else {
         return false;
     };
@@ -66,6 +86,7 @@ pub async fn auto_pair_via_sidecar(
     media_port: u16,
     sidecar_port: u16,
     device_name: &str,
+    https_port_override: Option<u16>,
 ) -> Result<(), String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(15)?;
@@ -74,14 +95,15 @@ pub async fn auto_pair_via_sidecar(
     let ip_owned = ip.to_string();
     let pin_owned = pin.clone();
 
-    // Thread A: start standard Moonlight Gen7 pairing handshake (blocks at getservercert waiting for PIN)
+    // Thread A: start standard Moonlight Gen7 pairing handshake (blocks at getservercert waiting for PIN).
+    // Uses pair_with_host_auto so silent Sidecar pairing NEVER overwrites an existing pinned TLS cert.
     let pair_handle = tauri::async_runtime::spawn_blocking(move || {
-        pair_with_host(&ip_owned, media_port, &pin_owned)
+        pair_with_host_auto(&ip_owned, media_port, &pin_owned, https_port_override)
     });
 
     // Brief yield + retry loop so even a cold-start RSA-2048 keygen completes /pair?phrase=getservercert
     // before Sidecar submits the 4-digit PIN to localhost Apollo API.
-    let pair_url = format!("http://{ip}:{sidecar_port}/v1/auto-pair");
+    let pair_url = sidecar_url(ip, sidecar_port, "/v1/auto-pair");
     let mut last_err = String::new();
     let mut submitted = false;
     for attempt in 0..8 {
@@ -118,7 +140,7 @@ pub async fn auto_pair_via_sidecar(
         .map_err(|e| format!("pairing task panic: {e}"))??;
 
     // Immediately grant full permissions + virtual display via Sidecar -> Apollo /api/clients/update
-    let perm_url = format!("http://{ip}:{sidecar_port}/v1/grant-full-perm");
+    let perm_url = sidecar_url(ip, sidecar_port, "/v1/grant-full-perm");
     let perm_resp = client
         .post(&perm_url)
         .bearer_auth(&token)
@@ -143,7 +165,7 @@ pub async fn set_remote_privacy(ip: &str, sidecar_port: u16, enabled: bool) {
     let Ok(client) = build_http(3) else {
         return;
     };
-    let url = format!("http://{ip}:{sidecar_port}/v1/privacy");
+    let url = sidecar_url(ip, sidecar_port, "/v1/privacy");
     let _ = client
         .post(&url)
         .bearer_auth(&token)
@@ -192,10 +214,11 @@ fn record_clip_history(
         if g.first().map(|e| e.sha256.as_str()) == Some(payload.sha256.as_str()) {
             return;
         }
+        let short_sha: String = payload.sha256.chars().take(8).collect();
         g.insert(
             0,
             ClipHistoryEntry {
-                id: format!("{}-{}", ts_ms, &payload.sha256[..8.min(payload.sha256.len())]),
+                id: format!("{ts_ms}-{short_sha}"),
                 direction: direction.into(),
                 kind: payload.kind.clone(),
                 preview,
@@ -221,7 +244,7 @@ pub async fn push_clipboard_payload(
 ) -> Result<(), String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(8)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/clipboard");
+    let url = sidecar_url(ip, sidecar_port, "/v1/clipboard");
     let resp = client
         .post(&url)
         .bearer_auth(&token)
@@ -243,7 +266,7 @@ pub async fn fetch_preview(
 ) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(10)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/preview");
+    let url = sidecar_url(ip, sidecar_port, "/v1/preview");
     let resp = client
         .get(&url)
         .bearer_auth(&token)
@@ -277,7 +300,7 @@ pub async fn send_system_action(
 ) -> Result<(), String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/system-action");
+    let url = sidecar_url(ip, sidecar_port, "/v1/system-action");
     let resp = client
         .post(&url)
         .bearer_auth(&token)
@@ -295,7 +318,7 @@ pub async fn send_system_action(
 pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
+    let url = sidecar_url(ip, sidecar_port, "/v1/display-scale");
     let resp = client
         .get(&url)
         .bearer_auth(&token)
@@ -317,7 +340,7 @@ pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, Str
 pub async fn set_display_scale(ip: &str, sidecar_port: u16, percent: u32) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(5)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/display-scale");
+    let url = sidecar_url(ip, sidecar_port, "/v1/display-scale");
     let resp = client
         .post(&url)
         .bearer_auth(&token)
@@ -344,7 +367,7 @@ pub async fn list_remote_files(
 ) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(8)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/files/list");
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/list");
     let mut req = client.get(&url).bearer_auth(&token);
     if let Some(p) = path.as_deref().filter(|s| !s.trim().is_empty()) {
         req = req.query(&[("path", p)]);
@@ -374,7 +397,7 @@ pub async fn upload_remote_file(
 ) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(120)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/files/upload");
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/upload");
     let resp = client
         .post(&url)
         .bearer_auth(&token)
@@ -403,8 +426,8 @@ pub async fn download_remote_file(
 ) -> Result<u64, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(120)?;
-    let url = format!("http://{ip}:{sidecar_port}/v1/files/download");
-    let resp = client
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/download");
+    let mut resp = client
         .get(&url)
         .bearer_auth(&token)
         .query(&[("path", remote_path)])
@@ -415,17 +438,44 @@ pub async fn download_remote_file(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!("下载失败: {body}"));
     }
-    let bytes = resp
-        .bytes()
+    use tokio::io::AsyncWriteExt;
+    let tmp_path = {
+        let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut os = local_save_path.as_os_str().to_os_string();
+        os.push(format!(".fdpart.{}.{}", std::process::id(), seq));
+        std::path::PathBuf::from(os)
+    };
+    let mut file = tokio::fs::File::create(&tmp_path)
         .await
-        .map_err(|e| format!("读取下载数据失败: {e}"))?;
-    let len = bytes.len() as u64;
-    let dest = local_save_path.to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || fs::write(&dest, &bytes))
-        .await
-        .map_err(|e| format!("写入本地文件任务失败: {e}"))?
-        .map_err(|e| format!("写入本地文件失败: {e}"))?;
-    Ok(len)
+        .map_err(|e| format!("创建本地文件失败: {e}"))?;
+    let mut total: u64 = 0;
+    let stream_res: Result<(), String> = async {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取下载数据流失败: {e}"))?
+        {
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("写入本地文件失败: {e}"))?;
+            total += chunk.len() as u64;
+        }
+        file.flush()
+            .await
+            .map_err(|e| format!("刷新本地文件失败: {e}"))?;
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if let Err(e) = stream_res {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+    if let Err(e) = tokio::fs::rename(&tmp_path, local_save_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(format!("保存本地文件失败: {e}"));
+    }
+    Ok(total)
 }
 
 /// Spawn bidirectional text + image (PNG) clipboard sync while stream session is active.
@@ -462,7 +512,7 @@ pub fn spawn_clipboard_sync(
             // 1. Push local Mac clipboard changes -> Windows Sidecar
             if let Ok(Some(local)) = tauri::async_runtime::spawn_blocking(read_clipboard).await {
                 if local.sha256 != last_local_sha && local.sha256 != last_remote_sha {
-                    let url = format!("http://{ip}:{sidecar_port}/v1/clipboard");
+                    let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
                     if let Ok(resp) = client
                         .post(&url)
                         .bearer_auth(&token)
@@ -487,12 +537,12 @@ pub fn spawn_clipboard_sync(
             }
 
             // 2. Pull remote Windows clipboard changes -> Mac clipboard
-            let url = if last_remote_sha.is_empty() {
-                format!("http://{ip}:{sidecar_port}/v1/clipboard")
-            } else {
-                format!("http://{ip}:{sidecar_port}/v1/clipboard?since_sha={last_remote_sha}")
-            };
-            if let Ok(resp) = client.get(&url).bearer_auth(&token).send().await {
+            let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
+            let mut req = client.get(&url).bearer_auth(&token);
+            if !last_remote_sha.is_empty() {
+                req = req.query(&[("since_sha", last_remote_sha.as_str())]);
+            }
+            if let Ok(resp) = req.send().await {
                 if let Ok(data) = resp.json::<ClipGetResp>().await {
                     if data.changed {
                         if let Some(payload) = data.payload {
@@ -542,7 +592,7 @@ mod live_tests {
             println!("Before: paired={} https_port={}", before.paired, before.https_port);
 
             if !before.paired {
-                auto_pair_via_sidecar(&ip, media_port, sidecar_port, "FastDesk-Mac")
+                auto_pair_via_sidecar(&ip, media_port, sidecar_port, "FastDesk-Mac", None)
                     .await
                     .expect("auto_pair_via_sidecar failed");
                 println!("Zero-browser auto-pair + full-perm grant SUCCEEDED!");

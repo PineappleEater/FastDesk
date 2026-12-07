@@ -4,6 +4,48 @@ export type MouseMode = "free_absolute" | "locked_relative";
 export type KeymapMode = "office_smart" | "passthrough";
 export type ThemeMode = "system" | "light" | "dark";
 export type ScaleMode = "fit" | "actual" | "fill";
+export type RouteKind =
+  | "auto"
+  | "lan_direct"
+  | "p2p_direct"
+  | "tailscale"
+  | "p2p_relay";
+
+export interface RouteCandidate {
+  id: string;
+  kind: RouteKind;
+  label: string;
+  target: string;
+  detail: string;
+  link_mode: string;
+  available: boolean;
+  rtt_ms: number | null;
+  media_port: number;
+  sidecar_port: number;
+  relay_url?: string | null;
+  relay_region?: string;
+  direct_addrs?: string[];
+}
+
+export interface BetterRouteEvent {
+  route_kind: RouteKind;
+  route_label: string;
+  link_mode: string;
+  rtt_ms: number | null;
+  current_label: string;
+  current_rtt_ms: number | null;
+  detail: string;
+}
+
+export interface RouteSwitchedEvent {
+  route_kind: RouteKind;
+  route_label: string;
+  link_mode: string;
+  rtt_ms: number | null;
+  bitrate_kbps: number;
+  auto_triggered: boolean;
+  seamless: boolean;
+}
 
 export interface PeerDevice {
   id: string;
@@ -24,6 +66,8 @@ export interface PeerDevice {
   direct_addrs?: string[];
   relay_url?: string | null;
   ssh_user?: string | null;
+  routes?: RouteCandidate[];
+  preferred_route?: RouteKind;
 }
 
 export interface KnownPeer {
@@ -49,6 +93,8 @@ export interface WorkspaceConfig {
   strict_peer_allowlist: boolean;
   trusted_endpoint_ids: string[];
   known_peers: KnownPeer[];
+  auto_switch_better_route?: boolean;
+  peer_route_prefs?: Record<string, RouteKind>;
 }
 
 export interface PassphraseStrength {
@@ -84,6 +130,7 @@ export interface StreamConfig {
   keymap_mode: KeymapMode;
   virtual_display: boolean;
   privacy_screen: boolean;
+  preferred_route?: RouteKind;
 }
 
 export interface StreamTelemetry {
@@ -115,6 +162,13 @@ export interface StreamTelemetry {
   relay_region: string;
   target_fps: number;
   target_bitrate_kbps: number;
+  active_route_kind?: string;
+  active_route_label?: string;
+  active_rtt_ms?: number | null;
+  auto_switch_better_route?: boolean;
+  audio_muted?: boolean;
+  host_muted?: boolean;
+  auto_lock_on_disconnect?: boolean;
 }
 
 export interface RemoteFileEntry {

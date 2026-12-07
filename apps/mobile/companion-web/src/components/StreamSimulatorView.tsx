@@ -193,7 +193,7 @@ export function StreamSimulatorView({
                   flexShrink: 0,
                 }}
               >
-                {peer.link_mode === "relay" ? "加密中继" : "P2P 直连"} {peer.rtt_ms ?? 12}ms
+                {peer.link_mode === "relay" ? "加密中继" : "P2P 直连"}{peer.rtt_ms != null ? ` ${peer.rtt_ms}ms` : ""}
               </span>
             </div>
             <div className="mono" style={{ fontSize: 9.5, opacity: 0.72 }}>
@@ -250,6 +250,7 @@ export function StreamSimulatorView({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onWheel={handleWheel}
       >
         <div
@@ -465,13 +466,11 @@ export function StreamSimulatorView({
             </button>
             <button
               className={`kbd-chip ${stickyWin ? "active" : ""}`}
-              onClick={() => {
-                setStickyWin((v) => !v);
-                onShortcutAction("win");
-              }}
+              onClick={() => setStickyWin((v) => !v)}
             >
               Win
             </button>
+            <button className="kbd-chip" onClick={() => onShortcutAction("win")}>⊞ 开始</button>
             <button className="kbd-chip" onClick={() => onShortcutAction("esc")}>Esc</button>
             <button className="kbd-chip" onClick={() => onShortcutAction("tab")}>Tab</button>
             <button className="kbd-chip" onClick={() => onShortcutAction("del")}>Del</button>

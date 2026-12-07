@@ -1,4 +1,60 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    #[default]
+    Auto,
+    LanDirect,
+    P2pDirect,
+    Tailscale,
+    P2pRelay,
+}
+
+impl RouteKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RouteKind::Auto => "auto",
+            RouteKind::LanDirect => "lan_direct",
+            RouteKind::P2pDirect => "p2p_direct",
+            RouteKind::Tailscale => "tailscale",
+            RouteKind::P2pRelay => "p2p_relay",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            RouteKind::Auto => "自动优选",
+            RouteKind::LanDirect => "局域网直连",
+            RouteKind::P2pDirect => "FastDesk P2P",
+            RouteKind::Tailscale => "Tailscale 直连",
+            RouteKind::P2pRelay => "加密中继",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteCandidate {
+    pub id: String,
+    pub kind: RouteKind,
+    pub label: String,
+    pub target: String,
+    pub detail: String,
+    pub link_mode: String, // "lan" | "campus" | "direct" | "tailscale" | "relay"
+    pub available: bool,
+    pub rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub media_port: u16,
+    #[serde(default)]
+    pub sidecar_port: u16,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub relay_region: String,
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +113,8 @@ pub struct HostCapabilities {
     pub av1_10bit: bool,
     pub virtual_display: bool,
     pub privacy_screen: bool,
+    #[serde(default)]
+    pub preferred_route: RouteKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +144,10 @@ pub struct PeerDevice {
     pub relay_url: Option<String>,
     #[serde(default)]
     pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub routes: Vec<RouteCandidate>,
+    #[serde(default)]
+    pub preferred_route: RouteKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,6 +182,10 @@ pub struct WorkspaceConfig {
     pub trusted_endpoint_ids: Vec<String>,
     #[serde(default)]
     pub known_peers: Vec<KnownPeer>,
+    #[serde(default)]
+    pub auto_switch_better_route: bool,
+    #[serde(default)]
+    pub peer_route_prefs: HashMap<String, RouteKind>,
 }
 
 impl Default for WorkspaceConfig {
@@ -137,6 +203,8 @@ impl Default for WorkspaceConfig {
             strict_peer_allowlist: false,
             trusted_endpoint_ids: Vec::new(),
             known_peers: Vec::new(),
+            auto_switch_better_route: false,
+            peer_route_prefs: HashMap::new(),
         }
     }
 }
@@ -163,6 +231,10 @@ pub struct DeviceAnnouncement {
     #[serde(default)]
     pub codec_summary: String,
     #[serde(default)]
+    pub media_ready: Option<bool>,
+    #[serde(default)]
+    pub media_engine: String,
+    #[serde(default)]
     pub ssh_user: Option<String>,
     #[serde(default)]
     pub updated_at: u64,
@@ -183,6 +255,8 @@ pub struct StreamConfig {
     pub keymap_mode: KeymapMode,
     pub virtual_display: bool,
     pub privacy_screen: bool,
+    #[serde(default)]
+    pub preferred_route: RouteKind,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -226,6 +300,20 @@ pub struct StreamTelemetry {
     pub target_fps: u32,
     #[serde(default)]
     pub target_bitrate_kbps: u32,
+    #[serde(default)]
+    pub active_route_kind: String,
+    #[serde(default)]
+    pub active_route_label: String,
+    #[serde(default)]
+    pub active_rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub auto_switch_better_route: bool,
+    #[serde(default)]
+    pub audio_muted: bool,
+    #[serde(default)]
+    pub host_muted: bool,
+    #[serde(default)]
+    pub auto_lock_on_disconnect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

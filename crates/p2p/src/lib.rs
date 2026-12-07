@@ -1,11 +1,16 @@
 use crate::crypto::{derive_workspace_keys, WorkspaceKeys};
 use crate::lan::LanBeacon;
 use crate::rendezvous::{announce_self, fetch_workspace_peers};
-use crate::tunnel::{spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge};
-use fastdesk_proto::{DeviceAnnouncement, OsKind, PeerDevice, WorkspaceConfig};
+use crate::tunnel::{
+    spawn_host_acceptor_tracked, HostTunnelConfig, NodeOptions, P2pNode, PrewarmedTunnel,
+    TunnelBridge, TunnelDialMode,
+};
+use fastdesk_proto::{
+    DeviceAnnouncement, OsKind, PeerDevice, RouteCandidate, RouteKind, WorkspaceConfig,
+};
 use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -15,21 +20,26 @@ pub mod rendezvous;
 pub mod tunnel;
 
 /// Probe local loopback for active host encoder (`27989` Apollo/FastDesk or `47989` Sunshine).
-pub fn detect_local_media_port() -> u16 {
-    for port in [27989u16, 47989u16] {
+/// Returns `(ready, engine_name, active_or_default_port)`.
+pub fn detect_local_media_status() -> (bool, &'static str, u16) {
+    for (port, name) in [(27989u16, "Apollo"), (47989u16, "Sunshine")] {
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
-            return port;
+            return (true, name, port);
         }
     }
     #[cfg(target_os = "windows")]
     {
-        27989
+        (false, "none", 27989)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        47989
+        (false, "none", 47989)
     }
+}
+
+pub fn detect_local_media_port() -> u16 {
+    detect_local_media_status().2
 }
 
 fn relay_region_from_url(url: &str) -> String {
@@ -47,12 +57,31 @@ pub struct P2pRuntime {
     pub node: P2pNode,
     pub cfg: AsyncMutex<WorkspaceConfig>,
     pub host_cfg_slot: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
+    pub active_host_conns: Arc<StdMutex<Vec<iroh::endpoint::Connection>>>,
     pub tunnels: AsyncMutex<HashMap<String, Arc<TunnelBridge>>>,
+    pub install_lock: AsyncMutex<()>,
     pub cached_peers: AsyncMutex<Vec<(DeviceAnnouncement, Instant)>>,
     pub lan_beacon: AsyncMutex<Option<LanBeacon>>,
     pub local_sidecar_token: AsyncMutex<Option<String>>,
     pub local_media_port: AsyncMutex<u16>,
     _accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for P2pRuntime {
+    fn drop(&mut self) {
+        self._accept_task.abort();
+        if let Ok(mut g) = self.active_host_conns.lock() {
+            for c in g.drain(..) {
+                c.close(0u32.into(), b"runtime_shutdown");
+            }
+        }
+        let ep = self.node.endpoint.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                ep.close().await;
+            });
+        }
+    }
 }
 
 impl P2pRuntime {
@@ -80,17 +109,28 @@ impl P2pRuntime {
         .await?;
 
         let host_slot = Arc::new(AsyncMutex::new(None));
-        let accept_task = spawn_host_acceptor(node.endpoint.clone(), Arc::clone(&host_slot));
+        let active_conns = Arc::new(StdMutex::new(Vec::new()));
+        let accept_task = spawn_host_acceptor_tracked(
+            node.endpoint.clone(),
+            Arc::clone(&host_slot),
+            Arc::clone(&active_conns),
+        );
+
+        let initial_port = tokio::task::spawn_blocking(detect_local_media_port)
+            .await
+            .unwrap_or(27989);
 
         let rt = Arc::new(Self {
             node,
             cfg: AsyncMutex::new(cfg.clone()),
             host_cfg_slot: host_slot,
+            active_host_conns: active_conns,
             tunnels: AsyncMutex::new(HashMap::new()),
+            install_lock: AsyncMutex::new(()),
             cached_peers: AsyncMutex::new(Vec::new()),
             lan_beacon: AsyncMutex::new(None),
             local_sidecar_token: AsyncMutex::new(sidecar_token),
-            local_media_port: AsyncMutex::new(detect_local_media_port()),
+            local_media_port: AsyncMutex::new(initial_port),
             _accept_task: accept_task,
         });
 
@@ -103,21 +143,41 @@ impl P2pRuntime {
     }
 
     pub async fn set_local_sidecar_token(&self, token: Option<String>) {
-        *self.local_sidecar_token.lock().await = token;
+        *self.local_sidecar_token.lock().await = token.clone();
+        if let Some(ref mut hcfg) = *self.host_cfg_slot.lock().await {
+            hcfg.sidecar_trust_token = token;
+        }
+    }
+
+    pub async fn refresh_local_media_status(&self) -> (bool, &'static str, u16) {
+        let st = tokio::task::spawn_blocking(detect_local_media_status)
+            .await
+            .unwrap_or((false, "none", 27989));
+        *self.local_media_port.lock().await = st.2;
+        st
     }
 
     pub async fn refresh_local_media_port(&self) -> u16 {
-        let port = detect_local_media_port();
-        *self.local_media_port.lock().await = port;
-        port
+        self.refresh_local_media_status().await.2
     }
 
-    fn build_announcement(&self, cfg: &WorkspaceConfig, media_port: u16) -> DeviceAnnouncement {
+    fn build_announcement(
+        &self,
+        cfg: &WorkspaceConfig,
+        media_ready: bool,
+        media_engine: &str,
+        media_port: u16,
+    ) -> DeviceAnnouncement {
         let ep = self.node.endpoint_id().to_string();
         let default_name = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_else(|_| "FastDesk-Device".into());
+        let codec_summary = if media_ready {
+            format!("HEVC 10-bit 4:4:4 · {media_engine}")
+        } else {
+            "未检测到媒体服务（仅文件/剪贴板）".into()
+        };
         DeviceAnnouncement {
             device_id: ep.clone(),
             hostname: if cfg.device_name.trim().is_empty() {
@@ -135,7 +195,9 @@ impl P2pRuntime {
             },
             media_port,
             sidecar_port: 27995,
-            codec_summary: "HEVC 10-bit 4:4:4 · 双向终端".into(),
+            codec_summary,
+            media_ready: Some(media_ready),
+            media_engine: media_engine.to_string(),
             ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
             updated_at: 0,
         }
@@ -143,17 +205,37 @@ impl P2pRuntime {
 
     pub async fn local_announcement(&self) -> DeviceAnnouncement {
         let cfg = self.cfg.lock().await.clone();
-        let media_port = self.refresh_local_media_port().await;
-        self.build_announcement(&cfg, media_port)
+        let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
+        self.build_announcement(&cfg, media_ready, media_engine, media_port)
+    }
+
+    pub async fn close_all_tunnels(&self) {
+        let old: Vec<Arc<TunnelBridge>> = {
+            let mut g = self.tunnels.lock().await;
+            g.drain().map(|(_, b)| b).collect()
+        };
+        for b in old {
+            b.close().await;
+        }
+    }
+
+    pub fn close_incoming_host_conns(&self) {
+        if let Ok(mut g) = self.active_host_conns.lock() {
+            for c in g.drain(..) {
+                c.close(1u32.into(), b"config_changed");
+            }
+        }
     }
 
     pub async fn apply_config(&self, cfg: WorkspaceConfig) -> Result<(), String> {
         *self.cfg.lock().await = cfg.clone();
-        self.tunnels.lock().await.clear();
+        self.close_all_tunnels().await;
 
-        let media_port = self.refresh_local_media_port().await;
+        let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
         let sidecar_tok = self.local_sidecar_token.lock().await.clone();
 
+        // Update host_cfg_slot FIRST, then close existing incoming connections so no peer
+        // can authenticate against revoked credentials/allowlist during the reload window.
         if cfg.host_mode_enabled && !cfg.passphrase.trim().is_empty() {
             let keys = derive_workspace_keys(&cfg.passphrase)?;
             let mut hcfg =
@@ -167,6 +249,7 @@ impl P2pRuntime {
         } else {
             *self.host_cfg_slot.lock().await = None;
         }
+        self.close_incoming_host_conns();
 
         // Restart persistent encrypted LAN mDNS beacon & browser
         let mut beacon_guard = self.lan_beacon.lock().await;
@@ -174,7 +257,7 @@ impl P2pRuntime {
         if cfg.enable_lan_mdns && !cfg.passphrase.trim().is_empty() {
             if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
                 let self_ann = if cfg.host_mode_enabled {
-                    Some(self.build_announcement(&cfg, media_port))
+                    Some(self.build_announcement(&cfg, media_ready, media_engine, media_port))
                 } else {
                     None
                 };
@@ -234,7 +317,9 @@ impl P2pRuntime {
                 },
                 media_port: kp.media_port,
                 sidecar_port: kp.sidecar_port,
-                codec_summary: "HEVC 10-bit 4:4:4 · P2P 直连".into(),
+                codec_summary: "P2P 已绑定设备".into(),
+                media_ready: None,
+                media_engine: String::new(),
                 ssh_user: None,
                 updated_at: 0,
             };
@@ -256,12 +341,19 @@ impl P2pRuntime {
 
         // 3. LAN mDNS encrypted peers (works with zero internet & zero relay!)
         if cfg.enable_lan_mdns {
-            let lan_list = {
+            let lan_snapshot = {
                 let guard = self.lan_beacon.lock().await;
-                if let Some(ref b) = *guard {
-                    b.snapshot(Duration::from_secs(60))
-                } else {
-                    lan::scan_lan_once(&keys, Duration::from_millis(280))
+                guard.as_ref().map(|b| b.snapshot(Duration::from_secs(60)))
+            };
+            let lan_list = match lan_snapshot {
+                Some(list) => list,
+                None => {
+                    let keys_bg = keys.clone();
+                    tokio::task::spawn_blocking(move || {
+                        lan::scan_lan_once(&keys_bg, Duration::from_millis(280))
+                    })
+                    .await
+                    .unwrap_or_default()
                 }
             };
             for mut ann in lan_list {
@@ -280,6 +372,24 @@ impl P2pRuntime {
                         }
                         if existing.hostname.is_empty() {
                             existing.hostname = ann.hostname.clone();
+                        }
+                        if ann.media_port > 0 {
+                            existing.media_port = ann.media_port;
+                        }
+                        if ann.sidecar_port > 0 {
+                            existing.sidecar_port = ann.sidecar_port;
+                        }
+                        if ann.ssh_user.is_some() {
+                            existing.ssh_user = ann.ssh_user.clone();
+                        }
+                        if ann.media_ready.is_some() {
+                            existing.media_ready = ann.media_ready;
+                        }
+                        if !ann.media_engine.is_empty() {
+                            existing.media_engine = ann.media_engine.clone();
+                        }
+                        if !ann.codec_summary.is_empty() {
+                            existing.codec_summary = ann.codec_summary.clone();
                         }
                         *label = "局域网直连".into();
                     })
@@ -301,24 +411,111 @@ impl P2pRuntime {
         let region = relay_region_from_url(&cfg.relay_url);
         let tunnels_guard = self.tunnels.lock().await;
         for (_, (ann, transport_label)) in by_id {
-            let tunnel_st = tunnels_guard.get(&ann.endpoint_id).map(|b| b.path_status());
-            let (link_mode, rtt_ms) = match tunnel_st {
-                Some(st) => (st.link_mode, st.rtt_ms),
+            let live_bridge = tunnels_guard
+                .get(&ann.endpoint_id)
+                .filter(|b| !b.is_closed());
+            let tunnel_st = live_bridge.map(|b| b.path_status());
+            let dial_mode = live_bridge.map(|b| b.dial_mode());
+
+            let (link_mode, rtt_ms, direct_detail) = match &tunnel_st {
+                Some(st) => {
+                    let det = st
+                        .remote_addr
+                        .clone()
+                        .unwrap_or_else(|| "已建立加密中继隧道".into());
+                    (st.link_mode.clone(), st.rtt_ms, det)
+                }
                 None => {
-                    let has_lan = ann.direct_addrs.iter().any(|a| a.starts_with("192.168."));
-                    let has_campus = ann
-                        .direct_addrs
-                        .iter()
-                        .any(|a| a.starts_with("10.") || a.starts_with("172."));
-                    if has_lan {
-                        ("lan".into(), Some(2))
-                    } else if has_campus {
-                        ("campus".into(), Some(5))
-                    } else {
-                        ("direct".into(), None)
-                    }
+                    let short_ep: String = ann.endpoint_id.chars().take(10).collect();
+                    ("direct".into(), None, format!("QUIC 端到端 · {short_ep}…"))
                 }
             };
+
+            let eff_relay_url = if cfg.direct_only {
+                None
+            } else {
+                ann.relay_url.clone().or_else(|| {
+                    let u = cfg.relay_url.trim();
+                    if u.is_empty() {
+                        None
+                    } else {
+                        Some(u.to_string())
+                    }
+                })
+            };
+
+            let mut routes = Vec::new();
+            let p2p_direct_rtt = tunnel_st
+                .as_ref()
+                .filter(|st| !st.is_relay)
+                .and_then(|st| st.rtt_ms);
+            let p2p_direct_mode = tunnel_st
+                .as_ref()
+                .filter(|st| !st.is_relay)
+                .map(|st| st.link_mode.clone())
+                .unwrap_or_else(|| "direct".into());
+            routes.push(RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: ann.endpoint_id.clone(),
+                detail: if tunnel_st.as_ref().map(|s| !s.is_relay).unwrap_or(false) {
+                    direct_detail
+                } else {
+                    "QUIC 打洞直连（端到端加密）".into()
+                },
+                link_mode: p2p_direct_mode,
+                available: true,
+                rtt_ms: p2p_direct_rtt,
+                media_port: ann.media_port,
+                sidecar_port: ann.sidecar_port,
+                relay_url: eff_relay_url.clone(),
+                relay_region: "p2p-direct".into(),
+                direct_addrs: ann.direct_addrs.clone(),
+            });
+
+            let relay_rtt = tunnel_st
+                .as_ref()
+                .filter(|st| st.is_relay || dial_mode == Some(TunnelDialMode::RelayOnly))
+                .and_then(|st| st.rtt_ms);
+            let relay_label = if eff_relay_url.is_some() {
+                "私有中继 (Relay)".into()
+            } else {
+                "加密中继 (Relay)".into()
+            };
+            let relay_reg = if eff_relay_url.is_some() {
+                "custom-relay".into()
+            } else {
+                "iroh-relay".into()
+            };
+            routes.push(RouteCandidate {
+                id: "p2p_relay".into(),
+                kind: RouteKind::P2pRelay,
+                label: relay_label,
+                target: ann.endpoint_id.clone(),
+                detail: if cfg.direct_only {
+                    "已启用「仅使用点对点直连」".into()
+                } else if let Some(ref u) = eff_relay_url {
+                    format!("经自建节点 {u}")
+                } else {
+                    "QUIC 端到端加密中继转发".into()
+                },
+                link_mode: "relay".into(),
+                available: !cfg.direct_only,
+                rtt_ms: relay_rtt,
+                media_port: ann.media_port,
+                sidecar_port: ann.sidecar_port,
+                relay_url: eff_relay_url.clone(),
+                relay_region: relay_reg,
+                direct_addrs: Vec::new(),
+            });
+
+            let pref = cfg
+                .peer_route_prefs
+                .get(&ann.hostname.to_lowercase())
+                .copied()
+                .unwrap_or(RouteKind::Auto);
+            let apollo_ready = ann.media_ready.unwrap_or(ann.os == OsKind::Windows);
 
             out.push(PeerDevice {
                 id: ann.endpoint_id.clone(),
@@ -329,9 +526,13 @@ impl P2pRuntime {
                 sidecar_port: ann.sidecar_port,
                 online: true,
                 is_self: false,
-                apollo_ready: true,
+                apollo_ready,
                 codec_summary: if ann.codec_summary.is_empty() {
-                    "HEVC 10-bit 4:4:4 · P2P".into()
+                    if apollo_ready {
+                        "HEVC 10-bit 4:4:4 · P2P".into()
+                    } else {
+                        "未检测到媒体服务（仅文件/剪贴板）".into()
+                    }
                 } else {
                     ann.codec_summary.clone()
                 },
@@ -341,13 +542,170 @@ impl P2pRuntime {
                 rtt_ms,
                 endpoint_id: Some(ann.endpoint_id),
                 direct_addrs: ann.direct_addrs,
-                relay_url: if cfg.direct_only { None } else { ann.relay_url },
+                relay_url: eff_relay_url,
                 ssh_user: ann.ssh_user,
+                routes,
+                preferred_route: pref,
             });
         }
         drop(tunnels_guard);
 
         out
+    }
+
+    async fn peer_dial_hints(&self, endpoint_id: &str) -> (Vec<String>, Option<String>) {
+        let cfg = self.cfg.lock().await.clone();
+        let from_cache = {
+            let cache = self.cached_peers.lock().await;
+            cache
+                .iter()
+                .find(|(a, _)| a.endpoint_id == endpoint_id)
+                .map(|(a, _)| (a.direct_addrs.clone(), a.relay_url.clone()))
+        };
+        if let Some((addrs, r)) = from_cache {
+            let eff_r = if cfg.direct_only {
+                None
+            } else {
+                r.or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+            };
+            return (addrs, eff_r);
+        }
+        if let Some(kp) = cfg.known_peers.iter().find(|k| k.endpoint_id == endpoint_id) {
+            let eff_r = if cfg.direct_only {
+                None
+            } else {
+                kp.relay_url
+                    .clone()
+                    .or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+            };
+            return (kp.direct_addrs.clone(), eff_r);
+        }
+        let eff_r = if cfg.direct_only {
+            None
+        } else {
+            Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty())
+        };
+        (Vec::new(), eff_r)
+    }
+
+    pub async fn prewarm_tunnel_for_peer(
+        &self,
+        endpoint_id: &str,
+        dial_mode: TunnelDialMode,
+    ) -> Result<PrewarmedTunnel, String> {
+        let cfg = self.cfg.lock().await.clone();
+        let keys = derive_workspace_keys(&cfg.passphrase)?;
+        let (direct_addrs, relay_url) = self.peer_dial_hints(endpoint_id).await;
+        TunnelBridge::prewarm_connect(
+            &self.node,
+            endpoint_id,
+            &direct_addrs,
+            relay_url.as_deref(),
+            &keys.auth_key,
+            dial_mode,
+        )
+        .await
+    }
+
+    pub async fn install_prewarmed_tunnel(
+        &self,
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        self.install_prewarmed_tunnel_inner(prewarmed, media_port, sidecar_port, false)
+            .await
+    }
+
+    /// Install a prewarmed tunnel for an exclusive streaming session: closes all other idle
+    /// peer bridges first so loopback media TCP/UDP ports (27984/28010/27998-28000) cannot
+    /// collide with another peer, and enforces exact media port bindings.
+    pub async fn install_prewarmed_tunnel_for_stream(
+        &self,
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        self.install_prewarmed_tunnel_inner(prewarmed, media_port, sidecar_port, true)
+            .await
+    }
+
+    async fn install_prewarmed_tunnel_inner(
+        &self,
+        prewarmed: PrewarmedTunnel,
+        media_port: u16,
+        sidecar_port: u16,
+        exclusive_stream: bool,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        let _install_guard = self.install_lock.lock().await;
+        let ep_id = prewarmed.host_endpoint_id.clone();
+        let req_mode = prewarmed.dial_mode;
+        // For non-exclusive utility callers, re-check if a live compatible bridge was installed while
+        // we were prewarming so we never evict an active streaming session's TunnelBridge!
+        if !exclusive_stream {
+            let reused = {
+                let guard = self.tunnels.lock().await;
+                guard.get(&ep_id).and_then(|existing| {
+                    let mode_compatible = match (existing.dial_mode(), req_mode) {
+                        (_, TunnelDialMode::Auto) => true,
+                        (a, b) if a == b => true,
+                        (TunnelDialMode::Auto, TunnelDialMode::DirectPreferred) => {
+                            !existing.path_status().is_relay
+                        }
+                        _ => false,
+                    };
+                    if !existing.is_closed() && mode_compatible {
+                        let st = existing.path_status();
+                        Some((
+                            existing.local_ip.clone(),
+                            st.link_mode,
+                            st.rtt_ms,
+                            Arc::clone(existing),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(res) = reused {
+                prewarmed.close();
+                return Ok(res);
+            }
+        }
+        // Close conflicting bridges BEFORE activating so 127.0.0.1 media TCP/UDP ports are released cleanly.
+        let to_close: Vec<Arc<TunnelBridge>> = {
+            let mut guard = self.tunnels.lock().await;
+            if exclusive_stream {
+                guard.drain().map(|(_, br)| br).collect()
+            } else if let Some(old) = guard.remove(&ep_id) {
+                vec![old]
+            } else {
+                Vec::new()
+            }
+        };
+        for old_br in to_close {
+            old_br.close().await;
+        }
+        let bridge = if exclusive_stream {
+            TunnelBridge::activate_prewarmed_strict(prewarmed, media_port, sidecar_port).await?
+        } else {
+            TunnelBridge::activate_prewarmed(prewarmed, media_port, sidecar_port).await?
+        };
+        let st = bridge.path_status();
+        let local_ip = bridge.local_ip.clone();
+        let bridge_arc = Arc::new(bridge);
+        self.tunnels
+            .lock()
+            .await
+            .insert(ep_id, Arc::clone(&bridge_arc));
+        Ok((local_ip, st.link_mode, st.rtt_ms, bridge_arc))
+    }
+
+    pub async fn drop_tunnel_for_peer(&self, endpoint_id: &str) {
+        let old = self.tunnels.lock().await.remove(endpoint_id);
+        if let Some(old_br) = old {
+            old_br.close().await;
+        }
     }
 
     pub async fn ensure_tunnel_for_peer(
@@ -356,68 +714,71 @@ impl P2pRuntime {
         media_port: u16,
         sidecar_port: u16,
     ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
-        {
-            let mut guard = self.tunnels.lock().await;
-            if let Some(existing) = guard.get(endpoint_id) {
-                let st = existing.path_status();
-                return Ok((
-                    existing.local_ip.clone(),
-                    st.link_mode,
-                    st.rtt_ms,
-                    Arc::clone(existing),
-                ));
-            }
-            let _ = &mut guard;
-        }
-
-        let cfg = self.cfg.lock().await.clone();
-        let keys = derive_workspace_keys(&cfg.passphrase)?;
-
-        let (direct_addrs, relay_url) = {
-            let cache = self.cached_peers.lock().await;
-            cache
-                .iter()
-                .find(|(a, _)| a.endpoint_id == endpoint_id)
-                .map(|(a, _)| (a.direct_addrs.clone(), a.relay_url.clone()))
-                .unwrap_or_default()
-        };
-
-        let bridge = TunnelBridge::connect(
-            &self.node,
+        self.ensure_tunnel_for_peer_with_mode(
             endpoint_id,
-            &direct_addrs,
-            if cfg.direct_only {
-                None
-            } else {
-                relay_url.as_deref()
-            },
-            &keys.auth_key,
             media_port,
             sidecar_port,
+            TunnelDialMode::Auto,
         )
-        .await?;
+        .await
+    }
 
-        let st = bridge.path_status();
-        let local_ip = bridge.local_ip.clone();
-        let bridge_arc = Arc::new(bridge);
-        self.tunnels
-            .lock()
+    pub async fn ensure_tunnel_for_peer_with_mode(
+        &self,
+        endpoint_id: &str,
+        media_port: u16,
+        sidecar_port: u16,
+        dial_mode: TunnelDialMode,
+    ) -> Result<(String, String, Option<u32>, Arc<TunnelBridge>), String> {
+        let stale_old = {
+            let mut guard = self.tunnels.lock().await;
+            if let Some(existing) = guard.get(endpoint_id) {
+                // Auto utility callers (sidecar/preview/files) reuse ANY live bridge so they never
+                // evict an active streaming session's RelayOnly or DirectPreferred bridge!
+                let mode_compatible = match (existing.dial_mode(), dial_mode) {
+                    (_, TunnelDialMode::Auto) => true,
+                    (a, b) if a == b => true,
+                    (TunnelDialMode::Auto, TunnelDialMode::DirectPreferred) => {
+                        !existing.path_status().is_relay
+                    }
+                    _ => false,
+                };
+                if !existing.is_closed() && mode_compatible {
+                    let st = existing.path_status();
+                    return Ok((
+                        existing.local_ip.clone(),
+                        st.link_mode,
+                        st.rtt_ms,
+                        Arc::clone(existing),
+                    ));
+                }
+                guard.remove(endpoint_id)
+            } else {
+                None
+            }
+        };
+        if let Some(old_br) = stale_old {
+            old_br.close().await;
+        }
+
+        let prewarmed = self.prewarm_tunnel_for_peer(endpoint_id, dial_mode).await?;
+        self.install_prewarmed_tunnel(prewarmed, media_port, sidecar_port)
             .await
-            .insert(endpoint_id.to_string(), Arc::clone(&bridge_arc));
-
-        Ok((local_ip, st.link_mode, st.rtt_ms, bridge_arc))
     }
 
     pub async fn announce_controller_presence(&self, local_name: &str) -> Result<(), String> {
         let cfg = self.cfg.lock().await.clone();
+        if !cfg.host_mode_enabled {
+            return Ok(());
+        }
         let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
             return Ok(());
         };
         if cfg.rendezvous_url.trim().is_empty() {
             return Ok(());
         }
-        let media_port = *self.local_media_port.lock().await;
-        let mut ann = self.build_announcement(&cfg, media_port);
+        let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
+        let mut ann = self.build_announcement(&cfg, media_ready, media_engine, media_port);
         if cfg.device_name.trim().is_empty() && !local_name.trim().is_empty() {
             ann.hostname = local_name.to_string();
         }

@@ -139,11 +139,23 @@ struct SharedCallbackState {
     show_hud: bool,
     audio_muted: bool,
     last_shortcut: String,
+    last_shortcut_at: Option<std::time::Instant>,
     link_mode: String,
     relay_region: String,
+    active_route_kind: String,
+    active_route_label: String,
+    active_rtt_ms: Option<u32>,
     target_fps: u32,
     target_bitrate_kbps: u32,
     closed: bool,
+    on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+fn safe_cstring(s: &str) -> CString {
+    CString::new(s).unwrap_or_else(|_| {
+        let clean: String = s.chars().filter(|&c| c != '\0').collect();
+        CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap())
+    })
 }
 
 fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
@@ -190,6 +202,7 @@ extern "C" fn on_native_key(
             KeyAction::LocalGuard { reason } => {
                 if is_down {
                     guard.last_shortcut = format!("[本地保护] {reason}");
+                    guard.last_shortcut_at = Some(std::time::Instant::now());
                 }
                 return FastDeskMappedKey {
                     forward: false,
@@ -202,6 +215,7 @@ extern "C" fn on_native_key(
             } => {
                 if is_down && (shift || ctrl || opt || cmd) {
                     guard.last_shortcut = label;
+                    guard.last_shortcut_at = Some(std::time::Instant::now());
                 }
                 return FastDeskMappedKey {
                     forward: true,
@@ -223,18 +237,27 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
         return;
     }
     let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
-    let cancel_target = if let Ok(mut guard) = state.lock() {
+    let (cancel_target, hook) = if let Ok(mut guard) = state.lock() {
         let was_closed = guard.closed;
         guard.closed = true;
-        if !was_closed && !guard.host_ip.is_empty() && guard.https_port > 0 {
+        let cancel = if !was_closed && !guard.host_ip.is_empty() && guard.https_port > 0 {
             Some((guard.host_ip.clone(), guard.https_port))
         } else {
             None
-        }
+        };
+        let hk = if !was_closed {
+            guard.on_closed_hook.take()
+        } else {
+            None
+        };
+        (cancel, hk)
     } else {
-        None
+        (None, None)
     };
-    if let Some((ip, https_port)) = cancel_target {
+    if let Some(cb) = hook {
+        // Backend teardown handles cancel_session BEFORE dropping TunnelBridge
+        std::thread::spawn(move || cb());
+    } else if let Some((ip, https_port)) = cancel_target {
         std::thread::spawn(move || {
             let _ = cancel_session(&ip, https_port);
         });
@@ -296,20 +319,25 @@ impl MacStreamHandle {
             show_hud: true,
             audio_muted: false,
             last_shortcut: String::new(),
+            last_shortcut_at: None,
             link_mode,
             relay_region,
+            active_route_kind: String::new(),
+            active_route_label: String::new(),
+            active_rtt_ms: None,
             target_fps,
             target_bitrate_kbps,
             closed: false,
+            on_closed_hook: None,
         }));
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_state));
-        let c_title = CString::new(title).unwrap_or_else(|_| CString::new("FastDesk").unwrap());
+        let c_title = safe_cstring(title);
 
         let raw = if let Some(l) = launch {
-            let c_addr = CString::new(l.ip.as_str()).unwrap();
-            let c_app = CString::new(l.app_version.as_str()).unwrap();
-            let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
-            let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+            let c_addr = safe_cstring(l.ip.as_str());
+            let c_app = safe_cstring(l.app_version.as_str());
+            let c_gfe = safe_cstring(l.gfe_version.as_str());
+            let c_rtsp = safe_cstring(l.rtsp_session_url.as_str());
             let ml_params = FastDeskMoonlightParams {
                 address: c_addr.as_ptr(),
                 app_version: c_app.as_ptr(),
@@ -458,10 +486,10 @@ impl MacStreamHandle {
         }
         #[cfg(target_os = "macos")]
         {
-            let c_addr = CString::new(l.ip.as_str()).unwrap();
-            let c_app = CString::new(l.app_version.as_str()).unwrap();
-            let c_gfe = CString::new(l.gfe_version.as_str()).unwrap();
-            let c_rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
+            let c_addr = safe_cstring(l.ip.as_str());
+            let c_app = safe_cstring(l.app_version.as_str());
+            let c_gfe = safe_cstring(l.gfe_version.as_str());
+            let c_rtsp = safe_cstring(l.rtsp_session_url.as_str());
             let ml_params = FastDeskMoonlightParams {
                 address: c_addr.as_ptr(),
                 app_version: c_app.as_ptr(),
@@ -482,10 +510,34 @@ impl MacStreamHandle {
         }
     }
 
+    pub fn set_route_info(
+        &self,
+        link_mode: String,
+        relay_region: String,
+        route_kind: String,
+        route_label: String,
+        rtt_ms: Option<u32>,
+    ) {
+        if let Ok(mut g) = self.cb_state.lock() {
+            g.link_mode = link_mode;
+            g.relay_region = relay_region;
+            g.active_route_kind = route_kind;
+            g.active_route_label = route_label;
+            g.active_rtt_ms = rtt_ms;
+        }
+    }
+
+    pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut g) = self.cb_state.lock() {
+            g.on_closed_hook = Some(hook);
+        }
+    }
+
     pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
         if let Ok(mut g) = self.cb_state.lock() {
             let was_closed = g.closed;
             g.closed = true;
+            g.on_closed_hook = None;
             if !was_closed && !g.host_ip.is_empty() && g.https_port > 0 {
                 return Some((g.host_ip.clone(), g.https_port));
             }
@@ -502,13 +554,17 @@ impl MacStreamHandle {
         let codec_str = unsafe { CStr::from_ptr(stats.codec_label.as_ptr()) }
             .to_string_lossy()
             .into_owned();
-        let g = self.cb_state.lock().unwrap();
+        let g = self.cb_state.lock().unwrap_or_else(|e| e.into_inner());
         let scale_mode = match stats.scale_mode {
             1 => "actual",
             2 => "fill",
             _ => "fit",
         }
         .to_string();
+        let fresh_shortcut = g
+            .last_shortcut_at
+            .map(|t| t.elapsed() < std::time::Duration::from_millis(1800))
+            .unwrap_or(false);
         StreamTelemetry {
             active: stats.active && !g.closed,
             host_name: g.host_name.clone(),
@@ -529,7 +585,11 @@ impl MacStreamHandle {
             mouse_norm_y: (stats.mouse_norm_y * 1000.0).round() / 1000.0,
             elapsed_secs: stats.elapsed_secs,
             show_hud: g.show_hud,
-            last_shortcut: g.last_shortcut.clone(),
+            last_shortcut: if fresh_shortcut {
+                g.last_shortcut.clone()
+            } else {
+                String::new()
+            },
             mouse_mode: format!("{:?}", g.mouse_mode),
             keymap_mode: format!("{:?}", g.keymap_mode),
             privacy_screen: g.privacy_screen,
@@ -544,6 +604,13 @@ impl MacStreamHandle {
             relay_region: g.relay_region.clone(),
             target_fps: g.target_fps,
             target_bitrate_kbps: g.target_bitrate_kbps,
+            active_route_kind: g.active_route_kind.clone(),
+            active_route_label: g.active_route_label.clone(),
+            active_rtt_ms: g.active_rtt_ms,
+            auto_switch_better_route: false,
+            audio_muted: g.audio_muted,
+            host_muted: false,
+            auto_lock_on_disconnect: false,
         }
     }
 }
@@ -669,14 +736,22 @@ mod live_decode_tests {
         let ip = std::env::var("FASTDESK_TEST_HOST_IP")
             .expect("Set FASTDESK_TEST_HOST_IP to run live decode test");
         let port = 27989u16;
-        let l = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
+        let bitrate: u32 = std::env::var("FASTDESK_TEST_BITRATE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(80000);
+        let secs: i32 = std::env::var("FASTDESK_TEST_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
+        let l = launch_desktop_session(&ip, port, 2560, 1600, 120, bitrate, true)
             .expect("launch_desktop_session failed");
         println!(
-            "Launched live session: rtsp={} codec_mask=0x{:x}",
+            "Launched live session: rtsp={} codec_mask=0x{:x} bitrate={bitrate}",
             l.rtsp_session_url, l.codec_mask
         );
         let p = build_probe_params(&l, true);
-        let decoded = unsafe { fd_ml_probe_live_decode(&p.raw, 4) };
+        let decoded = unsafe { fd_ml_probe_live_decode(&p.raw, secs) };
         let _ = cancel_session(&l.ip, l.https_port);
         assert!(
             decoded > 0,
@@ -690,31 +765,39 @@ mod live_decode_tests {
         let ip = std::env::var("FASTDESK_TEST_HOST_IP")
             .expect("Set FASTDESK_TEST_HOST_IP to run live reconfigure test");
         let port = 27989u16;
+        let bitrate: u32 = std::env::var("FASTDESK_TEST_BITRATE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(80000);
+        let secs: i32 = std::env::var("FASTDESK_TEST_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
 
         // Phase 1: Start 2560x1600@120 and keep it actively receiving/decoding
         stop_moonlight_sync();
         let _ = cancel_session(&ip, port.saturating_sub(5));
-        let l1 = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
+        let l1 = launch_desktop_session(&ip, port, 2560, 1600, 120, bitrate, true)
             .expect("phase 1 launch_desktop_session failed");
         let p1 = build_probe_params(&l1, true);
-        let d1 = unsafe { fd_ml_probe_session_step(&p1.raw, 3, true) };
+        let d1 = unsafe { fd_ml_probe_session_step(&p1.raw, secs, true) };
         assert!(d1 > 0, "phase 1 decode failed (rc={d1})");
 
         // Phase 2: Hot-replace active stream WITHOUT calling stop first (reproduces crash fix)
         let _ = cancel_session(&l1.ip, l1.https_port);
-        let l2 = launch_desktop_session(&ip, port, 1920, 1080, 60, 40000, true)
+        let l2 = launch_desktop_session(&ip, port, 1920, 1080, 60, bitrate.min(40000), true)
             .expect("phase 2 launch_desktop_session failed");
         let p2 = build_probe_params(&l2, true);
-        let d2 = unsafe { fd_ml_probe_session_step(&p2.raw, 4, false) };
+        let d2 = unsafe { fd_ml_probe_session_step(&p2.raw, secs, false) };
         let _ = cancel_session(&l2.ip, l2.https_port);
         assert!(d2 > 0, "phase 2 hot-restart decode failed (rc={d2})");
 
         // Phase 3: Clean stop -> fresh relaunch at 2560x1600@120
         stop_moonlight_sync();
-        let l3 = launch_desktop_session(&ip, port, 2560, 1600, 120, 80000, true)
+        let l3 = launch_desktop_session(&ip, port, 2560, 1600, 120, bitrate, true)
             .expect("phase 3 launch_desktop_session failed");
         let p3 = build_probe_params(&l3, true);
-        let d3 = unsafe { fd_ml_probe_live_decode(&p3.raw, 3) };
+        let d3 = unsafe { fd_ml_probe_live_decode(&p3.raw, secs) };
         let _ = cancel_session(&l3.ip, l3.https_port);
         assert!(d3 > 0, "phase 3 clean relaunch decode failed (rc={d3})");
     }

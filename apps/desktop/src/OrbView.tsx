@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   Shield,
   Monitor,
@@ -19,11 +20,24 @@ import {
   Eye,
   Camera,
   Lock,
+  Network,
+  RefreshCw,
+  Zap,
 } from "lucide-react";
-import type { KeymapMode, MouseMode, ScaleMode, StreamTelemetry } from "./types";
+import type {
+  BetterRouteEvent,
+  KeymapMode,
+  MouseMode,
+  RouteCandidate,
+  RouteKind,
+  RouteSwitchedEvent,
+  ScaleMode,
+  StreamTelemetry,
+} from "./types";
 
 type SubmenuKey =
   | null
+  | "network"
   | "screen"
   | "quality"
   | "window"
@@ -33,6 +47,7 @@ type SubmenuKey =
   | "tools";
 
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
+  network: 348,
   screen: 332,
   quality: 390,
   window: 340,
@@ -49,13 +64,18 @@ function formatDuration(totalSecs: number): string {
   return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
 }
 
-function SignalBarsIcon() {
+function SignalBarsIcon({ relay = false }: { relay?: boolean }) {
   return (
-    <svg width="13" height="11" viewBox="0 0 14 12" fill="var(--green)">
+    <svg
+      width="13"
+      height="11"
+      viewBox="0 0 14 12"
+      fill={relay ? "var(--amber)" : "var(--green)"}
+    >
       <rect x="1" y="8" width="2.2" height="3.5" rx="0.8" />
       <rect x="4.5" y="5.8" width="2.2" height="5.7" rx="0.8" />
-      <rect x="8" y="3.5" width="2.2" height="8" rx="0.8" />
-      <rect x="11.5" y="1" width="2.2" height="10.5" rx="0.8" />
+      <rect x="8" y="3.5" width="2.2" height="8" rx="0.8" opacity={relay ? 0.35 : 1} />
+      <rect x="11.5" y="1" width="2.2" height="10.5" rx="0.8" opacity={relay ? 0.25 : 1} />
     </svg>
   );
 }
@@ -93,10 +113,142 @@ export default function OrbView() {
 
   const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
   const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
+  const [screenPx, setScreenPx] = useState<[number, number]>([2560, 1600]);
+  const [isMacClient, setIsMacClient] = useState(true);
+
+  // Live multi-route state & better-route upgrade prompt
+  const [sessionRoutes, setSessionRoutes] = useState<RouteCandidate[]>([]);
+  const [activeRouteKind, setActiveRouteKind] = useState<string>("");
+  const [autoSwitchBetter, setAutoSwitchBetter] = useState(false);
+  const [probingRoutes, setProbingRoutes] = useState(false);
+  const [switchingRoute, setSwitchingRoute] = useState<string | null>(null);
+  const [betterRouteOffer, setBetterRouteOffer] = useState<BetterRouteEvent | null>(
+    null
+  );
 
   const dragOrigin = useRef<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const dpiFetched = useRef(false);
+  const menuOpenRef = useRef(false);
+  const betterOfferRef = useRef<BetterRouteEvent | null>(null);
+  const dismissedOffers = useRef<Set<string>>(new Set());
+
+  menuOpenRef.current = menuOpen;
+  betterOfferRef.current = betterRouteOffer;
+
+  async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean) {
+    if (isMenuOpen) {
+      await invoke("set_orb_expanded", {
+        expanded: true,
+        width: 0,
+        height: 620,
+      }).catch(() => {});
+    } else if (hasOffer) {
+      await invoke("set_orb_expanded", {
+        expanded: true,
+        width: 0,
+        height: 112,
+      }).catch(() => {});
+    } else {
+      await invoke("set_orb_expanded", {
+        expanded: false,
+        width: 0,
+        height: 38,
+      }).catch(() => {});
+    }
+  }
+
+  async function refreshSessionRoutes(forceProbe = false) {
+    if (probingRoutes && forceProbe) return;
+    setProbingRoutes(true);
+    try {
+      const res = await invoke<{
+        active_route_kind: string;
+        auto_switch_better_route: boolean;
+        routes: RouteCandidate[];
+      }>("get_active_session_routes", { refresh: forceProbe });
+      if (res) {
+        setSessionRoutes(res.routes || []);
+        setActiveRouteKind(res.active_route_kind || "");
+        setAutoSwitchBetter(Boolean(res.auto_switch_better_route));
+      }
+    } catch {
+      // ignore if session inactive
+    } finally {
+      setProbingRoutes(false);
+    }
+  }
+
+  async function handleSwitchRoute(kind: RouteKind, label?: string) {
+    if (switchingRoute || reconfiguring) return;
+    setSwitchingRoute(kind);
+    betterOfferRef.current = null;
+    setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    if (!menuOpenRef.current) {
+      await syncOverlayBounds(false, false);
+    }
+    flashNotice(`正在预热并切换至 ${label || kind}...`);
+    try {
+      const res = await invoke<{
+        route_label: string;
+        rtt_ms: number | null;
+        bitrate_kbps?: number;
+        seamless?: boolean;
+      }>("switch_active_route", { routeKind: kind });
+      setActiveRouteKind(kind);
+      const rttTxt = res?.rtt_ms != null ? ` (${res.rtt_ms}ms)` : "";
+      const mbpsTxt =
+        res?.bitrate_kbps && res.bitrate_kbps > 0
+          ? ` · ${Math.round(res.bitrate_kbps / 1000)}M`
+          : "";
+      flashNotice(
+        res?.seamless
+          ? `已无感切换至 ${res.route_label}${rttTxt}`
+          : `已切换至 ${res?.route_label || label || kind}${rttTxt}${mbpsTxt}`
+      );
+      refreshSessionRoutes(false);
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("当前已在使用该链路")) {
+        setActiveRouteKind(kind);
+        flashNotice(`当前已处于 ${label || kind}`);
+        refreshSessionRoutes(false);
+      } else {
+        flashNotice(`切换失败（原链路保持）：${msg}`);
+      }
+    } finally {
+      setSwitchingRoute(null);
+    }
+  }
+
+  async function handleToggleAutoSwitch(enabled: boolean, switchOfferNow?: BetterRouteEvent) {
+    try {
+      await invoke("set_auto_switch_better_route", { enabled });
+      setAutoSwitchBetter(enabled);
+      if (enabled && switchOfferNow) {
+        await handleSwitchRoute(switchOfferNow.route_kind, switchOfferNow.route_label);
+      } else {
+        flashNotice(
+          enabled
+            ? "已开启：发现更优链路时自动热切换"
+            : "已关闭自动切换：发现更优链路时弹出提示"
+        );
+      }
+    } catch (e) {
+      flashNotice(`设置失败: ${String(e)}`);
+    }
+  }
+
+  async function dismissBetterRouteOffer() {
+    if (betterRouteOffer) {
+      dismissedOffers.current.add(betterRouteOffer.route_kind);
+    }
+    betterOfferRef.current = null;
+    setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    await syncOverlayBounds(menuOpenRef.current, false);
+  }
 
   function flashNotice(msg: string) {
     setNotice(msg);
@@ -122,6 +274,17 @@ export default function OrbView() {
   }
 
   useEffect(() => {
+    invoke<[number, number]>("get_screen_resolution")
+      .then((px) => {
+        if (Array.isArray(px) && px.length === 2 && px[0] > 0 && px[1] > 0) {
+          setScreenPx(px);
+        }
+      })
+      .catch(() => {});
+    invoke<string>("local_os")
+      .then((os) => setIsMacClient(os === "macos"))
+      .catch(() => {});
+
     const t = setInterval(async () => {
       try {
         const res = await invoke<StreamTelemetry>("get_stream_telemetry");
@@ -135,6 +298,11 @@ export default function OrbView() {
           setMiniMode(res.mini_mode);
           setReadOnly(res.read_only);
           setFsPinTopbar(res.fs_pin_topbar);
+          if (typeof res.audio_muted === "boolean") setMuted(res.audio_muted);
+          if (typeof res.host_muted === "boolean") setHostMuted(res.host_muted);
+          if (typeof res.auto_lock_on_disconnect === "boolean") {
+            setAutoLock(res.auto_lock_on_disconnect);
+          }
           if (
             res.scale_mode === "fit" ||
             res.scale_mode === "actual" ||
@@ -143,35 +311,147 @@ export default function OrbView() {
             setScaleMode(res.scale_mode);
           }
           if (res.target_fps > 0) setFps(res.target_fps);
+          if (res.active_route_kind) setActiveRouteKind(res.active_route_kind);
+          if (typeof res.auto_switch_better_route === "boolean") {
+            setAutoSwitchBetter(res.auto_switch_better_route);
+          }
           if (!dpiFetched.current) {
             dpiFetched.current = true;
+            // Hydrate initial session preferences from Console launch config
+            setChroma444(res.chroma.includes("4:4:4"));
+            if (res.width > 0 && res.height > 0) {
+              const candidate = `${res.width}x${res.height}`;
+              const known = ["3840x2160", "2560x1600", "2560x1440", "1920x1200", "1920x1080"];
+              setResKey(known.includes(candidate) ? candidate : "match");
+            }
+            if (typeof res.target_bitrate_kbps === "number" && res.target_bitrate_kbps > 0) {
+              setBitrateKbps(res.target_bitrate_kbps);
+            }
+            setMouseMode(
+              res.mouse_mode.toLowerCase().includes("locked")
+                ? "locked_relative"
+                : "free_absolute"
+            );
+            setKeymapMode(
+              res.keymap_mode.toLowerCase().includes("passthrough")
+                ? "passthrough"
+                : "office_smart"
+            );
             refreshRemoteDpi();
+            refreshSessionRoutes(false);
           }
         } else {
-          dpiFetched.current = false;
+          if (dpiFetched.current || menuOpenRef.current || betterOfferRef.current) {
+            dpiFetched.current = false;
+            dismissedOffers.current.clear();
+            menuOpenRef.current = false;
+            betterOfferRef.current = null;
+            setMenuOpen(false);
+            setSubmenu(null);
+            setBetterRouteOffer(null);
+            setSwitchingRoute(null);
+            setReconfiguring(false);
+            setProbingRoutes(false);
+            setResKey("2560x1600");
+            setBitrateKbps(0);
+            setDpiPct(125);
+            setDpiAvailable([100, 125, 150, 175, 200]);
+            setNotice("");
+            setSessionRoutes([]);
+            setActiveRouteKind("");
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+            syncOverlayBounds(false, false);
+          }
         }
       } catch {
         // ignore
       }
     }, 250);
-    return () => clearInterval(t);
+
+    let unlistenBetter: (() => void) | null = null;
+    listen<BetterRouteEvent>("fastdesk-better-route-available", (ev) => {
+      const offer = ev.payload;
+      if (!offer || dismissedOffers.current.has(offer.route_kind)) return;
+      setBetterRouteOffer(offer);
+      if (!menuOpenRef.current) {
+        syncOverlayBounds(false, true);
+      }
+    })
+      .then((fn) => {
+        unlistenBetter = fn;
+      })
+      .catch(() => {});
+
+    let unlistenSwitched: (() => void) | null = null;
+    listen<RouteSwitchedEvent>("fastdesk-route-switched", (ev) => {
+      const info = ev.payload;
+      if (!info) return;
+      betterOfferRef.current = null;
+      setBetterRouteOffer(null);
+      invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+      setActiveRouteKind(info.route_kind);
+      if (info.bitrate_kbps && info.bitrate_kbps > 0) {
+        setBitrateKbps(info.bitrate_kbps);
+      }
+      if (!menuOpenRef.current) {
+        syncOverlayBounds(false, false);
+      }
+      if (info.auto_triggered) {
+        const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms}ms)` : "";
+        flashNotice(
+          info.seamless
+            ? `已无感升级至 ${info.route_label}${rttTxt}`
+            : `已自动切换至 ${info.route_label}${rttTxt}`
+        );
+      }
+      refreshSessionRoutes(false);
+    })
+      .then((fn) => {
+        unlistenSwitched = fn;
+      })
+      .catch(() => {});
+
+    let unlistenAuto: (() => void) | null = null;
+    listen<boolean>("fastdesk-auto-switch-changed", (ev) => {
+      setAutoSwitchBetter(Boolean(ev.payload));
+    })
+      .then((fn) => {
+        unlistenAuto = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      clearInterval(t);
+      if (unlistenBetter) unlistenBetter();
+      if (unlistenSwitched) unlistenSwitched();
+      if (unlistenAuto) unlistenAuto();
+    };
   }, []);
+
+  // Keep Orb menu state & overlay bounds synchronized when native window enters/exits fullscreen
+  useEffect(() => {
+    if (!tel?.active) return;
+    if (menuOpenRef.current) {
+      menuOpenRef.current = false;
+      setMenuOpen(false);
+      setSubmenu(null);
+    }
+    syncOverlayBounds(false, Boolean(betterOfferRef.current));
+  }, [tel?.is_fullscreen]);
 
   async function setControlCenter(
     open: boolean,
     initialSubmenu: SubmenuKey = null
   ) {
+    menuOpenRef.current = open;
     setMenuOpen(open);
     setSubmenu(open ? initialSubmenu : null);
     if (open) {
       setSubmenuTop(0);
       refreshRemoteDpi();
+      refreshSessionRoutes(initialSubmenu === "network");
     }
-    await invoke("set_orb_expanded", {
-      expanded: open,
-      width: 0,
-      height: open ? 620 : 38,
-    });
+    await syncOverlayBounds(open, !open && Boolean(betterOfferRef.current));
   }
 
   function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
@@ -192,6 +472,7 @@ export default function OrbView() {
     mouseMode?: MouseMode;
     keymapMode?: KeymapMode;
   }) {
+    const prev = { chroma444, virtualDisplay, privacyScreen, showHud, muted, mouseMode, keymapMode };
     const nextChroma = patch.chroma444 ?? chroma444;
     const nextV = patch.virtualDisplay ?? virtualDisplay;
     const nextP = patch.privacyScreen ?? privacyScreen;
@@ -206,15 +487,26 @@ export default function OrbView() {
     setMuted(nextMuted);
     setMouseMode(nextM);
     setKeymapMode(nextK);
-    await invoke("update_stream_options", {
-      keymapMode: nextK,
-      mouseMode: nextM,
-      privacyScreen: nextP,
-      virtualDisplay: nextV,
-      chroma444: nextChroma,
-      showHud: nextHud,
-      audioMuted: nextMuted,
-    });
+    try {
+      await invoke("update_stream_options", {
+        keymapMode: nextK,
+        mouseMode: nextM,
+        privacyScreen: nextP,
+        virtualDisplay: nextV,
+        chroma444: nextChroma,
+        showHud: nextHud,
+        audioMuted: nextMuted,
+      });
+    } catch (e) {
+      setChroma444(prev.chroma444);
+      setVirtualDisplay(prev.virtualDisplay);
+      setPrivacyScreen(prev.privacyScreen);
+      setShowHud(prev.showHud);
+      setMuted(prev.muted);
+      setMouseMode(prev.mouseMode);
+      setKeymapMode(prev.keymapMode);
+      flashNotice(`设置失败: ${String(e)}`);
+    }
   }
 
   async function pushWindowOptions(patch: {
@@ -226,6 +518,7 @@ export default function OrbView() {
     hostMuted?: boolean;
     autoLock?: boolean;
   }) {
+    const prev = { scaleMode, alwaysOnTop, miniMode, readOnly, fsPinTopbar, hostMuted, autoLock };
     const nextScale = patch.scaleMode ?? scaleMode;
     const nextTop = patch.alwaysOnTop ?? alwaysOnTop;
     const nextMini = patch.miniMode ?? miniMode;
@@ -240,15 +533,26 @@ export default function OrbView() {
     setFsPinTopbar(nextPin);
     setHostMuted(nextHM);
     setAutoLock(nextAL);
-    await invoke("update_window_options", {
-      scaleMode: nextScale,
-      alwaysOnTop: nextTop,
-      miniMode: nextMini,
-      readOnly: nextRO,
-      fsPinTopbar: nextPin,
-      hostMuted: patch.hostMuted !== undefined ? nextHM : null,
-      autoLockOnDisconnect: patch.autoLock !== undefined ? nextAL : null,
-    });
+    try {
+      await invoke("update_window_options", {
+        scaleMode: nextScale,
+        alwaysOnTop: nextTop,
+        miniMode: nextMini,
+        readOnly: nextRO,
+        fsPinTopbar: nextPin,
+        hostMuted: patch.hostMuted !== undefined ? nextHM : null,
+        autoLockOnDisconnect: patch.autoLock !== undefined ? nextAL : null,
+      });
+    } catch (e) {
+      setScaleMode(prev.scaleMode);
+      setAlwaysOnTop(prev.alwaysOnTop);
+      setMiniMode(prev.miniMode);
+      setReadOnly(prev.readOnly);
+      setFsPinTopbar(prev.fsPinTopbar);
+      setHostMuted(prev.hostMuted);
+      setAutoLock(prev.autoLock);
+      flashNotice(`操作失败: ${String(e)}`);
+    }
   }
 
   async function applyStreamReconfigure(patch: {
@@ -259,6 +563,7 @@ export default function OrbView() {
     virt?: boolean;
   }) {
     if (reconfiguring) return;
+    const prev = { resKey, fps, bitrateKbps, chroma444, virtualDisplay, screenLabel };
     const targetRes = patch.res ?? resKey;
     const targetFps = patch.fpsVal ?? fps;
     const targetBitrate = patch.bitrateVal ?? bitrateKbps;
@@ -294,6 +599,12 @@ export default function OrbView() {
         `已切换 ${targetRes === "match" ? "本机全屏" : targetRes} · ${targetFps}Hz`
       );
     } catch (e) {
+      setResKey(prev.resKey);
+      setFps(prev.fps);
+      setBitrateKbps(prev.bitrateKbps);
+      setChroma444(prev.chroma444);
+      setVirtualDisplay(prev.virtualDisplay);
+      setScreenLabel(prev.screenLabel);
       flashNotice(`切换失败: ${String(e)}`);
     } finally {
       setReconfiguring(false);
@@ -346,13 +657,25 @@ export default function OrbView() {
   const isFs = Boolean(tel?.is_fullscreen);
   const activeResDisplay =
     tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
-  const linkBadge =
-    tel?.link_mode === "relay"
-      ? "中继"
+  const isRelayLink = tel?.link_mode === "relay" || activeRouteKind === "p2p_relay";
+  const baseLinkBadge =
+    tel?.active_route_label && tel.active_route_label.trim().length > 0
+      ? tel.active_route_label
+      : tel?.link_mode === "relay"
+      ? "加密中继"
       : tel?.link_mode === "lan"
       ? "局域网"
+      : tel?.link_mode === "campus"
+      ? "校园直连"
       : "直连";
+  const linkBadge =
+    tel?.active_rtt_ms != null ? `${baseLinkBadge} ${tel.active_rtt_ms}ms` : baseLinkBadge;
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
+
+  // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
+  if (!tel || !tel.active) {
+    return null;
+  }
 
   return (
     <div className="stream-overlay-root">
@@ -403,20 +726,33 @@ export default function OrbView() {
         </div>
 
         <div className="topbar-drag-fill" onMouseDown={onDragStart}>
-          {notice || reconfiguring || tel?.last_shortcut ? (
+          {notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
-              {reconfiguring
+              {switchingRoute
+                ? "正在后台预热并切换链路..."
+                : reconfiguring
                 ? "正在重协商画面..."
                 : notice || tel?.last_shortcut}
             </span>
           ) : (
-            <div className="topbar-status-mid">
-              <SignalBarsIcon />
+            <button
+              className={`topbar-status-mid topbar-route-trigger ${
+                isRelayLink ? "relay" : ""
+              } ${menuOpen && submenu === "network" ? "active" : ""}`}
+              title="点击查看全部链路延迟并实时切换"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() =>
+                menuOpen && submenu === "network"
+                  ? setControlCenter(false)
+                  : setControlCenter(true, "network")
+              }
+            >
+              <SignalBarsIcon relay={isRelayLink} />
               <span>{linkBadge}</span>
               <span className="fd-mono">
                 {formatDuration(tel?.elapsed_secs ?? 0)}
               </span>
-            </div>
+            </button>
           )}
         </div>
 
@@ -448,7 +784,11 @@ export default function OrbView() {
           ) : (
             <button
               className="topbar-icon-btn"
-              title={isFs ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
+              title={
+                isFs
+                  ? `退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+                  : `进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+              }
               onClick={() => invoke("toggle_fullscreen")}
             >
               {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -475,6 +815,72 @@ export default function OrbView() {
         </div>
       </div>
 
+      {/* Better-Route Recovery Upgrade Banner (shown when faster LAN/P2P/Direct becomes available) */}
+      {!menuOpen && betterRouteOffer && (
+        <div
+          className="route-upgrade-wrap"
+          onMouseEnter={() =>
+            invoke("set_topbar_hover", { hovered: true }).catch(() => {})
+          }
+          onMouseLeave={() =>
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+          }
+        >
+          <div className="route-upgrade-banner">
+            <div className="route-upgrade-info">
+              <span className="route-upgrade-dot" />
+              <div className="route-upgrade-copy">
+                <span className="route-upgrade-title">
+                  发现更优链路：
+                  <strong>
+                    {betterRouteOffer.route_label}
+                    {betterRouteOffer.rtt_ms != null
+                      ? ` · ${betterRouteOffer.rtt_ms}ms`
+                      : ""}
+                  </strong>
+                </span>
+                <span className="route-upgrade-sub fd-mono">
+                  当前 {betterRouteOffer.current_label}
+                  {betterRouteOffer.current_rtt_ms != null
+                    ? ` ${betterRouteOffer.current_rtt_ms}ms`
+                    : ""}
+                </span>
+              </div>
+            </div>
+            <div className="route-upgrade-actions">
+              <button
+                className="route-upgrade-btn primary"
+                disabled={Boolean(switchingRoute)}
+                onClick={() =>
+                  handleSwitchRoute(
+                    betterRouteOffer.route_kind,
+                    betterRouteOffer.route_label
+                  )
+                }
+              >
+                <Zap size={11.5} />
+                <span>立即切换</span>
+              </button>
+              <button
+                className="route-upgrade-btn"
+                disabled={Boolean(switchingRoute)}
+                title="开启自动切换并立即升级到该链路"
+                onClick={() => handleToggleAutoSwitch(true, betterRouteOffer)}
+              >
+                <span>自动切换</span>
+              </button>
+              <button
+                className="route-upgrade-close"
+                title="本次会话暂不提示该链路"
+                onClick={dismissBetterRouteOffer}
+              >
+                <X size={12.5} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Control Center Dropdown Popover */}
       {menuOpen && (
         <div className="cc-backdrop" onClick={() => setControlCenter(false)}>
@@ -483,6 +889,92 @@ export default function OrbView() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* Left Cascading Submenu anchored accurately to hovered item Y */}
+            {submenu === "network" && (
+              <div
+                className="cc-submenu cc-submenu-wide"
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                key="network"
+              >
+                <div className="cc-section-head-row">
+                  <span className="cc-section-label" style={{ padding: 0 }}>
+                    实时链路热切换
+                  </span>
+                  <button
+                    className="cc-inline-refresh"
+                    disabled={probingRoutes}
+                    onClick={() => refreshSessionRoutes(true)}
+                  >
+                    <RefreshCw
+                      size={11}
+                      className={probingRoutes ? "fd-spin" : ""}
+                    />
+                    <span>{probingRoutes ? "测速中" : "测速"}</span>
+                  </button>
+                </div>
+
+                {sessionRoutes.length === 0 ? (
+                  <div className="cc-route-empty">正在读取可用候选链路...</div>
+                ) : (
+                  sessionRoutes.map((r) => {
+                    const isCurrent = activeRouteKind === r.kind;
+                    const isBusy = switchingRoute === r.kind;
+                    return (
+                      <button
+                        key={r.id}
+                        className={`cc-route-item ${isCurrent ? "active" : ""} ${
+                          !r.available ? "disabled" : ""
+                        }`}
+                        disabled={!r.available || isCurrent || Boolean(switchingRoute)}
+                        onClick={async () => {
+                          betterOfferRef.current = null;
+                          setBetterRouteOffer(null);
+                          await setControlCenter(false);
+                          handleSwitchRoute(r.kind, r.label);
+                        }}
+                      >
+                        <div className="cc-route-item-left">
+                          <span
+                            className={`fd-route-dot ${
+                              !r.available
+                                ? "off"
+                                : r.link_mode === "relay"
+                                ? "relay"
+                                : "direct"
+                            }`}
+                          />
+                          <div className="cc-route-copy">
+                            <span className="cc-route-name">{r.label}</span>
+                            <span className="cc-route-detail">{r.detail}</span>
+                          </div>
+                        </div>
+                        <div className="cc-route-right">
+                          <span className="fd-mono cc-route-rtt">
+                            {isBusy
+                              ? "切换中"
+                              : !r.available
+                              ? "不可用"
+                              : r.rtt_ms != null
+                              ? `${r.rtt_ms}ms`
+                              : "可用"}
+                          </span>
+                          {isCurrent && <Check size={13.5} />}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+
+                <div className="cc-divider" />
+                <button
+                  className="cc-item"
+                  onClick={() => handleToggleAutoSwitch(!autoSwitchBetter)}
+                >
+                  <span>发现更优链路时自动切换</span>
+                  {autoSwitchBetter && <Check size={13.5} />}
+                </button>
+              </div>
+            )}
+
             {submenu === "screen" && (
               <div
                 className="cc-submenu"
@@ -491,7 +983,7 @@ export default function OrbView() {
               >
                 <div className="cc-section-label">远端分辨率</div>
                 {[
-                  ["match", "匹配本机全屏"],
+                  ["match", `匹配本机全屏 (${screenPx[0]}×${screenPx[1]})`],
                   ["3840x2160", "3840×2160 (4K UHD)"],
                   ["2560x1600", "2560×1600 (16:10)"],
                   ["2560x1440", "2560×1440 (2K QHD)"],
@@ -822,7 +1314,7 @@ export default function OrbView() {
                     setControlCenter(false);
                     try {
                       const path = await invoke<string>("capture_remote_screenshot");
-                      flashNotice(`已截屏并复制：${path.split("/").pop()}`);
+                      flashNotice(`已截屏并复制：${path.split(/[/\\]/).pop()}`);
                     } catch (e) {
                       flashNotice(`截屏失败: ${String(e)}`);
                     }
@@ -851,6 +1343,29 @@ export default function OrbView() {
 
             {/* Main Frosted Glass Control Center Menu */}
             <div className="cc-menu" ref={menuRef}>
+              <button
+                className={`cc-item ${submenu === "network" ? "active" : ""}`}
+                onMouseEnter={(e) => {
+                  openSubmenuAt("network", e.currentTarget);
+                  if (sessionRoutes.length === 0) refreshSessionRoutes(false);
+                }}
+                onClick={(e) => {
+                  openSubmenuAt("network", e.currentTarget);
+                  refreshSessionRoutes(true);
+                }}
+              >
+                <span className="cc-item-left">
+                  <Network size={14.5} strokeWidth={1.7} />
+                  <span>网络链路</span>
+                </span>
+                <span className="cc-item-right">
+                  <span className={`cc-mini-tag ${isRelayLink ? "relay" : ""}`}>
+                    {baseLinkBadge}
+                  </span>
+                  <ChevronRight size={14} color="var(--text-3)" />
+                </span>
+              </button>
+
               <button
                 className={`cc-item ${submenu === "screen" ? "active" : ""}`}
                 onMouseEnter={(e) => openSubmenuAt("screen", e.currentTarget)}
@@ -969,7 +1484,7 @@ export default function OrbView() {
                   )}
                   <span>{isFs ? "退出全屏" : "进入全屏"}</span>
                 </span>
-                <span className="cc-hint">⌃⌘F</span>
+                <span className="cc-hint">{isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}</span>
               </button>
 
               <div className="cc-divider" />

@@ -2,9 +2,10 @@
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, State},
-    http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
+    extract::{DefaultBodyLimit, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -82,8 +83,10 @@ struct SharedState {
     cfg: SidecarConfig,
     http: reqwest::Client,
     last_remote_clip_sha: Mutex<String>,
+    clip_lock: tokio::sync::Mutex<()>,
     apollo_cookie: tokio::sync::Mutex<Option<String>>,
     preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
+    transfer_sem: tokio::sync::Semaphore,
 }
 
 async fn apollo_login(st: &SharedState) -> Result<String, String> {
@@ -140,21 +143,39 @@ async fn apollo_request(
     body: Option<&Value>,
 ) -> Result<reqwest::Response, String> {
     let url = format!("{}{}", st.cfg.apollo_web_url.trim_end_matches('/'), path);
+    // Try Apollo session-cookie API first; if /api/login is unsupported (e.g. Sunshine), fall back to HTTP Basic Auth
     for attempt in 0..2 {
-        let cookie = apollo_cookie(st, attempt > 0).await?;
-        let mut req = st.http.request(method.clone(), &url).header("Cookie", &cookie);
-        if let Some(b) = body {
-            req = req.json(b);
+        match apollo_cookie(st, attempt > 0).await {
+            Ok(cookie) => {
+                let mut req = st.http.request(method.clone(), &url).header("Cookie", &cookie);
+                if let Some(b) = body {
+                    req = req.json(b);
+                }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| format!("apollo {path} request failed: {e}"))?;
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                    *st.apollo_cookie.lock().await = None;
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(_) if !st.cfg.apollo_pass.is_empty() => {
+                let mut req = st
+                    .http
+                    .request(method.clone(), &url)
+                    .basic_auth(&st.cfg.apollo_user, Some(&st.cfg.apollo_pass));
+                if let Some(b) = body {
+                    req = req.json(b);
+                }
+                return req
+                    .send()
+                    .await
+                    .map_err(|e| format!("sunshine basic-auth {path} request failed: {e}"));
+            }
+            Err(e) => return Err(e),
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("apollo {path} request failed: {e}"))?;
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-            *st.apollo_cookie.lock().await = None;
-            continue;
-        }
-        return Ok(resp);
     }
     Err(format!("apollo {path} unauthorized after re-login"))
 }
@@ -188,9 +209,14 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn detect_local_media_backend(configured_port: u16) -> (bool, &'static str, u16) {
+    let default_engine = if cfg!(target_os = "macos") {
+        "sunshine"
+    } else {
+        "apollo"
+    };
     let candidates = [
-        (configured_port, "apollo"),
-        (27989u16, "apollo"),
+        (configured_port, default_engine),
+        (27989u16, default_engine),
         (47989u16, "sunshine"),
     ];
     for (port, engine) in candidates {
@@ -199,14 +225,62 @@ fn detect_local_media_backend(configured_port: u16) -> (bool, &'static str, u16)
         }
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
-            let resolved_engine = if port == 47989 { "sunshine" } else { engine };
+            let resolved_engine = if port == 47989 || cfg!(target_os = "macos") {
+                "sunshine"
+            } else {
+                engine
+            };
             return (true, resolved_engine, port);
         }
     }
     (false, "none", configured_port)
 }
 
+fn local_hostname() -> String {
+    if let Ok(v) = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+    {
+        let t = v.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(out) = std::process::Command::new("hostname").arg("-s").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+    }
+    "FastDeskHost".into()
+}
+
 fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    let expected_trimmed = expected_token.trim();
+    if expected_trimmed.is_empty() {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "sidecar trust_token not configured" })),
+        ));
+    }
     let bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -222,7 +296,7 @@ fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCo
         )
     })?;
 
-    if !constant_time_eq(provided.trim().as_bytes(), expected_token.trim().as_bytes()) {
+    if !constant_time_eq(provided.trim().as_bytes(), expected_trimmed.as_bytes()) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "invalid trust token" })),
@@ -232,9 +306,7 @@ fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCo
 }
 
 async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
-    let hostname = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "FastDeskHost".into());
+    let hostname = local_hostname();
     let configured_port = st.cfg.media_port;
     let (media_ready, media_engine, active_media_port) =
         tokio::task::spawn_blocking(move || detect_local_media_backend(configured_port))
@@ -389,7 +461,12 @@ async fn get_clipboard(
     Query(q): Query<ClipQuery>,
 ) -> Result<Json<ClipGetResp>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    let last_remote = st.last_remote_clip_sha.lock().unwrap().clone();
+    let _clip_guard = st.clip_lock.lock().await;
+    let last_remote = st
+        .last_remote_clip_sha
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let payload = tokio::task::spawn_blocking(read_clipboard)
         .await
         .ok()
@@ -401,6 +478,13 @@ async fn get_clipboard(
                 changed: false,
                 payload: None,
             }));
+        }
+        // Local clipboard diverged from last remote write; clear suppression so re-copying works later
+        if !last_remote.is_empty() {
+            st.last_remote_clip_sha
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
         return Ok(Json(ClipGetResp {
             changed: true,
@@ -419,19 +503,29 @@ async fn set_clipboard(
     Json(payload): Json<ClipboardPayload>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    let sha = payload.sha256.clone();
-    let res = tokio::task::spawn_blocking(move || write_clipboard(&payload))
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+    let _clip_guard = st.clip_lock.lock().await;
+    let fallback_sha = payload.sha256.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        write_clipboard(&payload)?;
+        // Read back post-OS-roundtrip hash so OS PNG/DIB re-encoding never causes echo ping-pong
+        let roundtrip_sha = read_clipboard()
+            .map(|p| p.sha256)
+            .unwrap_or(fallback_sha);
+        Ok(roundtrip_sha)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     match res {
-        Ok(()) => {
-            *st.last_remote_clip_sha.lock().unwrap() = sha.clone();
-            Ok(Json(json!({ "ok": true, "sha256": sha })))
+        Ok(effective_sha) => {
+            *st.last_remote_clip_sha
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = effective_sha.clone();
+            Ok(Json(json!({ "ok": true, "sha256": effective_sha })))
         }
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -461,6 +555,14 @@ async fn set_privacy(
     let get_resp = apollo_request(&st, reqwest::Method::GET, "/api/config", None)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
+    if !get_resp.status().is_success() {
+        let code = get_resp.status();
+        let body = get_resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("apollo GET /api/config failed ({code}): {body}") })),
+        ));
+    }
     let mut cfg_val = get_resp.json::<Value>().await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
@@ -833,6 +935,7 @@ mod win_native {
         ) -> i32;
         fn CreateStreamOnHGlobal(h_global: *mut c_void, f_delete_on_release: i32, ppstm: *mut *mut c_void) -> i32;
         fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut *mut c_void) -> i32;
+        fn CoTaskMemFree(pv: *const c_void);
     }
 
     #[link(name = "kernel32")]
@@ -872,6 +975,7 @@ mod win_native {
                 }
                 let slice = std::slice::from_raw_parts(ptr, len);
                 let s = String::from_utf16_lossy(slice);
+                CoTaskMemFree(ptr as *const c_void);
                 if !s.is_empty() {
                     let p = PathBuf::from(s);
                     if p.is_dir() {
@@ -1002,6 +1106,11 @@ mod win_native {
     }
 
     pub fn capture_preview_jpeg(max_width: u32) -> Result<(String, Vec<u8>), String> {
+        static GDIP_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let _gdip_guard = GDIP_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let clamped_w = max_width.clamp(320, 2560) as i32;
         unsafe {
             SetProcessDPIAware();
@@ -1566,17 +1675,133 @@ struct FileEntryItem {
     modified_ts: u64,
 }
 
+fn is_sensitive_path(canon: &Path) -> bool {
+    let lower = canon.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let blocked_segments = [
+        "/.ssh",
+        "/.gnupg",
+        "/.aws",
+        "/.kube",
+        "/library/keychains",
+        "/library/launchagents",
+        "/library/launchdaemons",
+        "/library/application support/fastdesk",
+        "/appdata/roaming/fastdesk",
+        "/appdata/local/fastdesk",
+        "/programdata/fastdesk",
+        "/start menu/programs/startup",
+    ];
+    if blocked_segments.iter().any(|seg| lower.contains(seg)) {
+        return true;
+    }
+    let blocked_names = [
+        "sidecar.json",
+        "workspace.json",
+        "p2p_identity.key",
+        "trust_token.txt",
+        "client.key",
+    ];
+    if let Some(fname) = canon.file_name().and_then(|n| n.to_str()) {
+        let fl = fname.to_ascii_lowercase();
+        if blocked_names.iter().any(|b| fl == *b) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_win_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn path_is_within_root(path: &Path, root: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let p = strip_win_verbatim(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let r = strip_win_verbatim(root)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        p == r || p.starts_with(&format!("{r}/"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.starts_with(root)
+    }
+}
+
+fn allowed_confined_roots() -> Result<Vec<PathBuf>, String> {
+    let home = strip_win_verbatim(
+        &fs::canonicalize(default_home_dir())
+            .map_err(|e| format!("resolve home root: {e}"))?,
+    );
+    #[allow(unused_mut)]
+    let mut roots = vec![home];
+    #[cfg(target_os = "windows")]
+    if let Some(desk) = win_native::known_desktop_dir() {
+        if let Ok(cdesk) = fs::canonicalize(&desk) {
+            let clean = strip_win_verbatim(&cdesk);
+            if !roots.iter().any(|r| path_is_within_root(&clean, r)) {
+                roots.push(clean);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn validate_confined_dir(raw: &Path) -> Result<PathBuf, String> {
+    let roots = allowed_confined_roots()?;
+    let canon = strip_win_verbatim(
+        &fs::canonicalize(raw).map_err(|e| format!("invalid path {}: {e}", raw.display()))?,
+    );
+    if !roots.iter().any(|r| path_is_within_root(&canon, r)) {
+        return Err("path escapes user home directory".into());
+    }
+    if is_sensitive_path(&canon) {
+        return Err("access to protected system/credential directory denied".into());
+    }
+    if !canon.is_dir() {
+        return Err(format!("not a directory: {}", canon.display()));
+    }
+    Ok(canon)
+}
+
+fn validate_confined_file(raw: &Path) -> Result<PathBuf, String> {
+    let roots = allowed_confined_roots()?;
+    let canon = strip_win_verbatim(
+        &fs::canonicalize(raw).map_err(|e| format!("invalid file {}: {e}", raw.display()))?,
+    );
+    if !roots.iter().any(|r| path_is_within_root(&canon, r)) {
+        return Err("file escapes user home directory".into());
+    }
+    if is_sensitive_path(&canon) {
+        return Err("access to protected credential/config file denied".into());
+    }
+    Ok(canon)
+}
+
 async fn list_files(
     State(st): State<Arc<SharedState>>,
     headers: HeaderMap,
     Query(q): Query<ListFilesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    let target = resolve_dir_shortcut(q.path.as_deref());
+    let raw_target = resolve_dir_shortcut(q.path.as_deref());
     let listing = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        if !target.is_dir() {
-            return Err(format!("not a directory: {}", target.display()));
-        }
+        let roots = allowed_confined_roots()?;
+        let target = validate_confined_dir(&raw_target)?;
         let rd = fs::read_dir(&target).map_err(|e| format!("read_dir failed: {e}"))?;
         let mut items: Vec<FileEntryItem> = Vec::new();
         for ent in rd.flatten() {
@@ -1584,7 +1809,10 @@ async fn list_files(
             if name == "." || name == ".." {
                 continue;
             }
-            let p = ent.path();
+            let p = strip_win_verbatim(&ent.path());
+            if is_sensitive_path(&p) {
+                continue;
+            }
             let meta = fs::metadata(&p).ok();
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or_else(|| p.is_dir());
             let size = meta.as_ref().map(|m| if is_dir { 0 } else { m.len() }).unwrap_or(0);
@@ -1608,7 +1836,10 @@ async fn list_files(
         });
         items.truncate(300);
         let current_dir = target.to_string_lossy().to_string();
-        let parent_dir = target.parent().map(|p| p.to_string_lossy().to_string());
+        let parent_dir = target
+            .parent()
+            .filter(|p| roots.iter().any(|r| path_is_within_root(p, r)))
+            .map(|p| p.to_string_lossy().to_string());
         Ok(json!({
             "ok": true,
             "current_dir": current_dir,
@@ -1641,11 +1872,17 @@ async fn upload_file(
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
+    let _permit = st.transfer_sem.acquire().await.map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "transfer queue closed" })),
+        )
+    })?;
     let safe_name = Path::new(&q.name)
         .file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s != "." && s != "..")
         .ok_or_else(|| {
             (
                 StatusCode::BAD_REQUEST,
@@ -1658,12 +1895,18 @@ async fn upload_file(
             Json(json!({ "error": "file exceeds 256 MB limit" })),
         ));
     }
-    let dir = resolve_dir_shortcut(q.dir.as_deref());
+    let raw_dir = resolve_dir_shortcut(q.dir.as_deref());
     let dest = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
-        if !dir.is_dir() {
-            return Err(format!("target dir missing: {}", dir.display()));
-        }
+        let dir = validate_confined_dir(&raw_dir)?;
         let target = dir.join(&safe_name);
+        if is_sensitive_path(&target) {
+            return Err("refused upload to protected file".into());
+        }
+        if let Ok(md) = fs::symlink_metadata(&target) {
+            if md.file_type().is_symlink() {
+                return Err("refused overwriting symlink target".into());
+            }
+        }
         fs::write(&target, &body).map_err(|e| format!("write failed: {e}"))?;
         Ok((target.to_string_lossy().to_string(), body.len()))
     })
@@ -1694,22 +1937,32 @@ async fn download_file(
     Query(q): Query<DownloadQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    let p = PathBuf::from(&q.path);
+    let _permit = st.transfer_sem.acquire().await.map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "transfer queue closed" })),
+        )
+    })?;
+    let raw_path = PathBuf::from(&q.path);
     let data = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+        let p = validate_confined_file(&raw_path)?;
         let meta = fs::metadata(&p).map_err(|e| format!("stat failed: {e}"))?;
         if !meta.is_file() {
             return Err("not a regular file".into());
         }
-        if meta.len() as usize > MAX_TRANSFER_BYTES {
+        if meta.len() > MAX_TRANSFER_BYTES as u64 {
             return Err("file exceeds 256 MB limit".into());
         }
-        let name = p
+        let name: String = p
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file.bin")
-            .replace('"', "");
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\r' | '\n' | ';' | '\\' | '/'))
+            .collect();
+        let safe_name = if name.is_empty() { "file.bin".into() } else { name };
         let bytes = fs::read(&p).map_err(|e| format!("read failed: {e}"))?;
-        Ok((name, bytes))
+        Ok((safe_name, bytes))
     })
     .await
     .map_err(|e| {
@@ -1731,6 +1984,21 @@ async fn download_file(
     ))
 }
 
+async fn echo_connection_close(req: Request, next: Next) -> Response {
+    let want_close = req
+        .headers()
+        .get(header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("close"))
+        .unwrap_or(false);
+    let mut resp = next.run(req).await;
+    if want_close {
+        resp.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    resp
+}
+
 #[tokio::main]
 async fn main() {
     let path = config_path();
@@ -1742,6 +2010,10 @@ async fn main() {
         eprintln!("Invalid sidecar.json: {e}");
         std::process::exit(1);
     });
+    if cfg.trust_token.trim().len() < 16 {
+        eprintln!("Refusing to start FastDesk Sidecar: trust_token must be at least 16 characters");
+        std::process::exit(1);
+    }
 
     let listen_addr: SocketAddr = cfg.listen.parse().expect("invalid listen address");
     let cfg_p2p = cfg.clone();
@@ -1756,8 +2028,10 @@ async fn main() {
         cfg,
         http,
         last_remote_clip_sha: Mutex::new(String::new()),
+        clip_lock: tokio::sync::Mutex::new(()),
         apollo_cookie: tokio::sync::Mutex::new(None),
         preview_cache: tokio::sync::Mutex::new(None),
+        transfer_sem: tokio::sync::Semaphore::new(2),
     });
 
     if !cfg_p2p.workspace_passphrase.trim().is_empty() {
@@ -1779,6 +2053,7 @@ async fn main() {
             post(upload_file).layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)),
         )
         .route("/v1/files/download", get(download_file))
+        .layer(middleware::from_fn(echo_connection_close))
         .with_state(state);
 
     println!("FastDesk Sidecar listening on http://{listen_addr}");
@@ -1819,48 +2094,84 @@ async fn run_sidecar_zk_p2p(cfg: SidecarConfig, sidecar_port: u16) {
         }
     };
 
+    let configured_media_port = cfg.media_port;
+    let (media_ready, media_engine, active_media_port) = tokio::task::spawn_blocking(move || {
+        detect_local_media_backend(configured_media_port)
+    })
+    .await
+    .unwrap_or((false, "none", configured_media_port));
+
     let host_cfg = HostTunnelConfig::for_apollo_and_sidecar(
         keys.auth_key,
-        cfg.media_port,
+        active_media_port,
         sidecar_port,
         Some(cfg.trust_token.clone()),
     );
     let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
-    let _acceptor = spawn_host_acceptor(node.endpoint.clone(), slot);
+    let _acceptor = spawn_host_acceptor(node.endpoint.clone(), Arc::clone(&slot));
 
-    let host_name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "FastDesk-Host".into());
+    let host_name = local_hostname();
     let ep_id = node.endpoint_id().to_string();
-    let ann = DeviceAnnouncement {
+    let make_ann = |ready: bool, engine: &str, mport: u16, addrs: Vec<String>| DeviceAnnouncement {
         device_id: ep_id.clone(),
-        hostname: host_name,
+        hostname: host_name.clone(),
         os: if cfg!(target_os = "windows") {
             OsKind::Windows
-        } else {
+        } else if cfg!(target_os = "macos") {
             OsKind::MacOS
+        } else {
+            OsKind::Linux
         },
         endpoint_id: ep_id.clone(),
-        direct_addrs: node.direct_addrs(),
+        direct_addrs: addrs,
         relay_url: relay_opt.clone(),
-        media_port: cfg.media_port,
+        media_port: mport,
         sidecar_port,
-        codec_summary: "HEVC 10-bit 4:4:4 (ZK-P2P)".into(),
+        codec_summary: if ready {
+            format!("HEVC 10-bit 4:4:4 · {engine}")
+        } else {
+            "未检测到媒体服务（仅文件/剪贴板）".into()
+        },
+        media_ready: Some(ready),
+        media_engine: engine.to_string(),
         ssh_user: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok(),
         updated_at: 0,
     };
 
-    let _beacon = if cfg.enable_lan_mdns {
+    let ann = make_ann(media_ready, media_engine, active_media_port, node.direct_addrs());
+    let mut beacon = if cfg.enable_lan_mdns {
         LanBeacon::start(&keys, Some(&ann)).ok()
     } else {
         None
     };
+    let mut last_state = (media_ready, active_media_port);
 
-    println!("FastDesk Sidecar ZK-P2P active: endpoint={ep_id}");
+    println!("FastDesk Sidecar ZK-P2P active: endpoint={ep_id} media_ready={media_ready} ({media_engine}:{active_media_port})");
     loop {
+        let (cur_ready, cur_engine, cur_port) = tokio::task::spawn_blocking(move || {
+            detect_local_media_backend(configured_media_port)
+        })
+        .await
+        .unwrap_or((false, "none", configured_media_port));
+        let latest = make_ann(cur_ready, cur_engine, cur_port, node.direct_addrs());
+
+        if (cur_ready, cur_port) != last_state {
+            last_state = (cur_ready, cur_port);
+            *slot.lock().await = Some(HostTunnelConfig::for_apollo_and_sidecar(
+                keys.auth_key,
+                cur_port,
+                sidecar_port,
+                Some(cfg.trust_token.clone()),
+            ));
+            if cfg.enable_lan_mdns {
+                // Drop old beacon FIRST so its mDNS goodbye packet precedes the new registration!
+                drop(beacon.take());
+                beacon = LanBeacon::start(&keys, Some(&latest)).ok();
+            }
+        }
+        let _ = &beacon;
+
         if !cfg.rendezvous_url.trim().is_empty() {
-            let mut latest = ann.clone();
-            latest.direct_addrs = node.direct_addrs();
             if let Err(e) = announce_self(
                 &cfg.rendezvous_url,
                 &cfg.invite_code,
@@ -1902,5 +2213,28 @@ mod tests {
         let (_ready, engine, port) = detect_local_media_backend(47989);
         assert!(port > 0);
         assert!(!engine.is_empty());
+    }
+
+    #[test]
+    fn path_confinement_and_verbatim_stripping() {
+        assert_eq!(
+            strip_win_verbatim(Path::new(r"\\?\C:\Users\Alex\Desktop")),
+            PathBuf::from(r"C:\Users\Alex\Desktop")
+        );
+        assert_eq!(
+            strip_win_verbatim(Path::new(r"\\?\UNC\server\share\file.txt")),
+            PathBuf::from(r"\\server\share\file.txt")
+        );
+        assert!(is_sensitive_path(Path::new("/Users/test/.ssh/id_ed25519")));
+        assert!(is_sensitive_path(Path::new(
+            r"C:\Users\Alex\AppData\Roaming\FastDesk\workspace.json"
+        )));
+        assert!(!is_sensitive_path(Path::new("/Users/test/Desktop/report.pdf")));
+        assert!(validate_confined_dir(&default_home_dir()).is_ok());
+        #[cfg(unix)]
+        {
+            assert!(validate_confined_dir(Path::new("/etc")).is_err());
+            assert!(validate_confined_file(Path::new("/etc/passwd")).is_err());
+        }
     }
 }

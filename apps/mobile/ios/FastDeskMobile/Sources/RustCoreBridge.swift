@@ -32,6 +32,22 @@ private struct ParseQrResp: Codable {
     var rendezvous_url: String?
     var relay_url: String?
     var invite_code: String?
+    var peer_endpoint_id: String?
+    var peer_name: String?
+    var peer_os: String?
+    var peer_direct_addrs: [String]?
+    var peer_media_port: UInt16?
+    var peer_sidecar_port: UInt16?
+    var error: String?
+}
+
+private struct ParseRelayResp: Codable {
+    var ok: Bool
+    var v: Int?
+    var relay_url: String?
+    var rendezvous_url: String?
+    var access_token: String?
+    var region_label: String?
     var error: String?
 }
 
@@ -92,6 +108,12 @@ enum RustCoreBridge {
         return ns
     }
 
+    static func deriveNamespaceIdAsync(passphrase: String) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try deriveNamespaceId(passphrase: passphrase)
+        }.value
+    }
+
     static func parseQrURI(_ uri: String) throws -> QrPayloadModel {
         let raw = uri.withCString { cUri in
             consumeString(fastdesk_mobile_parse_qr_uri(cUri))
@@ -105,7 +127,30 @@ enum RustCoreBridge {
             passphrase: pass,
             rendezvous_url: resp.rendezvous_url ?? "",
             relay_url: resp.relay_url ?? "",
-            invite_code: resp.invite_code ?? ""
+            invite_code: resp.invite_code ?? "",
+            peer_endpoint_id: resp.peer_endpoint_id,
+            peer_name: resp.peer_name,
+            peer_os: resp.peer_os,
+            peer_direct_addrs: resp.peer_direct_addrs,
+            peer_media_port: resp.peer_media_port,
+            peer_sidecar_port: resp.peer_sidecar_port
+        )
+    }
+
+    static func parseRelayURI(_ uri: String) throws -> RelayConfigModel {
+        let raw = uri.withCString { cUri in
+            consumeString(fastdesk_mobile_parse_relay_uri(cUri))
+        }
+        let resp = try decodeJSON(raw, as: ParseRelayResp.self)
+        guard resp.ok, let relay = resp.relay_url else {
+            throw RustBridgeError.message(resp.error ?? "中继配置链接解析失败")
+        }
+        return RelayConfigModel(
+            v: resp.v ?? 1,
+            relay_url: relay,
+            rendezvous_url: resp.rendezvous_url ?? "",
+            access_token: resp.access_token ?? "",
+            region_label: resp.region_label ?? ""
         )
     }
 
@@ -143,9 +188,24 @@ enum RustCoreBridge {
         }.value
     }
 
-    static func connectPeer(passphrase: String, peer: PeerDevice) async throws -> TunnelConnectionInfo {
+    static func connectPeer(
+        passphrase: String,
+        peer: PeerDevice,
+        inviteCode: String = "",
+        workspaceRelayURL: String = ""
+    ) async throws -> TunnelConnectionInfo {
         let peerData = try JSONEncoder().encode(peer)
-        guard let peerJson = String(data: peerData, encoding: .utf8) else {
+        var obj = (try JSONSerialization.jsonObject(with: peerData) as? [String: Any]) ?? [:]
+        let trimmedInvite = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInvite.isEmpty {
+            obj["invite_code"] = trimmedInvite
+        }
+        let trimmedRelay = workspaceRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRelay.isEmpty {
+            obj["workspace_relay_url"] = trimmedRelay
+        }
+        let envelopeData = try JSONSerialization.data(withJSONObject: obj)
+        guard let peerJson = String(data: envelopeData, encoding: .utf8) else {
             throw RustBridgeError.decodeFailed("encode peer")
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -182,6 +242,21 @@ enum RustCoreBridge {
                 local_control_udp_port: cPort,
                 local_audio_udp_port: aPort
             )
+        }.value
+    }
+
+    static func fetchHealth(baseURL: String, trustToken: String) async throws -> SidecarHealthModel {
+        try await Task.detached(priority: .utility) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_sidecar_health(cBase, cTok))
+                }
+            }
+            let res = try decodeJSON(raw, as: SidecarHealthModel.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "读取远端状态失败")
+            }
+            return res
         }.value
     }
 
@@ -428,9 +503,14 @@ final class TouchTranslatorWrapper {
         }
     }
 
-    func setMode(_ mode: TouchControlMode) {
-        guard let handle else { return }
-        fastdesk_mobile_touch_set_mode(handle, UInt8(mode.rawValue))
+    @discardableResult
+    func setMode(_ mode: TouchControlMode) -> [DecodedInputEvent] {
+        guard let handle else { return [] }
+        var out = Array(repeating: FdInputEvent(), count: 4)
+        let count = out.withUnsafeMutableBufferPointer { outBuf in
+            fastdesk_mobile_touch_set_mode_releasing(handle, UInt8(mode.rawValue), outBuf.baseAddress, outBuf.count)
+        }
+        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
     func setViewport(viewSize: CGSize, streamSize: CGSize) {

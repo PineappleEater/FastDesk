@@ -13,10 +13,11 @@ final class HardwareSampleVideoDecoder {
     /// Parses Annex-B HEVC (VPS/SPS/PPS) or H.264 (SPS/PPS) parameter sets and builds a
     /// `CMVideoFormatDescription` compatible with VideoToolbox hardware decoding.
     func updateFormatDescription(parameterSets: [Data], isHEVC: Bool) -> Bool {
-        guard !parameterSets.isEmpty else { return false }
+        let nonEmpty = parameterSets.filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty else { return false }
         var hasher = Hasher()
         hasher.combine(isHEVC)
-        for p in parameterSets { hasher.combine(p) }
+        for p in nonEmpty { hasher.combine(p) }
         let sig = hasher.finalize()
         if sig == lastConfigSignature, formatDescription != nil {
             return true
@@ -25,28 +26,28 @@ final class HardwareSampleVideoDecoder {
         var desc: CMVideoFormatDescription?
         let status: OSStatus
         if isHEVC {
-            status = parameterSets.withUnsafeBytesOfElements { ptrs, sizes in
+            status = nonEmpty.withUnsafeBytesOfElements { ptrs, sizes in
                 CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                     allocator: kCFAllocatorDefault,
-                    parameterSetCount: parameterSets.count,
+                    parameterSetCount: nonEmpty.count,
                     parameterSetPointers: ptrs,
                     parameterSetSizes: sizes,
                     nalUnitHeaderLength: 4,
                     extensions: nil,
                     formatDescriptionOut: &desc
                 )
-            }
+            } ?? kCMFormatDescriptionError_InvalidParameter
         } else {
-            status = parameterSets.withUnsafeBytesOfElements { ptrs, sizes in
+            status = nonEmpty.withUnsafeBytesOfElements { ptrs, sizes in
                 CMVideoFormatDescriptionCreateFromH264ParameterSets(
                     allocator: kCFAllocatorDefault,
-                    parameterSetCount: parameterSets.count,
+                    parameterSetCount: nonEmpty.count,
                     parameterSetPointers: ptrs,
                     parameterSetSizes: sizes,
                     nalUnitHeaderLength: 4,
                     formatDescriptionOut: &desc
                 )
-            }
+            } ?? kCMFormatDescriptionError_InvalidParameter
         }
 
         if status == noErr, let desc {
@@ -119,7 +120,7 @@ final class HardwareSampleVideoDecoder {
         }
 
         DispatchQueue.main.async {
-            if displayLayer.status == .failed {
+            if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
                 displayLayer.flush()
             }
             if displayLayer.isReadyForMoreMediaData {
@@ -132,22 +133,28 @@ final class HardwareSampleVideoDecoder {
 private extension Array where Element == Data {
     func withUnsafeBytesOfElements<R>(
         _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> R
-    ) -> R {
+    ) -> R? {
+        guard !isEmpty else { return nil }
         var ptrs: [UnsafePointer<UInt8>] = []
         var sizes: [Int] = []
         ptrs.reserveCapacity(count)
         sizes.reserveCapacity(count)
 
-        func recurse(_ index: Int, _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> R) -> R {
+        func recurse(_ index: Int, _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> R) -> R? {
             if index == count {
-                return ptrs.withUnsafeBufferPointer { pBuf in
-                    sizes.withUnsafeBufferPointer { sBuf in
-                        body(pBuf.baseAddress!, sBuf.baseAddress!)
+                return ptrs.withUnsafeBufferPointer { pBuf -> R? in
+                    sizes.withUnsafeBufferPointer { sBuf -> R? in
+                        guard let pBase = pBuf.baseAddress, let sBase = sBuf.baseAddress else {
+                            return nil
+                        }
+                        return body(pBase, sBase)
                     }
                 }
             }
-            return self[index].withUnsafeBytes { raw in
-                let ptr = raw.bindMemory(to: UInt8.self).baseAddress!
+            return self[index].withUnsafeBytes { raw -> R? in
+                guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else {
+                    return nil
+                }
                 ptrs.append(ptr)
                 sizes.append(self[index].count)
                 return recurse(index + 1, body)
@@ -164,13 +171,18 @@ final class VideoCanvasUIView: UIView {
     var touchMode: TouchControlMode = .directTouch {
         didSet {
             if oldValue != touchMode {
-                translator.setMode(touchMode)
+                let releaseEvs = translator.setMode(touchMode)
+                if !releaseEvs.isEmpty {
+                    dispatchEvents(releaseEvs)
+                }
             }
         }
     }
     var streamSize: CGSize = CGSize(width: 2560, height: 1600) {
         didSet {
-            translator.setViewport(viewSize: bounds.size, streamSize: streamSize)
+            if oldValue != streamSize {
+                updateViewportIfNeeded()
+            }
         }
     }
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
@@ -182,6 +194,8 @@ final class VideoCanvasUIView: UIView {
     private var longPressTimer: Timer?
     private var currentZoom: CGFloat = 1.0
     private var currentPan: CGPoint = .zero
+    private var lastViewportViewSize: CGSize = .zero
+    private var lastViewportStreamSize: CGSize = .zero
 
     override init(frame: CGRect) {
         self.translator = TouchTranslatorWrapper(
@@ -197,15 +211,6 @@ final class VideoCanvasUIView: UIView {
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(displayLayer)
-
-        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
-            let evs = self.translator.tickLongPress(nowMs: nowMs)
-            if !evs.isEmpty {
-                self.dispatchEvents(evs)
-            }
-        }
     }
 
     @available(*, unavailable)
@@ -214,17 +219,46 @@ final class VideoCanvasUIView: UIView {
     }
 
     deinit {
+        stopLongPressTimer()
+    }
+
+    private func updateViewportIfNeeded() {
+        guard bounds.size != lastViewportViewSize || streamSize != lastViewportStreamSize else { return }
+        lastViewportViewSize = bounds.size
+        lastViewportStreamSize = streamSize
+        translator.setViewport(viewSize: bounds.size, streamSize: streamSize)
+    }
+
+    private func startLongPressTimerIfNeeded() {
+        guard longPressTimer == nil else { return }
+        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.touchIds.isEmpty {
+                self.stopLongPressTimer()
+                return
+            }
+            let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+            let evs = self.translator.tickLongPress(nowMs: nowMs)
+            if !evs.isEmpty {
+                self.dispatchEvents(evs)
+            }
+        }
+    }
+
+    private func stopLongPressTimer() {
         longPressTimer?.invalidate()
+        longPressTimer = nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = bounds
+        displayLayer.bounds = bounds
+        displayLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         applyViewportTransform()
         CATransaction.commit()
-        translator.setViewport(viewSize: bounds.size, streamSize: streamSize)
+        updateViewportIfNeeded()
     }
 
     func setDragLock(_ enabled: Bool) {
@@ -269,6 +303,11 @@ final class VideoCanvasUIView: UIView {
             }
         }
         let events = translator.process(points: pts, nowMs: nowMs)
+        if touchIds.isEmpty {
+            stopLongPressTimer()
+        } else {
+            startLongPressTimerIfNeeded()
+        }
         dispatchEvents(events)
     }
 

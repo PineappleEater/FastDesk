@@ -1,10 +1,11 @@
 package com.fastdesk.mobile
 
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -36,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.decodeFromString
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -54,7 +56,9 @@ class MediaCodecVideoDecoder(
     fun configure(surface: android.view.Surface) {
         release()
         val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
             setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
         }
         runCatching {
@@ -190,19 +194,41 @@ fun StreamScreen(
         )
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(touchHandle) {
         onDispose {
             NativeCore.touchDestroy(touchHandle)
+        }
+    }
+
+    DisposableEffect(udpSender) {
+        onDispose {
             udpSender.close()
         }
     }
 
+    val latestOptions by rememberUpdatedState(options)
+    var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
+
     LaunchedEffect(options.touchMode) {
-        NativeCore.touchSetMode(touchHandle, options.touchMode.code)
+        val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
+        if (raw != "[]") {
+            val evs = runCatching {
+                NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
+            }.getOrDefault(emptyList())
+            if (evs.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
+            }
+        }
     }
 
-    LaunchedEffect(options.width, options.height) {
-        NativeCore.touchSetViewport(touchHandle, 1080f, 1920f, options.width, options.height)
+    LaunchedEffect(options.width, options.height, surfaceSize) {
+        NativeCore.touchSetViewport(
+            touchHandle,
+            surfaceSize.first.coerceAtLeast(1f),
+            surfaceSize.second.coerceAtLeast(1f),
+            options.width,
+            options.height
+        )
     }
 
     // Long-press ticker for 480ms right-click recognition
@@ -221,11 +247,23 @@ fun StreamScreen(
         }
     }
 
+    fun activeStickyMask(): Int =
+        (if (stickyCtrl) 0x02 else 0) or
+            (if (stickyAlt) 0x04 else 0) or
+            (if (stickyWin) 0x08 else 0)
+
     fun sendShortcut(name: String, label: String) {
         val raw = NativeCore.shortcutEventsJson(name)
+        val sticky = activeStickyMask()
         val evs = runCatching {
             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).map { ev ->
+            if (sticky != 0 && ev.kind == "keyboard") {
+                ev.copy(modifiers = ev.modifiers or sticky)
+            } else {
+                ev
+            }
+        }
         scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
         toastMsg = "已发送 $label"
     }
@@ -297,41 +335,85 @@ fun StreamScreen(
         AndroidView(
             factory = { ctx ->
                 val decoder = MediaCodecVideoDecoder(
-                    width = options.width,
-                    height = options.height
+                    width = latestOptions.width,
+                    height = latestOptions.height
                 )
-                SurfaceView(ctx).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            decoder.configure(holder.surface)
-                        }
+                TextureView(ctx).apply {
+                    isOpaque = true
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        private var activeSurface: Surface? = null
 
-                        override fun surfaceChanged(
-                            holder: SurfaceHolder,
-                            format: Int,
+                        override fun onSurfaceTextureAvailable(
+                            surfaceTexture: SurfaceTexture,
                             width: Int,
                             height: Int
                         ) {
+                            surfaceSize = width.toFloat().coerceAtLeast(1f) to height.toFloat().coerceAtLeast(1f)
                             NativeCore.touchSetViewport(
                                 touchHandle,
-                                width.toFloat(),
-                                height.toFloat(),
-                                options.width,
-                                options.height
+                                surfaceSize.first,
+                                surfaceSize.second,
+                                latestOptions.width,
+                                latestOptions.height
+                            )
+                            val surface = Surface(surfaceTexture)
+                            activeSurface = surface
+                            decoder.configure(surface)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            surfaceSize = width.toFloat().coerceAtLeast(1f) to height.toFloat().coerceAtLeast(1f)
+                            NativeCore.touchSetViewport(
+                                touchHandle,
+                                surfaceSize.first,
+                                surfaceSize.second,
+                                latestOptions.width,
+                                latestOptions.height
                             )
                         }
 
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
                             decoder.release()
+                            activeSurface?.release()
+                            activeSurface = null
+                            return true
                         }
-                    })
+
+                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    clip = true
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = panX
+                    translationY = panY
+                }
+        )
+
+        // Untransformed raw multi-touch overlay so zoom/pan graphicsLayer never distorts touch coordinates
+        AndroidView(
+            factory = { ctx ->
+                android.view.View(ctx).apply {
                     setOnTouchListener { v, event ->
+                        val vw = v.width.toFloat().coerceAtLeast(1f)
+                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        if (surfaceSize.first != vw || surfaceSize.second != vh) {
+                            surfaceSize = vw to vh
+                        }
                         NativeCore.touchSetViewport(
                             touchHandle,
-                            v.width.toFloat().coerceAtLeast(1f),
-                            v.height.toFloat().coerceAtLeast(1f),
-                            options.width,
-                            options.height
+                            vw,
+                            vh,
+                            latestOptions.width,
+                            latestOptions.height
                         )
                         val pts = mutableListOf<TouchPointDto>()
                         val actionMasked = event.actionMasked
@@ -383,14 +465,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
-                    translationX = panX
-                    translationY = panY
-                }
+            modifier = Modifier.fillMaxSize()
         )
 
         // Top HUD Liquid Glass capsule
@@ -502,6 +577,14 @@ fun StreamScreen(
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f))
             ) {
+                val darkGlassChipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.White.copy(alpha = 0.12f),
+                    labelColor = Color.White,
+                    iconColor = Color.White,
+                    selectedContainerColor = Color(0xFF2563EB),
+                    selectedLabelColor = Color.White,
+                    selectedLeadingIconColor = Color.White
+                )
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -514,6 +597,8 @@ fun StreamScreen(
                             showKeyboardBar = next
                             systemKeyboardActive = next
                         },
+                        colors = darkGlassChipColors,
+                        border = null,
                         leadingIcon = {
                             Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
@@ -532,6 +617,8 @@ fun StreamScreen(
                                 dragLock = if (nextMode == TouchControlMode.DIRECT_TOUCH) false else options.dragLock
                             )
                         },
+                        colors = darkGlassChipColors,
+                        border = null,
                         label = { Text(options.touchMode.title, fontSize = 12.sp) }
                     )
                     if (options.touchMode == TouchControlMode.TRACKPAD_RELATIVE) {
@@ -546,6 +633,8 @@ fun StreamScreen(
                                 }.getOrDefault(emptyList())
                                 scope.launch(Dispatchers.IO) { udpSender.sendEvents(evs) }
                             },
+                            colors = darkGlassChipColors,
+                            border = null,
                             label = { Text("拖拽", fontSize = 12.sp) }
                         )
                     }
@@ -625,6 +714,13 @@ private fun ModifierKeyChip(title: String, active: Boolean, onClick: () -> Unit)
     FilterChip(
         selected = active,
         onClick = onClick,
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = Color.White.copy(alpha = 0.14f),
+            labelColor = Color.White,
+            selectedContainerColor = Color(0xFF2563EB),
+            selectedLabelColor = Color.White
+        ),
+        border = null,
         label = { Text(title, fontSize = 12.sp, color = Color.White) }
     )
 }
@@ -633,6 +729,11 @@ private fun ModifierKeyChip(title: String, active: Boolean, onClick: () -> Unit)
 private fun ShortcutKeyChip(title: String, onClick: () -> Unit) {
     AssistChip(
         onClick = onClick,
+        colors = AssistChipDefaults.assistChipColors(
+            containerColor = Color.White.copy(alpha = 0.12f),
+            labelColor = Color.White
+        ),
+        border = null,
         label = { Text(title, fontSize = 12.sp, color = Color.White) }
     )
 }

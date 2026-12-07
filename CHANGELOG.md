@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.2.5] - 2026-12-07
+
+### Added
+- Multi-route discovery per device (`LAN`, `FastDesk P2P`, `Tailscale`, `Encrypted Relay`) with pre-connect route selection, live in-session hot-switching, and automatic better-route upgrade prompts.
+- TOFU TLS certificate pinning (`moonlight_pinned_certs.json`) for direct LAN/Tailscale hosts, exclusive loopback stream-bridge locking, and serverless QR peer pairing on iOS & Android.
+- Architecture decision record & upgrade roadmap ([docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)).
+
+### Fixed
+- Prevented client `TunnelBridge` from shadowing local `127.0.0.1` sidecar/media ports during bidirectional sessions.
+- Resolved Windows→macOS white screen (`media_ready` pre-flight check), native window close residue, accurate relay/idle Tailscale link classification, and deterministic Windows synchronous MFT + staging-texture fallback decoding.
+
 ## [0.2.4] - 2026-12-07
 
 ### Changed

@@ -16,6 +16,12 @@ export interface QrPairingPayload {
   rendezvous_url: string;
   relay_url: string;
   invite_code: string;
+  peer_endpoint_id?: string;
+  peer_name?: string;
+  peer_os?: string;
+  peer_direct_addrs?: string[];
+  peer_media_port?: number;
+  peer_sidecar_port?: number;
 }
 
 export interface PeerDevice {

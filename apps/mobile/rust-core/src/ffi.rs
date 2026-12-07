@@ -1,12 +1,12 @@
 use crate::crypto::{
-    build_qr_uri, generate_passphrase, parse_qr_uri, DeviceAnnouncement, QrPairingPayload,
-    WorkspaceKeys,
+    build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
+    QrPairingPayload, WorkspaceKeys,
 };
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
-    build_png_clipboard_payload, build_text_clipboard_payload, download_remote_file, fetch_preview,
-    get_clipboard, get_display_scale, list_remote_files, push_clipboard, send_system_action,
-    set_display_scale, set_privacy_screen, upload_remote_file,
+    build_png_clipboard_payload, build_text_clipboard_payload, download_remote_file, fetch_health,
+    fetch_preview, get_clipboard, get_display_scale, list_remote_files, push_clipboard,
+    send_system_action, set_display_scale, set_privacy_screen, upload_remote_file,
 };
 use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
@@ -99,7 +99,8 @@ pub extern "C" fn fastdesk_mobile_free_string(ptr: *mut c_char) {
 pub extern "C" fn fastdesk_mobile_free_bytes(buf: FdByteBuffer) {
     if !buf.ptr.is_null() && buf.len > 0 {
         unsafe {
-            let _ = Vec::from_raw_parts(buf.ptr, buf.len, buf.len);
+            let slice_ptr = std::ptr::slice_from_raw_parts_mut(buf.ptr, buf.len);
+            let _ = Box::from_raw(slice_ptr);
         }
     }
     fastdesk_mobile_free_string(buf.error);
@@ -139,6 +140,30 @@ pub extern "C" fn fastdesk_mobile_parse_qr_uri(uri: *const c_char) -> *mut c_cha
             "rendezvous_url": p.rendezvous_url,
             "relay_url": p.relay_url,
             "invite_code": p.invite_code,
+            "peer_endpoint_id": p.peer_endpoint_id,
+            "peer_name": p.peer_name,
+            "peer_os": p.peer_os,
+            "peer_direct_addrs": p.peer_direct_addrs,
+            "peer_media_port": p.peer_media_port,
+            "peer_sidecar_port": p.peer_sidecar_port,
+        })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_parse_relay_uri(uri: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(uri) else {
+        return json_err("invalid uri string");
+    };
+    match parse_relay_uri(&raw) {
+        Ok(p) => json_ok(json!({
+            "ok": true,
+            "v": p.v,
+            "relay_url": p.relay_url,
+            "rendezvous_url": p.rendezvous_url,
+            "access_token": p.access_token,
+            "region_label": p.region_label,
         })),
         Err(e) => json_err(e),
     }
@@ -263,6 +288,25 @@ pub extern "C" fn fastdesk_mobile_rendezvous_peers(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ConnectPeerEnvelope {
+    #[serde(flatten)]
+    peer: DiscoveredPeer,
+    #[serde(default)]
+    invite_code: Option<String>,
+    #[serde(default)]
+    secret_key_hex: Option<String>,
+    #[serde(default)]
+    workspace_relay_url: Option<String>,
+}
+
+fn decode_secret_key_hex(raw: Option<&str>) -> Option<[u8; 32]> {
+    let s = raw?.trim();
+    let bytes = hex::decode(s).ok()?;
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    Some(arr)
+}
+
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_connect_peer(
     passphrase: *const c_char,
@@ -278,11 +322,18 @@ pub extern "C" fn fastdesk_mobile_connect_peer(
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
-    let peer: DiscoveredPeer = match serde_json::from_str(&peer_raw) {
+    let env: ConnectPeerEnvelope = match serde_json::from_str(&peer_raw) {
         Ok(p) => p,
         Err(e) => return json_err(format!("parse peer_json: {e}")),
     };
-    match shared_runtime().block_on(tunnel_registry().connect_peer(&keys, &peer)) {
+    let sk = decode_secret_key_hex(env.secret_key_hex.as_deref());
+    match shared_runtime().block_on(tunnel_registry().connect_peer_with_options(
+        &keys,
+        &env.peer,
+        env.invite_code.as_deref(),
+        sk,
+        env.workspace_relay_url.as_deref(),
+    )) {
         Ok(res) => match serde_json::to_value(&res) {
             Ok(mut val) => {
                 if let Some(obj) = val.as_object_mut() {
@@ -292,6 +343,21 @@ pub extern "C" fn fastdesk_mobile_connect_peer(
             }
             Err(e) => json_err(e),
         },
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_sidecar_health(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    match shared_runtime().block_on(fetch_health(&base, &tok)) {
+        Ok(v) => json_ok(json!(v)),
         Err(e) => json_err(e),
     }
 }
@@ -453,15 +519,13 @@ pub extern "C" fn fastdesk_mobile_sidecar_download_file(
         };
     };
     match shared_runtime().block_on(download_remote_file(&base, &tok, &rpath)) {
-        Ok(mut data) => {
+        Ok(data) => {
             let len = data.len();
             let ptr = if len == 0 {
                 null_mut()
             } else {
-                data.shrink_to_fit();
-                let p = data.as_mut_ptr();
-                std::mem::forget(data);
-                p
+                let boxed: Box<[u8]> = data.into_boxed_slice();
+                Box::into_raw(boxed) as *mut u8
             };
             FdByteBuffer {
                 ptr,
@@ -678,8 +742,22 @@ pub extern "C" fn fastdesk_mobile_touch_destroy(ptr: *mut FdTouchTranslator) {
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_set_mode(ptr: *mut FdTouchTranslator, mode: u8) {
     if let Some(t) = unsafe { ptr.as_mut() } {
-        t.0.set_mode(touch_mode_from_u8(mode));
+        let _ = t.0.set_mode_releasing(touch_mode_from_u8(mode));
     }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_set_mode_releasing(
+    ptr: *mut FdTouchTranslator,
+    mode: u8,
+    out_events_ptr: *mut FdInputEvent,
+    out_capacity: usize,
+) -> usize {
+    let Some(t) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let events = t.0.set_mode_releasing(touch_mode_from_u8(mode));
+    write_c_events(events, out_events_ptr, out_capacity)
 }
 
 #[no_mangle]

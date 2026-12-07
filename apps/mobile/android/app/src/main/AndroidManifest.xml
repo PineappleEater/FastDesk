@@ -29,6 +29,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="fastdesk" android:host="join" />
+                <data android:scheme="fastdesk" android:host="relay" />
             </intent-filter>
         </activity>
     </application>
