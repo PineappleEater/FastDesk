@@ -106,11 +106,11 @@ export function AdvantagesSection({
   const flowDur = FLOW_DURATION[activeHop.id];
 
   const leftDevice: HardwareDevice = reversed
-    ? { name: "RTX-5090 Workstation", role: c.roleController, os: "win", isHost: false }
-    : { name: "MacBook Pro M4", role: c.roleController, os: "mac", isHost: false };
+    ? { name: "Studio Workstation", role: c.roleController, os: "win", isHost: false }
+    : { name: "Mac Studio", role: c.roleController, os: "mac", isHost: false };
   const rightDevice: HardwareDevice = reversed
-    ? { name: "MacBook Pro M4", role: c.roleHost, os: "mac", isHost: true }
-    : { name: "RTX-5090 Workstation", role: c.roleHost, os: "win", isHost: true };
+    ? { name: "Mac Studio", role: c.roleHost, os: "mac", isHost: true }
+    : { name: "Studio Workstation", role: c.roleHost, os: "win", isHost: true };
 
   return (
     <section id="advantages" className="section-subtle">

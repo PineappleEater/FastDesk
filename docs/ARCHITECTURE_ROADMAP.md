@@ -33,7 +33,7 @@
 - **为什么先选方案 1 而非方案 2**：裸 LAN 与 Tailscale 保持零额外本地回环转发开销、改动面小且与现有无闪退重连管线完全一致；方案 2 作为清晰的下一阶段升级保留在下文。
 
 ### ADR-05：构建分发与就地热更新
-- **决策**：macOS 静态链接 OpenSSL 3 与 `libopus.a`（0 Homebrew 外部动态库依赖）；开启 `codegen-units = 16`、Windows `rust-lld` 并行链接及 `scripts/fast-release.sh` 本地增量快编（M4 Pro 实测 `~23s`）；应用内集成强制 SHA-256 校验（fail-closed）＋HTTPS/GitHub 域名白名单（含重定向策略）＋环境变量隔离脚本的原地替换更新器。
+- **决策**：macOS 静态链接 OpenSSL 3 与 `libopus.a`（0 Homebrew 外部动态库依赖）；开启 `codegen-units = 16`、Windows `rust-lld` 并行链接及 `scripts/fast-release.sh` 本地增量快编（Apple Silicon 实测 `~23s`）；应用内集成强制 SHA-256 校验（fail-closed）＋HTTPS/GitHub 域名白名单（含重定向策略）＋环境变量隔离脚本的原地替换更新器。
 
 ### ADR-06：真实链路语义与被控就绪前置校验（2026-12-07 审计加固）
 - **决策**：

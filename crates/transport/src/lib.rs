@@ -956,7 +956,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_rtx5090_codec_mask() {
+    fn decodes_hevc_444_and_av1_codec_mask() {
         let s = summarize_codec_mask(2032385);
         assert!(s.contains("HEVC 10-bit 4:4:4"));
         assert!(s.contains("AV1 10-bit"));

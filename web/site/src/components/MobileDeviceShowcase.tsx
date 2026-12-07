@@ -392,14 +392,14 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                         [
                           {
                             id: "win_pc" as const,
-                            name: "RTX-5090 Studio",
+                            name: "Studio Workstation",
                             meta: "Windows 11 · NVENC 4:4:4",
                             badge: c.lanBadge,
                             img: "/wallpapers/win-studio.jpg",
                           },
                           {
                             id: "macm4" as const,
-                            name: "MacBook Pro M4",
+                            name: "Mac Studio",
                             meta: "macOS Sequoia · VideoToolbox",
                             badge: c.campusBadge,
                             img: "/wallpapers/mac-alpine.jpg",
@@ -447,7 +447,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       </button>
                       <div className="mob-hud-meta">
                         <div className="mob-hud-title">
-                          {hostId === "win_pc" ? "RTX-5090 Studio" : "MacBook Pro M4"}
+                          {hostId === "win_pc" ? "Studio Workstation" : "Mac Studio"}
                         </div>
                         <div className="mono mob-hud-sub">
                           P2P {activeRttStr}ms · {activeFps}fps · {chroma444 ? "4:4:4" : "4:2:0"}
@@ -689,7 +689,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       <div className="hw-land-glass-bar">
                         <span className="status-dot-green" />
                         <span className="mono hw-glass-meta">
-                          {hostId === "win_pc" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
+                          {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
                         </span>
                         <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
                           {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
@@ -787,7 +787,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                       <div className="hw-ipad-glass-bar">
                         <span className="status-dot-green" />
                         <span className="mono hw-glass-meta">
-                          iPadOS · {hostId === "win_pc" ? "RTX-5090" : "MacBook Pro"} · {activeFps}Hz · {activeRttStr}ms
+                          iPadOS · {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {activeRttStr}ms
                         </span>
                         <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
                           {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
@@ -889,7 +889,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     }
                   }}
                 >
-                  RTX-5090
+                  Studio PC
                 </button>
                 <button
                   type="button"

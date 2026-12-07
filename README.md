@@ -75,7 +75,7 @@ Standard remote desktop codecs subsample chroma (`4:2:0`), halving horizontal an
 
 ## Hardware Benchmarks
 
-Encode and decode microbenchmarks on Apple M4 Pro (macOS, `ScreenCaptureKit` `32BGRA` IOSurface input, zero CPU colorspace conversion), with cross-platform bitstream hardware decode verified (`RC=0`, 0 warnings) via FFmpeg `D3D11VA` / `NVDEC` on an NVIDIA RTX 5090 Laptop GPU (Windows 11). Full probe code and `ffprobe` logs are in [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md).
+Encode and decode microbenchmarks on Apple Silicon (macOS, `ScreenCaptureKit` `32BGRA` IOSurface input, zero CPU colorspace conversion), with cross-platform bitstream hardware decode verified (`RC=0`, 0 warnings) via FFmpeg `D3D11VA` / `NVDEC` on a Windows 11 NVIDIA RTX workstation. Full probe code and `ffprobe` logs are in [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md).
 
 | Profile | Verified Bitstream (`ffprobe`) | Encode | CPU | Decode (VT)\*\* |
 | --- | --- | ---: | ---: | --- |
@@ -84,7 +84,7 @@ Encode and decode microbenchmarks on Apple M4 Pro (macOS, `ScreenCaptureKit` `32
 | `Main44410 · 3024×1964 (LL)` | `yuv444p10le · Full · bt709` | **15.25 ms** (76.9 fps) | — | **10.8 ms** |
 | `Main444 8-bit · 2560×1600 (LL)` | Downgrades to `4:2:0 tv` on Apple Silicon\* | 12.24 ms (83.5 fps) | 2.7% | — |
 
-<sub>\* VideoToolbox silently falls back to `Main 4:2:0 Limited Range` when Low-Latency Rate Control `(LL)` is combined with 8-bit 4:4:4 or 10-bit 4:2:2. The Apple Silicon encoder probe locks `HEVC_Main44410_AutoLevel` to guarantee true 4:4:4 Full-Range output.<br />\*\* Decode latency measured locally on macOS VideoToolbox; `D3D11VA ✓` denotes verified zero-warning FFmpeg hardware decode on RTX 5090 (Windows 11).</sub>
+<sub>\* VideoToolbox silently falls back to `Main 4:2:0 Limited Range` when Low-Latency Rate Control `(LL)` is combined with 8-bit 4:4:4 or 10-bit 4:2:2. The Apple Silicon encoder probe locks `HEVC_Main44410_AutoLevel` to guarantee true 4:4:4 Full-Range output.<br />\*\* Decode latency measured locally on macOS VideoToolbox; `D3D11VA ✓` denotes verified zero-warning FFmpeg hardware decode on Windows 11 NVIDIA RTX.</sub>
 
 ## Architecture
 

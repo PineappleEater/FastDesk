@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fast incremental local build & optional GitHub Release hot-publish (~15-25s on M4 Pro)
+# Fast incremental local build & optional GitHub Release hot-publish (~15-25s on Apple Silicon)
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

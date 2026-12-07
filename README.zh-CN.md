@@ -75,7 +75,7 @@ FastDesk 将**游戏串流级硬件视频管线**与**本地优先的跨端控�
 
 ## 硬件管线实测数据
 
-编解码微基准在 Apple M4 Pro（macOS，`ScreenCaptureKit` `32BGRA` IOSurface 零 CPU 色彩转换输入）上实测；跨平台码流硬件解码兼容性在 Windows 11（NVIDIA RTX 5090 Laptop GPU）经 FFmpeg `D3D11VA` / `NVDEC` 验证通过（`RC=0`，零警告）。完整探针源码与 `ffprobe` 输出见 [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md)。
+编解码微基准在 Apple Silicon（macOS，`ScreenCaptureKit` `32BGRA` IOSurface 零 CPU 色彩转换输入）上实测；跨平台码流硬件解码兼容性在 Windows 11 NVIDIA RTX 显卡上经 FFmpeg `D3D11VA` / `NVDEC` 验证通过（`RC=0`，零警告）。完整探针源码与 `ffprobe` 输出见 [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md)。
 
 | 编码配置 | `ffprobe` 真实码流格式 | 编码表现 | CPU | 硬解（VT）\*\* |
 | --- | --- | ---: | ---: | --- |
@@ -84,7 +84,7 @@ FastDesk 将**游戏串流级硬件视频管线**与**本地优先的跨端控�
 | `Main44410 · 3024×1964 (LL)` | `yuv444p10le · Full · bt709` | **15.25 ms**（76.9 fps） | — | **10.8 ms** |
 | `Main444 8-bit · 2560×1600 (LL)` | Apple Silicon 会静默降级为 `4:2:0 tv`\* | 12.24 ms（83.5 fps） | 2.7% | — |
 
-<sub>\* 在 Apple Silicon 上开启低延迟码控 `(LL)` 时，8-bit 4:4:4 与 10-bit 4:2:2 会静默降级为 `Main 4:2:0 Limited Range`。Apple Silicon 编码探针锁定为 `HEVC_Main44410_AutoLevel`，以保证真 4:4:4 Full Range 输出。<br />\*\* 硬解耗时为 macOS 本地 VideoToolbox 实测值；`D3D11VA ✓` 表示已在 Windows 11 RTX 5090 上通过 FFmpeg 零警告硬解验证。</sub>
+<sub>\* 在 Apple Silicon 上开启低延迟码控 `(LL)` 时，8-bit 4:4:4 与 10-bit 4:2:2 会静默降级为 `Main 4:2:0 Limited Range`。Apple Silicon 编码探针锁定为 `HEVC_Main44410_AutoLevel`，以保证真 4:4:4 Full Range 输出。<br />\*\* 硬解耗时为 macOS 本地 VideoToolbox 实测值；`D3D11VA ✓` 表示已在 Windows 11 NVIDIA RTX 显卡上通过 FFmpeg 零警告硬解验证。</sub>
 
 ## 系统架构
 

@@ -227,7 +227,7 @@ int main(int argc, const char *argv[]) {
         CVPixelBufferRef pool[4];
         for (int i = 0; i < 4; i++) pool[i] = makeBGRA(W, H, i);
 
-        printf("=== True Low-Latency Hardware Encode & Throughput Benchmark (M4 Pro, 2560x1600 BGRA -> HEVC) ===\n");
+        printf("=== True Low-Latency Hardware Encode & Throughput Benchmark (Apple Silicon, 2560x1600 BGRA -> HEVC) ===\n");
         benchProfile("m4_hevc_main_420",   "HEVC_Main_AutoLevel",      W, H, pool, 4, outDir, 1);
         benchProfile("m4_hevc_main10_420", "HEVC_Main10_AutoLevel",    W, H, pool, 4, outDir, 1);
         benchProfile("m4_hevc_422_10bit",  "HEVC_Main42210_AutoLevel", W, H, pool, 4, outDir, 1);

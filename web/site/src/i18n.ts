@@ -608,7 +608,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: "显存零拷贝，帧永不进 WebView",
-          desc: "主界面用轻量 Tauri，视频渲染独占原生 Metal / DXGI 交换链；M4 Pro 实测 2560×1600 10-bit 4:4:4 硬编仅占 3.4% 单核 CPU、硬解 4.5–7 ms。",
+          desc: "主界面用轻量 Tauri，视频渲染独占原生 Metal / DXGI 交换链；Apple Silicon 实测 2560×1600 10-bit 4:4:4 硬编仅占 3.4% 单核 CPU、硬解 4.5–7 ms。",
         },
       ],
       heading: "直连优先，双向互控",
@@ -1092,7 +1092,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: "Zero-Copy GPU Frames Stay Out of WebView",
-          desc: "Tauri handles controls while native Metal / DXGI swapchains present video directly from VRAM. Measured on M4 Pro at 2560×1600 10-bit 4:4:4: 3.4% single-core CPU encode, 4.5–7 ms decode.",
+          desc: "Tauri handles controls while native Metal / DXGI swapchains present video directly from VRAM. Measured on Apple Silicon at 2560×1600 10-bit 4:4:4: 3.4% single-core CPU encode, 4.5–7 ms decode.",
         },
       ],
       heading: "Direct Between Devices, Both Ways",

@@ -62,7 +62,7 @@ interface HostProfile {
 const HOSTS: Record<DemoHostId, HostProfile> = {
   win_pc: {
     id: "win_pc",
-    hostname: "RTX-5090 Studio",
+    hostname: "Studio Workstation",
     os: "Windows",
     rttMs: 1,
     resolution: "2560×1600",
@@ -70,7 +70,7 @@ const HOSTS: Record<DemoHostId, HostProfile> = {
   },
   macm4: {
     id: "macm4",
-    hostname: "MacBook Pro M4",
+    hostname: "Mac Studio",
     os: "macOS",
     rttMs: 4,
     resolution: "2560×1600",
@@ -266,7 +266,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
       setCcSubmenu(initialSub);
       setCcSubTop(0);
     } else {
-      setCcSubmenu("screen");
+      setCcSubmenu(null);
       setCcSubTop(0);
     }
   }
@@ -544,20 +544,21 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                       aria-label={`${c.enterDesktop} ${activeHost.hostname}`}
                     >
                       <div className="console-preview-visual">
-                        <RemoteDesktopCanvas
-                          lang={lang}
-                          hostId={hostId}
-                          chroma444={chroma444}
-                          privacyScreen={false}
-                          scalePct={100}
-                          resolution={resolution}
-                          fps={fps}
-                          startMenuOpen={false}
-                          taskMgrOpen={false}
-                          compact
-                          interactive={false}
-                          showHud={false}
-                        />
+                        <div className="console-preview-scaled">
+                          <RemoteDesktopCanvas
+                            lang={lang}
+                            hostId={hostId}
+                            chroma444={chroma444}
+                            privacyScreen={false}
+                            scalePct={100}
+                            resolution={resolution}
+                            fps={fps}
+                            startMenuOpen={false}
+                            taskMgrOpen={false}
+                            interactive={false}
+                            showHud={false}
+                          />
+                        </div>
                         <div className="console-preview-vignette" />
                       </div>
                       <span className="console-preview-tag">{c.livePreviewTag}</span>
@@ -869,6 +870,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                     }}
                     showHud={showHud}
                     hudTelemetry={telemetry}
+                    hideSideWidget={ccOpen}
                     entering={phase === "entering"}
                     reconfiguring={reconfiguring}
                     readOnly={readOnly}
@@ -1110,6 +1112,31 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                       )}
 
                       <div className="demo-cc-menu" ref={ccMenuRef}>
+                        <div className="demo-cc-tiles">
+                          <button
+                            type="button"
+                            className={`demo-cc-tile ${chroma444 ? "active" : ""}`}
+                            onClick={() => {
+                              setChroma444((v) => !v);
+                              triggerReconfigure();
+                            }}
+                          >
+                            <span className="demo-cc-tile-k mono">4:4:4</span>
+                            <span className="demo-cc-tile-v">{chroma444 ? "10-bit Full" : "4:2:0 Lite"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`demo-cc-tile ${fps === 120 ? "active" : ""}`}
+                            onClick={() => {
+                              setFps((f) => (f === 120 ? 60 : 120));
+                              triggerReconfigure();
+                            }}
+                          >
+                            <span className="demo-cc-tile-k mono">{fps}Hz</span>
+                            <span className="demo-cc-tile-v">{resolution}</span>
+                          </button>
+                        </div>
+                        <div className="demo-cc-divider" />
                         <button
                           type="button"
                           className={`demo-cc-item ${ccSubmenu === "screen" ? "active" : ""}`}

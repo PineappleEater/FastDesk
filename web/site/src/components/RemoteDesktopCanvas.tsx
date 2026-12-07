@@ -2,9 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   EyeOff,
   FileCode2,
+  Files,
   Folder,
+  GitBranch,
   Monitor,
   Search,
   Terminal,
@@ -36,6 +40,8 @@ export interface RemoteDesktopCanvasProps {
   clickRipple?: { x: number; y: number; key: number } | null;
   interactive?: boolean;
   compact?: boolean;
+  /** Hide the complementary right-side telemetry card when Control Center overlays the right side */
+  hideSideWidget?: boolean;
   scrollOffset?: number;
   typedCommand?: string;
   showHud?: boolean;
@@ -52,123 +58,182 @@ const CODE_SNIPPETS: Record<
   DemoHostId,
   {
     file: string;
+    tabs: string[];
+    breadcrumb: string[];
     branch: string;
-    lines: { num: number; tokens: { text: string; color: string }[] }[];
+    lines: { num: number; active?: boolean; added?: boolean; tokens: { text: string; color: string }[] }[];
     terminal: string;
+    termLines: { prefix: string; text: string; color: string }[];
   }
 > = {
   win_pc: {
     file: "tunnel.rs",
+    tabs: ["tunnel.rs", "crypto.rs", "sidecar.rs"],
+    breadcrumb: ["crates", "p2p", "src", "tunnel.rs"],
     branch: "crates/p2p",
     lines: [
       {
-        num: 42,
+        num: 38,
         tokens: [
           { text: "pub const ", color: "#ff7b72" },
-          { text: "ALPN", color: "#d2a8ff" },
+          { text: "ALPN_TUNNEL", color: "#d2a8ff" },
           { text: ": &[u8] = ", color: "#c9d1d9" },
-          { text: 'b"fastdesk/1"', color: "#a5d6ff" },
+          { text: 'b"fastdesk/tunnel/1"', color: "#a5d6ff" },
           { text: ";", color: "#c9d1d9" },
         ],
       },
       {
-        num: 43,
+        num: 39,
+        tokens: [{ text: "", color: "#c9d1d9" }],
+      },
+      {
+        num: 40,
         tokens: [
-          { text: "let ", color: "#ff7b72" },
+          { text: "pub async fn ", color: "#ff7b72" },
+          { text: "open_stream", color: "#d2a8ff" },
+          { text: "(", color: "#c9d1d9" },
+          { text: "peer", color: "#ffa657" },
+          { text: ": &PeerAddr, ", color: "#c9d1d9" },
           { text: "keys", color: "#ffa657" },
-          { text: " = WorkspaceKeys::derive(secret)?;", color: "#c9d1d9" },
+          { text: ": &Keys) -> Result<Session> {", color: "#c9d1d9" },
+        ],
+      },
+      {
+        num: 41,
+        added: true,
+        tokens: [
+          { text: "    let ", color: "#ff7b72" },
+          { text: "conn", color: "#e6edf3" },
+          { text: " = endpoint.", color: "#c9d1d9" },
+          { text: "connect", color: "#79c0ff" },
+          { text: "(peer.clone(), ALPN_TUNNEL).", color: "#c9d1d9" },
+          { text: "await", color: "#ff7b72" },
+          { text: "?;", color: "#c9d1d9" },
+        ],
+      },
+      {
+        num: 42,
+        added: true,
+        tokens: [
+          { text: "    let ", color: "#ff7b72" },
+          { text: "auth", color: "#e6edf3" },
+          { text: " = keys.", color: "#c9d1d9" },
+          { text: "build_auth_frame", color: "#79c0ff" },
+          { text: "(&local_id, &peer.id, unix_secs());", color: "#c9d1d9" },
+        ],
+      },
+      {
+        num: 43,
+        active: true,
+        added: true,
+        tokens: [
+          { text: "    let ", color: "#ff7b72" },
+          { text: "fmt", color: "#e6edf3" },
+          { text: " = HevcRext { depth: ", color: "#c9d1d9" },
+          { text: "10", color: "#79c0ff" },
+          { text: ", chroma: Yuv444, range: Full };", color: "#c9d1d9" },
         ],
       },
       {
         num: 44,
         tokens: [
-          { text: "let ", color: "#ff7b72" },
-          { text: "auth", color: "#ffa657" },
-          { text: " = keys.auth_frame(&cli, &host, now);", color: "#c9d1d9" },
+          { text: "    conn.", color: "#c9d1d9" },
+          { text: "send_datagram", color: "#79c0ff" },
+          { text: "(encode_zero_copy(nalu_slice, &profile))?;", color: "#c9d1d9" },
         ],
       },
       {
         num: 45,
         tokens: [
-          { text: "conn.", color: "#c9d1d9" },
-          { text: "send_datagram", color: "#79c0ff" },
-          { text: "(hevc_444_nalu)?;", color: "#c9d1d9" },
+          { text: "    // Hardware NVENC 10-bit 4:4:4 · Direct QUIC UDP", color: "#7ee787" },
         ],
       },
       {
         num: 46,
         tokens: [
-          { text: "// NVENC 10-bit 4:4:4 · Direct QUIC", color: "#7ee787" },
+          { text: "    Ok(Session::new(conn, auth, TransportMode::DirectFirst))", color: "#c9d1d9" },
         ],
       },
       {
         num: 47,
-        tokens: [
-          { text: "assert!", color: "#79c0ff" },
-          { text: "(peer.rtt_ms < ", color: "#c9d1d9" },
-          { text: "2.0", color: "#a5d6ff" },
-          { text: "); // direct P2P", color: "#7ee787" },
-        ],
+        tokens: [{ text: "}", color: "#c9d1d9" }],
       },
     ],
-    terminal: "RTX 5090 · 31.4 / 32.0 GB VRAM · Direct QUIC",
+    terminal: "NVENC 10-bit 4:4:4 · Direct QUIC · 0 dropped",
+    termLines: [
+      { prefix: "$", text: "cargo test -p fastdesk-p2p --quiet", color: "#e6edf3" },
+      { prefix: "✓", text: "end_to_end_zk_rendezvous_and_iroh_tunnel   1.2ms  direct_p2p", color: "#4ade80" },
+      { prefix: "✓", text: "direct_only_and_allowlist_isolation        ok     125-bit AEAD", color: "#79c0ff" },
+    ],
   },
   macm4: {
     file: "metal_window.m",
+    tabs: ["metal_window.m", "moonlight_engine.m", "lib.rs"],
+    breadcrumb: ["crates", "render-mac", "objc", "metal_window.m"],
     branch: "crates/render-mac",
     lines: [
       {
-        num: 18,
-        tokens: [
-          { text: "let ", color: "#ad3da4" },
-          { text: "descriptor", color: "#272ad8" },
-          { text: " = ", color: "#1f2937" },
-          { text: "MTLTextureDescriptor", color: "#0b4f79" },
-          { text: ".texture2D(", color: "#1f2937" },
-        ],
-      },
-      {
-        num: 19,
-        tokens: [
-          { text: "  pixelFormat: ", color: "#1f2937" },
-          { text: ".bgr10a2Unorm", color: "#272ad8" },
-          { text: ", width: w, height: h", color: "#1f2937" },
-        ],
-      },
-      {
-        num: 20,
-        tokens: [
-          { text: "vtSession.", color: "#1f2937" },
-          { text: "decodeZeroCopy", color: "#0f68a0" },
-          { text: "(sampleBuffer, to: drawable)", color: "#1f2937" },
-        ],
-      },
-      {
-        num: 21,
-        tokens: [
-          { text: "drawable.", color: "#1f2937" },
-          { text: "present", color: "#0f68a0" },
-          { text: "(afterMinimumDuration: 1.0 / 120.0)", color: "#1f2937" },
-        ],
-      },
-      {
         num: 22,
         tokens: [
-          { text: "// P3 Wide Gamut · 125-bit Ed25519 Allowlist Verified", color: "#4e7c59" },
+          { text: "static void ", color: "#ad3da4" },
+          { text: "enqueueSampleBuffer", color: "#0b4f79" },
+          { text: "(AVSampleBufferDisplayLayer *layer, CMSampleBufferRef sb) {", color: "#1f2937" },
         ],
       },
+      {
+        num: 23,
+        added: true,
+        tokens: [
+          { text: "    CFArrayRef ", color: "#ad3da4" },
+          { text: "att", color: "#272ad8" },
+          { text: " = CMSampleBufferGetSampleAttachmentsArray(sb, YES);", color: "#1f2937" },
+        ],
+      },
+      {
+        num: 24,
+        active: true,
+        added: true,
+        tokens: [
+          { text: "    CFDictionarySetValue", color: "#0f68a0" },
+          { text: "(dict, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);", color: "#1f2937" },
+        ],
+      },
+      {
+        num: 25,
+        tokens: [
+          { text: "    [layer ", color: "#1f2937" },
+          { text: "enqueueSampleBuffer", color: "#0f68a0" },
+          { text: ":sb]; ", color: "#1f2937" },
+          { text: "// Zero-copy VideoToolbox -> Display", color: "#4e7c59" },
+        ],
+      },
+      {
+        num: 26,
+        tokens: [
+          { text: "    // Full-Range Rec.709 · HEVC 10-bit 4:4:4 · 120 Hz", color: "#4e7c59" },
+        ],
+      },
+      {
+        num: 27,
+        tokens: [{ text: "}", color: "#1f2937" }],
+      },
     ],
-    terminal: "Apple M4 Pro · VideoToolbox Decode 4.8 ms · 120.0 fps",
+    terminal: "Apple Silicon · VideoToolbox Decode 4.8 ms · 120.0 fps",
+    termLines: [
+      { prefix: "$", text: "cargo test -p fastdesk-render-mac --quiet", color: "#1f2937" },
+      { prefix: "✓", text: "vt_decode_hevc_main44410_full_range   4.8ms  120.0 fps", color: "#15803d" },
+      { prefix: "✓", text: "av_sample_layer_zero_copy_present     ok     0 dropped", color: "#0369a1" },
+    ],
   },
 };
 
-function WinLogoFour() {
+function WinLogoColor() {
   return (
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-      <rect x="0.8" y="0.8" width="4.6" height="4.6" rx="0.5" />
-      <rect x="6.6" y="0.8" width="4.6" height="4.6" rx="0.5" />
-      <rect x="0.8" y="6.6" width="4.6" height="4.6" rx="0.5" />
-      <rect x="6.6" y="6.6" width="4.6" height="4.6" rx="0.5" />
+    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <rect x="0.8" y="0.8" width="5.6" height="5.6" rx="1" fill="#38bdf8" />
+      <rect x="7.6" y="0.8" width="5.6" height="5.6" rx="1" fill="#60a5fa" />
+      <rect x="0.8" y="7.6" width="5.6" height="5.6" rx="1" fill="#0ea5e9" />
+      <rect x="7.6" y="7.6" width="5.6" height="5.6" rx="1" fill="#2563eb" />
     </svg>
   );
 }
@@ -190,6 +255,7 @@ export function RemoteDesktopCanvas({
   clickRipple,
   interactive = false,
   compact = false,
+  hideSideWidget = false,
   scrollOffset = 0,
   typedCommand = "",
   showHud = true,
@@ -204,14 +270,14 @@ export function RemoteDesktopCanvas({
   const c = COPY[lang].canvas;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [winPos, setWinPos] = useState<{ x: number; y: number }>({
-    x: hostId === "win_pc" ? 9.4 : 6.0,
-    y: hostId === "win_pc" ? 7.5 : 10.5,
+    x: hostId === "win_pc" ? 3.4 : 4.5,
+    y: hostId === "win_pc" ? 5.2 : 9.2,
   });
 
   useEffect(() => {
     setWinPos({
-      x: hostId === "win_pc" ? 9.4 : 6.0,
-      y: hostId === "win_pc" ? 7.5 : 10.5,
+      x: hostId === "win_pc" ? 3.4 : 4.5,
+      y: hostId === "win_pc" ? 5.2 : 9.2,
     });
   }, [hostId, resetPosKey]);
 
@@ -219,8 +285,8 @@ export function RemoteDesktopCanvas({
     active: false,
     startX: 0,
     startY: 0,
-    baseX: 10.5,
-    baseY: 7.5,
+    baseX: 3.4,
+    baseY: 5.2,
   });
 
   function beginDrag(e: React.PointerEvent<HTMLDivElement>) {
@@ -243,8 +309,8 @@ export function RemoteDesktopCanvas({
     const dxPct = ((e.clientX - dragRef.current.startX) / rect.width) * 100;
     const dyPct = ((e.clientY - dragRef.current.startY) / rect.height) * 100;
     setWinPos({
-      x: Math.max(2, Math.min(28, dragRef.current.baseX + dxPct)),
-      y: Math.max(6, Math.min(34, dragRef.current.baseY + dyPct)),
+      x: Math.max(1.5, Math.min(22, dragRef.current.baseX + dxPct)),
+      y: Math.max(4, Math.min(24, dragRef.current.baseY + dyPct)),
     });
   }
 
@@ -256,9 +322,9 @@ export function RemoteDesktopCanvas({
   }
 
   const snippet = CODE_SNIPPETS[hostId];
-  const scaleMultiplier = scalePct === 100 ? 0.94 : scalePct === 125 ? 1 : 1.09;
+  const scaleMultiplier = scalePct === 100 ? 0.96 : scalePct === 125 ? 1 : 1.06;
   const visibleLines = compact
-    ? snippet.lines.slice(scrollOffset, scrollOffset + 4)
+    ? snippet.lines.slice(scrollOffset, scrollOffset + 5)
     : snippet.lines.slice(scrollOffset);
   const wallpaperSrc = hostId === "win_pc" ? "/wallpapers/win-studio.jpg" : "/wallpapers/mac-alpine.jpg";
 
@@ -290,6 +356,7 @@ export function RemoteDesktopCanvas({
                   <span>File</span>
                   <span>Edit</span>
                   <span>View</span>
+                  <span>Product</span>
                   <span>Window</span>
                 </>
               )}
@@ -297,36 +364,14 @@ export function RemoteDesktopCanvas({
             <div className="rdc-mac-menu-right">
               <span className="mono">{resolution}</span>
               <Wifi size={compact ? 9 : 11} />
-              <span>01:08</span>
+              <span>12:48</span>
             </div>
           </div>
         )}
 
-        {!compact && (
-          <div className={`rdc-desktop-icons ${hostId === "macm4" ? "right-aligned" : ""}`}>
-            <button
-              type="button"
-              className="rdc-desk-icon"
-              onClick={onToggleStartMenu}
-              title={c.openAppTitle}
-            >
-              <span className="rdc-desk-glyph"><Folder size={14} /></span>
-              <span>workspace</span>
-            </button>
-            <button
-              type="button"
-              className="rdc-desk-icon"
-              onClick={onToggleTaskMgr}
-              title={hostId === "win_pc" ? c.openTaskMgrTitle : c.openActivityMonTitle}
-            >
-              <span className="rdc-desk-glyph"><Activity size={14} /></span>
-              <span>{hostId === "win_pc" ? "PerfMon" : "Monitor"}</span>
-            </button>
-          </div>
-        )}
-
+        {/* Primary Full-Density Multi-Pane IDE Window */}
         <div
-          className={`rdc-app-window ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
+          className={`rdc-app-window rdc-ide-pro ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
           style={{
             left: `${winPos.x}%`,
             top: `${winPos.y}%`,
@@ -347,54 +392,203 @@ export function RemoteDesktopCanvas({
               </div>
             ) : (
               <div className="rdc-win-file-badge">
-                <FileCode2 size={11} color="#60a5fa" />
+                <span className="rdc-vscode-pill" aria-hidden="true">
+                  <FileCode2 size={10} color="#ffffff" />
+                </span>
                 {!compact && <span>Visual Studio Code</span>}
               </div>
             )}
             <span className="rdc-win-title-text mono">
-              {compact ? snippet.file : `${snippet.file} — ${snippet.branch}`}
+              {compact ? snippet.file : `fastdesk — ${snippet.file}`}
             </span>
-            <span className="rdc-win-chroma-tag mono">
-              {chroma444 ? "4:4:4" : "4:2:0"}
-            </span>
+            <div className="rdc-win-title-right">
+              <span className="rdc-win-chroma-tag mono">
+                {chroma444 ? "4:4:4 10-bit" : "4:2:0 8-bit"}
+              </span>
+              {!compact && hostId === "win_pc" && (
+                <div className="rdc-win-caption-btns" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span className="close" />
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="rdc-win-body">
+          <div className="rdc-win-body rdc-ide-grid">
             {!compact && (
-              <div className="rdc-win-explorer">
-                <div className="rdc-exp-heading">WORKSPACE</div>
-                <div className="rdc-exp-item active mono">{snippet.file}</div>
-                <div className="rdc-exp-item mono">{hostId === "win_pc" ? "crypto.rs" : "QuicBridge.swift"}</div>
-                <div className="rdc-exp-item mono">{hostId === "win_pc" ? "lib.rs" : "ControlSheet.swift"}</div>
+              <div className="rdc-activity-bar" aria-hidden="true">
+                <span className="rdc-act-icon active"><Files size={13} /></span>
+                <span className="rdc-act-icon"><Search size={13} /></span>
+                <span className="rdc-act-icon">
+                  <GitBranch size={13} />
+                  <i className="rdc-act-badge">2</i>
+                </span>
+                <span className="rdc-act-icon"><Terminal size={13} /></span>
               </div>
             )}
 
-            <div className="rdc-code-pane">
-              <div className="rdc-code-lines mono">
-                {visibleLines.map((row) => (
-                  <div key={row.num} className="rdc-code-row">
-                    <span className="rdc-lnum">{row.num}</span>
-                    <span className="rdc-ltext">
-                      {row.tokens.map((tok, i) => (
-                        <span key={i} style={{ color: tok.color }}>
-                          {tok.text}
-                        </span>
-                      ))}
-                    </span>
+            {!compact && (
+              <div className="rdc-win-explorer">
+                <div className="rdc-exp-heading">EXPLORER · FASTDESK</div>
+                <div className="rdc-exp-folder mono">
+                  <ChevronDown size={10} />
+                  <span>crates</span>
+                </div>
+                <div className="rdc-exp-folder indent mono">
+                  <ChevronDown size={10} />
+                  <span>{hostId === "win_pc" ? "p2p" : "render-mac"}</span>
+                </div>
+                <div className="rdc-exp-item indent-2 active mono">{snippet.file}</div>
+                <div className="rdc-exp-item indent-2 mono">{snippet.tabs[1]}</div>
+                <div className="rdc-exp-item indent-2 mono">{hostId === "win_pc" ? "lan.rs" : "lib.rs"}</div>
+                <div className="rdc-exp-folder indent mono muted">
+                  <ChevronRight size={10} />
+                  <span>sidecar</span>
+                </div>
+                <div className="rdc-exp-folder indent mono muted">
+                  <ChevronRight size={10} />
+                  <span>relay-server</span>
+                </div>
+                <div className="rdc-exp-item mono muted">Cargo.toml</div>
+              </div>
+            )}
+
+            <div className="rdc-editor-column">
+              {!compact && (
+                <>
+                  <div className="rdc-editor-tabs mono">
+                    {snippet.tabs.map((tab, idx) => (
+                      <div key={tab} className={`rdc-tab ${idx === 0 ? "active" : ""}`}>
+                        <span className="rdc-tab-dot" />
+                        <span>{tab}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                  <div className="rdc-breadcrumbs mono">
+                    {snippet.breadcrumb.join(" › ")}
+                  </div>
+                </>
+              )}
+
+              <div className="rdc-code-stage">
+                <div className="rdc-code-lines mono">
+                  {visibleLines.map((row) => (
+                    <div
+                      key={row.num}
+                      className={`rdc-code-row ${row.active ? "is-active-line" : ""} ${row.added ? "is-git-added" : ""}`}
+                    >
+                      <span className="rdc-lnum">{row.num}</span>
+                      <span className="rdc-ltext">
+                        {row.tokens.map((tok, i) => (
+                          <span key={i} style={{ color: tok.color }}>
+                            {tok.text}
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {!compact && (
+                  <div className="rdc-minimap" aria-hidden="true">
+                    <span style={{ width: "74%", background: "rgba(121,192,255,0.34)" }} />
+                    <span style={{ width: "42%", background: "rgba(255,123,114,0.28)" }} />
+                    <span style={{ width: "86%", background: "rgba(201,209,217,0.24)" }} />
+                    <span style={{ width: "68%", background: "rgba(126,231,135,0.34)" }} />
+                    <span style={{ width: "92%", background: "rgba(121,192,255,0.40)" }} />
+                    <span style={{ width: "78%", background: "rgba(210,168,255,0.32)" }} />
+                    <span style={{ width: "58%", background: "rgba(201,209,217,0.22)" }} />
+                    <span style={{ width: "64%", background: "rgba(126,231,135,0.30)" }} />
+                    <span style={{ width: "30%", background: "rgba(201,209,217,0.18)" }} />
+                  </div>
+                )}
               </div>
-              <div className="rdc-terminal-bar mono">
-                <Terminal size={compact ? 9 : 11} />
-                <span>
-                  {typedCommand
-                    ? `> ${typedCommand}▌`
-                    : snippet.terminal}
-                </span>
-              </div>
+
+              {!compact ? (
+                <div className="rdc-integrated-term mono">
+                  <div className="rdc-term-tabs">
+                    <span className="active">TERMINAL</span>
+                    <span>PROBLEMS 0</span>
+                    <span>OUTPUT</span>
+                  </div>
+                  <div className="rdc-term-body">
+                    {typedCommand ? (
+                      <div className="rdc-term-line">
+                        <span className="rdc-term-pfx">$</span>
+                        <span>{typedCommand}▌</span>
+                      </div>
+                    ) : (
+                      snippet.termLines.map((tl, idx) => (
+                        <div key={idx} className="rdc-term-line" style={{ color: tl.color }}>
+                          <span className="rdc-term-pfx">{tl.prefix}</span>
+                          <span>{tl.text}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rdc-terminal-bar mono">
+                  <Terminal size={9} />
+                  <span>{typedCommand ? `> ${typedCommand}▌` : snippet.terminal}</span>
+                </div>
+              )}
             </div>
           </div>
+
+          {!compact && (
+            <div className="rdc-ide-statusbar mono">
+              <div className="rdc-sb-left">
+                <span className="rdc-sb-branch"><GitBranch size={9.5} /> main</span>
+                <span>0 ✕ · 0 ⚠</span>
+              </div>
+              <div className="rdc-sb-right">
+                <span>Rust</span>
+                <span>UTF-8</span>
+                <span>{chroma444 ? "4:4:4 Full" : "4:2:0"}</span>
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* Complementary Glass Frame-Pacing Mini-Monitor (visible when Control Center is not covering right side) */}
+        {!compact && !hideSideWidget && (
+          <div className={`rdc-pacing-card ${hostId === "macm4" ? "mac-light" : "win-dark"}`}>
+            <div className="rdc-pacing-head">
+              <span className="rdc-pacing-title">
+                <Activity size={11} />
+                <span>GPU Frame Pacing</span>
+              </span>
+              <span className="rdc-pacing-live mono">{fps}.0 fps</span>
+            </div>
+            <svg className="rdc-sparkline" viewBox="0 0 180 42" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="12" x2="180" y2="12" stroke="currentColor" strokeOpacity="0.1" strokeDasharray="3 3" />
+              <line x1="0" y1="28" x2="180" y2="28" stroke="currentColor" strokeOpacity="0.08" strokeDasharray="3 3" />
+              <path
+                d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8 L 180 42 L 0 42 Z"
+                fill="url(#sparkFill)"
+              />
+              <path
+                d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8"
+                stroke="#38bdf8"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
+            <div className="rdc-pacing-metrics mono">
+              <div><span>Frame</span><strong>{(1000 / fps).toFixed(1)} ms</strong></div>
+              <div><span>Decode</span><strong>6.2 ms</strong></div>
+              <div><span>Drop</span><strong style={{ color: "#4ade80" }}>0.0%</strong></div>
+            </div>
+          </div>
+        )}
 
         {startMenuOpen && (
           <div
@@ -438,30 +632,49 @@ export function RemoteDesktopCanvas({
               )}
             </div>
             <div className="rdc-taskmgr-stats mono">
-              <span>{hostId === "win_pc" ? "GPU RTX 5090 · 14%" : "GPU Apple M4 · 11%"}</span>
+              <span>{hostId === "win_pc" ? "GPU NVENC · 14%" : "Apple Silicon · 11%"}</span>
               <span style={{ color: "var(--green)" }}>{fps}Hz · P2P Direct</span>
             </div>
             <div className="rdc-taskmgr-rows mono">
               <div><span>fastdesk-sidecar</span><span>18.2 MB</span></div>
-              <div><span>{hostId === "win_pc" ? "apollo-host.exe" : "screencapture-host"}</span><span>54.8 MB</span></div>
+              <div><span>{hostId === "win_pc" ? "apollo-host.exe" : "video-host"}</span><span>54.8 MB</span></div>
               <div><span>rust-analyzer</span><span>368.0 MB</span></div>
             </div>
           </div>
         )}
 
         {hostId === "win_pc" ? (
-          <div className="rdc-win-taskbar">
-            <div className="rdc-taskbar-icons">
+          <div className="rdc-win-taskbar rdc-win11-bar">
+            {!compact && (
+              <div className="rdc-tb-weather mono" aria-hidden="true">
+                <span className="rdc-weather-dot" />
+                <span>22°C</span>
+              </div>
+            )}
+
+            <div className="rdc-taskbar-center">
               <button
                 type="button"
                 className={`rdc-tb-btn ${startMenuOpen ? "active" : ""}`}
                 onClick={onToggleStartMenu}
                 title={c.startMenuTooltip}
               >
-                <WinLogoFour />
+                <WinLogoColor />
               </button>
-              <button type="button" className="rdc-tb-btn active" title={c.editorTooltip}>
-                <FileCode2 size={compact ? 10 : 12} />
+              {!compact && (
+                <div className="rdc-tb-search-pill" aria-hidden="true">
+                  <Search size={10} />
+                  <span>Search</span>
+                </div>
+              )}
+              <button type="button" className="rdc-tb-btn" title="Explorer">
+                <span className="rdc-tb-app amber"><Folder size={compact ? 9 : 11} /></span>
+              </button>
+              <button type="button" className="rdc-tb-btn active is-running" title={c.editorTooltip}>
+                <span className="rdc-tb-app blue"><FileCode2 size={compact ? 9 : 11} /></span>
+              </button>
+              <button type="button" className="rdc-tb-btn is-running" title="Terminal">
+                <span className="rdc-tb-app slate"><Terminal size={compact ? 9 : 11} /></span>
               </button>
               <button
                 type="button"
@@ -469,30 +682,31 @@ export function RemoteDesktopCanvas({
                 onClick={onToggleTaskMgr}
                 title={c.openTaskMgrTitle}
               >
-                <Activity size={compact ? 10 : 12} />
+                <span className="rdc-tb-app emerald"><Activity size={compact ? 9 : 11} /></span>
               </button>
             </div>
+
             <div className="rdc-taskbar-tray mono">
               {!compact && <span>{chroma444 ? "4:4:4 10bit" : "4:2:0 8bit"}</span>}
               <Wifi size={compact ? 9 : 11} />
               <Volume2 size={compact ? 9 : 11} />
-              <span>01:08</span>
+              <span>12:48</span>
             </div>
           </div>
         ) : (
           <div className="rdc-mac-dock">
-            <button type="button" className="rdc-dock-item" onClick={onToggleStartMenu} title={c.spotlightTooltip}>
+            <button type="button" className="rdc-dock-item mac-blue" onClick={onToggleStartMenu} title={c.spotlightTooltip}>
               <Folder size={compact ? 10 : 13} />
             </button>
-            <button type="button" className="rdc-dock-item active" title={c.editorTooltip}>
+            <button type="button" className="rdc-dock-item mac-indigo active" title={c.editorTooltip}>
               <FileCode2 size={compact ? 10 : 13} />
             </button>
-            <button type="button" className="rdc-dock-item" title={c.terminalTooltip}>
+            <button type="button" className="rdc-dock-item mac-dark" title={c.terminalTooltip}>
               <Terminal size={compact ? 10 : 13} />
             </button>
             <button
               type="button"
-              className={`rdc-dock-item ${taskMgrOpen ? "active" : ""}`}
+              className={`rdc-dock-item mac-emerald ${taskMgrOpen ? "active" : ""}`}
               onClick={onToggleTaskMgr}
               title={c.openActivityMonTitle}
             >

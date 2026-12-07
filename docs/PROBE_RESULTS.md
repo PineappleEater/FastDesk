@@ -3,8 +3,8 @@
 Date: 2026-12-06  
 Test Hardware:
 
-- **macOS (Apple Silicon)**: Apple M4 Pro · macOS 27.0.1 · Built-in Liquid Retina XDR (`3024×1964`)
-- **Windows (Blackwell)**: Windows 11 Workstation · NVIDIA GeForce RTX 5090 Laptop GPU · FFmpeg 9.0.1 · Apollo v0.4.6
+- **macOS (Apple Silicon)**: Apple Silicon Mac · macOS · HiDPI Retina Display (`3024×1964`)
+- **Windows (NVENC / D3D11VA)**: Windows 11 Workstation · NVIDIA RTX GPU (NVENC HEVC 10-bit 4:4:4) · FFmpeg · Apollo v0.4.6
 
 Standalone benchmark source: [probes/probe1-mac-vt444/](../probes/probe1-mac-vt444/)
 
@@ -35,18 +35,18 @@ Input: `ScreenCaptureKit`-compatible `32BGRA` `IOSurface` (zero CPU colorspace c
 
 ### macOS Encode → Windows Hardware Decode
 
-Both M4 Pro bitstreams (`m4_hevc_444_10bit.h265` as `Rext / yuv444p10le / pc / bt709` and `hevc_444_bgra_hw.h265` as `Rext / yuv444p`) were transferred to the Windows RTX 5090 workstation and decoded with FFmpeg 9.0.1:
+Both Apple Silicon bitstreams (`hevc_444_10bit.h265` as `Rext / yuv444p10le / pc / bt709` and `hevc_444_bgra_hw.h265` as `Rext / yuv444p`) were transferred to the Windows 11 NVIDIA RTX workstation and decoded with FFmpeg:
 
 - `ffmpeg -hwaccel d3d11va` (Windows native D3D11VA path): **Exit code 0, 0 warnings** on both bitstreams.
 - `ffmpeg -hwaccel cuda` (NVIDIA NVDEC path): **Exit code 0, 0 warnings** on both bitstreams.
 
 ### Windows NVENC Encode → macOS Hardware Decode
 
-- Windows RTX 5090 Apollo host advertises `ServerCodecModeSupport = 2032385` (`0x1F0301`), supporting **HEVC 10-bit YUV 4:4:4 + RFI + Spatial AQ** and **AV1 10-bit**.
-- Live streaming sessions (`2560×1600 @ 120 Hz`, `HEVC 10-bit 4:4:4`) decode natively on Apple M4 Pro via `VideoToolbox` / `AVSampleBufferDisplayLayer` (local decode benchmark `4.50–6.98 ms/frame`, live decode verified at `117.8 fps` with zero dropped frames).
+- Windows NVIDIA RTX Apollo host advertises `ServerCodecModeSupport = 2032385` (`0x1F0301`), supporting **HEVC 10-bit YUV 4:4:4 + RFI + Spatial AQ** and **AV1 10-bit**.
+- Live streaming sessions (`2560×1600 @ 120 Hz`, `HEVC 10-bit 4:4:4`) decode natively on Apple Silicon via `VideoToolbox` / `AVSampleBufferDisplayLayer` (local decode benchmark `4.50–6.98 ms/frame`, live decode verified at `117.8 fps` with zero dropped frames).
 
 ---
 
 ## 3. macOS `CGVirtualDisplay` Runtime Verification
 
-Runtime reflection checks on macOS 27.0.1 confirm availability of the core virtual display classes (`CGVirtualDisplay`, `CGVirtualDisplayDescriptor`, `CGVirtualDisplaySettings`, `CGVirtualDisplayMode`, including HiDPI, custom refresh rates, and color transfer functions) for planned native macOS host integration.
+Runtime reflection checks on macOS confirm availability of the core virtual display classes (`CGVirtualDisplay`, `CGVirtualDisplayDescriptor`, `CGVirtualDisplaySettings`, `CGVirtualDisplayMode`, including HiDPI, custom refresh rates, and color transfer functions) for planned native macOS host integration.
