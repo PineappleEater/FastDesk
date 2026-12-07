@@ -530,7 +530,7 @@ fn resolve_ssh_target(state: &AppState, ip_or_ep: &str) -> Result<String, String
             }
         }
     }
-    Err("该主机当前通过加密 P2P 隧道连接且无直连局域网 IP；直连 SSH 请在同局域网/校园网下使用，或直接进入桌面使用内置终端".into())
+    Err("该主机当前通过加密 P2P 隧道连接且无直连局域网 IP；直连 SSH 请在同局域网或 Tailscale 组网下使用，或直接进入桌面使用内置终端".into())
 }
 
 async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String> {
@@ -3742,6 +3742,24 @@ fn set_topbar_hover(state: State<'_, AppState>, hovered: bool) -> Result<(), Str
 }
 
 #[tauri::command]
+fn set_hud_prefs(
+    state: State<'_, AppState>,
+    show_hud: Option<bool>,
+    opacity: Option<f32>,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_hud_prefs(show_hud, opacity);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = (state, show_hud, opacity);
+    Ok(())
+}
+
+#[tauri::command]
 async fn update_stream_options(
     state: State<'_, AppState>,
     keymap_mode: KeymapMode,
@@ -4594,6 +4612,7 @@ fn main() {
             toggle_fullscreen,
             move_stream_window,
             set_topbar_hover,
+            set_hud_prefs,
             update_stream_options,
             update_window_options,
             send_special_combo,

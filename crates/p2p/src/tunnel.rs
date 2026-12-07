@@ -821,7 +821,7 @@ pub enum TunnelDialMode {
 
 #[derive(Debug, Clone)]
 pub struct TunnelPathStatus {
-    pub link_mode: String, // "lan" | "campus" | "direct" | "relay"
+    pub link_mode: String, // "lan" | "direct" | "relay"
     pub rtt_ms: Option<u32>,
     pub remote_addr: Option<String>,
     pub is_relay: bool,
@@ -835,26 +835,22 @@ pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'st
     match addr.ip() {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
-            // Exclude Tailscale CGNAT (100.64/10) and proxy TUN (198.18/15) from LAN/campus
+            // Exclude Tailscale CGNAT (100.64/10) and proxy TUN (198.18/15) from LAN
             if (oct[0] == 100 && (64..=127).contains(&oct[1]))
                 || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
             {
                 return "direct";
             }
-            if v4.is_loopback() || (oct[0] == 192 && oct[1] == 168) {
+            if v4.is_loopback()
+                || (oct[0] == 192 && oct[1] == 168)
+                || oct[0] == 10
+                || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+            {
                 if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
                     "direct"
                 } else {
                     "lan"
                 }
-            } else if oct[0] == 10 || (oct[0] == 172 && (16..=31).contains(&oct[1])) {
-                if rtt_ms.map(|ms| ms > 25).unwrap_or(false) {
-                    "direct"
-                } else {
-                    "campus"
-                }
-            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
-                "campus"
             } else {
                 "direct"
             }
@@ -862,8 +858,6 @@ pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'st
         IpAddr::V6(v6) => {
             if v6.is_loopback() || v6.is_unique_local() || (v6.segments()[0] & 0xffc0 == 0xfe80) {
                 "lan"
-            } else if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
-                "campus"
             } else {
                 "direct"
             }

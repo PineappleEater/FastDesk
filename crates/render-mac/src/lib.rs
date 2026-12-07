@@ -135,6 +135,7 @@ extern "C" {
         fallback_rtt_ms: u32,
         is_relay: bool,
     );
+    fn fastdesk_mac_set_hud_opacity(handle: *mut c_void, opacity: f32);
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -175,33 +176,25 @@ fn safe_cstring(s: &str) -> CString {
     })
 }
 
-/// Format UU-style explicit transport + path label for the native telemetry HUD:
-/// e.g. `UDP LAN · 局域网`, `UDP P2P · 校园直连`, `UDP Tailscale · 校园直连`, `UDP Relay · 加密中继`.
-fn hud_transport_badge(route_kind: &str, link_mode: &str, route_label: &str) -> String {
+/// Format compact universal transport + path label for the native telemetry HUD:
+/// e.g. `UDP LAN`, `UDP P2P · LAN`, `UDP P2P · Direct`, `UDP Tailscale · Direct`, `UDP Relay`.
+fn hud_transport_badge(route_kind: &str, link_mode: &str, _route_label: &str) -> String {
     match (route_kind, link_mode) {
-        ("lan_direct", "lan") => "UDP LAN · 局域网".into(),
-        ("lan_direct", "campus") => "UDP LAN · 校园直连".into(),
-        ("lan_direct", _) => "UDP LAN · 直连".into(),
-        ("p2p_direct", "lan") => "UDP P2P · 局域网".into(),
-        ("p2p_direct", "campus") => "UDP P2P · 校园直连".into(),
-        ("p2p_direct", "relay") => "UDP Relay · P2P中继".into(),
-        ("p2p_direct", _) => "UDP P2P · 直连".into(),
-        ("tailscale", "lan") => "UDP Tailscale · 局域网".into(),
-        ("tailscale", "campus") => "UDP Tailscale · 校园直连".into(),
-        ("tailscale", "relay") => "UDP Relay · DERP中继".into(),
-        ("tailscale", _) => "UDP Tailscale · 直连".into(),
-        ("p2p_relay", _) => "UDP Relay · 加密中继".into(),
+        ("lan_direct", _) => "UDP LAN".into(),
+        ("p2p_direct", "lan") => "UDP P2P · LAN".into(),
+        ("p2p_direct", "relay") => "UDP Relay".into(),
+        ("p2p_direct", _) => "UDP P2P · Direct".into(),
+        ("tailscale", "lan") => "UDP Tailscale · LAN".into(),
+        ("tailscale", "relay") => "UDP Relay · DERP".into(),
+        ("tailscale", _) => "UDP Tailscale · Direct".into(),
+        ("p2p_relay", _) => "UDP Relay".into(),
         _ => {
             if link_mode == "relay" {
-                "UDP Relay · 加密中继".into()
-            } else if !route_label.trim().is_empty() {
-                format!("UDP · {}", route_label.trim())
+                "UDP Relay".into()
             } else if link_mode == "lan" {
-                "UDP LAN · 局域网".into()
-            } else if link_mode == "campus" {
-                "UDP P2P · 校园直连".into()
+                "UDP LAN".into()
             } else {
-                "UDP P2P · 直连".into()
+                "UDP P2P · Direct".into()
             }
         }
     }
@@ -486,6 +479,28 @@ impl MacStreamHandle {
         unsafe {
             fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444, show_hud, audio_muted);
         }
+    }
+
+    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+        let flags = if let Ok(mut g) = self.cb_state.lock() {
+            if let Some(vis) = show_hud {
+                g.show_hud = vis;
+            }
+            Some((g.privacy_screen, g.chroma444, g.show_hud, g.audio_muted))
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            if let (Some(_), Some((priv_s, c444, vis, muted))) = (show_hud, flags) {
+                fastdesk_mac_set_visual_flags(self.raw, priv_s, c444, vis, muted);
+            }
+            if let Some(op) = opacity {
+                fastdesk_mac_set_hud_opacity(self.raw, op.clamp(0.15, 1.0));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (flags, opacity);
     }
 
     pub fn set_appearance(&self, theme_mode: i32) {

@@ -64,6 +64,7 @@ impl WinStreamHandle {
             chroma444,
             codec_label: String::new(),
             show_hud: true,
+            hud_opacity: 0.88,
             audio_muted: false,
             audio_muted_flag: Arc::new(AtomicBool::new(false)),
             last_shortcut: String::new(),
@@ -160,6 +161,17 @@ impl WinStreamHandle {
             g.show_hud = show_hud;
             g.audio_muted = audio_muted;
             g.audio_muted_flag.store(audio_muted, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(vis) = show_hud {
+                g.show_hud = vis;
+            }
+            if let Some(op) = opacity {
+                g.hud_opacity = op.clamp(0.15, 1.0);
+            }
         }
     }
 

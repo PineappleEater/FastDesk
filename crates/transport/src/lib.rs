@@ -198,23 +198,13 @@ pub fn probe_fast_lan_candidate_verified(
     }
 
     if let Some((ip, ms)) = best {
-        let oct = ip.octets();
-        let is_home_lan = oct[0] == 192 && oct[1] == 168;
         RouteCandidate {
             id: "lan_direct".into(),
             kind: RouteKind::LanDirect,
-            label: if is_home_lan || ms <= 3 {
-                "局域网直连".into()
-            } else {
-                "校园内网直连".into()
-            },
+            label: "局域网直连".into(),
             target: ip.to_string(),
             detail: format!("{ip}:{media_port} · 裸直连零隧道开销"),
-            link_mode: if is_home_lan || ms <= 3 {
-                "lan".into()
-            } else {
-                "campus".into()
-            },
+            link_mode: "lan".into(),
             available: true,
             rtt_ms: Some(ms),
             media_port,
@@ -246,7 +236,7 @@ pub fn probe_fast_lan_candidate_verified(
     }
 }
 
-/// Classify Tailscale peer link path ("offline" | "local" | "lan" | "campus" | "direct" | "relay").
+/// Classify Tailscale peer link path ("offline" | "local" | "lan" | "direct" | "relay").
 pub fn classify_link_mode(
     online: bool,
     is_self: bool,
@@ -269,8 +259,8 @@ pub fn classify_link_mode_with_rtt(
 /// Truth-aware Tailscale link classifier:
 /// - Tailscale clears `CurAddr` when a peer is merely idle (`active == false`), while always keeping
 ///   the peer's home `Relay` region populated. Idle peers must NOT be mislabeled as `"relay"`.
-/// - Likewise, an actively responding link with `rtt_ms <= 18ms` cannot physically be traversing a
-///   distant DERP relay (e.g. Singapore 40-80ms); treat it as campus/direct until CurAddr refreshes.
+/// - Private RFC-1918 addresses with low RTT (`<= 25ms`) are `"lan"`; public/routed direct paths
+///   and high-RTT private overlays are `"direct"`.
 pub fn classify_tailscale_link(
     online: bool,
     is_self: bool,
@@ -292,18 +282,10 @@ pub fn classify_tailscale_link(
             }
             return "lan".into();
         }
-        if rtt_ms.map(|ms| ms <= 12).unwrap_or(false) {
-            return "campus".into();
-        }
         return "direct".into();
     }
     if active && relay.map(str::trim).filter(|s| !s.is_empty()).is_some() {
         return "relay".into();
-    }
-    if let Some(ms) = rtt_ms {
-        if ms <= 12 {
-            return "campus".into();
-        }
     }
     "direct".into()
 }
@@ -542,7 +524,6 @@ fn build_tailscale_peer_device(node: TsNode, is_self: bool) -> Option<PeerDevice
     let routes = if !is_self {
         let ts_label = match link_mode.as_str() {
             "lan" => "Tailscale 局域网".to_string(),
-            "campus" => "Tailscale 校园直连".to_string(),
             "relay" => {
                 if relay_region.is_empty() {
                     "Tailscale DERP 中继".to_string()
@@ -968,14 +949,15 @@ mod tests {
     }
 
     #[test]
-    fn classifies_lan_campus_direct_and_relay_links() {
+    fn classifies_lan_direct_and_relay_links() {
         assert_eq!(classify_link_mode(false, false, Some("1.2.3.4:1"), Some("sg-own")), "offline");
         assert_eq!(classify_link_mode(true, true, None, Some("sg-own")), "local");
         assert_eq!(classify_link_mode(true, false, Some("192.168.1.20:41641"), Some("sg-own")), "lan");
+        assert_eq!(classify_link_mode(true, false, Some("10.0.1.237:41641"), Some("sg-own")), "lan");
         assert_eq!(classify_link_mode(true, false, Some("143.89.147.100:41641"), Some("sg-own")), "direct");
         assert_eq!(
             classify_link_mode_with_rtt(true, false, Some("143.89.147.100:41641"), Some("sg-own"), Some(4)),
-            "campus"
+            "direct"
         );
         assert_eq!(classify_link_mode(true, false, None, Some("sg-own")), "relay");
     }

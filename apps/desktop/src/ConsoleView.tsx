@@ -112,7 +112,6 @@ function linkLabel(dev: PeerDevice): string {
     return dev.rtt_ms ? `加密中继 ${dev.rtt_ms}ms` : "加密中继";
   }
   if (dev.link_mode === "lan") return dev.rtt_ms ? `局域网 ${dev.rtt_ms}ms` : "局域网直连";
-  if (dev.link_mode === "campus") return dev.rtt_ms ? `校园直连 ${dev.rtt_ms}ms` : "校园网直连";
   return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : "P2P 直连";
 }
 
@@ -144,18 +143,18 @@ function quickCardRouteSummary(dev: PeerDevice): string {
   const lm = active?.link_mode || dev.link_mode;
   const kind = active?.kind;
   if (kind === "lan_direct") {
-    return `${lm === "campus" ? "UDP LAN · 校园直连" : "UDP LAN · 局域网"}${rttTxt}`;
+    return `UDP LAN · 局域网${rttTxt}`;
   }
   if (kind === "tailscale") {
     if (lm === "relay") return `UDP Relay · DERP中继${rttTxt}`;
-    return `${lm === "campus" ? "UDP Tailscale · 校园" : "UDP Tailscale · 直连"}${rttTxt}`;
+    if (lm === "lan") return `UDP Tailscale · 局域网${rttTxt}`;
+    return `UDP Tailscale · 直连${rttTxt}`;
   }
   if (kind === "p2p_relay" || lm === "relay") {
     return `UDP Relay · 加密中继${rttTxt}`;
   }
   if (kind === "p2p_direct") {
     if (lm === "lan") return `UDP P2P · 局域网${rttTxt}`;
-    if (lm === "campus") return `UDP P2P · 校园直连${rttTxt}`;
     return `UDP P2P · 直连${rttTxt}`;
   }
   return linkLabel(dev);
@@ -1934,8 +1933,8 @@ export default function ConsoleView({
                               ? `局域网直连${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
-                              : connectProbe.link_mode === "campus"
-                              ? `校园网直连${
+                              : connectProbe.link_mode === "tailscale"
+                              ? `Tailscale 直连${
                                   connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
                                 }`
                               : connectProbe.link_mode === "relay"
@@ -2004,15 +2003,10 @@ export default function ConsoleView({
 
                             {/* 4 Filleted Orthogonal Route Tracks */}
                             {[
-                              { id: "lan", label: "局域网 mDNS", y: 15, match: ["lan"] },
-                              { id: "campus", label: "校园网三层", y: 44, match: ["campus"] },
-                              { id: "direct", label: "QUIC 直连", y: 74, match: ["direct", "p2p"] },
-                              {
-                                id: "tailscale",
-                                label: "组网 / 中继",
-                                y: 103,
-                                match: ["tailscale", "relay"],
-                              },
+                              { id: "lan", label: "局域网直连", y: 15, match: ["lan"] },
+                              { id: "direct", label: "FastDesk P2P", y: 44, match: ["direct", "p2p", "campus"] },
+                              { id: "tailscale", label: "Tailscale 组网", y: 74, match: ["tailscale"] },
+                              { id: "relay", label: "加密中继", y: 103, match: ["relay"] },
                             ].map((lane) => {
                               const mode = connectProbe?.link_mode || "probing";
                               const isProbing = mode === "probing";
