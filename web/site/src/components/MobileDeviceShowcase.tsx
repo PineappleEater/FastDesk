@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -17,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { REVEAL_VIEWPORT, SPRING_PANEL, SPRING_PILL, TWEEN_REVEAL, TWEEN_SMOOTH } from "../lib/motion";
 import { useSimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 import { RemoteDesktopCanvas, type DemoHostId } from "./RemoteDesktopCanvas";
 
@@ -315,27 +317,50 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
   }
 
   function renderConnectingOverlay() {
-    if (connectPhase !== "connecting") return null;
     return (
-      <div className="mob-connect-overlay" onPointerDown={(e) => e.stopPropagation()}>
-        <img src={hostWallpaper} alt="" className="mob-connect-bg" draggable={false} />
-        <div className="mob-connect-scrim" />
-        <div className="mob-connect-card">
-          <span className="mob-connect-spinner" />
-          <strong>{c.connectingTitle}</strong>
-          <span className="mono">{c.connectingSub}</span>
-          <div className="mob-connect-rail">
-            <div className="mob-connect-bar" />
-          </div>
-        </div>
-      </div>
+      <AnimatePresence>
+        {connectPhase === "connecting" && (
+          <motion.div
+            key="mob-connecting"
+            className="mob-connect-overlay"
+            onPointerDown={(e) => e.stopPropagation()}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: TWEEN_SMOOTH.ease }}
+          >
+            <img src={hostWallpaper} alt="" className="mob-connect-bg" draggable={false} />
+            <div className="mob-connect-scrim" />
+            <motion.div
+              className="mob-connect-card"
+              initial={{ opacity: 0, scale: 0.94, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 4 }}
+              transition={SPRING_PANEL}
+            >
+              <span className="mob-connect-spinner" />
+              <strong>{c.connectingTitle}</strong>
+              <span className="mono">{c.connectingSub}</span>
+              <div className="mob-connect-rail">
+                <div className="mob-connect-bar" />
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     );
   }
 
   return (
     <section id="mobile" className="section-subtle">
       <div className="site-container mobile-editorial-grid">
-        <div className="mobile-editorial-left">
+        <motion.div
+          className="mobile-editorial-left"
+          initial={{ opacity: 0, y: 14 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={REVEAL_VIEWPORT}
+          transition={TWEEN_REVEAL}
+        >
           <h2 className="section-heading">{c.heading}</h2>
           <p className="section-lead">{c.lead}</p>
 
@@ -368,472 +393,610 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
 
-        <div className="mobile-hardware-stage">
-          {formFactor === "iphone-portrait" && (
-            <div className="hw-iphone-portrait">
-              <div className="hw-iphone-inner">
-                <div className={`hw-status-bar ${screen === "stream" ? "on-dark" : ""}`}>
-                  <span>01:08</span>
-                  <div className="hw-dynamic-island" aria-hidden="true" />
-                  <span className="mono" style={{ fontSize: 10 }}>5G</span>
-                </div>
-
-                {screen === "devices" ? (
-                  <div className="mob-devices-view">
-                    <div className="mob-nav-header">
-                      <strong>{c.myDesktops}</strong>
-                      <span className="online-pill">{c.roomReady}</span>
+        <motion.div
+          className="mobile-hardware-stage"
+          initial={{ opacity: 0, y: 16 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={REVEAL_VIEWPORT}
+          transition={TWEEN_REVEAL}
+        >
+          <div className="mob-device-stage-box">
+            <AnimatePresence mode="wait" initial={false}>
+              {formFactor === "iphone-portrait" && (
+                <motion.div
+                  key="iphone-portrait"
+                  className="hw-iphone-portrait"
+                  initial={{ opacity: 0, scale: 0.965, y: 6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.975, y: -4 }}
+                  transition={TWEEN_SMOOTH}
+                >
+                  <div className="hw-iphone-inner">
+                    <div className={`hw-status-bar ${screen === "stream" ? "on-dark" : ""}`}>
+                      <span>01:08</span>
+                      <div className="hw-dynamic-island" aria-hidden="true" />
+                      <span className="mono" style={{ fontSize: 10 }}>5G</span>
                     </div>
 
-                    <div className="mob-cards-stack">
-                      {(
-                        [
-                          {
-                            id: "win_pc" as const,
-                            name: "Studio Workstation",
-                            meta: "Windows 11 · NVENC 4:4:4",
-                            badge: c.lanBadge,
-                            img: "/wallpapers/win-studio.jpg",
-                          },
-                          {
-                            id: "macm4" as const,
-                            name: "Mac Studio",
-                            meta: "macOS Sequoia · VideoToolbox",
-                            badge: c.campusBadge,
-                            img: "/wallpapers/mac-alpine.jpg",
-                          },
-                        ] as const
-                      ).map((dev) => (
-                        <button
-                          key={dev.id}
-                          type="button"
-                          className="mob-device-card"
-                          onClick={() => connectMobileHost(dev.id)}
+                    <AnimatePresence mode="wait" initial={false}>
+                      {screen === "devices" ? (
+                        <motion.div
+                          key="mob-devices"
+                          className="mob-devices-view"
+                          initial={{ opacity: 0, x: -12 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          exit={{ opacity: 0, x: -12 }}
+                          transition={{ duration: 0.2, ease: TWEEN_SMOOTH.ease }}
                         >
-                          <div className="mob-card-thumb">
-                            <img src={dev.img} alt="" draggable={false} />
-                            <span className="mob-card-rtt mono">{dev.badge}</span>
+                          <div className="mob-nav-header">
+                            <strong>{c.myDesktops}</strong>
+                            <span className="online-pill">{c.roomReady}</span>
                           </div>
-                          <div className="mob-card-foot">
-                            <div>
-                              <div className="mob-card-name">
-                                {dev.id === "macm4" ? <Laptop size={12} /> : <Monitor size={12} />}
-                                <span>{dev.name}</span>
+
+                          <div className="mob-cards-stack">
+                            {(
+                              [
+                                {
+                                  id: "win_pc" as const,
+                                  name: "Studio Workstation",
+                                  meta: "Windows 11 · NVENC 4:4:4",
+                                  badge: c.lanBadge,
+                                  img: "/wallpapers/win-studio.jpg",
+                                },
+                                {
+                                  id: "macm4" as const,
+                                  name: "Mac Studio",
+                                  meta: "macOS Sequoia · VideoToolbox",
+                                  badge: c.campusBadge,
+                                  img: "/wallpapers/mac-alpine.jpg",
+                                },
+                              ] as const
+                            ).map((dev) => (
+                              <button
+                                key={dev.id}
+                                type="button"
+                                className="mob-device-card"
+                                onClick={() => connectMobileHost(dev.id)}
+                              >
+                                <div className="mob-card-thumb">
+                                  <img src={dev.img} alt="" draggable={false} />
+                                  <span className="mob-card-rtt mono">{dev.badge}</span>
+                                </div>
+                                <div className="mob-card-foot">
+                                  <div>
+                                    <div className="mob-card-name">
+                                      {dev.id === "macm4" ? <Laptop size={12} /> : <Monitor size={12} />}
+                                      <span>{dev.name}</span>
+                                    </div>
+                                    <div className="mono mob-card-meta">{dev.meta}</div>
+                                  </div>
+                                  <span className="mob-connect-pill">{c.connectBtn}</span>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key="mob-stream"
+                          className="mob-stream-view"
+                          initial={{ opacity: 0, x: 12 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          exit={{ opacity: 0, x: 12 }}
+                          transition={{ duration: 0.2, ease: TWEEN_SMOOTH.ease }}
+                        >
+                          <div className="mob-glass-hud">
+                            <button
+                              type="button"
+                              className="mob-hud-btn"
+                              onClick={() => {
+                                clearMobTimers();
+                                setKeyboardOpen(false);
+                                setConnectPhase("idle");
+                                setScreen("devices");
+                              }}
+                            >
+                              <ChevronLeft size={13} />
+                            </button>
+                            <div className="mob-hud-meta">
+                              <div className="mob-hud-title">
+                                {hostId === "win_pc" ? "Studio Workstation" : "Mac Studio"}
                               </div>
-                              <div className="mono mob-card-meta">{dev.meta}</div>
+                              <div className="mono mob-hud-sub">
+                                P2P {activeRttStr}ms · {activeFps}fps · {chroma444 ? "4:4:4" : "4:2:0"}
+                              </div>
                             </div>
-                            <span className="mob-connect-pill">{c.connectBtn}</span>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mob-stream-view">
-                    <div className="mob-glass-hud">
-                      <button
-                        type="button"
-                        className="mob-hud-btn"
-                        onClick={() => {
-                          clearMobTimers();
-                          setKeyboardOpen(false);
-                          setConnectPhase("idle");
-                          setScreen("devices");
-                        }}
-                      >
-                        <ChevronLeft size={13} />
-                      </button>
-                      <div className="mob-hud-meta">
-                        <div className="mob-hud-title">
-                          {hostId === "win_pc" ? "Studio Workstation" : "Mac Studio"}
-                        </div>
-                        <div className="mono mob-hud-sub">
-                          P2P {activeRttStr}ms · {activeFps}fps · {chroma444 ? "4:4:4" : "4:2:0"}
-                        </div>
-                      </div>
-                      <button type="button" className="mob-hud-btn" onClick={() => setSheet("files")}>
-                        <FolderOpen size={12} />
-                      </button>
-                      <button type="button" className="mob-hud-btn" onClick={() => setSheet("clipboard")}>
-                        <ClipboardList size={12} />
-                      </button>
-                      <button type="button" className="mob-hud-btn accent" onClick={() => setSheet("cc")}>
-                        <SlidersHorizontal size={12} />
-                      </button>
-                    </div>
-
-                    <div className="mob-stage-center">
-                      <div
-                        ref={screenRef}
-                        className="mob-remote-viewport"
-                        onPointerDown={onScreenPointerDown}
-                        onPointerMove={onScreenPointerMove}
-                        onPointerUp={onScreenPointerUp}
-                      >
-                        <RemoteDesktopCanvas
-                          lang={lang}
-                          hostId={hostId}
-                          chroma444={chroma444}
-                          privacyScreen={privacyScreen}
-                          scalePct={125}
-                          resolution="2560×1600"
-                          fps={120}
-                          startMenuOpen={startMenuOpen}
-                          taskMgrOpen={taskMgrOpen}
-                          onToggleStartMenu={() => {
-                            bumpActivity();
-                            setStartMenuOpen((s) => !s);
-                          }}
-                          onToggleTaskMgr={() => {
-                            bumpActivity();
-                            setTaskMgrOpen((t) => !t);
-                          }}
-                          onDismissStartMenu={() => setStartMenuOpen(false)}
-                          onDisablePrivacy={() => setPrivacyScreen(false)}
-                          cursorPct={cursorPct}
-                          clickRipple={clickRipple}
-                          typedCommand={typedText}
-                          showHud={showHud}
-                          hudTelemetry={telemetry}
-                          entering={connectPhase === "entering"}
-                          onUserActivity={bumpActivity}
-                          compact
-                        />
-
-                        {connectedToastVisible && connectPhase !== "connecting" && (
-                          <div className="mob-connected-toast mono">
-                            <span className="status-dot-green" />
-                            <span>{c.connectedToast(activeRttStr)}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="mob-canvas-hint mono">
-                        {statusNote || (touchMode === "direct" ? c.touchTip : `${c.cursorLabel} (${pxX}, ${pxY})`)}
-                      </div>
-                    </div>
-
-                    {touchMode === "trackpad" && !keyboardOpen && connectPhase !== "connecting" && (
-                      <div
-                        ref={padRef}
-                        className="mob-glass-trackpad"
-                        onPointerDown={onTrackpadDown}
-                        onPointerMove={onTrackpadMove}
-                        onPointerUp={onTrackpadUp}
-                      >
-                        <div className="mob-tp-head">
-                          <span className="mono">{c.cursorLabel} ({pxX}, {pxY})</span>
-                          <span>{c.trackpadTip}</span>
-                        </div>
-                        <div className="mob-mouse-btns" onPointerDown={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              bumpActivity();
-                              setClickRipple({ x: cursorPct.x, y: cursorPct.y, key: Date.now() });
-                              setStatusNote(c.leftClick);
-                            }}
-                          >
-                            {c.leftClick}
-                          </button>
-                          <button
-                            type="button"
-                            className={dragLock ? "active" : ""}
-                            onClick={() => setDragLock((d) => !d)}
-                          >
-                            {dragLock ? c.dragLocked : c.dragLock}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              bumpActivity();
-                              setStatusNote(c.rightClick);
-                            }}
-                          >
-                            {c.rightClick}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {keyboardOpen && connectPhase !== "connecting" && renderGlassKeyboard(false)}
-
-                    <div className="mob-bottom-dock-wrap">
-                      {renderDockControls()}
-                    </div>
-
-                    {renderConnectingOverlay()}
-
-                    {sheet && (
-                      <div className="mob-sheet-backdrop" onClick={() => setSheet(null)}>
-                        <div className="mob-sheet-panel" onClick={(e) => e.stopPropagation()}>
-                          <div className="mob-sheet-handle" />
-                          <div className="mob-sheet-head">
-                            <strong>
-                              {sheet === "cc"
-                                ? c.sheetCc
-                                : sheet === "files"
-                                  ? c.sheetFiles
-                                  : c.sheetClipboard}
-                            </strong>
-                            <button type="button" onClick={() => setSheet(null)} aria-label="Close">
-                              <X size={13} />
+                            <button type="button" className="mob-hud-btn" onClick={() => setSheet("files")}>
+                              <FolderOpen size={12} />
+                            </button>
+                            <button type="button" className="mob-hud-btn" onClick={() => setSheet("clipboard")}>
+                              <ClipboardList size={12} />
+                            </button>
+                            <button type="button" className="mob-hud-btn accent" onClick={() => setSheet("cc")}>
+                              <SlidersHorizontal size={12} />
                             </button>
                           </div>
 
-                          {sheet === "cc" && (
-                            <div className="mob-sheet-body">
-                              <div className="mob-sheet-row">
-                                <span>{c.sheetChromaLabel}</span>
-                                <button
-                                  type="button"
-                                  className={`mob-pill-toggle ${chroma444 ? "on" : ""}`}
-                                  onClick={() => setChroma444((v) => !v)}
-                                >
-                                  {chroma444 ? c.sheetOn : "4:2:0"}
-                                </button>
-                              </div>
-                              <div className="mob-sheet-row">
-                                <span>{c.sheetPrivacyLabel}</span>
-                                <button
-                                  type="button"
-                                  className={`mob-pill-toggle ${privacyScreen ? "on" : ""}`}
-                                  onClick={() => setPrivacyScreen((v) => !v)}
-                                >
-                                  {privacyScreen ? c.sheetPrivacyOn : c.sheetOff}
-                                </button>
-                              </div>
-                              <div className="mob-sheet-row">
-                                <span>{c.sheetHudLabel}</span>
-                                <button
-                                  type="button"
-                                  className={`mob-pill-toggle ${showHud ? "on" : ""}`}
-                                  onClick={() => setShowHud((v) => !v)}
-                                >
-                                  {showHud ? c.sheetOn : c.sheetOff}
-                                </button>
-                              </div>
-                            </div>
-                          )}
+                          <div className="mob-stage-center">
+                            <div
+                              ref={screenRef}
+                              className="mob-remote-viewport"
+                              onPointerDown={onScreenPointerDown}
+                              onPointerMove={onScreenPointerMove}
+                              onPointerUp={onScreenPointerUp}
+                            >
+                              <RemoteDesktopCanvas
+                                lang={lang}
+                                hostId={hostId}
+                                chroma444={chroma444}
+                                privacyScreen={privacyScreen}
+                                scalePct={125}
+                                resolution="2560×1600"
+                                fps={120}
+                                startMenuOpen={startMenuOpen}
+                                taskMgrOpen={taskMgrOpen}
+                                onToggleStartMenu={() => {
+                                  bumpActivity();
+                                  setStartMenuOpen((s) => !s);
+                                }}
+                                onToggleTaskMgr={() => {
+                                  bumpActivity();
+                                  setTaskMgrOpen((t) => !t);
+                                }}
+                                onDismissStartMenu={() => setStartMenuOpen(false)}
+                                onDisablePrivacy={() => setPrivacyScreen(false)}
+                                cursorPct={cursorPct}
+                                clickRipple={clickRipple}
+                                typedCommand={typedText}
+                                showHud={showHud}
+                                hudTelemetry={telemetry}
+                                entering={connectPhase === "entering"}
+                                onUserActivity={bumpActivity}
+                                compact
+                              />
 
-                          {sheet === "files" && (
-                            <div className="mob-sheet-body mono" style={{ fontSize: 11 }}>
-                              <div>D:\workspace\train_hevc_eval.py · 18.4 KB</div>
-                              <div>D:\workspace\benchmark_444.csv · 2.1 MB</div>
+                              <AnimatePresence>
+                                {connectedToastVisible && connectPhase !== "connecting" && (
+                                  <motion.div
+                                    key="mob-toast"
+                                    className="mob-connected-toast mono"
+                                    initial={{ opacity: 0, y: -6, x: "-50%", scale: 0.96 }}
+                                    animate={{ opacity: 1, y: 0, x: "-50%", scale: 1 }}
+                                    exit={{ opacity: 0, y: -4, x: "-50%", scale: 0.96 }}
+                                    transition={TWEEN_SMOOTH}
+                                  >
+                                    <span className="status-dot-green" />
+                                    <span>{c.connectedToast(activeRttStr)}</span>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
                             </div>
-                          )}
 
-                          {sheet === "clipboard" && (
-                            <div className="mob-sheet-body mono" style={{ fontSize: 11 }}>
-                              <div>cargo test --workspace --release</div>
-                              <div>{c.sheetClipboardNote}</div>
+                            <div className="mob-canvas-hint mono">
+                              {statusNote || (touchMode === "direct" ? c.touchTip : `${c.cursorLabel} (${pxX}, ${pxY})`)}
                             </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                          </div>
+
+                          <AnimatePresence>
+                            {touchMode === "trackpad" && !keyboardOpen && connectPhase !== "connecting" && (
+                              <motion.div
+                                key="mob-trackpad"
+                                ref={padRef}
+                                className="mob-glass-trackpad"
+                                onPointerDown={onTrackpadDown}
+                                onPointerMove={onTrackpadMove}
+                                onPointerUp={onTrackpadUp}
+                                initial={{ opacity: 0, y: 12 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: 10 }}
+                                transition={SPRING_PANEL}
+                              >
+                                <div className="mob-tp-head">
+                                  <span className="mono">{c.cursorLabel} ({pxX}, {pxY})</span>
+                                  <span>{c.trackpadTip}</span>
+                                </div>
+                                <div className="mob-mouse-btns" onPointerDown={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      bumpActivity();
+                                      setClickRipple({ x: cursorPct.x, y: cursorPct.y, key: Date.now() });
+                                      setStatusNote(c.leftClick);
+                                    }}
+                                  >
+                                    {c.leftClick}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={dragLock ? "active" : ""}
+                                    onClick={() => setDragLock((d) => !d)}
+                                  >
+                                    {dragLock ? c.dragLocked : c.dragLock}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      bumpActivity();
+                                      setStatusNote(c.rightClick);
+                                    }}
+                                  >
+                                    {c.rightClick}
+                                  </button>
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+
+                          <AnimatePresence>
+                            {keyboardOpen && connectPhase !== "connecting" && (
+                              <motion.div
+                                key="mob-kbd-portrait"
+                                initial={{ opacity: 0, y: 14 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: 12 }}
+                                transition={SPRING_PANEL}
+                              >
+                                {renderGlassKeyboard(false)}
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+
+                          <div className="mob-bottom-dock-wrap">
+                            {renderDockControls()}
+                          </div>
+
+                          {renderConnectingOverlay()}
+
+                          <AnimatePresence>
+                            {sheet && (
+                              <motion.div
+                                key="mob-sheet"
+                                className="mob-sheet-backdrop"
+                                onClick={() => setSheet(null)}
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.18 }}
+                              >
+                                <motion.div
+                                  className="mob-sheet-panel"
+                                  onClick={(e) => e.stopPropagation()}
+                                  initial={{ y: 36, opacity: 0.7 }}
+                                  animate={{ y: 0, opacity: 1 }}
+                                  exit={{ y: 36, opacity: 0 }}
+                                  transition={SPRING_PANEL}
+                                >
+                                  <div className="mob-sheet-handle" />
+                                  <div className="mob-sheet-head">
+                                    <strong>
+                                      {sheet === "cc"
+                                        ? c.sheetCc
+                                        : sheet === "files"
+                                          ? c.sheetFiles
+                                          : c.sheetClipboard}
+                                    </strong>
+                                    <button type="button" onClick={() => setSheet(null)} aria-label="Close">
+                                      <X size={13} />
+                                    </button>
+                                  </div>
+
+                                  {sheet === "cc" && (
+                                    <div className="mob-sheet-body">
+                                      <div className="mob-sheet-row">
+                                        <span>{c.sheetChromaLabel}</span>
+                                        <button
+                                          type="button"
+                                          className={`mob-pill-toggle ${chroma444 ? "on" : ""}`}
+                                          onClick={() => setChroma444((v) => !v)}
+                                        >
+                                          {chroma444 ? c.sheetOn : "4:2:0"}
+                                        </button>
+                                      </div>
+                                      <div className="mob-sheet-row">
+                                        <span>{c.sheetPrivacyLabel}</span>
+                                        <button
+                                          type="button"
+                                          className={`mob-pill-toggle ${privacyScreen ? "on" : ""}`}
+                                          onClick={() => setPrivacyScreen((v) => !v)}
+                                        >
+                                          {privacyScreen ? c.sheetPrivacyOn : c.sheetOff}
+                                        </button>
+                                      </div>
+                                      <div className="mob-sheet-row">
+                                        <span>{c.sheetHudLabel}</span>
+                                        <button
+                                          type="button"
+                                          className={`mob-pill-toggle ${showHud ? "on" : ""}`}
+                                          onClick={() => setShowHud((v) => !v)}
+                                        >
+                                          {showHud ? c.sheetOn : c.sheetOff}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {sheet === "files" && (
+                                    <div className="mob-sheet-body mono" style={{ fontSize: 11 }}>
+                                      <div>D:\workspace\train_hevc_eval.py · 18.4 KB</div>
+                                      <div>D:\workspace\benchmark_444.csv · 2.1 MB</div>
+                                    </div>
+                                  )}
+
+                                  {sheet === "clipboard" && (
+                                    <div className="mob-sheet-body mono" style={{ fontSize: 11 }}>
+                                      <div>cargo test --workspace --release</div>
+                                      <div>{c.sheetClipboardNote}</div>
+                                    </div>
+                                  )}
+                                </motion.div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    <div className={`hw-home-bar ${screen === "stream" ? "on-dark" : ""}`} aria-hidden="true" />
                   </div>
-                )}
+                </motion.div>
+              )}
 
-                <div className={`hw-home-bar ${screen === "stream" ? "on-dark" : ""}`} aria-hidden="true" />
-              </div>
-            </div>
-          )}
-
-          {formFactor === "iphone-landscape" && (
-            <div className="hw-iphone-landscape">
-              <div className="hw-iphone-land-inner">
-                <div className="hw-land-island" aria-hidden="true" />
-
-                <div
-                  ref={screenRef}
-                  className="hw-land-canvas"
-                  onPointerDown={onScreenPointerDown}
-                  onPointerMove={onScreenPointerMove}
-                  onPointerUp={onScreenPointerUp}
+              {formFactor === "iphone-landscape" && (
+                <motion.div
+                  key="iphone-landscape"
+                  className="hw-iphone-landscape"
+                  initial={{ opacity: 0, scale: 0.965, y: 6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.975, y: -4 }}
+                  transition={TWEEN_SMOOTH}
                 >
-                  <RemoteDesktopCanvas
-                    lang={lang}
-                    hostId={hostId}
-                    chroma444={chroma444}
-                    privacyScreen={privacyScreen}
-                    scalePct={125}
-                    resolution="2560×1600"
-                    fps={120}
-                    startMenuOpen={startMenuOpen}
-                    taskMgrOpen={taskMgrOpen}
-                    onToggleStartMenu={() => {
-                      bumpActivity();
-                      setStartMenuOpen((s) => !s);
-                    }}
-                    onToggleTaskMgr={() => {
-                      bumpActivity();
-                      setTaskMgrOpen((t) => !t);
-                    }}
-                    onDismissStartMenu={() => setStartMenuOpen(false)}
-                    onDisablePrivacy={() => setPrivacyScreen(false)}
-                    cursorPct={cursorPct}
-                    clickRipple={clickRipple}
-                    typedCommand={typedText}
-                    showHud={showHud}
-                    hudTelemetry={telemetry}
-                    entering={connectPhase === "entering"}
-                    onUserActivity={bumpActivity}
-                    compact
-                  />
+                  <div className="hw-iphone-land-inner">
+                    <div className="hw-land-island" aria-hidden="true" />
 
-                  <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
-                    {landBarVisible ? (
-                      <div className="hw-land-glass-bar">
-                        <span className="status-dot-green" />
-                        <span className="mono hw-glass-meta">
-                          {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
-                        </span>
-                        <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
-                          {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTouchMode((m) => (m === "direct" ? "trackpad" : "direct"))}
-                        >
-                          {touchMode === "direct" ? c.modeDirect : c.modeTrackpad}
-                        </button>
-                        <button type="button" onClick={() => setChroma444((v) => !v)}>
-                          {chroma444 ? c.landscapeSwitch420 : c.landscapeSwitch444}
-                        </button>
-                        <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
-                          {privacyScreen ? c.landscapePrivacyOn : c.landscapePrivacyOff}
-                        </button>
-                        <button
-                          type="button"
-                          className="hw-collapse-btn"
-                          title={c.hideBar}
-                          aria-label={c.hideBar}
-                          onClick={() => setLandBarVisible(false)}
-                        >
-                          <ChevronUp size={11} />
-                        </button>
+                    <div
+                      ref={screenRef}
+                      className="hw-land-canvas"
+                      onPointerDown={onScreenPointerDown}
+                      onPointerMove={onScreenPointerMove}
+                      onPointerUp={onScreenPointerUp}
+                    >
+                      <RemoteDesktopCanvas
+                        lang={lang}
+                        hostId={hostId}
+                        chroma444={chroma444}
+                        privacyScreen={privacyScreen}
+                        scalePct={125}
+                        resolution="2560×1600"
+                        fps={120}
+                        startMenuOpen={startMenuOpen}
+                        taskMgrOpen={taskMgrOpen}
+                        onToggleStartMenu={() => {
+                          bumpActivity();
+                          setStartMenuOpen((s) => !s);
+                        }}
+                        onToggleTaskMgr={() => {
+                          bumpActivity();
+                          setTaskMgrOpen((t) => !t);
+                        }}
+                        onDismissStartMenu={() => setStartMenuOpen(false)}
+                        onDisablePrivacy={() => setPrivacyScreen(false)}
+                        cursorPct={cursorPct}
+                        clickRipple={clickRipple}
+                        typedCommand={typedText}
+                        showHud={showHud}
+                        hudTelemetry={telemetry}
+                        entering={connectPhase === "entering"}
+                        onUserActivity={bumpActivity}
+                        compact
+                      />
+
+                      <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
+                        <AnimatePresence mode="wait" initial={false}>
+                          {landBarVisible ? (
+                            <motion.div
+                              key="land-bar-full"
+                              className="hw-land-glass-bar"
+                              initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                              transition={TWEEN_SMOOTH}
+                            >
+                              <span className="status-dot-green" />
+                              <span className="mono hw-glass-meta">
+                                {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {chroma444 ? "4:4:4" : "4:2:0"}
+                              </span>
+                              <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
+                                {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTouchMode((m) => (m === "direct" ? "trackpad" : "direct"))}
+                              >
+                                {touchMode === "direct" ? c.modeDirect : c.modeTrackpad}
+                              </button>
+                              <button type="button" onClick={() => setChroma444((v) => !v)}>
+                                {chroma444 ? c.landscapeSwitch420 : c.landscapeSwitch444}
+                              </button>
+                              <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
+                                {privacyScreen ? c.landscapePrivacyOn : c.landscapePrivacyOff}
+                              </button>
+                              <button
+                                type="button"
+                                className="hw-collapse-btn"
+                                title={c.hideBar}
+                                aria-label={c.hideBar}
+                                onClick={() => setLandBarVisible(false)}
+                              >
+                                <ChevronUp size={11} />
+                              </button>
+                            </motion.div>
+                          ) : (
+                            <motion.button
+                              key="land-bar-mini"
+                              type="button"
+                              className="hw-bar-restore-pill"
+                              title={c.showBar}
+                              aria-label={c.showBar}
+                              onClick={() => setLandBarVisible(true)}
+                              initial={{ opacity: 0, scale: 0.9 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              exit={{ opacity: 0, scale: 0.9 }}
+                              transition={TWEEN_SMOOTH}
+                            >
+                              <ChevronDown size={11} />
+                            </motion.button>
+                          )}
+                        </AnimatePresence>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="hw-bar-restore-pill"
-                        title={c.showBar}
-                        aria-label={c.showBar}
-                        onClick={() => setLandBarVisible(true)}
-                      >
-                        <ChevronDown size={11} />
-                      </button>
-                    )}
-                  </div>
 
-                  {keyboardOpen && (
-                    <div className="mob-land-kbd-overlay">
-                      {renderGlassKeyboard(true)}
+                      <AnimatePresence>
+                        {keyboardOpen && (
+                          <motion.div
+                            key="land-kbd"
+                            className="mob-land-kbd-overlay"
+                            initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 10, scale: 0.97 }}
+                            transition={SPRING_PANEL}
+                          >
+                            {renderGlassKeyboard(true)}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      {renderConnectingOverlay()}
                     </div>
-                  )}
+                  </div>
+                </motion.div>
+              )}
 
-                  {renderConnectingOverlay()}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {formFactor === "ipad-landscape" && (
-            <div className="hw-ipad-landscape">
-              <div className="hw-ipad-inner">
-                <div
-                  ref={screenRef}
-                  className="hw-ipad-canvas"
-                  onPointerDown={onScreenPointerDown}
-                  onPointerMove={onScreenPointerMove}
-                  onPointerUp={onScreenPointerUp}
+              {formFactor === "ipad-landscape" && (
+                <motion.div
+                  key="ipad-landscape"
+                  className="hw-ipad-landscape"
+                  initial={{ opacity: 0, scale: 0.965, y: 6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.975, y: -4 }}
+                  transition={TWEEN_SMOOTH}
                 >
-                  <RemoteDesktopCanvas
-                    lang={lang}
-                    hostId={hostId}
-                    chroma444={chroma444}
-                    privacyScreen={privacyScreen}
-                    scalePct={125}
-                    resolution="2560×1600"
-                    fps={120}
-                    startMenuOpen={startMenuOpen}
-                    taskMgrOpen={taskMgrOpen}
-                    onToggleStartMenu={() => {
-                      bumpActivity();
-                      setStartMenuOpen((s) => !s);
-                    }}
-                    onToggleTaskMgr={() => {
-                      bumpActivity();
-                      setTaskMgrOpen((t) => !t);
-                    }}
-                    onDismissStartMenu={() => setStartMenuOpen(false)}
-                    onDisablePrivacy={() => setPrivacyScreen(false)}
-                    cursorPct={cursorPct}
-                    clickRipple={clickRipple}
-                    typedCommand={typedText}
-                    showHud={showHud}
-                    hudTelemetry={telemetry}
-                    entering={connectPhase === "entering"}
-                    onUserActivity={bumpActivity}
-                    interactive
-                    compact
-                  />
+                  <div className="hw-ipad-inner">
+                    <div
+                      ref={screenRef}
+                      className="hw-ipad-canvas"
+                      onPointerDown={onScreenPointerDown}
+                      onPointerMove={onScreenPointerMove}
+                      onPointerUp={onScreenPointerUp}
+                    >
+                      <RemoteDesktopCanvas
+                        lang={lang}
+                        hostId={hostId}
+                        chroma444={chroma444}
+                        privacyScreen={privacyScreen}
+                        scalePct={125}
+                        resolution="2560×1600"
+                        fps={120}
+                        startMenuOpen={startMenuOpen}
+                        taskMgrOpen={taskMgrOpen}
+                        onToggleStartMenu={() => {
+                          bumpActivity();
+                          setStartMenuOpen((s) => !s);
+                        }}
+                        onToggleTaskMgr={() => {
+                          bumpActivity();
+                          setTaskMgrOpen((t) => !t);
+                        }}
+                        onDismissStartMenu={() => setStartMenuOpen(false)}
+                        onDisablePrivacy={() => setPrivacyScreen(false)}
+                        cursorPct={cursorPct}
+                        clickRipple={clickRipple}
+                        typedCommand={typedText}
+                        showHud={showHud}
+                        hudTelemetry={telemetry}
+                        entering={connectPhase === "entering"}
+                        onUserActivity={bumpActivity}
+                        interactive
+                        compact
+                      />
 
-                  <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
-                    {landBarVisible ? (
-                      <div className="hw-ipad-glass-bar">
-                        <span className="status-dot-green" />
-                        <span className="mono hw-glass-meta">
-                          iPadOS · {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {activeRttStr}ms
-                        </span>
-                        <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
-                          {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
-                        </button>
-                        <button type="button" onClick={() => triggerShortcut("taskmgr")}>
-                          {hostId === "win_pc" ? c.taskMgr : c.activityMon}
-                        </button>
-                        <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
-                          {privacyScreen ? c.restoreDisplay : c.landscapePrivacyOff}
-                        </button>
-                        <button
-                          type="button"
-                          className="hw-collapse-btn"
-                          title={c.hideBar}
-                          aria-label={c.hideBar}
-                          onClick={() => setLandBarVisible(false)}
-                        >
-                          <ChevronUp size={11} />
-                        </button>
+                      <div className="hw-float-bar-host" onPointerDown={(e) => e.stopPropagation()}>
+                        <AnimatePresence mode="wait" initial={false}>
+                          {landBarVisible ? (
+                            <motion.div
+                              key="ipad-bar-full"
+                              className="hw-ipad-glass-bar"
+                              initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                              transition={TWEEN_SMOOTH}
+                            >
+                              <span className="status-dot-green" />
+                              <span className="mono hw-glass-meta">
+                                iPadOS · {hostId === "win_pc" ? "Studio PC" : "Mac Studio"} · {activeFps}Hz · {activeRttStr}ms
+                              </span>
+                              <button type="button" onClick={() => setKeyboardOpen((k) => !k)}>
+                                {keyboardOpen ? c.keyboardHide : c.keyboardBtn}
+                              </button>
+                              <button type="button" onClick={() => triggerShortcut("taskmgr")}>
+                                {hostId === "win_pc" ? c.taskMgr : c.activityMon}
+                              </button>
+                              <button type="button" onClick={() => setPrivacyScreen((v) => !v)}>
+                                {privacyScreen ? c.restoreDisplay : c.landscapePrivacyOff}
+                              </button>
+                              <button
+                                type="button"
+                                className="hw-collapse-btn"
+                                title={c.hideBar}
+                                aria-label={c.hideBar}
+                                onClick={() => setLandBarVisible(false)}
+                              >
+                                <ChevronUp size={11} />
+                              </button>
+                            </motion.div>
+                          ) : (
+                            <motion.button
+                              key="ipad-bar-mini"
+                              type="button"
+                              className="hw-bar-restore-pill"
+                              title={c.showBar}
+                              aria-label={c.showBar}
+                              onClick={() => setLandBarVisible(true)}
+                              initial={{ opacity: 0, scale: 0.9 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              exit={{ opacity: 0, scale: 0.9 }}
+                              transition={TWEEN_SMOOTH}
+                            >
+                              <ChevronDown size={11} />
+                            </motion.button>
+                          )}
+                        </AnimatePresence>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="hw-bar-restore-pill"
-                        title={c.showBar}
-                        aria-label={c.showBar}
-                        onClick={() => setLandBarVisible(true)}
-                      >
-                        <ChevronDown size={11} />
-                      </button>
-                    )}
-                  </div>
 
-                  {keyboardOpen && (
-                    <div className="mob-land-kbd-overlay">
-                      {renderGlassKeyboard(true)}
+                      <AnimatePresence>
+                        {keyboardOpen && (
+                          <motion.div
+                            key="ipad-kbd"
+                            className="mob-land-kbd-overlay"
+                            initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 10, scale: 0.97 }}
+                            transition={SPRING_PANEL}
+                          >
+                            {renderGlassKeyboard(true)}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      {renderConnectingOverlay()}
                     </div>
-                  )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
 
-                  {renderConnectingOverlay()}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Compact Apple Liquid Glass Gallery Dock below Device */}
+          {/* Compact Apple Liquid Glass Gallery Dock below Fixed-Height Device Stage */}
           <div className="mob-stage-dock">
             <div className="mob-form-pill-row" role="tablist" aria-label="Device form factor">
               <button
@@ -843,8 +1006,13 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                 className={`hw-tab ${formFactor === "iphone-portrait" ? "active" : ""}`}
                 onClick={() => setFormFactor("iphone-portrait")}
               >
-                <Smartphone size={12.5} />
-                <span>{c.formIphonePortrait}</span>
+                {formFactor === "iphone-portrait" && (
+                  <motion.span layoutId="mob-form-pill" className="pill-bg-ink" transition={SPRING_PILL} />
+                )}
+                <span className="pill-btn-label">
+                  <Smartphone size={12.5} />
+                  <span>{c.formIphonePortrait}</span>
+                </span>
               </button>
               <button
                 type="button"
@@ -857,8 +1025,13 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                   setSheet(null);
                 }}
               >
-                <Smartphone size={12.5} style={{ transform: "rotate(90deg)" }} />
-                <span>{c.formIphoneLandscape}</span>
+                {formFactor === "iphone-landscape" && (
+                  <motion.span layoutId="mob-form-pill" className="pill-bg-ink" transition={SPRING_PILL} />
+                )}
+                <span className="pill-btn-label">
+                  <Smartphone size={12.5} style={{ transform: "rotate(90deg)" }} />
+                  <span>{c.formIphoneLandscape}</span>
+                </span>
               </button>
               <button
                 type="button"
@@ -871,8 +1044,13 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                   setSheet(null);
                 }}
               >
-                <Tablet size={12.5} />
-                <span>{c.formIpad}</span>
+                {formFactor === "ipad-landscape" && (
+                  <motion.span layoutId="mob-form-pill" className="pill-bg-ink" transition={SPRING_PILL} />
+                )}
+                <span className="pill-btn-label">
+                  <Tablet size={12.5} />
+                  <span>{c.formIpad}</span>
+                </span>
               </button>
             </div>
 
@@ -889,7 +1067,10 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     }
                   }}
                 >
-                  Studio PC
+                  {hostId === "win_pc" && (
+                    <motion.span layoutId="mob-host-pill" className="pill-bg-subtle" transition={SPRING_PILL} />
+                  )}
+                  <span className="pill-btn-label">Studio PC</span>
                 </button>
                 <button
                   type="button"
@@ -902,41 +1083,59 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                     }
                   }}
                 >
-                  MacBook Pro
+                  {hostId === "macm4" && (
+                    <motion.span layoutId="mob-host-pill" className="pill-bg-subtle" transition={SPRING_PILL} />
+                  )}
+                  <span className="pill-btn-label">MacBook Pro</span>
                 </button>
               </div>
 
-              {formFactor === "iphone-portrait" && (
-                <div className="sync-segs">
-                  <button
-                    type="button"
-                    className={`sync-seg ${screen === "devices" ? "active" : ""}`}
-                    onClick={() => {
-                      clearMobTimers();
-                      setSheet(null);
-                      setKeyboardOpen(false);
-                      setConnectPhase("idle");
-                      setScreen("devices");
-                    }}
+              <AnimatePresence>
+                {formFactor === "iphone-portrait" && (
+                  <motion.div
+                    key="mob-screen-segs"
+                    className="sync-segs"
+                    initial={{ opacity: 0, scale: 0.94 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.94 }}
+                    transition={TWEEN_SMOOTH}
                   >
-                    {c.screenDevices}
-                  </button>
-                  <button
-                    type="button"
-                    className={`sync-seg ${screen === "stream" ? "active" : ""}`}
-                    onClick={() => {
-                      if (screen !== "stream") {
-                        connectMobileHost();
-                      }
-                    }}
-                  >
-                    {c.screenStream}
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      className={`sync-seg ${screen === "devices" ? "active" : ""}`}
+                      onClick={() => {
+                        clearMobTimers();
+                        setSheet(null);
+                        setKeyboardOpen(false);
+                        setConnectPhase("idle");
+                        setScreen("devices");
+                      }}
+                    >
+                      {screen === "devices" && (
+                        <motion.span layoutId="mob-screen-pill" className="pill-bg-subtle" transition={SPRING_PILL} />
+                      )}
+                      <span className="pill-btn-label">{c.screenDevices}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`sync-seg ${screen === "stream" ? "active" : ""}`}
+                      onClick={() => {
+                        if (screen !== "stream") {
+                          connectMobileHost();
+                        }
+                      }}
+                    >
+                      {screen === "stream" && (
+                        <motion.span layoutId="mob-screen-pill" className="pill-bg-subtle" transition={SPRING_PILL} />
+                      )}
+                      <span className="pill-btn-label">{c.screenStream}</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
     </section>
   );

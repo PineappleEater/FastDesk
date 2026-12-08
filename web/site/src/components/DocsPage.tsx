@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
+import { motion } from "motion/react";
 import {
   ArrowLeft,
   Check,
@@ -12,6 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { TWEEN_REVEAL } from "../lib/motion";
 
 async function sha256Hex(input: string): Promise<string> {
   if (!window.crypto?.subtle) {
@@ -87,7 +89,12 @@ export function DocsPage({
   return (
     <div className="docs-page">
       <div className="site-container">
-        <div className="docs-hero">
+        <motion.div
+          className="docs-hero"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={TWEEN_REVEAL}
+        >
           <button type="button" className="docs-back-btn" onClick={onBackHome}>
             <ArrowLeft size={14} />
             <span>{d.backHome}</span>
@@ -95,7 +102,7 @@ export function DocsPage({
           <div className="hero-eyebrow mono">{d.eyebrow}</div>
           <h1 className="docs-title">{d.title}</h1>
           <p className="docs-lead">{d.lead}</p>
-        </div>
+        </motion.div>
 
         <div className="docs-layout">
           <aside className="docs-sidebar" aria-label={d.eyebrow}>

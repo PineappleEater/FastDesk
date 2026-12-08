@@ -1,6 +1,15 @@
 import { useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeftRight, ArrowRight, Cpu, Lock, ShieldCheck, Zap } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import {
+  APPLE_EASE,
+  REVEAL_VIEWPORT,
+  SPRING_PANEL,
+  SPRING_PILL,
+  TWEEN_REVEAL,
+  TWEEN_SMOOTH,
+} from "../lib/motion";
 
 type HopKind = "lan" | "campus" | "quic" | "selfhost";
 
@@ -37,25 +46,43 @@ function HardwareMini({
       className="topo-hw-screen"
       style={{ backgroundImage: `url(${hostWallpaper})` }}
     >
-      {!device.isHost ? (
-        <div className="topo-screen-remote-win">
-          <div className="topo-remote-chrome">
-            <span className="topo-dot" style={{ background: "#ff5f57" }} />
-            <span className="topo-dot" style={{ background: "#febc2e" }} />
-            <span className="topo-dot" style={{ background: "#28c840" }} />
-            <span className="topo-remote-hz mono">120Hz</span>
-          </div>
-          <div
-            className="topo-remote-feed"
-            style={{ backgroundImage: `url(${remoteWallpaper})` }}
-          />
-        </div>
-      ) : null}
+      <AnimatePresence>
+        {!device.isHost && (
+          <motion.div
+            key="remote-mirror-win"
+            className="topo-screen-remote-win"
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.92 }}
+            transition={SPRING_PANEL}
+          >
+            <div className="topo-remote-chrome">
+              <span className="topo-dot" style={{ background: "#ff5f57" }} />
+              <span className="topo-dot" style={{ background: "#febc2e" }} />
+              <span className="topo-dot" style={{ background: "#28c840" }} />
+              <span className="topo-remote-hz mono">120Hz</span>
+            </div>
+            <div
+              className="topo-remote-feed"
+              style={{ backgroundImage: `url(${remoteWallpaper})` }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      <div className={`topo-screen-badge ${device.isHost ? "is-host" : "is-ctrl"}`}>
-        <span className="topo-badge-dot" />
-        <span>{device.isHost ? streamingBadge : controllingBadge}</span>
-      </div>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={device.isHost ? "host-badge" : "ctrl-badge"}
+          className={`topo-screen-badge ${device.isHost ? "is-host" : "is-ctrl"}`}
+          initial={{ opacity: 0, scale: 0.92 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.92 }}
+          transition={{ duration: 0.16, ease: APPLE_EASE }}
+        >
+          <span className="topo-badge-dot" />
+          <span>{device.isHost ? streamingBadge : controllingBadge}</span>
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 
@@ -81,10 +108,19 @@ function HardwareMini({
 
       <div className="topo-hw-meta">
         <strong className="topo-node-name">{device.name}</strong>
-        <span className={`topo-role-pill ${device.isHost ? "is-host" : "is-ctrl"}`}>
-          {device.isHost ? <span className="status-dot-green" /> : null}
-          <span>{device.role}</span>
-        </span>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.span
+            key={device.role}
+            className={`topo-role-pill ${device.isHost ? "is-host" : "is-ctrl"}`}
+            initial={{ opacity: 0, y: 2 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -2 }}
+            transition={{ duration: 0.16, ease: APPLE_EASE }}
+          >
+            {device.isHost ? <span className="status-dot-green" /> : null}
+            <span>{device.role}</span>
+          </motion.span>
+        </AnimatePresence>
       </div>
     </div>
   );
@@ -105,26 +141,46 @@ export function AdvantagesSection({
   const usesRelay = activeHop.id === "selfhost";
   const flowDur = FLOW_DURATION[activeHop.id];
 
-  const leftDevice: HardwareDevice = reversed
-    ? { name: "Studio Workstation", role: c.roleController, os: "win", isHost: false }
-    : { name: "Mac Studio", role: c.roleController, os: "mac", isHost: false };
-  const rightDevice: HardwareDevice = reversed
-    ? { name: "Mac Studio", role: c.roleHost, os: "mac", isHost: true }
-    : { name: "Studio Workstation", role: c.roleHost, os: "win", isHost: true };
+  // Physical computers stay anchored (Mac left, Workstation right) while roles and streams invert smoothly
+  const leftDevice: HardwareDevice = {
+    name: "Mac Studio",
+    role: reversed ? c.roleHost : c.roleController,
+    os: "mac",
+    isHost: reversed,
+  };
+  const rightDevice: HardwareDevice = {
+    name: "Studio Workstation",
+    role: reversed ? c.roleController : c.roleHost,
+    os: "win",
+    isHost: !reversed,
+  };
 
   return (
     <section id="advantages" className="section-subtle">
       <div className="site-container adv-stack">
-        <div className="adv-center-head">
+        <motion.div
+          className="adv-center-head"
+          initial={{ opacity: 0, y: 14 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={REVEAL_VIEWPORT}
+          transition={TWEEN_REVEAL}
+        >
           <h2 className="section-heading">{c.sectionTitle}</h2>
           <p className="section-lead">{c.sectionLead}</p>
-        </div>
+        </motion.div>
 
         <div className="adv-highlights-grid">
           {c.highlights.map((item, idx) => {
             const Icon = HIGHLIGHT_ICONS[idx % HIGHLIGHT_ICONS.length];
             return (
-              <div key={item.title} className="adv-highlight-card">
+              <motion.div
+                key={item.title}
+                className="adv-highlight-card"
+                initial={{ opacity: 0, y: 14 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={REVEAL_VIEWPORT}
+                transition={{ duration: 0.36, delay: idx * 0.045, ease: APPLE_EASE }}
+              >
                 <div className="adv-highlight-icon" aria-hidden="true">
                   <Icon size={16} />
                 </div>
@@ -132,12 +188,18 @@ export function AdvantagesSection({
                   <h3>{item.title}</h3>
                   <p>{item.desc}</p>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>
 
-        <div className="bento-topo-card">
+        <motion.div
+          className="bento-topo-card"
+          initial={{ opacity: 0, y: 16 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={REVEAL_VIEWPORT}
+          transition={TWEEN_REVEAL}
+        >
           <div className="adv-split-head">
             <div>
               <h3 className="adv-topo-title">{c.heading}</h3>
@@ -154,19 +216,31 @@ export function AdvantagesSection({
           </div>
 
           <div className="path-tabs" role="tablist" aria-label="Network topology">
-            {c.hops.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                aria-selected={hopId === s.id}
-                className={`path-tab ${hopId === s.id ? "active" : ""}`}
-                onClick={() => setHopId(s.id)}
-              >
-                <span>{s.label}</span>
-                <span className="mono path-tab-rtt">{s.rtt}</span>
-              </button>
-            ))}
+            {c.hops.map((s) => {
+              const active = hopId === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`path-tab ${active ? "active" : ""}`}
+                  onClick={() => setHopId(s.id)}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="topo-hop-pill"
+                      className="pill-bg-surface"
+                      transition={SPRING_PILL}
+                    />
+                  )}
+                  <span className="pill-btn-label topo-tab-inner">
+                    <span>{s.label}</span>
+                    <span className="mono path-tab-rtt">{s.rtt}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           <div
@@ -197,78 +271,110 @@ export function AdvantagesSection({
                     </linearGradient>
                   </defs>
 
-                  {!usesRelay ? (
-                    <>
-                      <path
-                        className="topo-track-base is-video"
-                        d="M 10 42 C 110 14, 270 14, 370 42"
-                      />
-                      <path
-                        className="topo-pulse-path is-video"
-                        d="M 10 42 C 110 14, 270 14, 370 42"
-                      />
-                      <circle cx="10" cy="42" r="3" fill="#0071e3" />
-                      <circle cx="370" cy="42" r="3" fill="#38bdf8" />
+                  <g className={`topo-svg-group ${!usesRelay ? "is-visible" : ""}`}>
+                    <path
+                      className="topo-track-base is-video"
+                      d="M 10 42 C 110 14, 270 14, 370 42"
+                    />
+                    <path
+                      className={`topo-pulse-path is-video ${reversed ? "is-fwd" : "is-rev"}`}
+                      d="M 10 42 C 110 14, 270 14, 370 42"
+                    />
+                    <circle cx="10" cy="42" r="3" fill="#0071e3" />
+                    <circle cx="370" cy="42" r="3" fill="#38bdf8" />
 
-                      <path
-                        className="topo-track-base is-input"
-                        d="M 10 82 C 110 110, 270 110, 370 82"
-                      />
-                      <path
-                        className="topo-pulse-path is-input"
-                        d="M 10 82 C 110 110, 270 110, 370 82"
-                      />
-                      <circle cx="10" cy="82" r="3" fill="#16a34a" />
-                      <circle cx="370" cy="82" r="3" fill="#34d399" />
-                    </>
-                  ) : (
-                    <>
-                      <path
-                        className="topo-track-base is-relay"
-                        d="M 10 44 Q 100 22, 190 62 T 370 44"
-                      />
-                      <path
-                        className="topo-pulse-path is-relay is-rev"
-                        d="M 10 44 Q 100 22, 190 62 T 370 44"
-                      />
-                      <path
-                        className="topo-track-base is-relay"
-                        d="M 10 80 Q 100 102, 190 62 T 370 80"
-                      />
-                      <path
-                        className="topo-pulse-path is-relay is-fwd"
-                        d="M 10 80 Q 100 102, 190 62 T 370 80"
-                      />
-                      <circle cx="10" cy="44" r="2.8" fill="#d97706" />
-                      <circle cx="370" cy="44" r="2.8" fill="#f59e0b" />
-                      <circle cx="10" cy="80" r="2.8" fill="#d97706" />
-                      <circle cx="370" cy="80" r="2.8" fill="#f59e0b" />
-                    </>
-                  )}
+                    <path
+                      className="topo-track-base is-input"
+                      d="M 10 82 C 110 110, 270 110, 370 82"
+                    />
+                    <path
+                      className={`topo-pulse-path is-input ${reversed ? "is-rev" : "is-fwd"}`}
+                      d="M 10 82 C 110 110, 270 110, 370 82"
+                    />
+                    <circle cx="10" cy="82" r="3" fill="#16a34a" />
+                    <circle cx="370" cy="82" r="3" fill="#34d399" />
+                  </g>
+
+                  <g className={`topo-svg-group ${usesRelay ? "is-visible" : ""}`}>
+                    <path
+                      className="topo-track-base is-relay"
+                      d="M 10 44 Q 100 22, 190 62 T 370 44"
+                    />
+                    <path
+                      className={`topo-pulse-path is-relay ${reversed ? "is-fwd" : "is-rev"}`}
+                      d="M 10 44 Q 100 22, 190 62 T 370 44"
+                    />
+                    <path
+                      className="topo-track-base is-relay"
+                      d="M 10 80 Q 100 102, 190 62 T 370 80"
+                    />
+                    <path
+                      className={`topo-pulse-path is-relay ${reversed ? "is-rev" : "is-fwd"}`}
+                      d="M 10 80 Q 100 102, 190 62 T 370 80"
+                    />
+                    <circle cx="10" cy="44" r="2.8" fill="#d97706" />
+                    <circle cx="370" cy="44" r="2.8" fill="#f59e0b" />
+                    <circle cx="10" cy="80" r="2.8" fill="#d97706" />
+                    <circle cx="370" cy="80" r="2.8" fill="#f59e0b" />
+                  </g>
                 </svg>
 
-                <div className="topo-lane-tag is-top mono">
-                  ← {c.laneVideo}
-                </div>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={reversed ? "vid-fwd" : "vid-rev"}
+                    className="topo-lane-tag is-top mono"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16 }}
+                  >
+                    {reversed ? `${c.laneVideo} →` : `← ${c.laneVideo}`}
+                  </motion.div>
+                </AnimatePresence>
 
-                {!usesRelay ? (
-                  <div className="topo-center-pill mono">
-                    <span className="status-dot-green" />
-                    <span>{c.wireDirectLabel(activeHop.rtt)}</span>
-                  </div>
-                ) : (
-                  <div className="topo-relay-node">
-                    <Lock size={13} className="topo-relay-lock" />
-                    <div className="topo-relay-text">
-                      <strong>{c.blindRelayBox}</strong>
-                      <span className="mono">{c.relayCipher}</span>
-                    </div>
-                  </div>
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {!usesRelay ? (
+                    <motion.div
+                      key={`direct-${activeHop.id}`}
+                      className="topo-center-pill mono"
+                      initial={{ opacity: 0, scale: 0.94, x: "-50%", y: "-50%" }}
+                      animate={{ opacity: 1, scale: 1, x: "-50%", y: "-50%" }}
+                      exit={{ opacity: 0, scale: 0.94, x: "-50%", y: "-50%" }}
+                      transition={TWEEN_SMOOTH}
+                    >
+                      <span className="status-dot-green" />
+                      <span>{c.wireDirectLabel(activeHop.rtt)}</span>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key="blind-relay"
+                      className="topo-relay-node"
+                      initial={{ opacity: 0, scale: 0.94, x: "-50%", y: "-50%" }}
+                      animate={{ opacity: 1, scale: 1, x: "-50%", y: "-50%" }}
+                      exit={{ opacity: 0, scale: 0.94, x: "-50%", y: "-50%" }}
+                      transition={TWEEN_SMOOTH}
+                    >
+                      <Lock size={13} className="topo-relay-lock" />
+                      <div className="topo-relay-text">
+                        <strong>{c.blindRelayBox}</strong>
+                        <span className="mono">{c.relayCipher}</span>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-                <div className="topo-lane-tag is-bottom mono">
-                  {c.laneInput} →
-                </div>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={reversed ? "in-rev" : "in-fwd"}
+                    className="topo-lane-tag is-bottom mono"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16 }}
+                  >
+                    {reversed ? `← ${c.laneInput}` : `${c.laneInput} →`}
+                  </motion.div>
+                </AnimatePresence>
               </div>
 
               <HardwareMini
@@ -278,9 +384,20 @@ export function AdvantagesSection({
               />
             </div>
 
-            <p className="topo-wire-desc">{activeHop.desc}</p>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.p
+                key={activeHop.id}
+                className="topo-wire-desc"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+              >
+                {activeHop.desc}
+              </motion.p>
+            </AnimatePresence>
           </div>
-        </div>
+        </motion.div>
 
         <div className="adv-docs-bar">
           <span>{c.docsBarText}</span>

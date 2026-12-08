@@ -1,5 +1,7 @@
 import { Download, ExternalLink, Laptop, Monitor, Smartphone } from "lucide-react";
+import { motion } from "motion/react";
 import { COPY, type Lang } from "../i18n";
+import { APPLE_EASE, REVEAL_VIEWPORT, TWEEN_REVEAL } from "../lib/motion";
 import { FastDeskMark, primaryDownloadLabel, type PlatformKind } from "./Navbar";
 
 const RELEASES_BASE = "https://github.com/PineappleEater/FastDesk/releases/latest/download";
@@ -55,7 +57,13 @@ export function DownloadSection({
   return (
     <section id="downloads" className="section-main">
       <div className="site-container">
-        <div className="dl-hero-center">
+        <motion.div
+          className="dl-hero-center"
+          initial={{ opacity: 0, y: 14 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={REVEAL_VIEWPORT}
+          transition={TWEEN_REVEAL}
+        >
           <div className="dl-icon-tile">
             <FastDeskMark size={30} />
           </div>
@@ -69,14 +77,21 @@ export function DownloadSection({
             <Download size={14} />
             <span>{primaryDownloadLabel(detectedOs, lang)} ({primaryCopy.spec})</span>
           </a>
-        </div>
+        </motion.div>
 
         <div className="dl-grid">
-          {DOWNLOAD_ITEMS.map((item) => {
+          {DOWNLOAD_ITEMS.map((item, idx) => {
             const isRec = item.id === detectedOs;
             const itemCopy = c.items[item.id];
             return (
-              <div key={item.id} className={`dl-cell ${isRec ? "recommended" : ""}`}>
+              <motion.div
+                key={item.id}
+                className={`dl-cell ${isRec ? "recommended" : ""}`}
+                initial={{ opacity: 0, y: 14 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={REVEAL_VIEWPORT}
+                transition={{ duration: 0.36, delay: idx * 0.045, ease: APPLE_EASE }}
+              >
                 <div className="dl-cell-top">
                   {iconFor(item.id)}
                   <span className="dl-role-tag">{isRec ? c.recommendedTag : itemCopy.role}</span>
@@ -88,7 +103,7 @@ export function DownloadSection({
                   <Download size={13} />
                   <span>{c.downloadExtPrefix} {item.fileName.split(".").pop()?.toUpperCase()}</span>
                 </a>
-              </div>
+              </motion.div>
             );
           })}
         </div>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { SPRING_PANEL, TWEEN_SMOOTH } from "../lib/motion";
 import type { SimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 
 export type DemoHostId = "win_pc" | "macm4";
@@ -552,96 +554,115 @@ export function RemoteDesktopCanvas({
           )}
         </div>
 
-        {/* Complementary Glass Frame-Pacing Mini-Monitor (visible when Control Center is not covering right side) */}
-        {!compact && !hideSideWidget && (
-          <div className={`rdc-pacing-card ${hostId === "macm4" ? "mac-light" : "win-dark"}`}>
-            <div className="rdc-pacing-head">
-              <span className="rdc-pacing-title">
-                <Activity size={11} />
-                <span>GPU Frame Pacing</span>
-              </span>
-              <span className="rdc-pacing-live mono">{fps}.0 fps</span>
-            </div>
-            <svg className="rdc-sparkline" viewBox="0 0 180 42" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
-                </linearGradient>
-              </defs>
-              <line x1="0" y1="12" x2="180" y2="12" stroke="currentColor" strokeOpacity="0.1" strokeDasharray="3 3" />
-              <line x1="0" y1="28" x2="180" y2="28" stroke="currentColor" strokeOpacity="0.08" strokeDasharray="3 3" />
-              <path
-                d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8 L 180 42 L 0 42 Z"
-                fill="url(#sparkFill)"
-              />
-              <path
-                d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8"
-                stroke="#38bdf8"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-            </svg>
-            <div className="rdc-pacing-metrics mono">
-              <div><span>Frame</span><strong>{(1000 / fps).toFixed(1)} ms</strong></div>
-              <div><span>Decode</span><strong>6.2 ms</strong></div>
-              <div><span>Drop</span><strong style={{ color: "#4ade80" }}>0.0%</strong></div>
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {!compact && !hideSideWidget && (
+            <motion.div
+              className={`rdc-pacing-card ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.97 }}
+              transition={TWEEN_SMOOTH}
+            >
+              <div className="rdc-pacing-head">
+                <span className="rdc-pacing-title">
+                  <Activity size={11} />
+                  <span>GPU Frame Pacing</span>
+                </span>
+                <span className="rdc-pacing-live mono">{fps}.0 fps</span>
+              </div>
+              <svg className="rdc-sparkline" viewBox="0 0 180 42" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
+                    <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="12" x2="180" y2="12" stroke="currentColor" strokeOpacity="0.1" strokeDasharray="3 3" />
+                <line x1="0" y1="28" x2="180" y2="28" stroke="currentColor" strokeOpacity="0.08" strokeDasharray="3 3" />
+                <path
+                  d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8 L 180 42 L 0 42 Z"
+                  fill="url(#sparkFill)"
+                />
+                <path
+                  d="M 0 18 L 16 17.5 L 32 18.2 L 48 17.8 L 64 17.6 L 80 18.4 L 96 17.7 L 112 17.9 L 128 17.5 L 144 18.1 L 160 17.6 L 180 17.8"
+                  stroke="#38bdf8"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <div className="rdc-pacing-metrics mono">
+                <div><span>Frame</span><strong>{(1000 / fps).toFixed(1)} ms</strong></div>
+                <div><span>Decode</span><strong>6.2 ms</strong></div>
+                <div><span>Drop</span><strong style={{ color: "#4ade80" }}>0.0%</strong></div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {startMenuOpen && (
-          <div
-            className={`rdc-overlay-panel rdc-start-panel ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="rdc-overlay-search">
-              <Search size={12} />
-              <span>{hostId === "win_pc" ? c.searchWin : c.searchMac}</span>
-            </div>
-            <div className="rdc-start-apps">
-              {c.startApps.map((item, idx) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="rdc-start-app-item"
-                  onClick={() => {
-                    onToggleStartMenu?.();
-                    if (idx === 3 && !taskMgrOpen) onToggleTaskMgr?.();
-                  }}
-                >
-                  <Monitor size={12} />
-                  <span>{item}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {startMenuOpen && (
+            <motion.div
+              className={`rdc-overlay-panel rdc-start-panel ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, y: 8, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.97 }}
+              transition={SPRING_PANEL}
+            >
+              <div className="rdc-overlay-search">
+                <Search size={12} />
+                <span>{hostId === "win_pc" ? c.searchWin : c.searchMac}</span>
+              </div>
+              <div className="rdc-start-apps">
+                {c.startApps.map((item, idx) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="rdc-start-app-item"
+                    onClick={() => {
+                      onToggleStartMenu?.();
+                      if (idx === 3 && !taskMgrOpen) onToggleTaskMgr?.();
+                    }}
+                  >
+                    <Monitor size={12} />
+                    <span>{item}</span>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {taskMgrOpen && (
-          <div
-            className={`rdc-overlay-panel rdc-taskmgr-panel ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="rdc-taskmgr-head">
-              <strong>{hostId === "win_pc" ? c.taskMgrTitle : c.activityMonTitle}</strong>
-              {onToggleTaskMgr && (
-                <button type="button" className="rdc-overlay-close" onClick={onToggleTaskMgr} aria-label="Close">
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-            <div className="rdc-taskmgr-stats mono">
-              <span>{hostId === "win_pc" ? "GPU NVENC · 14%" : "Apple Silicon · 11%"}</span>
-              <span style={{ color: "var(--green)" }}>{fps}Hz · P2P Direct</span>
-            </div>
-            <div className="rdc-taskmgr-rows mono">
-              <div><span>fastdesk-sidecar</span><span>18.2 MB</span></div>
-              <div><span>{hostId === "win_pc" ? "apollo-host.exe" : "video-host"}</span><span>54.8 MB</span></div>
-              <div><span>rust-analyzer</span><span>368.0 MB</span></div>
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {taskMgrOpen && (
+            <motion.div
+              className={`rdc-overlay-panel rdc-taskmgr-panel ${hostId === "macm4" ? "mac-light" : "win-dark"}`}
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.97 }}
+              transition={SPRING_PANEL}
+            >
+              <div className="rdc-taskmgr-head">
+                <strong>{hostId === "win_pc" ? c.taskMgrTitle : c.activityMonTitle}</strong>
+                {onToggleTaskMgr && (
+                  <button type="button" className="rdc-overlay-close" onClick={onToggleTaskMgr} aria-label="Close">
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+              <div className="rdc-taskmgr-stats mono">
+                <span>{hostId === "win_pc" ? "GPU NVENC · 14%" : "Apple Silicon · 11%"}</span>
+                <span style={{ color: "var(--green)" }}>{fps}Hz · P2P Direct</span>
+              </div>
+              <div className="rdc-taskmgr-rows mono">
+                <div><span>fastdesk-sidecar</span><span>18.2 MB</span></div>
+                <div><span>{hostId === "win_pc" ? "apollo-host.exe" : "video-host"}</span><span>54.8 MB</span></div>
+                <div><span>rust-analyzer</span><span>368.0 MB</span></div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {hostId === "win_pc" ? (
           <div className="rdc-win-taskbar rdc-win11-bar">
@@ -716,21 +737,35 @@ export function RemoteDesktopCanvas({
         )}
       </div>
 
-      {privacyScreen && (
-        <div className="rdc-privacy-veil">
-          <div className="rdc-privacy-card">
-            <EyeOff size={18} />
-            <strong>{c.privacyHeading}</strong>
-            <span>{c.privacySub}</span>
-            {onDisablePrivacy && (
-              <button type="button" className="rdc-privacy-restore" onClick={onDisablePrivacy}>
-                <CheckCircle2 size={12} />
-                <span>{c.privacyRestore}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {privacyScreen && (
+          <motion.div
+            className="rdc-privacy-veil"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={TWEEN_SMOOTH}
+          >
+            <motion.div
+              className="rdc-privacy-card"
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 4 }}
+              transition={SPRING_PANEL}
+            >
+              <EyeOff size={18} />
+              <strong>{c.privacyHeading}</strong>
+              <span>{c.privacySub}</span>
+              {onDisablePrivacy && (
+                <button type="button" className="rdc-privacy-restore" onClick={onDisablePrivacy}>
+                  <CheckCircle2 size={12} />
+                  <span>{c.privacyRestore}</span>
+                </button>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Real-App Bottom-Right Click-Through Performance HUD */}
       {showHud && hudTelemetry && !privacyScreen && (

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { MotionConfig } from "motion/react";
 import { AdvantagesSection } from "./components/AdvantagesSection";
 import { ChromaShowcase } from "./components/ChromaShowcase";
 import { DocsPage } from "./components/DocsPage";
@@ -7,6 +8,7 @@ import { HeroDesktopDemo } from "./components/HeroDesktopDemo";
 import { MobileDeviceShowcase } from "./components/MobileDeviceShowcase";
 import { detectVisitorOs, Navbar, type PlatformKind } from "./components/Navbar";
 import { COPY, type Lang } from "./i18n";
+import { runViewTransition } from "./lib/motion";
 
 function detectInitialLang(): Lang {
   try {
@@ -42,7 +44,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setPage(readPageFromLocation());
+      runViewTransition(() => setPage(readPageFromLocation()));
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -52,24 +54,33 @@ export default function App() {
     const cleanHash = hash ? hash.replace(/^#/, "") : "";
     const nextUrl = targetPage === "docs" ? `/docs${cleanHash ? `#${cleanHash}` : ""}` : `/${cleanHash ? `#${cleanHash}` : ""}`;
     window.history.pushState(null, "", nextUrl);
-    setPage(targetPage);
+    const applyRoute = () => {
+      setPage(targetPage);
+    };
+    if (cleanHash && targetPage === page) {
+      document.getElementById(cleanHash)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    runViewTransition(applyRoute);
     window.setTimeout(() => {
       if (cleanHash) {
         document.getElementById(cleanHash)?.scrollIntoView({ behavior: "smooth", block: "start" });
       } else {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
-    }, 30);
-  }, []);
+    }, 35);
+  }, [page]);
 
   const primaryItem =
     DOWNLOAD_ITEMS.find((d) => d.id === detectedOs) ?? DOWNLOAD_ITEMS[0];
 
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <Navbar
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onToggleTheme={() =>
+          runViewTransition(() => setTheme((t) => (t === "light" ? "dark" : "light")))
+        }
         lang={lang}
         onToggleLang={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
         detectedOs={detectedOs}
@@ -108,6 +119,6 @@ export default function App() {
           </div>
         </div>
       </footer>
-    </>
+    </MotionConfig>
   );
 }

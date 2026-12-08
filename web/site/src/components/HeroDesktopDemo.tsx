@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AppWindow,
   ArrowRight,
@@ -32,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
+import { SPRING_PANEL, SPRING_PILL, TWEEN_SMOOTH } from "../lib/motion";
 import { useSimulatedTelemetry } from "../hooks/useSimulatedTelemetry";
 import { FastDeskMark, primaryDownloadLabel, type PlatformKind } from "./Navbar";
 import {
@@ -413,17 +415,33 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
         </div>
 
         <div className="remote-bar-mid">
-          {topbarNotice || reconfiguring ? (
-            <span className="topbar-notice-flash">
-              {reconfiguring ? c.reconfiguringFlash : topbarNotice}
-            </span>
-          ) : (
-            <div className="topbar-status-mid">
-              <SignalBarsIcon />
-              <span>{linkShortBadge}</span>
-              <span className="mono">{telemetry?.clockText ?? "00:00:00"}</span>
-            </div>
-          )}
+          <AnimatePresence mode="wait" initial={false}>
+            {topbarNotice || reconfiguring ? (
+              <motion.span
+                key={reconfiguring ? "reconfig" : topbarNotice ?? "notice"}
+                className="topbar-notice-flash"
+                initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 3, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: TWEEN_SMOOTH.ease }}
+              >
+                {reconfiguring ? c.reconfiguringFlash : topbarNotice}
+              </motion.span>
+            ) : (
+              <motion.div
+                key="status"
+                className="topbar-status-mid"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.15 }}
+              >
+                <SignalBarsIcon />
+                <span>{linkShortBadge}</span>
+                <span className="mono">{telemetry?.clockText ?? "00:00:00"}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         <div className="remote-bar-actions">
@@ -528,8 +546,16 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
         <div id="demo" className="stage-16x10-wrap">
           <div className="hero-stage-plinth">
             <div className="desktop-frame-16x10">
+            <AnimatePresence mode="wait" initial={false}>
             {!isStreamActive ? (
-              <div className="app-console-shell">
+              <motion.div
+                key="console-shell"
+                className="app-console-shell"
+                initial={{ opacity: 0, scale: 0.992 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.992 }}
+                transition={{ duration: 0.2, ease: TWEEN_SMOOTH.ease }}
+              >
                 <div className="app-titlebar">
                   <div className="window-dots" aria-hidden="true">
                     <span style={{ background: "#ff5f57" }} />
@@ -680,8 +706,16 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                       </button>
                     </div>
 
-                    {drawer && (
-                      <div className="console-drawer">
+                    <AnimatePresence>
+                      {drawer && (
+                        <motion.div
+                          key={drawer}
+                          className="console-drawer"
+                          initial={{ opacity: 0, x: 24 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          exit={{ opacity: 0, x: 20 }}
+                          transition={SPRING_PANEL}
+                        >
                         <div className="console-drawer-head">
                           <strong>
                             {drawer === "files"
@@ -833,22 +867,36 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                             </div>
                           </div>
                         )}
-                      </div>
-                    )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 </div>
 
-                {phase === "connecting" && (
-                  <div className="demo-connect-overlay">
-                    <img
-                      src={activeHost.wallpaper}
-                      alt=""
-                      className="demo-connect-bg-img"
-                      draggable={false}
-                    />
-                    <div className="demo-connect-scrim" />
+                <AnimatePresence>
+                  {phase === "connecting" && (
+                    <motion.div
+                      className="demo-connect-overlay"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.2, ease: TWEEN_SMOOTH.ease }}
+                    >
+                      <img
+                        src={activeHost.wallpaper}
+                        alt=""
+                        className="demo-connect-bg-img"
+                        draggable={false}
+                      />
+                      <div className="demo-connect-scrim" />
 
-                    <div className="demo-connect-card">
+                      <motion.div
+                        className="demo-connect-card"
+                        initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96, y: 6 }}
+                        transition={SPRING_PANEL}
+                      >
                       <div className="demo-connect-head">
                         <div className="demo-connect-host">
                           <span className="status-dot-green" />
@@ -902,12 +950,20 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                           {c.connectingCancel}
                         </button>
                       </div>
-                    </div>
-                  </div>
-                )}
-              </div>
+                      </motion.div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </motion.div>
             ) : (
-              <div className={`remote-session-shell ${isFullscreen ? "is-fullscreen" : "is-windowed"}`}>
+              <motion.div
+                key="remote-shell"
+                className={`remote-session-shell ${isFullscreen ? "is-fullscreen" : "is-windowed"}`}
+                initial={{ opacity: 0, scale: 0.992 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.992 }}
+                transition={{ duration: 0.22, ease: TWEEN_SMOOTH.ease }}
+              >
                 {!isFullscreen ? (
                   renderTopbarShell(false)
                 ) : (
@@ -962,336 +1018,356 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                   />
                 </div>
 
-                {ccOpen && (
-                  <div
-                    className="demo-cc-backdrop"
-                    onClick={() => toggleControlCenter(false)}
-                  >
-                    <div
-                      className={`demo-cc-wrap ${isFullscreen ? "fs-wrap" : ""}`}
-                      onClick={(e) => e.stopPropagation()}
+                <AnimatePresence>
+                  {ccOpen && (
+                    <motion.div
+                      className="demo-cc-backdrop"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16 }}
+                      onClick={() => toggleControlCenter(false)}
                     >
-                      {ccSubmenu === "screen" && (
-                        <div
-                          className="demo-cc-submenu"
-                          style={{ ["--sub-top" as string]: `${Math.min(ccSubTop, 28)}px` }}
-                          onMouseEnter={clearSubIntent}
-                        >
-                          <div className="demo-cc-section-label">{c.ccDisplayMode}</div>
-                          <div className="demo-cc-pill-row cols-2">
-                            <button
-                              type="button"
-                              className={`demo-cc-pill-btn ${displayMode === "super" ? "active" : ""}`}
-                              onClick={() => switchDisplayMode("super")}
-                            >
-                              {c.displayVirtual}
-                            </button>
-                            <button
-                              type="button"
-                              className={`demo-cc-pill-btn ${displayMode === "physical" ? "active" : ""}`}
-                              onClick={() => switchDisplayMode("physical")}
-                            >
-                              {c.displayPhysical}
-                            </button>
-                          </div>
-
-                          {displayMode === "physical" && (
-                            <>
-                              <div className="demo-cc-divider" />
-                              <div className="demo-cc-section-label">{c.ccDisplaysTitle}</div>
-                              <div className="demo-cc-disp-row">
-                                <span className="mono">{c.displayTabPrefix}1 · 2560×1600</span>
-                                <span className="demo-cc-disp-tag">{c.ccPrimaryBadge}</span>
-                              </div>
-                              <div className="demo-cc-disp-row">
-                                <span className="mono">{c.displayTabPrefix}2 · 1920×1080</span>
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={secondaryDisplayOn}
-                                  className={`demo-mini-switch ${secondaryDisplayOn ? "on" : ""}`}
-                                  onClick={() => {
-                                    const next = !secondaryDisplayOn;
-                                    setSecondaryDisplayOn(next);
-                                    if (!next && activeDisplayIdx === 1) setActiveDisplayIdx(0);
-                                    flashNotice(
-                                      next
-                                        ? `${c.displayTabPrefix}2 ON`
-                                        : `${c.displayTabPrefix}2 OFF`,
-                                    );
-                                  }}
-                                >
-                                  <span className="demo-mini-switch-thumb" />
-                                </button>
-                              </div>
-                            </>
-                          )}
-
-                          <div className="demo-cc-divider" />
-                          <div className="demo-cc-section-label">{c.ccResolution}</div>
-                          {(["2560×1600", "3840×2160", "1920×1200"] as const).map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              className="demo-cc-item"
-                              onClick={() => {
-                                setResolution(r);
-                                triggerReconfigure();
+                      <div
+                        className={`demo-cc-wrap ${isFullscreen ? "fs-wrap" : ""}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <AnimatePresence>
+                          {ccSubmenu && (
+                            <motion.div
+                              key={ccSubmenu}
+                              className="demo-cc-submenu"
+                              style={{
+                                ["--sub-top" as string]: `${
+                                  ccSubmenu === "screen"
+                                    ? Math.min(ccSubTop, 28)
+                                    : ccSubmenu === "quality"
+                                      ? proCodecOpen
+                                        ? 0
+                                        : Math.min(ccSubTop, 56)
+                                      : ccSubTop
+                                }px`,
                               }}
+                              onMouseEnter={clearSubIntent}
+                              initial={{ opacity: 0, x: 8, scale: 0.985 }}
+                              animate={{ opacity: 1, x: 0, scale: 1 }}
+                              exit={{ opacity: 0, x: 6, scale: 0.985 }}
+                              transition={SPRING_PANEL}
                             >
-                              <span className="mono">{r}</span>
-                              {resolution === r && <Check size={12.5} />}
-                            </button>
-                          ))}
+                              {ccSubmenu === "screen" && (
+                                <>
+                                  <div className="demo-cc-section-label">{c.ccDisplayMode}</div>
+                                  <div className="demo-cc-pill-row cols-2">
+                                    <button
+                                      type="button"
+                                      className={`demo-cc-pill-btn ${displayMode === "super" ? "active" : ""}`}
+                                      onClick={() => switchDisplayMode("super")}
+                                    >
+                                      {c.displayVirtual}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`demo-cc-pill-btn ${displayMode === "physical" ? "active" : ""}`}
+                                      onClick={() => switchDisplayMode("physical")}
+                                    >
+                                      {c.displayPhysical}
+                                    </button>
+                                  </div>
 
-                          <div className="demo-cc-divider" />
-                          <div className="demo-cc-section-label">{c.ccScale}</div>
-                          <div className="demo-cc-pill-row">
-                            {([100, 125, 150] as const).map((s) => (
-                              <button
-                                key={s}
-                                type="button"
-                                className={`demo-cc-pill-btn mono ${scalePct === s ? "active" : ""}`}
-                                onClick={() => {
-                                  setScalePct(s);
-                                  triggerReconfigure();
-                                }}
-                              >
-                                {s}%
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                                  {displayMode === "physical" && (
+                                    <>
+                                      <div className="demo-cc-divider" />
+                                      <div className="demo-cc-section-label">{c.ccDisplaysTitle}</div>
+                                      <div className="demo-cc-disp-row">
+                                        <span className="mono">{c.displayTabPrefix}1 · 2560×1600</span>
+                                        <span className="demo-cc-disp-tag">{c.ccPrimaryBadge}</span>
+                                      </div>
+                                      <div className="demo-cc-disp-row">
+                                        <span className="mono">{c.displayTabPrefix}2 · 1920×1080</span>
+                                        <button
+                                          type="button"
+                                          role="switch"
+                                          aria-checked={secondaryDisplayOn}
+                                          className={`demo-mini-switch ${secondaryDisplayOn ? "on" : ""}`}
+                                          onClick={() => {
+                                            const next = !secondaryDisplayOn;
+                                            setSecondaryDisplayOn(next);
+                                            if (!next && activeDisplayIdx === 1) setActiveDisplayIdx(0);
+                                            flashNotice(
+                                              next
+                                                ? `${c.displayTabPrefix}2 ON`
+                                                : `${c.displayTabPrefix}2 OFF`,
+                                            );
+                                          }}
+                                        >
+                                          <span className="demo-mini-switch-thumb" />
+                                        </button>
+                                      </div>
+                                    </>
+                                  )}
 
-                      {ccSubmenu === "quality" && (
-                        <div
-                          className="demo-cc-submenu"
-                          style={{ ["--sub-top" as string]: `${proCodecOpen ? 0 : Math.min(ccSubTop, 56)}px` }}
-                          onMouseEnter={clearSubIntent}
-                        >
-                          <div className="demo-cc-section-label">{c.ccRateChroma}</div>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              setChroma444(true);
-                              triggerReconfigure();
-                            }}
-                          >
-                            <span>{c.ccChroma444}</span>
-                            {chroma444 && <Check size={12.5} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              setChroma444(false);
-                              triggerReconfigure();
-                            }}
-                          >
-                            <span>{c.ccChroma420}</span>
-                            {!chroma444 && <Check size={12.5} />}
-                          </button>
+                                  <div className="demo-cc-divider" />
+                                  <div className="demo-cc-section-label">{c.ccResolution}</div>
+                                  {(["2560×1600", "3840×2160", "1920×1200"] as const).map((r) => (
+                                    <button
+                                      key={r}
+                                      type="button"
+                                      className="demo-cc-item"
+                                      onClick={() => {
+                                        setResolution(r);
+                                        triggerReconfigure();
+                                      }}
+                                    >
+                                      <span className="mono">{r}</span>
+                                      {resolution === r && <Check size={12.5} />}
+                                    </button>
+                                  ))}
 
-                          <div className="demo-cc-divider" />
-                          <div className="demo-cc-pill-row cols-2">
-                            {([120, 60] as const).map((hz) => (
-                              <button
-                                key={hz}
-                                type="button"
-                                className={`demo-cc-pill-btn mono ${fps === hz ? "active" : ""}`}
-                                onClick={() => {
-                                  setFps(hz);
-                                  triggerReconfigure();
-                                }}
-                              >
-                                {hz} Hz
-                              </button>
-                            ))}
-                          </div>
+                                  <div className="demo-cc-divider" />
+                                  <div className="demo-cc-section-label">{c.ccScale}</div>
+                                  <div className="demo-cc-pill-row">
+                                    {([100, 125, 150] as const).map((s) => (
+                                      <button
+                                        key={s}
+                                        type="button"
+                                        className={`demo-cc-pill-btn mono ${scalePct === s ? "active" : ""}`}
+                                        onClick={() => {
+                                          setScalePct(s);
+                                          triggerReconfigure();
+                                        }}
+                                      >
+                                        {s}%
+                                      </button>
+                                    ))}
+                                  </div>
+                                </>
+                              )}
 
-                          <div className="demo-cc-divider" />
-                          <div className="demo-cc-section-label">{c.ccBitrateLabel}</div>
-                          {(
-                            [
-                              ["auto", c.ccBitrateAuto],
-                              ["120", "120 Mbps"],
-                              ["80", "80 Mbps"],
-                              ["40", "40 Mbps"],
-                            ] as [BitrateCap, string][]
-                          ).map(([cap, label]) => (
-                            <button
-                              key={cap}
-                              type="button"
-                              className="demo-cc-item"
-                              onClick={() => {
-                                setBitrateCap(cap);
-                                triggerReconfigure();
-                              }}
-                            >
-                              <span>{label}</span>
-                              {bitrateCap === cap && <Check size={12.5} />}
-                            </button>
-                          ))}
-
-                          <div className="demo-cc-divider" />
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setProCodecOpen((v) => !v)}
-                          >
-                            <span style={{ fontWeight: 550 }}>{c.ccProCodec}</span>
-                            {proCodecOpen ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
-                          </button>
-                          {proCodecOpen && (
-                            <div className="demo-cc-pro-box">
-                              <div className="demo-cc-pill-row">
-                                {(["hevc", "av1", "h264"] as const).map((ck) => (
+                              {ccSubmenu === "quality" && (
+                                <>
+                                  <div className="demo-cc-section-label">{c.ccRateChroma}</div>
                                   <button
-                                    key={ck}
                                     type="button"
-                                    className={`demo-cc-pill-btn mono ${codecKind === ck ? "active" : ""}`}
+                                    className="demo-cc-item"
                                     onClick={() => {
-                                      setCodecKind(ck);
+                                      setChroma444(true);
                                       triggerReconfigure();
                                     }}
                                   >
-                                    {ck.toUpperCase()}
+                                    <span>{c.ccChroma444}</span>
+                                    {chroma444 && <Check size={12.5} />}
                                   </button>
-                                ))}
-                              </div>
-                              <button
-                                type="button"
-                                className="demo-cc-item"
-                                onClick={() => setFecOn((v) => !v)}
-                              >
-                                <span>{c.ccFecLabel}</span>
-                                {fecOn && <Check size={12} />}
-                              </button>
-                              <button
-                                type="button"
-                                className="demo-cc-item"
-                                onClick={() => setVfrOn((v) => !v)}
-                              >
-                                <span>{c.ccVfrLabel}</span>
-                                {vfrOn && <Check size={12} />}
-                              </button>
-                            </div>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => {
+                                      setChroma444(false);
+                                      triggerReconfigure();
+                                    }}
+                                  >
+                                    <span>{c.ccChroma420}</span>
+                                    {!chroma444 && <Check size={12.5} />}
+                                  </button>
+
+                                  <div className="demo-cc-divider" />
+                                  <div className="demo-cc-pill-row cols-2">
+                                    {([120, 60] as const).map((hz) => (
+                                      <button
+                                        key={hz}
+                                        type="button"
+                                        className={`demo-cc-pill-btn mono ${fps === hz ? "active" : ""}`}
+                                        onClick={() => {
+                                          setFps(hz);
+                                          triggerReconfigure();
+                                        }}
+                                      >
+                                        {hz} Hz
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  <div className="demo-cc-divider" />
+                                  <div className="demo-cc-section-label">{c.ccBitrateLabel}</div>
+                                  {(
+                                    [
+                                      ["auto", c.ccBitrateAuto],
+                                      ["120", "120 Mbps"],
+                                      ["80", "80 Mbps"],
+                                      ["40", "40 Mbps"],
+                                    ] as [BitrateCap, string][]
+                                  ).map(([cap, label]) => (
+                                    <button
+                                      key={cap}
+                                      type="button"
+                                      className="demo-cc-item"
+                                      onClick={() => {
+                                        setBitrateCap(cap);
+                                        triggerReconfigure();
+                                      }}
+                                    >
+                                      <span>{label}</span>
+                                      {bitrateCap === cap && <Check size={12.5} />}
+                                    </button>
+                                  ))}
+
+                                  <div className="demo-cc-divider" />
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setProCodecOpen((v) => !v)}
+                                  >
+                                    <span style={{ fontWeight: 550 }}>{c.ccProCodec}</span>
+                                    {proCodecOpen ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
+                                  </button>
+                                  {proCodecOpen && (
+                                    <div className="demo-cc-pro-box">
+                                      <div className="demo-cc-pill-row">
+                                        {(["hevc", "av1", "h264"] as const).map((ck) => (
+                                          <button
+                                            key={ck}
+                                            type="button"
+                                            className={`demo-cc-pill-btn mono ${codecKind === ck ? "active" : ""}`}
+                                            onClick={() => {
+                                              setCodecKind(ck);
+                                              triggerReconfigure();
+                                            }}
+                                          >
+                                            {ck.toUpperCase()}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        className="demo-cc-item"
+                                        onClick={() => setFecOn((v) => !v)}
+                                      >
+                                        <span>{c.ccFecLabel}</span>
+                                        {fecOn && <Check size={12} />}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="demo-cc-item"
+                                        onClick={() => setVfrOn((v) => !v)}
+                                      >
+                                        <span>{c.ccVfrLabel}</span>
+                                        {vfrOn && <Check size={12} />}
+                                      </button>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+
+                              {ccSubmenu === "window" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setFsAutoHide((v) => !v)}
+                                  >
+                                    <span>{c.fsAutoHideLabel}</span>
+                                    {fsAutoHide && <Check size={12.5} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setShowHud((v) => !v)}
+                                  >
+                                    <span>{c.hudToggleLabel}</span>
+                                    {showHud && <Check size={12.5} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => {
+                                      setCcOpen(false);
+                                      setIsFullscreen((v) => !v);
+                                    }}
+                                  >
+                                    <span className="cc-item-left">
+                                      {isFullscreen ? <PinOff size={12.5} /> : <Pin size={12.5} />}
+                                      <span>{isFullscreen ? c.exitFs : c.enterFs}</span>
+                                    </span>
+                                  </button>
+                                </>
+                              )}
+
+                              {ccSubmenu === "security" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setAudioMuted((v) => !v)}
+                                  >
+                                    <span>{c.muteAudio}</span>
+                                    {audioMuted && <Check size={12.5} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setPrivacyScreen((v) => !v)}
+                                  >
+                                    <span>{c.privacyBtn}</span>
+                                    {privacyScreen && <Check size={12.5} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => setReadOnly((v) => !v)}
+                                  >
+                                    <span>{c.readOnlyLabel}</span>
+                                    {readOnly && <Check size={12.5} />}
+                                  </button>
+                                </>
+                              )}
+
+                              {ccSubmenu === "tools" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => {
+                                      bumpActivity();
+                                      setTaskMgrOpen((v) => !v);
+                                      setCcOpen(false);
+                                    }}
+                                  >
+                                    <span>{hostId === "win_pc" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => {
+                                      bumpActivity();
+                                      setStartMenuOpen((v) => !v);
+                                      setCcOpen(false);
+                                    }}
+                                  >
+                                    <span>{c.ccOpenLauncher}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="demo-cc-item"
+                                    onClick={() => {
+                                      setResetPosKey((k) => k + 1);
+                                      setCcOpen(false);
+                                    }}
+                                  >
+                                    <span>{c.ccResetWindow}</span>
+                                  </button>
+                                </>
+                              )}
+                            </motion.div>
                           )}
-                        </div>
-                      )}
+                        </AnimatePresence>
 
-                      {ccSubmenu === "window" && (
-                        <div
-                          className="demo-cc-submenu"
-                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
+                        <motion.div
+                          className="demo-cc-menu"
+                          ref={ccMenuRef}
+                          initial={{ opacity: 0, y: -6, scale: 0.965 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                          transition={SPRING_PANEL}
                         >
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setFsAutoHide((v) => !v)}
-                          >
-                            <span>{c.fsAutoHideLabel}</span>
-                            {fsAutoHide && <Check size={12.5} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setShowHud((v) => !v)}
-                          >
-                            <span>{c.hudToggleLabel}</span>
-                            {showHud && <Check size={12.5} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              setCcOpen(false);
-                              setIsFullscreen((v) => !v);
-                            }}
-                          >
-                            <span className="cc-item-left">
-                              {isFullscreen ? <PinOff size={12.5} /> : <Pin size={12.5} />}
-                              <span>{isFullscreen ? c.exitFs : c.enterFs}</span>
-                            </span>
-                          </button>
-                        </div>
-                      )}
-
-                      {ccSubmenu === "security" && (
-                        <div
-                          className="demo-cc-submenu"
-                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
-                        >
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setAudioMuted((v) => !v)}
-                          >
-                            <span>{c.muteAudio}</span>
-                            {audioMuted && <Check size={12.5} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setPrivacyScreen((v) => !v)}
-                          >
-                            <span>{c.privacyBtn}</span>
-                            {privacyScreen && <Check size={12.5} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => setReadOnly((v) => !v)}
-                          >
-                            <span>{c.readOnlyLabel}</span>
-                            {readOnly && <Check size={12.5} />}
-                          </button>
-                        </div>
-                      )}
-
-                      {ccSubmenu === "tools" && (
-                        <div
-                          className="demo-cc-submenu"
-                          style={{ ["--sub-top" as string]: `${ccSubTop}px` }}
-                        >
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              bumpActivity();
-                              setTaskMgrOpen((v) => !v);
-                              setCcOpen(false);
-                            }}
-                          >
-                            <span>{hostId === "win_pc" ? c.ccOpenTaskMgr : c.ccOpenActivityMon}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              bumpActivity();
-                              setStartMenuOpen((v) => !v);
-                              setCcOpen(false);
-                            }}
-                          >
-                            <span>{c.ccOpenLauncher}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="demo-cc-item"
-                            onClick={() => {
-                              setResetPosKey((k) => k + 1);
-                              setCcOpen(false);
-                            }}
-                          >
-                            <span>{c.ccResetWindow}</span>
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="demo-cc-menu" ref={ccMenuRef}>
                         <div className="demo-cc-tiles">
                           <button
                             type="button"
@@ -1407,12 +1483,14 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                         >
                           <span>{c.exitRemote}</span>
                         </button>
+                        </motion.div>
                       </div>
-                    </div>
-                  </div>
-                )}
-              </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </motion.div>
             )}
+            </AnimatePresence>
           </div>
           </div>
 
@@ -1430,9 +1508,18 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                     className={`stage-host-tab ${active ? "active" : ""}`}
                     onClick={() => selectHost(id)}
                   >
-                    <span className="status-dot-green" />
-                    <span>{h.hostname}</span>
-                    <span className="mono stage-tab-rtt">{h.rttMs}ms</span>
+                    {active && (
+                      <motion.span
+                        layoutId="hero-host-pill"
+                        className="pill-bg-surface"
+                        transition={SPRING_PILL}
+                      />
+                    )}
+                    <span className="pill-btn-label">
+                      <span className="status-dot-green" />
+                      <span>{h.hostname}</span>
+                      <span className="mono stage-tab-rtt">{h.rttMs}ms</span>
+                    </span>
                   </button>
                 );
               })}
@@ -1446,7 +1533,14 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                 className={`stage-mode-btn ${!isStreamActive && phase !== "connecting" ? "active" : ""}`}
                 onClick={disconnectSession}
               >
-                {c.tabConsole}
+                {!isStreamActive && phase !== "connecting" && (
+                  <motion.span
+                    layoutId="hero-mode-pill"
+                    className="pill-bg-surface"
+                    transition={SPRING_PILL}
+                  />
+                )}
+                <span className="pill-btn-label">{c.tabConsole}</span>
               </button>
               <button
                 type="button"
@@ -1457,7 +1551,14 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                   }
                 }}
               >
-                {c.tabRemote}
+                {(isStreamActive || phase === "connecting") && (
+                  <motion.span
+                    layoutId="hero-mode-pill"
+                    className="pill-bg-surface"
+                    transition={SPRING_PILL}
+                  />
+                )}
+                <span className="pill-btn-label">{c.tabRemote}</span>
               </button>
             </div>
           </div>
