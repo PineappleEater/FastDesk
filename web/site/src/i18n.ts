@@ -761,8 +761,8 @@ export const COPY: Record<Lang, SiteCopy> = {
     docs: {
       backHome: "返回首页",
       eyebrow: "文档与帮助",
-      title: "使用指南与技术架构",
-      lead: "安装配置、零拷贝管线原理、与其他远控对比，以及自建盲中继方式都在这里。",
+      title: "FastDesk 使用手册",
+      lead: "安装与权限设置、屏幕与防窥、跨系统快捷键、自建中继与常见问题都在这里。",
       toc: [
         { id: "quickstart", label: "安装与上手" },
         { id: "architecture", label: "零拷贝与 P2P 原理" },
@@ -1256,8 +1256,8 @@ export const COPY: Record<Lang, SiteCopy> = {
     docs: {
       backHome: "Back to Home",
       eyebrow: "Docs & Help",
-      title: "Setup Guide & Architecture",
-      lead: "Installation tips, zero-copy streaming pipeline details, tool comparisons, and blind relay setup.",
+      title: "FastDesk User Guide",
+      lead: "Installation, permissions, displays and privacy shield, shortcuts, optional private relay, and troubleshooting.",
       toc: [
         { id: "quickstart", label: "Install & Setup" },
         { id: "architecture", label: "Zero-Copy & P2P" },

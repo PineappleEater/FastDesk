@@ -5,14 +5,12 @@ export type DocsSectionId =
   | "display-modes"
   | "input-mobile"
   | "architecture"
-  | "compatibility"
   | "compare"
-  | "security"
   | "relay"
   | "faq";
 
 export type PlatformId = "mac" | "windows" | "ios" | "android";
-export type RelayTabId = "script" | "binary" | "firewall" | "ops";
+export type RelayTabId = "script" | "firewall" | "ops";
 export type FaqCategory = "all" | "network" | "display" | "platform";
 
 export interface DocsCalloutData {
@@ -56,7 +54,7 @@ export interface DocsFaqItem {
 }
 
 export interface DocsContent {
-  metaBadges: string[];
+  versionLabel: string;
   searchPlaceholder: string;
   searchHint: string;
   searchNoResults: string;
@@ -64,13 +62,10 @@ export interface DocsContent {
     groupTitle: string;
     items: { id: DocsSectionId; label: string }[];
   }[];
-  sidebarLinksTitle: string;
-  externalLinks: { label: string; href: string }[];
   copyLabel: string;
   copiedLabel: string;
 
   quickstart: {
-    eyebrow: string;
     heading: string;
     lead: string;
     steps: { num: string; title: string; desc: string }[];
@@ -79,7 +74,6 @@ export interface DocsContent {
   };
 
   displayModes: {
-    eyebrow: string;
     heading: string;
     lead: string;
     cards: { tag: string; title: string; desc: string; specs: string[] }[];
@@ -90,7 +84,6 @@ export interface DocsContent {
   };
 
   inputMobile: {
-    eyebrow: string;
     heading: string;
     lead: string;
     matrixHeaders: [string, string, string];
@@ -102,62 +95,34 @@ export interface DocsContent {
   };
 
   architecture: {
-    eyebrow: string;
-    dualPlaneTitle: string;
-    dualPlaneLead: string;
-    dualPlaneHeaders: [string, string, string];
-    dualPlaneRows: [string, string, string][];
-    routesTitle: string;
-    routes: { order: string; title: string; rtt: string; detail: string }[];
-  };
-
-  compatibility: {
-    eyebrow: string;
     heading: string;
     lead: string;
-    matrixHeaders: [string, string, string];
-    matrixRows: {
+    routesTitle: string;
+    routes: { order: string; title: string; rtt: string; detail: string }[];
+    compatTitle: string;
+    compatLead: string;
+    compatHeaders: [string, string, string];
+    compatRows: {
       platform: string;
       status: string;
       tone: "verified" | "auto" | "relay";
       detail: string;
     }[];
-    benchTitle: string;
-    benchLead: string;
-    benchHeaders: [string, string, string, string, string];
-    benchRows: [string, string, string, string, string][];
-    benchNote: DocsCalloutData;
-  };
-
-  compare: {
-    eyebrow: string;
-  };
-
-  security: {
-    eyebrow: string;
-    heading: string;
-    lead: string;
-    kdfSteps: { step: string; detail: string }[];
-    portsTitle: string;
-    portsHeaders: [string, string, string, string];
-    portsRows: [string, string, string, string][];
-    labNote: string;
-    masterLabel: string;
-    namespaceLabel: string;
-    authLabel: string;
-    relayDisclosure: DocsCalloutData;
   };
 
   relay: {
-    eyebrow: string;
     heading: string;
     lead: string;
-    specs: { label: string; value: string }[];
+    privacyCards: { title: string; desc: string }[];
+    disclosure: DocsCalloutData;
+    labTitle: string;
+    labDesc: string;
+    relayGuideHeading: string;
+    relayGuideLead: string;
     tabs: DocsRelayTab[];
   };
 
   faq: {
-    eyebrow: string;
     heading: string;
     lead: string;
     categories: { id: FaqCategory; label: string }[];
@@ -174,88 +139,78 @@ export interface DocsContent {
 
 export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   zh: {
-    metaBadges: ["v0.2.10", "FastDesk Core 120Hz", "GPL-3.0 开源"],
-    searchPlaceholder: "搜索安装权限、超级屏、4:4:4、快捷键或端口 3340...",
+    versionLabel: "v0.2.10",
+    searchPlaceholder: "搜索权限、超级屏、快捷键或中继...",
     searchHint: "/",
-    searchNoResults: "未找到匹配条目，可尝试输入 macOS、SudoVDA、4:4:4、3340 或快捷键。",
+    searchNoResults: "没有找到相关说明，试试输入 macOS、超级屏、快捷键、4:4:4 或中继。",
     tocGroups: [
       {
         groupTitle: "开始使用",
         items: [
-          { id: "quickstart", label: "安装与权限配置" },
-          { id: "display-modes", label: "超级屏与专业编码" },
-          { id: "input-mobile", label: "快捷键与移动端" },
+          { id: "quickstart", label: "安装与首次连接" },
+          { id: "display-modes", label: "屏幕、画质与防窥" },
+          { id: "input-mobile", label: "快捷键、工具与手机" },
         ],
       },
       {
-        groupTitle: "架构与实测",
+        groupTitle: "了解 FastDesk",
         items: [
-          { id: "architecture", label: "双平面与零拷贝" },
-          { id: "compatibility", label: "硬件矩阵与基准" },
-          { id: "compare", label: "与 RustDesk 等对比" },
+          { id: "architecture", label: "流畅原理与设备兼容" },
+          { id: "compare", label: "与常见远控的差异" },
         ],
       },
       {
-        groupTitle: "安全与运维",
+        groupTitle: "隐私与排障",
         items: [
-          { id: "security", label: "零知识加密与协议" },
-          { id: "relay", label: "自建私有盲中继" },
-          { id: "faq", label: "故障排查与 FAQ" },
+          { id: "relay", label: "隐私安全与自建中继" },
+          { id: "faq", label: "常见问题与排查" },
         ],
       },
-    ],
-    sidebarLinksTitle: "仓库一手资料",
-    externalLinks: [
-      { label: "GitHub Releases", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
-      { label: "ARCHITECTURE.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/docs/ARCHITECTURE.md" },
-      { label: "PROBE_RESULTS.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/docs/PROBE_RESULTS.md" },
-      { label: "CHANGELOG.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/CHANGELOG.md" },
     ],
     copyLabel: "复制",
     copiedLabel: "已复制",
 
     quickstart: {
-      eyebrow: "QUICK START",
-      heading: "安装、授权与三步配对",
-      lead: "桌面安装包内置控制端、被控端与 Sidecar 后台服务，装好同一份客户端即可双向互控；移动端负责遥控桌面。",
+      heading: "安装与首次连接",
+      lead: "电脑端安装同一份程序即可互相控制，不区分「主控版」和「被控版」；手机与平板用作遥控端。",
       steps: [
         {
           num: "01",
-          title: "安装桌面端或移动端",
-          desc: "macOS 与 Windows 直接运行统一安装包，无需额外部署 Sunshine 或 Apollo；手机端直接作为主控发起连接。",
+          title: "下载并安装 FastDesk",
+          desc: "Mac 和 Windows 安装包已自带 120Hz 画面传输与后台被控服务，不需要另外安装或配置其他串流软件。",
         },
         {
           num: "02",
-          title: "125-bit 口令与公钥配对",
-          desc: "首次启动在本地生成 XXXXX-XXXXX-XXXXX-XXXXX-XXXXX 口令，扫码或粘贴 fastdesk://join?data=... 即可同步房间与 Ed25519 指纹。",
+          title: "用本地口令或扫码配对",
+          desc: "首次打开会在本地生成一组私密口令，在另一台设备扫码或粘贴加入链接即可配对，无需注册账号。",
         },
         {
           num: "03",
-          title: "直连建立 120Hz 会话",
-          desc: "自动按 LAN mDNS → 跨子网 → iroh QUIC 打洞探测最短路径，握手同时探测双端硬解能力并输出 120Hz 画面。",
+          title: "点击设备即刻直连",
+          desc: "同一 Wi-Fi、校园网或跨运营商网络会自动选择最近路线直连，连上后直接开启 120Hz 与 4:4:4 真彩。",
         },
       ],
-      platformHeading: "分平台安装与首次授权指南",
+      platformHeading: "各平台安装与权限设置",
       platforms: [
         {
           id: "mac",
           label: "macOS",
           artifact: "FastDesk-macOS-arm64.dmg",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg",
-          requirements: "macOS 13+ · Apple Silicon 推荐（内置静态 OpenSSL / Opus，零 Homebrew 依赖）",
+          requirements: "支持 macOS 13 及以上版本，Apple Silicon（M 系列芯片）体验最佳",
           checklist: [
-            "将 FastDesk.app 拖入「应用程序」后首次打开，若系统提示来自未识别开发者，前往「系统设置 → 隐私与安全性」底部点击「仍要打开」，或执行下方隔离属性清理命令。",
-            "作为被控端使用时，必须在「系统设置 → 隐私与安全性」中同时勾选「屏幕录制」与「辅助功能」，以便 ScreenCaptureKit 采集与 CGEventPost 键鼠注入正常工作。",
-            "macOS 端 FastDesk Core 直接运行在签名应用进程内，装完即可被控，无需再独立安装或配置后台串流服务。",
+            "将 FastDesk 拖进「应用程序」打开；如系统提示来自未识别开发者，打开「系统设置 → 隐私与安全性」拉到底部点一次「仍要打开」，或在终端运行下方命令。",
+            "如果你想远程控制这台 Mac，请按弹窗引导开启「屏幕录制」与「辅助功能」两项系统权限，否则只能看画面或无法移动鼠标。",
+            "只用这台 Mac 去控制别的电脑时，不需要额外授权即可直接连接。",
           ],
           code: {
-            title: "macOS 终端清理隔离属性（可选）",
+            title: "如遇系统拦截，可在终端运行一次放行命令（可选）",
             content: "xattr -cr /Applications/FastDesk.app",
           },
           callout: {
             tone: "info",
-            title: "关于 Apple Silicon 与 Intel Mac 差异",
-            body: "Apple Silicon（M 系列）支持完整 HEVC 10-bit 4:4:4 Full Range 零拷贝硬件编解码；Intel Mac 会依据 VTIsHardwareDecodeSupported 自动安全协商为 HEVC 4:2:0 或 H.264，避免黑屏。",
+            title: "Apple Silicon 与 Intel 机型说明",
+            body: "M 系列芯片 Mac 完整支持 120Hz 与 10-bit 4:4:4 原生编解码；较早的 Intel Mac 也能正常连接使用，系统会自动匹配它支持的流畅清晰度，不会黑屏或报错。",
           },
         },
         {
@@ -264,16 +219,16 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           artifact: "FastDesk-Setup-x64.exe",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe",
           secondaryArtifact: "FastDesk-Windows-x64.zip（便携免安装版）",
-          requirements: "Windows 10 / 11 x64 · 推荐支持 DXGI 与 D3D11VA 的 NVIDIA / Intel / AMD GPU",
+          requirements: "支持 Windows 10 / 11（64 位），推荐带有独立显卡或较新核显的电脑",
           checklist: [
-            "推荐运行 FastDesk-Setup-x64.exe：安装程序会自动注册窗口化主程序、无黑框 Session 0 后台服务（FastDeskService / Sidecar :27995）以及 SudoVDA 高刷虚拟显示驱动。",
-            "支持无外接显示器或合盖笔记本工作站：连接时自动匹配控制端分辨率与 120Hz 刷新率（超级屏模式），断开后自动恢复原有物理显示器拓扑。",
-            "如需在锁屏状态直接解锁桌面，可在工作区安全设置中开启本地加密的 Win11 免密解锁凭据，系统通过 Session 0 服务在 ~0.7 秒内完成安全输入。",
+            "推荐直接运行安装向导 FastDesk-Setup-x64.exe，它会自动配置开机后台服务、虚拟超级屏以及锁屏画面保持，装完就能随时被连。",
+            "即便台式机没接显示器或笔记本合上了盖子，连入后也会按你手里电脑或 iPad 的屏幕比例自动点亮 120Hz 超级屏，断开后自动还原。",
+            "若希望连到处于 Windows 11 锁屏状态的电脑时直接进入桌面，可在工作区安全设置中保存一次本机解锁密码（仅在本机加密保存，约 0.7 秒自动完成解锁）。",
           ],
           callout: {
             tone: "tip",
-            title: "便携版 (.zip) 使用注意",
-            body: "FastDesk-Windows-x64.zip 适合仅作为控制端临时运行；若希望将该机器作为被控端使用完整虚拟屏、物理防窥与锁屏解锁，请使用 FastDesk-Setup-x64.exe 或先执行内置引导脚本。",
+            title: "安装包和便携版（.zip）怎么选？",
+            body: "如果这台电脑只用来控制别人，解压便携版即可运行；如果需要长期在后台被控制，并用到虚拟超级屏、黑屏防窥与锁屏解锁，请使用标准安装包。",
           },
         },
         {
@@ -281,16 +236,16 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           label: "iOS / iPadOS",
           artifact: "FastDesk-iOS.ipa",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa",
-          requirements: "iOS / iPadOS 16+ · SwiftUI + AVSampleBufferDisplayLayer 原生硬解",
+          requirements: "支持 iPhone 与 iPad（iOS 16 及以上版本）",
           checklist: [
-            "目前发布的测试包为未签名 FastDesk-iOS.ipa，可使用免费 Apple ID 配合 Sideloadly、AltStore 或 SideStore 侧载安装，或直接用 Xcode 编译 apps/mobile/ios 工程安装。",
-            "首次打开后点击右上角扫码加入桌面端工作区（fastdesk://join?data=...），授权相机权限即可识别配对二维码。",
-            "已针对 iPhone 竖屏（上半区高刷画面 + 底部触控板/键盘区）、iPhone 横屏和 iPad Pro 比例专门适配顶部浮动胶囊条与安全区。",
+            "目前提供未上架 App Store 的测试安装包（.ipa），可使用自己的免费 Apple ID 通过 Sideloadly、AltStore 或 SideStore 安装到手机或 iPad。",
+            "打开应用后点击右上角工作区图标，使用相机扫描电脑端 FastDesk 里的配对二维码即可加入同一工作区。",
+            "针对 iPhone 竖屏、横屏与 iPad Pro 的尺寸专门调整了画面、悬浮工具条和触控板区域，单手或搭配键盘都能顺畅操作。",
           ],
           callout: {
             tone: "info",
-            title: "许可与源码编译",
-            body: "FastDesk 仓库根目录包含 LICENSE-EXCEPTIONS.md，为遵循 GPL-3.0 的 iOS App Store 分发提供合规例外；侧载后仅需每 7 天用 SideStore 无线续签一次证书。",
+            title: "证书续期小贴士",
+            body: "通过免费 Apple ID 侧载安装后，使用 SideStore 可在连接 Wi-Fi 时顺手续签证书，不必每周插线连接电脑。",
           },
         },
         {
@@ -298,267 +253,198 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           label: "Android",
           artifact: "FastDesk-Android-universal.apk",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk",
-          requirements: "Android 8.0+ (minSdk 26 · arm64-v8a & x86_64) · MediaCodec 硬解",
+          requirements: "支持 Android 8.0 及以上手机与平板设备",
           checklist: [
-            "安装包同时内置独立编译的 Rust P2P 内核（arm64-v8a / x86_64）与 Android MediaCodec 原生视频解码管线，支持扫码加入加密工作区。",
-            "允许「安装未知来源应用」即可安装；在局域网或校园网下将自动触发直连，仅跨严格防火墙时走加密中继。",
-            "远控会话中可通过底部交互栏随时呼出虚拟键盘、快捷组合键（Esc / Ctrl+Shift+Esc / Alt 等）或切换精准触控板鼠标。",
+            "下载并安装 APK（首次安装按系统提示允许来自当前来源的应用即可），开启相机权限扫一扫电脑端的配对二维码即可出现你的电脑列表。",
+            "同一 Wi-Fi 下会毫秒级直连；出门使用 4G/5G 热点时会自动寻找直连通道，尽量绕开慢速公网中转。",
+            "连接桌面后默认点哪点哪，随时点击底部玻璃栏就能呼出虚拟键盘、快捷键或精准触控板鼠标。",
           ],
           callout: {
             tone: "warn",
-            title: "调试签名提示",
-            body: "当前 CI 自动发布的 APK 使用统一调试签名构建；未来切换到正式发布签名时，需先卸载旧版本再覆盖安装（工作区密钥导出备份后可一键恢复）。",
+            title: "测试版覆盖安装提示",
+            body: "当前自动构建发布的 APK 为测试签名版本，以后正式发布换签名后需先卸载旧版再装新版；重装前记得先复制备份一下工作区口令。",
           },
         },
       ],
     },
 
     displayModes: {
-      eyebrow: "DISPLAY & CODEC",
-      heading: "超级屏、多屏与专业编码规则",
-      lead: "从单人合盖写代码到多显示器混编剪辑，控制中心支持不重连实时热切换全部显示与编码参数。",
+      heading: "屏幕、画质与防窥",
+      lead: "从合盖远程写代码、在办公室防同事偷窥，到双屏同看与高铁弱网救场，所有设置都在顶栏控制中心实时生效，不断开连接。",
       cards: [
         {
           tag: "默认推荐",
-          title: "超级屏（Super Screen）与自动恢复",
-          desc: "Windows 被控端基于 SudoVDA 驱动按控制端窗口与笔记本物理分辨率自适应生成一块 120Hz 超级屏，并自动熄灭物理显示器。控制结束或断开后自动还原原有显示器布局。",
-          specs: ["<3 s 模式切换", "自带防窥熄屏", "120Hz 任意比例"],
+          title: "超级屏：自动适配你的屏幕比例与 120Hz",
+          desc: "连接 Windows 电脑时，FastDesk 会默认开启与你手头设备分辨率、刷新率一致的虚拟「超级屏」，同时自动熄灭远端实体显示器。就算远端台式机没插显示器或笔记本合了盖，也能满屏高刷办公。",
+          specs: ["不留黑边", "合盖可用", "断开自动还原"],
         },
         {
-          tag: "物理屏模式",
-          title: "物理屏直出与 <5 ms 隐私盾牌",
-          desc: "切换到被控端真实物理显示器后，可随时点击顶栏隐私盾牌或快捷键一键拉起 WDA_EXCLUDEFROMCAPTURE 物理黑屏遮罩——主机屏幕即时变黑，远端画面保持清晰可见。",
-          specs: ["<5 ms 遮罩响应", "互锁防死锁保护", "可独立恢复显示"],
+          tag: "防窥保护",
+          title: "物理屏直出 + 一键防窥黑屏",
+          desc: "如果正在用远端的物理显示器，可以随时点击顶部工具栏的盾牌按钮打开防窥：远端主机实体屏幕瞬间变成全黑，而你的电脑和手机窗口里画面丝毫不受影响，工作结束点一下即可恢复。",
+          specs: ["即时黑屏", "仅本端可见", "随时一键恢复"],
         },
         {
           tag: "多显示器",
-          title: "顶栏 <10 ms 切屏、双窗口与逐屏开关",
-          desc: "自动枚举主机全部物理与虚拟显示器（含未启用屏幕）。顶栏 Tab 热切换零断连，也可弹出独立副屏原生窗口（检测到副屏时自动贴靠到本机第二块屏幕），还能在控制中心逐屏启用/禁用（含最后一块屏防误关保护）。",
-          specs: ["<10 ms 切屏", "双窗口零重复音频", "支持混合 DPI 对齐"],
+          title: "顶栏快捷切屏、独立副屏窗与逐屏开关",
+          desc: "如果远端电脑接了多块屏幕，顶栏会自动列出所有屏幕标签，点一下毫秒切换；右键还能把副屏拆成第二个独立窗口，拖到你手边自己的副屏上双屏对照看。不需要某块屏时也能在控制中心单独关掉。",
+          specs: ["毫秒切换", "双窗并排", "支持逐屏开关"],
         },
         {
-          tag: "零重启调节",
-          title: "专业编码规则（Pro Encoding Rules）",
-          desc: "可在设置或会话控制中心展开专业规则，随时切换编码器、色深/色度采样、Full/Limited 色彩范围、交错 XOR-FEC 保护强度与静止降帧（VFR），即时生效无需重连。",
-          specs: ["HEVC / H.264 / AV1", "10-bit 4:4:4 Full", "动态码率与 VFR"],
+          tag: "画质与流畅度",
+          title: "10-bit 4:4:4 真彩与弱网防卡顿调节",
+          desc: "FastDesk 默认传输无损色彩分辨率的 4:4:4 画面，确保深色代码编辑器里的红字、蓝字和小号中文边缘同样清晰；如果出差时手机热点抖动，可以在控制中心随时切成省流模式或开启弱网保护。",
+          specs: ["红字锐利", "最高 120Hz", "弱网不断连"],
         },
       ],
-      presetTableTitle: "常用场景推荐参数",
-      presetHeaders: ["使用场景", "显示模式", "推荐编码 / 色度", "建议开启选项"],
+      presetTableTitle: "不同场景推荐怎么调？",
+      presetHeaders: ["日常场景", "显示模式", "画质与色度建议", "顺手建议"],
       presetRows: [
-        ["写代码 / 深色 IDE / 读中文文档", "超级屏 · 本机缩放", "HEVC 10-bit 4:4:4 · Full Range", "120Hz + 高码率优先（红字无色边）"],
-        ["公共办公区 / 实验室物理屏接管", "物理屏", "HEVC 10-bit 4:4:4", "顶栏「隐私盾牌」黑屏防窥"],
-        ["双屏并排对比源码与调试终端", "主窗口 + 独立副屏窗口", "HEVC 10-bit 4:4:4", "开启双窗口；副屏音频自动静默防回声"],
-        ["高铁热点 / 弱网抖动环境", "超级屏 · 适度降分辨率", "HEVC 4:2:0 + 强档 XOR-FEC", "开启静止降帧 VFR 与拥塞自适应 ABR"],
+        ["日常写代码 / 看文档 / 改设计图", "超级屏 · 自动适配比例", "120Hz + 10-bit 4:4:4 真彩（默认）", "代码与小号中文最清晰，不需要改设置"],
+        ["办公室 / 实验室临时远程操控主机", "物理屏", "10-bit 4:4:4 真彩", "顺手点亮顶栏「隐私屏」防止旁人看到"],
+        ["边写代码边盯终端 / 双屏看论文", "主窗口 + 弹出独立副屏窗", "10-bit 4:4:4 真彩", "把第二块远端屏拖到本机外接显示器"],
+        ["高铁 / 户外手机热点网络不稳", "超级屏 · 适当调低分辨率", "4:2:0 省流 + 开启弱网容错", "配合静止降帧功能更省流量且更跟手"],
       ],
       callout: {
         tone: "info",
-        title: "混合双显卡笔记本物理屏高刷优化",
-        body: "针对核显接屏幕、独显做编码的 Optimus 双显卡笔记本（PCIe Gen1 x8 带宽受限场景），v0.2.10 引入了单 Pass 打包 24-bit RGB + 3 槽位 STAGING DMA 管线，在关闭不必要冗余帧上传后，2560×1600 10-bit 4:4:4 物理屏实测推流由 ~39 fps 提升至 111+ fps。",
+        title: "双显卡游戏本也能跑满高刷",
+        body: "针对核显连屏幕、独显做编码的双显卡笔记本电脑，新版在物理屏模式下专门优化了显存读取与传输节奏，画面流畅度从早先的不足 40 帧提升到 110 帧以上，不再一卡一顿。",
       },
     },
 
     inputMobile: {
-      eyebrow: "INPUT & MOBILE",
-      heading: "2×2 跨系统快捷键与移动端操控",
-      lead: "既保留办公快捷键的肌肉记忆，又绝不劫持终端程序员依赖的物理 Ctrl 组合键；手机与平板默认触摸直控。",
-      matrixHeaders: ["控制方向", "核心映射规则", "本地保护与直通"],
+      heading: "快捷键、工具与手机操作",
+      lead: "既保留你用顺手的复制粘贴快捷键，又保护程序员在终端里习惯使用的 Ctrl 组合键；自带文件快传、共享剪贴板和端口转发。",
+      matrixHeaders: ["你的操作方向", "常用快捷键怎么变", "为什么这么设计"],
       matrixRows: [
         [
-          "macOS → Windows",
-          "左侧 Cmd + A/B/C/F/I/K/L/N/O/P/R/S/T/V/W/X/Y/Z 共 18 个常用办公组合自动映射为 Windows Ctrl；同时物理 Ctrl 键原样透传，终端下 Ctrl+C / Ctrl+D / Ctrl+Z 不会被误截获。",
-          "默认本地保留 Cmd+Q / Cmd+H（防误退桌面端）与 Cmd+Tab；可在控制中心切换直通模式。",
+          "Mac 控制 Windows",
+          "用左手熟悉的 Cmd + C/V/F/S/Z/W 等 18 个办公快捷键直接等于 Windows 的 Ctrl；而单独按物理键盘上的 Ctrl 键会原样送给 Windows（例如终端里的 Ctrl+C）。",
+          "顺手复制粘贴写文档的同时，在终端里按 Ctrl+C 中断程序不会被误当成复制，本地 Cmd+Q/Tab 也会优先留在 Mac 上防误关窗口。",
         ],
         [
-          "Windows → macOS",
-          "Windows Ctrl + 同组 18 个办公快捷键自动映射为 macOS Cmd；物理 Alt 映射为 macOS Option。",
-          "默认本地保留 Alt+Tab 切窗；开启应用切换转发或直通模式后可将系统切换键送达远端。",
+          "Windows 控制 Mac",
+          "按 Windows 上的 Ctrl + 常用字母会自动对应成 Mac 的 Cmd 快捷键，Alt 键对应 Option。",
+          "本地 Alt+Tab 切窗默认留在你手边的电脑；如果全屏沉浸需要全部键位送给远端，可以在控制中心打开原始直通模式。",
         ],
         [
-          "同系统（Mac↔Mac / Win↔Win）",
-          "保持原生键位一一透传，不改写修饰键，仅在默认办公模式下保留防误退本地保护。",
-          "需要远端全键盘拦截（如嵌套远程或全屏游戏）时，一键开启 Passthrough 原始透传。",
+          "Mac↔Mac 或 Win↔Win",
+          "两边系统一致时，所有按键和修饰键原样送出。",
+          "同样贴心地拦截了防误退的快捷键，全屏需要完全交出键盘时一键切换直通即可。",
         ],
       ],
-      sessionShortcutsTitle: "会话高频快捷键与窗口手势",
+      sessionShortcutsTitle: "连上之后好用的内置小工具与手势",
       sessionShortcuts: [
-        { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "在多个物理或虚拟显示器 Tab 间 <10 ms 热切换，不断开音视频流" },
-        { keys: ["顶栏固定按钮"], desc: "切换边框透明悬浮条「常驻固定」或「全屏触顶自动滑出」（零闪烁响应）" },
-        { keys: ["520×340 迷你窗"], desc: "缩小至迷你观测模式时自动收起繁杂控件并隐藏 HUD，单点一键恢复" },
-        { keys: ["右键副屏 Tab"], desc: "将第二块远端屏幕拆分为独立原生 OS 窗口，拖拽至本地副屏双屏办公" },
+        { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "在多块远端显示器之间毫秒热切换，不中断视频和声音" },
+        { keys: ["顶栏图钉按钮"], desc: "切换顶部悬浮条是「常驻显示」还是全屏时「鼠标移到顶部才滑出」" },
+        { keys: ["迷你观测窗口"], desc: "把远控窗口拉小至随手挂机尺寸时自动隐藏繁杂控件，保留干净画面" },
+        { keys: ["控制台四大工具"], desc: "没打开全屏桌面也能直接在控制台双向收发文件、同步剪贴板文字/截图，并转发本地开发端口" },
       ],
-      mobileTitle: "移动端三大交互模式",
+      mobileTitle: "用手机或 iPad 怎么操作最顺手",
       mobileModes: [
         {
-          title: "触摸直达（默认）",
-          badge: "1:1 坐标映射",
-          desc: "画面默认铺满视口，手指轻触任何窗口、关闭按钮或代码行直接触发对应绝对坐标点击，不占多余屏幕空间。",
+          title: "点哪里点哪里（默认直触）",
+          badge: "手指直接点击",
+          desc: "画面铺满整个手机或平板，手指轻触任何窗口按钮或代码行就能直接点击对应位置，没有任何挡视线的多余按键。",
         },
         {
           title: "精准触控板与拖拽锁",
-          badge: "适合小按钮点选",
-          desc: "展开底部触控板区后可单指相对滑动指针，下方配有独立左键、右键与「拖拽锁定」按钮，轻松框选文本或拖动窗口标题栏。",
+          badge: "适合点细小按钮",
+          desc: "如果网页按钮或表格很小，展开底部的玻璃触控板后单指移动光标，用独立的左右键与「拖拽锁定」就能轻松划选文字或拖动窗口。",
         },
         {
-          title: "虚拟键盘与组合键条",
-          badge: "随时展开 / 收起",
-          desc: "顶部快捷修饰键条常驻 Ctrl / Alt / Win / Esc / Shift 与一键呼出任务管理器，适配 iPhone 竖横屏与 iPad Pro 分辨率。",
+          title: "虚拟键盘与常用快捷键条",
+          badge: "随用随收起",
+          desc: "点击底部工具条随时打开键盘，上面备好了 Ctrl、Alt、Win、Esc 和一键呼出任务管理器按钮，横竖屏都能稳稳操作。",
         },
       ],
     },
 
     architecture: {
-      eyebrow: "ARCHITECTURE",
-      dualPlaneTitle: "双平面隔离与多路径直连架构",
-      dualPlaneLead: "视频帧全程驻留在操作系统原生 GPU 解码与交换链中，永远不经过浏览器内核（WebView）或 JS 内存拷贝。",
-      dualPlaneHeaders: ["架构平面", "核心职责", "技术实现与进程边界"],
-      dualPlaneRows: [
-        [
-          "媒体数据平面（Media Plane）",
-          "120Hz HEVC/H.264/AV1 视频、Opus 音频与高频率键鼠二进制输入流",
-          "默认采用 FastDesk Core（fastdesk/core/1）单路认证 iroh QUIC：Windows (DXGI → NVENC / MF + 打包 RGB24 DMA) 与 macOS (ScreenCaptureKit → VideoToolbox) 编码，客户端零拷贝送入 AVSampleBufferDisplayLayer / D3D11VA Y410 → DXGI SwapChain，内置交错 XOR-FEC 与抖动自适应 ABR；保留 Apollo/Moonlight 作为一键兼容回落（供移动端与特定旧环境）。",
-        ],
-        [
-          "控制与工作区平面（Control Plane）",
-          "设备发现、P2P 握手、虚拟屏与防窥遮罩、混合 DPI 缩放、剪贴板、文件传输与自更新",
-          "Tauri v2 + React 渲染设备控制台与 38pt 透明子窗口顶栏（仅随窗口移动，不干扰 GPU 帧率），通过加密 QUIC BiStream 访问被控端无窗口后台守护进程 Sidecar（:27995）。",
-        ],
-      ],
-      routesTitle: "四级并发路径探测（连接时自动竞速）",
+      heading: "为什么更快更流畅，以及设备兼容性",
+      lead: "普通远控软件要经过多道内存搬运和厂家中转服务器，而 FastDesk 直接走系统显卡通道点对点直传。",
+      routesTitle: "系统会自动按这四步寻找最快的连接方式",
       routes: [
-        { order: "01", title: "LAN mDNS 局域网", rtt: "~1 ms", detail: "同内网加密信标即时发现，音视频与文件直接跑满内网物理链路。" },
-        { order: "02", title: "跨子网 + VPN 旁路", rtt: "2–5 ms", detail: "启用物理网卡直连旁路（net_bypass），校内/多网卡直通，避免流量被全局代理兜圈。" },
-        { order: "03", title: "iroh QUIC P2P 打洞", rtt: "10–30 ms", detail: "跨运营商并发探测并建立端到端 QUIC 隧道，支持会话中检测到更优直连路由后热升级。" },
-        { order: "04", title: "加密盲中继兜底", rtt: "按中继节点", detail: "仅双向对称 NAT 打洞失败时接管，可一键切换至你自建的个人 Linux VPS。" },
+        { order: "第 1 步", title: "同局域网直连", rtt: "约 1 ms", detail: "在同一 Wi-Fi 或同一路由器下自动发现对方，用满本地局域网带宽，几乎无感延迟。" },
+        { order: "第 2 步", title: "校园网 / 跨子网直通", rtt: "2–5 ms", detail: "自动绕开电脑上可能开着的梯子或全局代理网卡，校内或办公室跨网段直接通连。" },
+        { order: "第 3 步", title: "公网点对点直连", rtt: "10–30 ms", detail: "出门在外跨运营商连接时，直接打通两台设备间的加密直连通道，通话途中如发现更近线路还会无感升档。" },
+        { order: "第 4 步", title: "加密中继兜底", rtt: "视节点而定", detail: "仅当两边公司防火墙死锁无法直连时才接管兜底；你随时可以换成自己架设的私密小服务器。" },
       ],
-    },
-
-    compatibility: {
-      eyebrow: "COMPATIBILITY & BENCHMARKS",
-      heading: "硬件兼容矩阵与实测编码基准",
-      lead: "会话握手时通过 LocalDecoderCaps 自动探测双端硬件解码能力，明确区分实机实验室验证与标准 API 回落能力。",
-      matrixHeaders: ["平台与角色", "验证状态", "编解码、显存管线与显示细节"],
-      matrixRows: [
+      compatTitle: "各设备支持情况一览",
+      compatLead: "大多数常见 Windows、Mac 与手机都能开机即连；连接时程序会自动识别对方显卡支持的最佳画质。",
+      compatHeaders: ["设备类型", "支持情况", "功能说明"],
+      compatRows: [
         {
-          platform: "Windows 11 被控端（NVIDIA RTX）",
-          status: "实验室实机验证",
+          platform: "Windows 11（NVIDIA 显卡）",
+          status: "完整支持",
           tone: "verified",
-          detail: "原生 DXGI → NVENC 零拷贝（same_gpu 120Hz）与打包 RGB24 3-slot STAGING DMA（混合双显卡本 111+ fps）；SudoVDA 单超级屏、<5 ms WDA_EXCLUDEFROMCAPTURE 防窥、逐屏开关、多屏 Tab/双窗口、~0.7s Win11 锁屏解锁。",
+          detail: "支持 120Hz 与 10-bit 4:4:4 原生硬件收发、虚拟超级屏、物理防窥黑屏、多屏 Tab、双窗口以及锁屏自动解锁。",
         },
         {
-          platform: "Windows 10/11 被控端（Intel 核显 / AMD）",
-          status: "Intel 实机验证 / AMD 回落",
+          platform: "Windows 10 / 11（Intel 核显 / AMD）",
+          status: "核显已验证 / AMD 自适应",
           tone: "verified",
-          detail: "自动调用 MediaFoundation 硬件 HEVC/H.264 编码器与实时 ICodecAPI 码率控制（已在 Intel Core Ultra Xe-LPG 核显 VEN_8086 实机通过）。",
+          detail: "在较新的 Intel 核显笔记本与工作站已验证流畅运行 120Hz 真彩硬解与硬件编码，旧显卡自动切回兼容清晰度。",
         },
         {
-          platform: "macOS 被控端（Apple Silicon, macOS 13+）",
-          status: "实验室实机验证",
+          platform: "Mac（Apple Silicon M 系列）",
+          status: "完整支持",
           tone: "verified",
-          detail: "内置进程内 ScreenCaptureKit → VideoToolbox，支持 BT.709 Full-Range HEVC 10-bit 4:4:4 / 4:2:0 / H.264 与多显示器采集；需屏幕录制与辅助功能授权。",
+          detail: "同时支持作为主控和被控端，支持 120Hz 10-bit 4:4:4 零拷贝流畅画面、多显示器切换与独立副屏窗口。",
         },
         {
-          platform: "macOS 控制端（Apple Silicon / Intel）",
-          status: "M 系列验证 / Intel 自动协商",
+          platform: "Mac（Intel 芯片旧款）",
+          status: "自动兼容适配",
           tone: "auto",
-          detail: "Apple Silicon 通过 VideoToolbox → AVSampleBufferDisplayLayer 零拷贝解码 120Hz 10-bit 4:4:4 并支持独立副屏窗；Intel Mac 自动安全协商至 4:2:0 或 H.264。",
+          detail: "连接时自动按本机硬件解码能力调整到最稳妥的清晰度与帧率档位，不花屏不闪退。",
         },
         {
-          platform: "Windows 控制端（x64）",
-          status: "RTX + Intel 核显实机验证",
+          platform: "iPhone / iPad / Android",
+          status: "移动端支持",
           tone: "verified",
-          detail: "MediaFoundation D3D11VA → DXGI SwapChain，真 10-bit 4:4:4 Full-Range（DXGI_FORMAT_Y410）实测解码仅 1.0 ms/f（RTX 5090）与 4.7 ms/f（Intel Core Ultra），旧显卡自动回落 P010 / NV12。",
+          detail: "作为主控随时连接家里的 Windows 或 Mac，支持触控直点、触控板与虚拟键盘。",
         },
         {
-          platform: "iOS / iPadOS & Android 控制端",
-          status: "编译与移动核心验证",
-          tone: "verified",
-          detail: "共享 Rust P2P 核心 + AVSampleBufferDisplayLayer / MediaCodec 原生硬解，经内置兼容路径高速拉流。",
-        },
-        {
-          platform: "Linux VPS（x86_64）",
-          status: "仅私有盲中继",
+          platform: "Linux 服务器",
+          status: "可做私有中继",
           tone: "relay",
-          detail: "提供独立静态/轻量化 fastdesk-server 二进制（端口 :3340 Relay + :3341 Rendezvous）；Linux 桌面端/被控端暂未支持。",
+          detail: "可运行轻量化的私人中继程序来辅助内网穿透；Linux 桌面画面远控暂未推出。",
         },
       ],
-      benchTitle: "ffprobe 逐帧实测硬件微基准（2026-12-06）",
-      benchLead: "输入源为 ScreenCaptureKit 32BGRA IOSurface（零 CPU 色彩转换，80 Mbps 目标码率），每条输出码流均经 ffprobe 校验像素格式与色彩范围。",
-      benchHeaders: ["编码档位与分辨率", "ffprobe 实测码流", "编码耗时 / 吞吐", "单核 CPU", "本地与跨平台解码"],
-      benchRows: [
-        ["HEVC Main44410 · 2560×1600 (低延迟 LL)", "yuv444p10le · Full (pc) · bt709", "11.01 ms（110.4 fps）", "3.4%", "VT 6.98 ms · Win D3D11VA/NVDEC ✓"],
-        ["HEVC Main44410 · 2560×1600 (标准 RC)", "yuv444p10le · tv", "157.5 fps", "5.5%", "VT 4.50 ms · Win D3D11VA ✓"],
-        ["HEVC Main44410 · 3024×1964 (低延迟 LL)", "yuv444p10le · Full (pc) · bt709", "15.25 ms（76.9 fps）", "—", "VT 10.80 ms"],
-        ["HEVC Main444 8-bit · 2560×1600 (LL)", "在 Apple Silicon 上被悄然降级为 4:2:0 tv*", "12.24 ms（83.5 fps）", "2.7%", "已验证（色度降至 4:2:0）"],
-      ],
-      benchNote: {
-        tone: "info",
-        title: "为什么 FastDesk 默认锁定 10-bit 4:4:4（Main44410）而不是 8-bit 4:4:4？",
-        body: "*实测发现：当 Apple Silicon 开启低延迟码控（EnableLowLatencyRateControl = YES）时，8-bit 4:4:4 与 10-bit 4:2:2 虽返回成功但会悄悄退化为 4:2:0 Limited Range，导致红字发虚与灰阶发白。仅 HEVC_Main44410_AutoLevel 真正锁定 4:4:4 与 Full Range，且在 Windows RTX/Intel Core Ultra 上零警告硬解通过。",
-      },
-    },
-
-    compare: {
-      eyebrow: "COMPARISON",
-    },
-
-    security: {
-      eyebrow: "SECURITY & PROTOCOL",
-      heading: "零知识工作区密码学与协议规范",
-      lead: "FastDesk 把身份鉴权从网络传输中彻底剥离：没有任何中心账号库，中继节点也无法看见明文设备名、房间口令或任何画面数据。",
-      kdfSteps: [
-        {
-          step: "1. 本地 125-bit 随机口令",
-          detail: "本机熵源生成 25 位 Base32 口令（XXXXX-XXXXX-XXXXX-XXXXX-XXXXX，总空间 32²⁵），避免短数字 ID 在公网节点被遍历撞库。",
-        },
-        {
-          step: "2. PBKDF2-HMAC-SHA256 拉伸",
-          detail: "以 100,000 次迭代与固定域盐 fastdesk-zk-workspace-v1 在本地拉伸出 64 字节主密钥（master secret），口令绝不离开本机。",
-        },
-        {
-          step: "3. BLAKE3 域分离三大子密钥",
-          detail: "分别派生 64 字符盲化房间号 namespace_id、ChaCha20Poly1305 元数据加密密钥 meta_key（加密主机名/IP/端口通告），以及用于 Stream #0 鉴权的 auth_key。",
-        },
-        {
-          step: "4. Ed25519 指纹与时间窗鉴权",
-          detail: "每台设备持有持久化 Ed25519 EndpointId。接入 iroh ALPN fastdesk/tunnel/1 的 Stream #0 时校验 ±1 分钟桶 HMAC-SHA256（≤ 119 s 时钟容差）与可选本地白名单，Sidecar REST 另受独立 256-bit trust_token 保护。",
-        },
-      ],
-      portsTitle: "端口、ALPN 与核心路径一览",
-      portsHeaders: ["端口 / 标识", "协议与方向", "用途说明", "可见范围"],
-      portsRows: [
-        ["fastdesk/core/1", "iroh QUIC（UDP 优先）", "FastDesk Core v1 默认媒体通道：FEC 视频帧、Opus 音频与二进制键鼠", "端到端 mTLS 加密"],
-        ["fastdesk/tunnel/1", "iroh QUIC BiStream + UDP", "Stream #0 鉴权、TCP 回环代理（[0xFD, 0x01, port_hi, port_lo]）与兼容流转", "端到端 mTLS 加密"],
-        [":27995 (Sidecar)", "HTTP/1.1 REST (X-FastDesk-Token)", "预览缩略图、剪贴板图文、文件收发、DPI、隐私遮罩与系统操作", "仅本机 / 可信内网 / QUIC 隧道"],
-        [":3340 / :3341", "TCP / HTTP + iroh Relay", "可选自建私有盲中继（:3340）与盲化发现服务（:3341），可配 Caddy HTTPS 反代", "自建 VPS（仅见密文包）"],
-      ],
-      labNote: "提示：下面实时运行标准 WebCrypto PBKDF2-HMAC-SHA256（100,000 次迭代）推导当前口令；实际客户端与移动端最后一步使用 crates/p2p 内置 BLAKE3 对 64 字节主密钥做域分离。",
-      masterLabel: "64B 主密钥摘要 (SHA-256)：",
-      namespaceLabel: "派生 namespace_id 前缀：",
-      authLabel: "派生 auth_key 指纹：",
-      relayDisclosure: {
-        tone: "info",
-        title: "默认公网信令披露与零第三方选项",
-        body: "在保持默认设置（未开启「仅直连」且未填写自建中继）时，跨网打洞阶段会使用 iroh 官方提供的 n0 公共 STUN/信令协助建立连接，所有业务流量本身依旧保持端到端 QUIC 加密。若对合规或内网隔离有严格要求，可随时在工作区设置打开「Direct-Only 仅直连」彻底禁用所有中继，或花费 1 分钟部署自建私有盲中继完全替换公网信令。",
-      },
     },
 
     relay: {
-      eyebrow: "SELF-HOSTED BLIND RELAY",
-      heading: "一分钟在个人 Linux VPS 部署私有盲中继",
-      lead: "支持 Ubuntu / Debian / Rocky / 阿里云 / 腾讯云 / AWS / Oracle / Vultr 等任意 x86_64 或 aarch64 主机，固定内存上限 128 MB。",
-      specs: [
-        { label: "默认端口", value: "TCP 3340 (Relay) / 3341 (Rendezvous)" },
-        { label: "资源配额", value: "MemoryMax=128M · TasksMax=64" },
-        { label: "编译安全红线", value: "<= 1 GB 内存 VPS 严禁远程 cargo build，默认下发预编译二进制" },
-        { label: "服务单位", value: "systemd: fastdesk-server.service" },
+      heading: "隐私保护与可选自建中继",
+      lead: "不需要注册和登录任何官方账号，只有你授权过的设备能认出彼此并接入。",
+      privacyCards: [
+        {
+          title: "不设账号系统，本地保存口令",
+          desc: "不会把你的邮箱、电脑名字或连接历史传给任何云端账号库；所有配对关系只存在你自己的设备里。",
+        },
+        {
+          title: "125 位长口令防扫描 + 公钥确认",
+          desc: "相比极容易被他人瞎猜碰巧撞上的 9 位数字连接码，FastDesk 使用 25 位字母数字组合口令配合每台机器独立的数字指纹，陌生设备即使拿到中继地址也连不进来。",
+        },
+        {
+          title: "中继节点只能看到加密数据包",
+          desc: "无论使用默认中继还是你自己部署的小服务器，中转方都完全看不到你的设备名、剪贴板文字或任何屏幕画面内容。",
+        },
       ],
+      disclosure: {
+        tone: "info",
+        title: "关于默认网络穿透与「完全不经第三方」的两种选法",
+        body: "保持默认设置时，两台处于不同外网下的电脑会借助 iroh 提供的公开穿透节点互相打招呼以建立直连（所有画面与输入始终全程端到端加密）。如果你所在网络极其讲究隔离、不希望经过任何第三方服务器，可以在工作区设置里直接打开「仅直连」，或者花 1 分钟在自己的空闲 Linux 服务器部署一个专属中继。",
+      },
+      labTitle: "现场生成并体验本地配对口令",
+      labDesc: "这组长口令只留在你自己的电脑和手机之间；向外发送连接请求前，会在本地被转换为一串无法反推出真实口令的匿名房间标识。",
+      relayGuideHeading: "三步部署个人专属盲中继（可选）",
+      relayGuideLead: "绝大多数家用宽带、校园网与手机热点无需任何服务器即可直接连上。仅当单位内网屏蔽严苛导致经常连不通时，才需要准备一台 Linux 云服务器跑一遍下方命令。",
       tabs: [
         {
           id: "script",
-          label: "01 一键脚本（推荐）",
-          summary: "在本地电脑运行仓库内置的 setup-relay.sh，脚本会自动探测端口占用（绝不覆盖 nginx/xray 等已有服务）、下载或上传二进制、配置 systemd 并打印 fastdesk://relay?data=... 一键导入链接。",
-          codeTitle: "在本地终端执行（请替换为你的 VPS 地址与参数）",
+          label: "01 一键脚本部署（推荐）",
+          summary: "在自己电脑上运行仓库自带的安装脚本，它会自动检查云服务器上的 3340 和 3341 端口是否被现有网站占用了（绝对不会破坏已有服务），装好后直接吐出一段 fastdesk:// 快捷配置链接。",
+          codeTitle: "在你自己电脑的终端执行（把 IP 和密钥换成你自己的服务器）",
           code: `bash skills/fastdesk-relay-setup/scripts/setup-relay.sh \\
   --host ubuntu@203.0.113.10 \\
   --key ~/.ssh/my-vps.pem \\
@@ -569,254 +455,215 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   --max-mbps 25 \\
   --require-token false`,
           bullets: [
-            "添加 --require-token true 可自动生成访问令牌并在服务器端启用每月流量配额计数。",
-            "添加 --domain relay.example.com 可配合 Caddy 反代输出 HTTPS 中继配置，仅需放行 80 / 443 端口。",
-            "所有内部 SSH / SCP 探测强制携带 -o ConnectTimeout=5，端口冲突会立即报错避让。",
+            "如果是几个人合用并想限制月流量额度，把末尾改为 --require-token true 即可自动生成带配额的邀请码。",
+            "手头有域名想走 HTTPS 加密域名访问时，额外加上 --domain relay.example.com 即可自动配置。",
+            "脚本在 1GB 小内存服务器上会自动下载编好的成品程序直接运行，不会卡死你原有的服务。",
           ],
           callout: {
             tone: "tip",
-            title: "小内存 VPS 防卡死原则",
-            body: "当 VPS 空闲内存 <= 1 GB 时，脚本会优先拉取 Releases 预编译二进制 fastdesk-server-linux-x64（或 aarch64），严禁在低配 VPS 上直接执行耗内存的 Rust 源码编译。",
+            title: "没有克隆源码仓库怎么办？",
+            body: "也可以直接去 GitHub Releases 页面下载 fastdesk-server-linux-x64 放到服务器里运行，或搭配自带小脚本把服务器 IP 拼成 fastdesk://relay?data=... 导入链接。",
           },
         },
         {
-          id: "binary",
-          label: "02 预编译与手动 URI 生成",
-          summary: "如果你不打算克隆源码仓库，可直接下载 GitHub Releases 发布的 standalone 二进制放到 VPS 运行，再用下方零依赖 Python 片段生成客户端导入链接。",
-          codeTitle: "VPS 启动独立二进制 + 本地生成 fastdesk://relay 链接",
-          code: `# 1. 在 VPS 上运行发布二进制（先准备好 /etc/fastdesk/server.toml）
-chmod +x fastdesk-server-linux-x64
-./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
-
-# 2. 在本地终端生成客户端一键导入 URI
-python3 - << 'PY'
-import base64, json
-payload = {
-    "v": 1,
-    "relay_url": "http://203.0.113.10:3340",
-    "rendezvous_url": "http://203.0.113.10:3341",
-    "access_token": "",
-    "region_label": "hk-vps"
-}
-raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-b64 = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-print(f"fastdesk://relay?data={b64}")
-PY`,
-          bullets: [
-            "开启访问控制后，将 /etc/fastdesk/server.toml 中的 require_invite 设为 true，并把对应 token 填入 access_token。",
-            "若前方套了 Caddy 自动 HTTPS，把 relay_url 和 rendezvous_url 改为对应的 https:// 域名即可。",
-          ],
-        },
-        {
           id: "firewall",
-          label: "03 云安全组与防火墙放行",
-          summary: "如果 VPS 本机检测 /health 返回正常，但本地电脑 curl http://<VPS_IP>:3341/health 超时，请检查本机防火墙与云控制台入站规则。",
-          codeTitle: "Linux UFW 与验证命令",
-          code: `# Ubuntu / Debian 本机启用了 UFW 时放行
+          label: "02 放行云主机端口",
+          summary: "脚本跑通后如果从本机还连不上中继，多半是云厂商控制台的安全组还没有打开对应端口，按你买的云服务器品牌放行这两个 TCP 端口即可：",
+          codeTitle: "Linux 系统本机若开启了 UFW 防火墙，记得一起放通",
+          code: `# 开放中继与发现端口
 sudo ufw allow 3340/tcp && sudo ufw allow 3341/tcp
 
-# 若使用 Caddy HTTPS 反代，只需放行 Web 端口
+# 如果配了 Caddy 自动 HTTPS 域名反代，只开放 80 和 443 即可
 sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`,
           bullets: [
-            "阿里云 / 腾讯云轻量：控制台 → 防火墙 / 安全组 → 添加入站规则 TCP 3340、3341。",
-            "AWS Lightsail：Instance → Networking → IPv4 Firewall 添加 TCP 3340、3341。",
-            "Oracle Cloud (OCI)：除了控制台 VCN Security List 放行 3340, 3341，还需清理系统默认 iptables REJECT 规则。",
+            "阿里云 / 腾讯云轻量应用服务器：进控制台「防火墙 / 安全组」放行 TCP 3340 和 3341。",
+            "AWS Lightsail：在 Networking 页面的 IPv4 Firewall 里增加两条规则（TCP 3340 与 3341）。",
+            "Oracle Cloud (OCI)：除了控制台安全列表加规则外，记得清理 Ubuntu 系统默认的 REJECT 防火墙规则。",
           ],
         },
         {
           id: "ops",
-          label: "04 客户端导入与日常运维",
-          summary: "在 FastDesk 桌面端右上角「工作区图标 → 自建中继服务器（可选）」粘贴 fastdesk://relay?data=... 点击导入，原 125-bit 密钥保持不变。",
-          codeTitle: "健康检查、流量配额查询、实时日志与彻底卸载",
-          code: `# 检查服务存活与配置状态
+          label: "03 导入客户端与日常管理",
+          summary: "拿到终端吐出来的 fastdesk://relay?data=... 链接后，打开 FastDesk 右上角工作区设置 →「自建中继服务器（可选）」粘贴点「导入」，原来的设备列表与配对口令完全不用改。",
+          codeTitle: "常用检查、看流量、看日志与完整卸载命令",
+          code: `# 确认中继服务是否在线
 curl -s --max-time 5 http://203.0.113.10:3341/health
 
-# 查询指定访问令牌的本月已用中继流量
+# 如果开启了邀请码，查询该邀请码本月用了多少流量
 curl -s --max-time 5 -H "X-Invite-Code: <TOKEN>" "http://203.0.113.10:3341/v1/quota"
 
-# 查看最近 50 条实时日志
+# 查看服务端最近运行日志
 ssh -o ConnectTimeout=5 ubuntu@203.0.113.10 "journalctl -u fastdesk-server -n 50 --no-pager"
 
-# 彻底停止并卸载服务端与配置文件
+# 以后不用了，一条命令干净卸载清理
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10 --uninstall`,
           bullets: [
-            "只有两端严格防火墙 P2P 打洞失败时流量才会走自建中继；同一局域网和正常可打洞网络不会消耗 VPS 流量。",
+            "小提示：两台电脑平时能直连的时候，根本不会消耗你云服务器的半分流量；只有死锁打不通洞时才临时借道转发。",
           ],
         },
       ],
     },
 
     faq: {
-      eyebrow: "TROUBLESHOOTING & FAQ",
-      heading: "高频故障排查与常见问答",
-      lead: "按网络传输、显示画质与系统平台分类整理真实场景下最高频的问题与处理方法。",
+      heading: "常见问题与故障排查",
+      lead: "平时遇到最多的问题按分类整理在这里，点开就能看处理步骤。",
       categories: [
         { id: "all", label: "全部" },
-        { id: "network", label: "网络与 P2P" },
+        { id: "network", label: "连接与网络" },
         { id: "display", label: "画面与多屏" },
-        { id: "platform", label: "系统权限与账号" },
+        { id: "platform", label: "系统权限与键鼠" },
       ],
       items: [
         {
           id: "why-free-120",
           category: "network",
-          q: "为什么 FastDesk 可以完全免费且不限制 120Hz 和 4:4:4？",
-          a: "商业远控需要租用昂贵的中央机房带宽替所有用户转发画面，只能通过免费档限帧 30/60fps 或收费解锁真彩回本。FastDesk 默认在同局域网（mDNS）、校园网/跨子网以及公网 QUIC 打洞间走设备到设备的加密直连，不经官方中心中转视频流量，没有中心带宽成本压力，因此所有能力全部开源开放。",
+          q: "为什么不收会员费，也能免费开放 120Hz 和 4:4:4 高清画质？",
+          a: "商业远程软件把大家的视频流量全部经过自家中心机房中转，服务器带宽成本很高，所以往往免费限制 30/60 帧、付费才给高帧和真彩。而 FastDesk 默认让你的两台电脑直接握手相连，不花官方机房流量成本，自然也没必要拿画质设付费墙。",
         },
         {
           id: "vpn-bypass",
           category: "network",
-          q: "电脑开着系统代理或公司 VPN 时，会拖慢 FastDesk 直连吗？",
-          a: "FastDesk 传输层（crates/transport/src/net_bypass.rs）实现了物理网卡绕行探测与多接口路由竞速，可直接在物理网卡上完成局域网/跨子网 P2P 握手并避免视频 UDP 包进入 TUN 代理死循环。但如果 VPN 策略完全禁用了本地物理网卡直连 UDP，可选择开启自建私有中继（TCP :3340）或在 VPN 分流规则放行 3340/3341。",
+          q: "电脑上开着全局代理软件或公司 VPN，会影响连接速度吗？",
+          a: "FastDesk 会在连接时主动探测本机真实物理网卡，尽量绕过代理软件直通局域网或校园网，防止视频流进出代理绕远路。如果你公司的 VPN 强行拦掉了所有外发本地网络包，建议给 FastDesk 配一条自建服务器中继或在代理里放行直连分流。",
         },
         {
           id: "collision",
           category: "network",
-          q: "125-bit 本地口令会和其他陌生人冲突吗？别人能扫到我的电脑吗？",
-          a: "不会。9 位短数字 ID 在公开节点容易被脚本遍历；FastDesk 本地生成的 125-bit Base32 口令配合 100,000 轮 PBKDF2 与 BLAKE3 盲化哈希，使中继与发现服务器只看到随机散列与密文载荷，同时支持在工作区开启 Ed25519 设备公钥白名单——只有你亲手批准过的设备指纹才允许建立会话。",
+          q: "本地配对口令会不会和别人撞码？陌生人能连上我的电脑吗？",
+          a: "不会。9 位短数字号在公网上有被别人扫号碰到的风险；FastDesk 生成的是 25 位高随机口令，并且每一台连进来的电脑还要过一遍你本地记录过的设备指纹。没有扫码授权或放进工作区白名单的陌生人，连你设备在线都看不到。",
         },
         {
           id: "when-relay",
           category: "network",
-          q: "什么情况下需要部署自建盲中继，一定要有域名吗？",
-          a: "仅当控制端与被控端同时位于对称 NAT 或严格屏蔽 UDP 出站的企业/校园防火墙之后时才需要中继。不一定需要域名：最简方式直接用 http://<公网IP>:3340 与 :3341（底层 QUIC 本身已提供端到端加密），如有域名也可配合 Caddy 一键启用 HTTPS。",
+          q: "我什么时候需要自建中继服务器，一定要买域名吗？",
+          a: "在家里连公司或校园网互连基本都能直接通，不需要任何服务器。只有两端同时在极严格防火墙下长期打洞连不上时才需要自建一台。用直接填公网 IP 就行，底层画面照样是全程加密的，有域名也可以顺带加上。",
         },
         {
           id: "headless-windows",
           category: "display",
-          q: "Windows 台式机没接显示器或笔记本合盖了，还能 120Hz 远控吗？",
-          a: "可以。FastDesk Windows 安装包自动集成 SudoVDA 虚拟显示驱动，默认「超级屏」模式无需插任何物理显卡欺骗器即可按你当前笔记本/iPad 屏幕比例输出原生 120Hz 画面；若曾连接物理显示器，也会在超级屏激活时自动熄灭实体屏幕并在断连后还原。",
+          q: "Windows 台式机没插显示器或者笔记本合盖了，还能正常看和控吗？",
+          a: "完全可以。安装包已经带了高清虚拟屏驱动，只要连上去，FastDesk 就会自动给远端虚拟出一块和你手上屏幕比例一模一样的 120Hz 超级屏，断开后又会自动恢复原状，不需要去买显卡欺骗器。",
         },
         {
           id: "privacy-blackout",
           category: "display",
-          q: "在物理屏模式下开启「隐私盾牌」后突然卡死或断开怎么办？",
-          a: "v0.2.10 已对物理隐私遮罩（WDA_EXCLUDEFROMCAPTURE）实施严格串行互斥锁并修复超级屏切换重入；在隐私黑屏状态下，本端顶栏会始终保留橙色盾牌图标和「恢复物理显示」快捷入口，即使断连也会由主机服务自动撤销遮罩并恢复桌面显示。",
+          q: "在物理屏下打开防窥黑屏后，中途断网会一直黑着吗？",
+          a: "不会。主机端只要察觉到连接断开，就会立刻自动把物理屏亮度与画面恢复正常；在连着的时候，你也能随时点顶部工具条里亮起的盾牌按钮取消黑屏。",
         },
         {
           id: "mac-444-blur",
           category: "display",
-          q: "为什么有的旧电脑连上去看到文字不是 4:4:4，或者掉到 60Hz？",
-          a: "会话建连时会通过 LocalDecoderCaps 实测客户端硬解能力。Apple Silicon（M 系列）与 Windows RTX / Intel Core Ultra 核显会自动激活真正的 HEVC 10-bit 4:4:4 Full-Range 零拷贝解码；而部分 Intel Mac 或老旧显卡若不支持 4:4:4 硬解，会自动优雅降级为 HEVC 4:2:0 或 H.264。你随时可以在控制中心「专业编解码规则」查看当前实际协商档位并强制调整。",
+          q: "为什么有的旧电脑连上去不是 4:4:4 真彩或者帧率没到 120？",
+          a: "建立连接时双方会自动检测显卡硬解能力：新款 Apple Silicon Mac、NVIDIA 显卡和较新的 Intel 核显电脑都会自动开满 120Hz 真彩 4:4:4；若是老旧电脑或部分不支持 4:4:4 硬解的芯片，程序会自动切到兼容清晰的档位以防闪退或卡顿，你随时能在控制中心查看当前档位。",
         },
         {
           id: "mac-gatekeeper",
           category: "platform",
-          q: "macOS 打开提示“无法验证开发者”或无法操控远端鼠标点击怎么办？",
-          a: "测试版 DMG 尚未经过 Apple 公证，在「系统设置 → 隐私与安全性」底部点击一次「仍要打开」，或在终端运行下方命令清除隔离属性；若能看到画面但鼠标/键盘无响应，请确认同一栏里的「辅助功能」已开启 FastDesk 开关并重新勾选一次（版本更新后 TCC 签名变更常见需求）。",
-          commandTitle: "macOS 清除下载隔离属性命令",
+          q: "macOS 打开提示「无法验证开发者」，或者连上后能看画面却点不动鼠标？",
+          a: "因为测试版本暂未送交苹果官方公证，首次请在「系统设置 → 隐私与安全性」拉到底点击一次「仍要打开」（或在终端运行下面的命令）。能看画面却点不动鼠标，请同一栏里进入「辅助功能」，把 FastDesk 开关打开即可；每次更新覆盖安装新版本后如遇到失效，可以关掉再重开一次勾选。",
+          commandTitle: "macOS 终端放行命令",
           command: "xattr -cr /Applications/FastDesk.app",
         },
         {
           id: "win-lockscreen",
           category: "platform",
-          q: "Windows 锁屏界面或弹出 UAC 权限窗时能操控和解锁吗？",
-          a: "可以。只要安装时使用标准 FastDesk-Setup-x64.exe 注册了后台服务（FastDeskService），它以高权限 Session 0 服务托管 Winlogon 桌面采集；此外如果工作区启用了本地加密保存的 Windows 11 自动解锁凭据，连接锁屏主机可在 ~0.7 秒内完成凭据输入并自动恢复桌面操作（全程屏蔽外部键鼠干扰）。",
+          q: "Windows 处在于锁屏界面，或者弹出系统管理员（UAC）确认窗时能控吗？",
+          a: "只要安装时跑的是标准安装包（FastDesk-Setup-x64.exe），后台服务就能顺利接管锁屏界面和管理员权限弹窗；若事先在工作区保存了本机解锁凭据，连上锁屏桌面后还会自动帮你敲密码进桌面。",
         },
         {
           id: "mac-win-ctrlc",
           category: "platform",
-          q: "用 Mac 远控 Windows 终端或 VS Code 时，Ctrl+C 中断进程会不会变成复制？",
-          a: "不会。FastDesk 的 2×2 跨系统键位矩阵在 Mac → Win 方向专门做了区隔：左侧 Cmd + C/V/F/S 等 18 个办公组合键会转换成 Windows Ctrl，而你按下物理键盘左下角的 control + C 会一字不差地发送为标准 Ctrl+C 给终端、PowerShell 或 WSL，同时本地 Cmd+Q/H 受到防误退保护。",
+          q: "用 Mac 远程控制 Windows 写代码时，想在终端按 Ctrl+C 会不会被当成复制？",
+          a: "不会。Mac 上的左手 Cmd + C/V 会贴心地帮你自动变成 Windows 复制粘贴；而你专门去按左下角的 control + C 时，它会一模一样地变成终端里的中断快捷键，不会影响你在控制台或 WSL 里干活。",
         },
       ],
     },
 
     footerCard: {
-      title: "继续深入源码或回到交互体验",
-      desc: "桌面核心（FastDesk Core）、Sidecar 服务、P2P 隧道、移动端 FFI 与构建脚本全部以 GPL-3.0 开源。",
-      primaryCta: "回到首页体验交互桌面",
+      title: "想回到产品主页试玩，或者直接看代码？",
+      desc: "FastDesk 所有桌面端、移动端与自建中继源码均已完全开源，安装包与校验文件同步发布在 GitHub Releases。",
+      primaryCta: "回到首页试玩交互桌面",
       links: [
-        { label: "GitHub 源码与构建指南", href: "https://github.com/PineappleEater/FastDesk" },
-        { label: "下载安装包与 SHA256 校验", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
-        { label: "私密安全漏洞反馈", href: "https://github.com/PineappleEater/FastDesk/security/advisories/new" },
+        { label: "GitHub 开源仓库", href: "https://github.com/PineappleEater/FastDesk" },
+        { label: "下载安装包与 SHA256", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
+        { label: "提交安全或使用反馈", href: "https://github.com/PineappleEater/FastDesk/issues" },
       ],
     },
   },
 
   en: {
-    metaBadges: ["v0.2.10", "FastDesk Core 120Hz", "GPL-3.0 Open Source"],
-    searchPlaceholder: "Search macOS TCC, SudoVDA, 4:4:4, shortcuts, or port 3340...",
+    versionLabel: "v0.2.10",
+    searchPlaceholder: "Search setup, Super Screen, shortcuts...",
     searchHint: "/",
-    searchNoResults: "No matching guide found. Try macOS, SudoVDA, 4:4:4, 3340, or shortcuts.",
+    searchNoResults: "No matching guide found. Try macOS, Super Screen, shortcuts, 4:4:4, or relay.",
     tocGroups: [
       {
         groupTitle: "Getting Started",
         items: [
-          { id: "quickstart", label: "Install & Permissions" },
-          { id: "display-modes", label: "Super Screen & Codecs" },
-          { id: "input-mobile", label: "Shortcuts & Mobile" },
+          { id: "quickstart", label: "Install & First Connect" },
+          { id: "display-modes", label: "Displays, Quality & Privacy" },
+          { id: "input-mobile", label: "Shortcuts, Tools & Mobile" },
         ],
       },
       {
-        groupTitle: "Architecture & Specs",
+        groupTitle: "How It Works",
         items: [
-          { id: "architecture", label: "Dual-Plane & Zero-Copy" },
-          { id: "compatibility", label: "Hardware & Benchmarks" },
-          { id: "compare", label: "vs. RustDesk & Others" },
+          { id: "architecture", label: "Speed & Device Support" },
+          { id: "compare", label: "vs. Other Remote Tools" },
         ],
       },
       {
-        groupTitle: "Security & Operations",
+        groupTitle: "Privacy & Help",
         items: [
-          { id: "security", label: "Crypto & Protocol" },
-          { id: "relay", label: "Self-Hosted Blind Relay" },
-          { id: "faq", label: "Troubleshooting & FAQ" },
+          { id: "relay", label: "Privacy & Private Relay" },
+          { id: "faq", label: "FAQ & Troubleshooting" },
         ],
       },
-    ],
-    sidebarLinksTitle: "Repository Docs",
-    externalLinks: [
-      { label: "GitHub Releases", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
-      { label: "ARCHITECTURE.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/docs/ARCHITECTURE.md" },
-      { label: "PROBE_RESULTS.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/docs/PROBE_RESULTS.md" },
-      { label: "CHANGELOG.md", href: "https://github.com/PineappleEater/FastDesk/blob/main/CHANGELOG.md" },
     ],
     copyLabel: "Copy",
     copiedLabel: "Copied",
 
     quickstart: {
-      eyebrow: "QUICK START",
-      heading: "Install, Permissions, and 3-Step Pairing",
-      lead: "Each desktop installer bundles both the controller UI and the background Sidecar host daemon; mobile apps connect directly as touch-first controllers.",
+      heading: "Install & First Connection",
+      lead: "Install the same FastDesk app on Mac and Windows to control either machine both ways; use iOS or Android to control your desktops from mobile.",
       steps: [
         {
           num: "01",
-          title: "Install Desktop or Mobile",
-          desc: "Run the unified macOS or Windows installer with built-in 120Hz FastDesk Core—no external Sunshine or Apollo installation required.",
+          title: "Install FastDesk",
+          desc: "Desktop installers bundle both the controller and background host with built-in 120Hz streaming—no extra server setup needed.",
         },
         {
           num: "02",
-          title: "Pair with 125-bit Secret",
-          desc: "First launch generates a local XXXXX-XXXXX-XXXXX-XXXXX-XXXXX key. Scan the QR code or paste fastdesk://join?data=... to share encrypted discovery & Ed25519 keys.",
+          title: "Pair with Local Secret or QR",
+          desc: "First launch creates a private passphrase locally. Scan the QR code or paste the join link on your second device with zero cloud account signup.",
         },
         {
           num: "03",
-          title: "Connect over Direct P2P",
-          desc: "Races LAN mDNS, campus L3, and iroh QUIC hole-punching automatically while probing decoder capabilities for 120Hz 10-bit 4:4:4 output.",
+          title: "Click to Connect Directly",
+          desc: "FastDesk automatically picks the shortest direct path over Wi-Fi, campus network, or cross-ISP P2P with 120Hz and 4:4:4 enabled.",
         },
       ],
-      platformHeading: "Platform Setup & Permission Checklist",
+      platformHeading: "Platform Setup & Permissions",
       platforms: [
         {
           id: "mac",
           label: "macOS",
           artifact: "FastDesk-macOS-arm64.dmg",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg",
-          requirements: "macOS 13+ · Apple Silicon recommended (static OpenSSL & Opus, zero Homebrew deps)",
+          requirements: "macOS 13 or later · Apple Silicon recommended for full 120Hz 10-bit 4:4:4",
           checklist: [
-            "Drag FastDesk.app to Applications. If Gatekeeper flags the preview build, click Open Anyway under System Settings -> Privacy & Security or clear quarantine below.",
-            "To host sessions on macOS, grant both Screen Recording and Accessibility permissions so ScreenCaptureKit capture and CGEventPost input injection operate cleanly.",
-            "FastDesk Core runs directly inside the signed app bundle (MacCoreBackend), so macOS hosts require zero third-party daemon setup.",
+            "Drag FastDesk into Applications. If macOS warns about an unverified preview build, click Open Anyway once under System Settings -> Privacy & Security, or run the command below.",
+            "If you want to control this Mac remotely, enable both Screen Recording and Accessibility when prompted so display capture and mouse/keyboard control work properly.",
+            "When using your Mac strictly as a controller to access other computers, no special hosting permissions are required.",
           ],
           code: {
-            title: "Optional: clear macOS Gatekeeper quarantine",
+            title: "Optional: allow opening unsigned macOS build via Terminal",
             content: "xattr -cr /Applications/FastDesk.app",
           },
           callout: {
             tone: "info",
-            title: "Apple Silicon vs. Intel Macs",
-            body: "Apple Silicon Macs run zero-copy HEVC 10-bit 4:4:4 Full Range encode & decode via VideoToolbox + Metal. Intel Macs automatically negotiate 4:2:0 or H.264 based on VTIsHardwareDecodeSupported.",
+            title: "Apple Silicon vs. older Intel Macs",
+            body: "M-series Macs run full 120Hz 10-bit 4:4:4 natively. Older Intel Macs connect reliably as well and automatically switch to the highest smooth mode their hardware supports.",
           },
         },
         {
@@ -825,16 +672,16 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           artifact: "FastDesk-Setup-x64.exe",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe",
           secondaryArtifact: "FastDesk-Windows-x64.zip (Portable)",
-          requirements: "Windows 10 / 11 x64 · NVIDIA NVENC / Intel Core Ultra / AMD GPU",
+          requirements: "Windows 10 / 11 (64-bit) · Recommended on NVIDIA, Intel, or AMD GPUs",
           checklist: [
-            "FastDesk-Setup-x64.exe automatically registers the windowless Session 0 FastDeskService / Sidecar (:27995), DXGI capture helper, and SudoVDA virtual display driver.",
-            "Works on headless desktops and closed-lid laptops: Super Screen creates a matched 120Hz virtual canvas and restores physical monitors cleanly on disconnect.",
-            "Enable optional locally encrypted Windows 11 passwordless lock-screen unlock (~0.7s via Session 0 credential injection with remote input shielded).",
+            "Run FastDesk-Setup-x64.exe so the background host service, virtual Super Screen driver, and lock-screen access are registered automatically.",
+            "Even if your desktop PC has no monitor plugged in or a laptop lid is closed, FastDesk spins up a matched 120Hz Super Screen when you connect and restores displays on disconnect.",
+            "Optional: save a locally encrypted unlock credential in Workspace Settings to unlock a Windows 11 lock screen in ~0.7s.",
           ],
           callout: {
             tone: "tip",
             title: "Installer vs. Portable .zip",
-            body: "Use Portable .zip for controller-only runs. For hosting with Super Screen virtual display, physical privacy blackout, and lock-screen unlock, install via FastDesk-Setup-x64.exe.",
+            body: "Use the Portable .zip if you only want to control another computer temporarily. Use the full .exe installer on any PC you plan to control remotely.",
           },
         },
         {
@@ -842,16 +689,16 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           label: "iOS / iPadOS",
           artifact: "FastDesk-iOS.ipa",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa",
-          requirements: "iOS / iPadOS 16+ · SwiftUI + AVSampleBufferDisplayLayer hardware decode",
+          requirements: "iPhone and iPad running iOS 16 or later",
           checklist: [
-            "Release builds ship an unsigned FastDesk-iOS.ipa for sideloading via Sideloadly, AltStore, or SideStore with a free Apple ID, or building via apps/mobile/ios in Xcode.",
-            "Tap the top-right workspace QR scanner (fastdesk://join?data=...) and allow camera access to pair with desktop hosts.",
-            "Tailored layouts adapt smoothly across iPhone Portrait (top video + expandable trackpad/keyboard), iPhone Landscape, and iPad Pro.",
+            "Download the unsigned .ipa release and sideload it with a free Apple ID via Sideloadly, AltStore, or SideStore.",
+            "Open the top-right Workspace menu and grant camera access to scan the pairing QR code shown on your desktop.",
+            "Layouts adapt automatically between iPhone Portrait, iPhone Landscape, and full-screen iPad Pro.",
           ],
           callout: {
             tone: "info",
-            title: "GPL-3.0 Distribution Note",
-            body: "LICENSE-EXCEPTIONS.md provides the App Store exception for iOS/iPadOS builds; free Apple ID sideloads refresh effortlessly over Wi-Fi every 7 days in SideStore.",
+            title: "Easy Wi-Fi Refresh",
+            body: "With SideStore, free Apple ID sideloads refresh effortlessly over Wi-Fi every 7 days without plugging into a computer.",
           },
         },
         {
@@ -859,267 +706,198 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           label: "Android",
           artifact: "FastDesk-Android-universal.apk",
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk",
-          requirements: "Android 8.0+ (minSdk 26 · arm64-v8a & x86_64) · MediaCodec hardware decode",
+          requirements: "Android 8.0 or later",
           checklist: [
-            "Bundles the Rust P2P core (arm64-v8a / x86_64 JNI) paired with Android MediaCodec decoding and QR workspace joining.",
-            "Allow Unknown Sources to install the APK directly; automatically prioritizes direct LAN / campus P2P before falling back to encrypted relay.",
-            "Toggle virtual keyboard, modifier bar (Ctrl / Alt / Win / Esc / Task Mgr), or precision trackpad anytime from the bottom dock.",
+            "Install the universal APK directly (allow installing from your browser/files app when prompted) and scan your desktop's QR code to sync your device list.",
+            "Connects directly on the same Wi-Fi and automatically negotiates fast peer-to-peer links over cellular or external networks.",
+            "Tap anywhere on the remote desktop directly by default, or pop open the bottom glass bar anytime for the keyboard and precision trackpad.",
           ],
           callout: {
             tone: "warn",
-            title: "Debug-Signed CI APK",
-            body: "CI release APKs are currently debug-signed; migrating to release-signed builds later will require uninstalling the debug APK once before installing.",
+            title: "Preview APK Signing Note",
+            body: "Current preview APKs use a debug signature. Before switching to a final Play/release-signed build later, remember to back up your workspace passphrase.",
           },
         },
       ],
     },
 
     displayModes: {
-      eyebrow: "DISPLAY & CODEC",
-      heading: "Super Screen, Multi-Monitor & Pro Encoding",
-      lead: "Control Center applies display modes, auxiliary monitor windows, and encoding overrides live with zero session restart.",
+      heading: "Displays, Picture Quality & Privacy",
+      lead: "Switch between virtual Super Screen, physical monitors, privacy blackout, multi-display tabs, and quality tiers anytime without disconnecting.",
       cards: [
         {
           tag: "Default",
-          title: "120Hz Super Screen & Auto-Restore",
-          desc: "Windows hosts drive SudoVDA to spawn a single 120Hz virtual display matching your client viewport and automatically blank physical screens, restoring original display topology upon disconnect.",
-          specs: ["<3 s live switch", "Auto privacy blackout", "Exact client aspect ratio"],
+          title: "Super Screen: Auto-Matches Your Viewport at 120Hz",
+          desc: "When connecting to Windows, FastDesk defaults to a virtual Super Screen matching your controller's exact aspect ratio and refresh rate while blanking the host's physical screens—even on headless PCs or closed laptops.",
+          specs: ["Zero black bars", "Works headless", "Auto-restores displays"],
         },
         {
-          tag: "Physical",
-          title: "Physical Monitors + <5 ms Privacy Shield",
-          desc: "When viewing physical monitors directly, click the topbar shield to raise a WDA_EXCLUDEFROMCAPTURE blackout curtain in under 5 ms—host displays turn black while your stream stays crisp.",
-          specs: ["<5 ms shield toggle", "Deadlock-safe serialized lock", "One-click restore"],
+          tag: "Privacy",
+          title: "Physical Monitors + One-Click Privacy Shield",
+          desc: "Need to view the real physical display? Click the topbar Privacy Shield anytime to turn the host's physical screen completely black while your remote window remains clear.",
+          specs: ["Instant blackout", "Visible only to you", "One-click restore"],
         },
         {
-          tag: "Multi-Display",
-          title: "<10 ms Topbar Tabs, Dual Windows & Per-Display Switches",
-          desc: "Enumerates all active and inactive monitors on Windows & macOS. Switch tabs via ⌃⌘1..9 / Ctrl+Alt+1..9 in <10 ms, pop out auxiliary windows onto your second local screen, or toggle monitors ON/OFF individually (with last-display guard).",
-          specs: ["<10 ms monitor swap", "No duplicate audio", "Mixed-DPI cursor align"],
+          tag: "Multi-Monitor",
+          title: "Instant Topbar Tabs, Dual Windows & Display Toggles",
+          desc: "Every monitor on the host shows up as a crisp topbar tab. Click to swap displays instantly, pop a secondary screen out into its own window for dual-monitor setups, or toggle unused displays off inside Control Center.",
+          specs: ["Instant swap", "Dual native windows", "Per-display toggles"],
         },
         {
-          tag: "Live Override",
-          title: "Pro Encoding Rules",
-          desc: "Expand Pro Encoding Rules in Settings or Control Center to switch codec (HEVC / H.264 / AV1), 10-bit/8-bit 4:4:4 vs 4:2:0, Full vs Limited color range, XOR-FEC strength, and static VFR without reconnecting.",
-          specs: ["HEVC / H.264 / AV1", "10-bit 4:4:4 Full", "Bitrate + XOR-FEC + VFR"],
+          tag: "Clarity",
+          title: "10-bit 4:4:4 True Color & Poor-Network Protection",
+          desc: "Defaults to full 4:4:4 chroma so colored syntax and tiny CJK text never smear on dark themes. On shaky hotspots, switch cleanly to 4:2:0 or enable extra packet-loss protection live.",
+          specs: ["Crisp red code", "Up to 120Hz", "Resilient on Wi-Fi"],
         },
       ],
-      presetTableTitle: "Recommended Profiles by Workload",
-      presetHeaders: ["Workload", "Display Mode", "Codec & Chroma", "Recommended Toggles"],
+      presetTableTitle: "Recommended Settings by Scenario",
+      presetHeaders: ["Scenario", "Display Mode", "Quality & Chroma", "Helpful Tips"],
       presetRows: [
-        ["Coding / Dark IDE / Small CJK text", "Super Screen · Matched DPI", "HEVC 10-bit 4:4:4 · Full Range", "120Hz + Direct 80 Mbps"],
-        ["Shared office physical monitor takeover", "Physical Mode", "HEVC 10-bit 4:4:4", "Topbar Privacy Shield blackout"],
-        ["Dual-screen IDE + terminal side-by-side", "Main Window + Aux Window", "HEVC 10-bit 4:4:4", "Pop out 2nd monitor (audio suppressed on aux)"],
-        ["Hotspot / High-jitter cellular link", "Super Screen · Scaled res", "HEVC 4:2:0 + High XOR-FEC", "Enable Static VFR & jitter-aware ABR"],
+        ["Coding / Reading docs / Design work", "Super Screen · Matched DPI", "120Hz + 10-bit 4:4:4 (Default)", "Sharpest fine typography out of the box"],
+        ["Quick takeover in a shared office", "Physical Monitor", "10-bit 4:4:4 True Color", "Toggle Topbar Privacy Shield so passersby see black"],
+        ["Dual-screen IDE + terminal side-by-side", "Main Window + Popout Window", "10-bit 4:4:4 True Color", "Drag the popped-out 2nd screen onto your external monitor"],
+        ["Train hotspot / unstable cellular connection", "Super Screen · Scaled res", "4:2:0 Lite + Loss Protection", "Pair with static frame throttling to save data"],
       ],
       callout: {
         tone: "info",
-        title: "Hybrid Optimus Laptop Physical 120Hz Pipeline",
-        body: "When an NVIDIA dGPU encodes a screen attached to an Intel iGPU across bandwidth-limited PCIe links, FastDesk v0.2.10 uses a single-pass packed 24-bit RGB packer + 3-slot STAGING DMA + deadline mailbox upload, raising 2560×1600 10-bit 4:4:4 Physical throughput from ~39 fps to 111+ fps.",
+        title: "Smooth 110+ fps on Dual-GPU Gaming Laptops Too",
+        body: "Even on laptops where the internal display is wired to integrated graphics and encoding runs on a dedicated GPU, FastDesk optimizes capture pacing for 110+ fps instead of stuttering around 40 fps.",
       },
     },
 
     inputMobile: {
-      eyebrow: "INPUT & MOBILE",
-      heading: "2×2 Cross-OS Shortcuts & Mobile Gestures",
-      lead: "Preserves Cmd/Ctrl muscle memory for everyday editing while protecting raw terminal Ctrl combos and local window switching.",
-      matrixHeaders: ["Direction", "Shortcut Translation", "Local Guards & Passthrough"],
+      heading: "Shortcuts, Tools & Mobile Control",
+      lead: "Keep natural Cmd/Ctrl editing habits without breaking terminal shortcuts, plus built-in file transfer, clipboard sync, and port forwarding.",
+      matrixHeaders: ["Direction", "How Shortcuts Behave", "Why It Helps"],
       matrixRows: [
         [
-          "macOS → Windows",
-          "Maps Cmd + A/B/C/F/I/K/L/N/O/P/R/S/T/V/W/X/Y/Z (18 common office combos) to Windows Ctrl, while physical Ctrl passes straight through for Ctrl+C/D/Z in terminals & WSL.",
-          "Keeps Cmd+Q, Cmd+H, and Cmd+Tab local by default so you never quit FastDesk accidentally; toggle Passthrough mode anytime.",
+          "Mac -> Windows",
+          "Left Cmd + A/B/C/F/I/K/L/N/O/P/R/S/T/V/W/X/Y/Z automatically maps to Windows Ctrl, while pressing physical Ctrl goes straight through unchanged (so Ctrl+C stays Ctrl+C).",
+          "Paste effortlessly with Cmd+V without ever breaking Ctrl+C inside remote terminals, PowerShell, or WSL. Cmd+Q/Tab stays local by default.",
         ],
         [
-          "Windows → macOS",
-          "Maps Ctrl + the same 18 office shortcuts to macOS Cmd, and maps physical Alt to Option.",
-          "Keeps Alt+Tab local by default unless app-switcher forwarding or raw Passthrough mode is toggled on.",
+          "Windows -> Mac",
+          "Ctrl + common office letters map automatically to Mac Cmd shortcuts, and Alt maps to Option.",
+          "Alt+Tab stays on your local PC by default so switching windows never surprises you; toggle Passthrough in Control Center anytime.",
         ],
         [
-          "Same OS (Mac↔Mac / Win↔Win)",
-          "Forwards native keystrokes 1:1 without modifier rewriting.",
-          "Maintains anti-quit guards in OfficeSmart mode; enable Passthrough for nested remoting or fullscreen apps.",
+          "Same OS (Mac<->Mac / Win<->Win)",
+          "Every key and modifier passes straight through 1:1.",
+          "Local anti-quit guards stay active in standard mode unless raw Passthrough is turned on.",
         ],
       ],
-      sessionShortcutsTitle: "In-Session Controls & Shortcuts",
+      sessionShortcutsTitle: "Handy Session Shortcuts & Console Tools",
       sessionShortcuts: [
-        { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "Switch remote displays in <10 ms without dropping media or Sidecar tunnels" },
-        { keys: ["Pin Topbar"], desc: "Choose between pinned 38pt floating strip or zero-flicker hover auto-hide in fullscreen" },
-        { keys: ["520×340 Mini"], desc: "Shrinks session into an unobtrusive Mini Mode watch window with auto-hidden HUD" },
-        { keys: ["Popout Tab"], desc: "Spawn an independent native window for any secondary display on the host" },
+        { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "Jump across connected host displays instantly without reconnecting" },
+        { keys: ["Topbar Pin Button"], desc: "Keep the glass topbar pinned or auto-hide it cleanly at the top edge in fullscreen" },
+        { keys: ["Mini Window Mode"], desc: "Shrink the window for side-by-side monitoring with controls neatly tucked away" },
+        { keys: ["Console Utilities"], desc: "Transfer folders/files, sync text or screenshots, and forward local dev ports even before opening video" },
       ],
-      mobileTitle: "Three Mobile Control Modes",
+      mobileTitle: "Controlling Desktops from Phone & iPad",
       mobileModes: [
         {
           title: "Direct Touch (Default)",
-          badge: "1:1 Coordinate Tap",
-          desc: "Remote canvas fills the screen edge-to-edge; tapping anywhere sends an immediate click at that exact desktop coordinate.",
+          badge: "Tap Anywhere",
+          desc: "Desktop video fills the screen—tap directly on any icon, window button, or line of code to click right there.",
         },
         {
           title: "Precision Trackpad + Drag Lock",
-          badge: "Fine UI Targets",
-          desc: "Slide the expandable glass trackpad to move the remote cursor smoothly, with dedicated Left Click, Right Click, and Drag Lock toggles.",
+          badge: "Tiny UI Targets",
+          desc: "Slide open the frosted trackpad pad to glide the cursor finely, complete with Left Click, Right Click, and Drag Lock.",
         },
         {
-          title: "Virtual Keyboard & Modifier Bar",
-          badge: "On-Demand Drawer",
-          desc: "Expandable keybar gives instant Ctrl, Alt, Win, Esc, and one-tap Task Manager triggers across Portrait, Landscape, and iPad.",
+          title: "Virtual Keyboard & Shortcut Strip",
+          badge: "Expandable Dock",
+          desc: "Summon the keyboard plus dedicated Ctrl, Alt, Win, Esc, and one-tap Task Manager keys in either portrait or landscape.",
         },
       ],
     },
 
     architecture: {
-      eyebrow: "ARCHITECTURE",
-      dualPlaneTitle: "Dual-Plane Isolation & Route Discovery",
-      dualPlaneLead: "Video pixels remain exclusively inside native OS GPU decoders and swapchains—frames never pass through WebView or JavaScript.",
-      dualPlaneHeaders: ["Plane", "Responsibilities", "Implementation Boundary"],
-      dualPlaneRows: [
-        [
-          "Media Data Plane",
-          "120Hz HEVC/H.264/AV1 video, Opus audio, and coalesced binary input datagrams",
-          "Default FastDesk Core (fastdesk/core/1) over a single authenticated iroh QUIC connection: DXGI → NVENC/MF (Win) & ScreenCaptureKit → VideoToolbox (Mac) feeding zero-copy AVSampleBufferDisplayLayer / D3D11VA Y410 → DXGI SwapChain with XOR-FEC and ABR; Apollo/Moonlight remains available as a one-click compatibility fallback.",
-        ],
-        [
-          "Control & Workspace Plane",
-          "Discovery, pairing, virtual displays, privacy shield, DPI, clipboard, files & updater",
-          "Tauri v2 console + 38pt transparent NSWindow/Win32 child overlay communicating over LAN or iroh BiStreams with the windowless Sidecar daemon (crates/sidecar, :27995).",
-        ],
-      ],
-      routesTitle: "Concurrent 4-Tier Path Race",
+      heading: "Why It Feels Fast & Which Devices Work",
+      lead: "Conventional tools copy frames through system RAM and route them through paid cloud servers. FastDesk sends hardware-encoded frames straight over direct encrypted links.",
+      routesTitle: "Automatic 4-Step Route Selection",
       routes: [
-        { order: "01", title: "LAN mDNS", rtt: "~1 ms", detail: "Encrypted multicast beacons establish full-bandwidth local direct links instantly." },
-        { order: "02", title: "Campus L3 + VPN Bypass", rtt: "2–5 ms", detail: "Physical-NIC bypass probes multi-interface subnets directly around system proxies." },
-        { order: "03", title: "iroh QUIC Hole-Punch", rtt: "10–30 ms", detail: "Cross-ISP NAT traversal with live in-session upgrade if a shorter route appears." },
-        { order: "04", title: "Blind Relay Fallback", rtt: "By VPS", detail: "End-to-end encrypted relay used only behind strict symmetric NATs; swap in your own VPS anytime." },
+        { order: "Step 1", title: "Same Wi-Fi / LAN", rtt: "~1 ms", detail: "Finds peers on your local network immediately for near-zero latency and full LAN speed." },
+        { order: "Step 2", title: "Campus / Office Subnet", rtt: "2–5 ms", detail: "Picks physical network interfaces directly to avoid detours through system proxies or VPNs." },
+        { order: "Step 3", title: "Direct Internet P2P", rtt: "10–30 ms", detail: "Builds a direct encrypted tunnel across ISPs and upgrades automatically if a shorter path appears." },
+        { order: "Step 4", title: "Encrypted Relay Backup", rtt: "By node", detail: "Used only when strict firewalls block direct connections; swap in your own VPS relay anytime." },
       ],
-    },
-
-    compatibility: {
-      eyebrow: "COMPATIBILITY & BENCHMARKS",
-      heading: "Hardware Matrix & Verified Codec Benchmarks",
-      lead: "Sessions probe LocalDecoderCaps at connect time, separating lab-verified hardware paths from automatic codec fallbacks.",
-      matrixHeaders: ["Platform & Role", "Status", "Codec, GPU Pipeline & Display Support"],
-      matrixRows: [
+      compatTitle: "Device & GPU Compatibility",
+      compatLead: "FastDesk negotiates the best hardware decode profile each machine supports on every connect.",
+      compatHeaders: ["Device", "Support", "What Works"],
+      compatRows: [
         {
-          platform: "Windows 11 Host (NVIDIA RTX NVENC)",
-          status: "Verified",
+          platform: "Windows 11 (NVIDIA RTX)",
+          status: "Full Support",
           tone: "verified",
-          detail: "Zero-copy DXGI → NVENC (same_gpu 120Hz) & packed RGB24 3-slot STAGING DMA (111+ fps on Optimus laptops); SudoVDA Super Screen, <5 ms privacy curtain, per-display toggles, multi-monitor tabs & ~0.7s Win11 unlock.",
+          detail: "Full 120Hz 10-bit 4:4:4 encode & decode, Super Screen, Privacy Shield blackout, dual windows, and ~0.7s lock-screen unlock.",
         },
         {
-          platform: "Windows 10/11 Host (Intel iGPU / AMD)",
-          status: "Intel Verified / AMD Fallback",
+          platform: "Windows 10 / 11 (Intel iGPU / AMD)",
+          status: "Intel Verified / AMD Auto",
           tone: "verified",
-          detail: "Automatic MediaFoundation HEVC/H.264 hardware encoder with live ICodecAPI bitrate pacing (verified on Intel Core Ultra Xe-LPG VEN_8086).",
+          detail: "Hardware HEVC/H.264 encode and true 4:4:4 hardware decode verified on recent Intel Core Ultra iGPUs, with automatic fallback on older GPUs.",
         },
         {
-          platform: "macOS Host (Apple Silicon, macOS 13+)",
-          status: "Verified",
+          platform: "Mac (Apple Silicon M-Series)",
+          status: "Full Support",
           tone: "verified",
-          detail: "In-process ScreenCaptureKit → VideoToolbox supporting Full-Range BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264 & multi-display capture (requires Screen Recording & Accessibility).",
+          detail: "Acts as both controller and host with full 120Hz 10-bit 4:4:4 clarity, multi-monitor tabs, and independent auxiliary windows.",
         },
         {
-          platform: "macOS Client (Apple Silicon / Intel)",
-          status: "M-Series Verified / Intel Auto",
+          platform: "Mac (Intel)",
+          status: "Auto-Adapted",
           tone: "auto",
-          detail: "Apple Silicon zero-copy VideoToolbox → AVSampleBufferDisplayLayer + independent aux windows; Intel Macs clamp cleanly to 4:2:0 or H.264.",
+          detail: "Connects cleanly by automatically matching 4:2:0 or H.264 profiles supported by older Intel hardware decoders.",
         },
         {
-          platform: "Windows Client (x64)",
-          status: "Verified (RTX + Intel iGPU)",
+          platform: "iPhone / iPad / Android",
+          status: "Mobile Client",
           tone: "verified",
-          detail: "MediaFoundation D3D11VA → DXGI SwapChain true 10-bit 4:4:4 (DXGI_FORMAT_Y410) verified at 1.0 ms/f (RTX 5090) & 4.7 ms/f (Intel Core Ultra), with P010/NV12 fallback.",
+          detail: "Native mobile controllers with hardware decoding, direct touch, trackpad mouse, and virtual shortcut bar.",
         },
         {
-          platform: "iOS / iPadOS & Android Clients",
-          status: "Verified (Mobile Core)",
-          tone: "verified",
-          detail: "Shared Rust FFI P2P core + AVSampleBufferDisplayLayer / MediaCodec hardware decoding.",
-        },
-        {
-          platform: "Linux (x86_64)",
-          status: "Relay Only",
+          platform: "Linux Server",
+          status: "Private Relay Only",
           tone: "relay",
-          detail: "Provides standalone fastdesk-server blind relay (:3340) & rendezvous (:3341). Linux desktop GUI is not yet supported.",
+          detail: "Runs the lightweight blind relay binary for strict networks; Linux desktop GUI is not supported yet.",
         },
       ],
-      benchTitle: "ffprobe-Verified Encode/Decode Microbenchmarks (2026-12-06)",
-      benchLead: "Measured from 32BGRA IOSurface input on Apple Silicon (80 Mbps target, zero CPU colorspace conversion) and decoded cross-platform via Windows 11 D3D11VA / NVDEC.",
-      benchHeaders: ["Profile & Resolution", "Verified Bitstream (ffprobe)", "Encode Latency / FPS", "CPU (1-core)", "Hardware Decode"],
-      benchRows: [
-        ["HEVC Main44410 · 2560×1600 (LL)", "yuv444p10le · Full (pc) · bt709", "11.01 ms (110.4 fps)", "3.4%", "VT 6.98 ms · D3D11VA/NVDEC ✓"],
-        ["HEVC Main44410 · 2560×1600 (Std)", "yuv444p10le · tv", "157.5 fps", "5.5%", "VT 4.50 ms · D3D11VA ✓"],
-        ["HEVC Main44410 · 3024×1964 (LL)", "yuv444p10le · Full (pc) · bt709", "15.25 ms (76.9 fps)", "—", "VT 10.80 ms"],
-        ["HEVC Main444 8-bit · 2560×1600 (LL)", "Silently downgrades to 4:2:0 tv*", "12.24 ms (83.5 fps)", "2.7%", "Verified (drops chroma to 4:2:0)"],
-      ],
-      benchNote: {
-        tone: "info",
-        title: "Why FastDesk Locks 10-bit 4:4:4 (HEVC_Main44410_AutoLevel) by Default",
-        body: "*Apple Silicon benchmarks confirmed that enabling Low-Latency Rate Control causes VideoToolbox 8-bit 4:4:4 and 10-bit 4:2:2 profiles to silently emit 4:2:0 Limited Range. Locking Main44410 preserves genuine 4:4:4 Full Range BT.709 while still decoding with 0 warnings via Windows D3D11VA Y410.",
-      },
-    },
-
-    compare: {
-      eyebrow: "COMPARISON",
-    },
-
-    security: {
-      eyebrow: "SECURITY & PROTOCOL",
-      heading: "Zero-Knowledge Workspace Crypto & Wire Protocol",
-      lead: "Identity keys never touch a central database; relays see only opaque blinded room hashes and end-to-end encrypted QUIC datagrams.",
-      kdfSteps: [
-        {
-          step: "1. 125-bit Base32 Local Passphrase",
-          detail: "25 random Base32 characters (XXXXX-XXXXX-XXXXX-XXXXX-XXXXX) generated locally—resisting numeric-ID brute force on shared infrastructure.",
-        },
-        {
-          step: "2. PBKDF2-HMAC-SHA256 Stretching",
-          detail: "100,000 iterations with domain salt fastdesk-zk-workspace-v1 derive a 64-byte master secret locally.",
-        },
-        {
-          step: "3. BLAKE3 Domain Separation",
-          detail: "Derives a 64-hex blinded namespace_id, ChaCha20Poly1305 meta_key for encrypted peer announcements, and auth_key for tunnel authentication.",
-        },
-        {
-          step: "4. Ed25519 Allowlist & Time-Bucket HMAC",
-          detail: "Stream #0 on fastdesk/tunnel/1 verifies a ±1 minute HMAC-SHA256 proof (≤ 119 s clock skew) plus optional Ed25519 EndpointId allowlist; Sidecar HTTP (:27995) additionally checks a 256-bit trust_token.",
-        },
-      ],
-      portsTitle: "Ports, ALPNs & Protocol Reference",
-      portsHeaders: ["Port / ALPN", "Transport", "Role", "Trust Boundary"],
-      portsRows: [
-        ["fastdesk/core/1", "iroh QUIC (UDP-first)", "Default 120Hz media channel: XOR-FEC video, Opus audio & binary input", "Mutual mTLS E2E"],
-        ["fastdesk/tunnel/1", "iroh QUIC BiStream + UDP", "Stream #0 auth, TCP loopback proxy ([0xFD, 0x01, port_hi, port_lo]) & compat streams", "Mutual mTLS E2E"],
-        [":27995 (Sidecar)", "HTTP/1.1 REST (X-FastDesk-Token)", "Thumbnails, clipboard sync, file transfer, DPI, privacy blackout & power actions", "Loopback / Trusted LAN / QUIC"],
-        [":3340 / :3341", "TCP / HTTP + iroh Relay", "Optional self-hosted blind relay (:3340) & blinded rendezvous (:3341) or Caddy HTTPS", "Own VPS (Ciphertext Only)"],
-      ],
-      labNote: "Note: The interactive lab runs real browser WebCrypto PBKDF2-HMAC-SHA256 (100k iterations); native Rust clients use BLAKE3 for domain separation on the 64-byte master secret.",
-      masterLabel: "64B Master Digest (SHA-256):",
-      namespaceLabel: "Derived namespace_id prefix:",
-      authLabel: "Derived auth_key digest:",
-      relayDisclosure: {
-        tone: "info",
-        title: "Default Public Signaling Disclosure & Direct-Only Mode",
-        body: "By default (when Direct-Only is off and no custom relay is set), cross-network hole-punching uses iroh's public n0 STUN/relay signaling while keeping all payloads end-to-end QUIC encrypted. Enable Direct-Only in workspace settings to forbid all relays completely, or run your own blind VPS relay below.",
-      },
     },
 
     relay: {
-      eyebrow: "SELF-HOSTED BLIND RELAY",
-      heading: "Deploy a Private Blind Relay on Any Linux VPS",
-      lead: "Runs on Ubuntu, Debian, Rocky, Lightsail, Aliyun, Tencent, or OCI with a 128 MB systemd memory cap and zero access to room names or video.",
-      specs: [
-        { label: "Default Ports", value: "TCP 3340 (Relay) / 3341 (Rendezvous)" },
-        { label: "Systemd Limits", value: "MemoryMax=128M · TasksMax=64" },
-        { label: "Memory Safety Rule", value: "Never cargo build on <= 1 GB VPS; fetch prebuilt binary" },
-        { label: "Service Unit", value: "fastdesk-server.service" },
+      heading: "Privacy & Optional Private Relay",
+      lead: "No accounts, no cloud device directory, and no central relay bottlenecks—only devices holding your local secret can discover each other.",
+      privacyCards: [
+        {
+          title: "No Accounts Required",
+          desc: "Device lists and pairing secrets stay strictly on your own machines rather than living in a vendor cloud database.",
+        },
+        {
+          title: "125-bit Secret + Device Allowlist",
+          desc: "Unlike short 9-digit codes that bots can guess on shared servers, FastDesk uses a 25-character passphrase plus per-device cryptographic verification.",
+        },
+        {
+          title: "Blind Relay Sees Ciphertext Only",
+          desc: "Whether using default hole-punching signaling or your own VPS relay, relays cannot read machine names, clipboards, or screen contents.",
+        },
       ],
+      disclosure: {
+        tone: "info",
+        title: "Default Signaling vs. Completely Third-Party-Free Mode",
+        body: "By default, cross-network hole-punching uses iroh's public signaling servers to help two remote computers find each other while all traffic stays end-to-end encrypted. For zero third-party contact, enable Direct-Only in Workspace Settings or point FastDesk to your own Linux VPS relay below.",
+      },
+      labTitle: "Try Generating a Local Pairing Secret",
+      labDesc: "This secret stays strictly on your own devices. Before announcing on the network, it is transformed locally into an anonymous room ID that reveals nothing about your passphrase.",
+      relayGuideHeading: "Optional: Host Your Own Blind Relay in 3 Steps",
+      relayGuideLead: "Home broadband, hotspots, and open networks usually connect directly without any server. Only deploy a small Linux VPS relay when strict office firewalls block direct UDP connections.",
       tabs: [
         {
           id: "script",
-          label: "01 One-Command Script",
-          summary: "Run setup-relay.sh from your laptop. It safely checks port collisions first (never disrupts nginx/xray/docker), installs systemd units, verifies /health, and prints a ready fastdesk://relay?data=... link.",
-          codeTitle: "Run from your local machine",
+          label: "01 One-Command Setup",
+          summary: "Run the bundled script from your own computer. It checks ports 3340 and 3341 first without disturbing existing web services, sets up the tiny relay daemon, and prints an import link.",
+          codeTitle: "Run from your local terminal (replace host & key)",
           code: `bash skills/fastdesk-relay-setup/scripts/setup-relay.sh \\
   --host ubuntu@203.0.113.10 \\
   --key ~/.ssh/my-vps.pem \\
@@ -1130,167 +908,138 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
   --max-mbps 25 \\
   --require-token false`,
           bullets: [
-            "Pass --require-token true to require an invite access token and enforce per-token monthly GB quotas.",
-            "Pass --domain relay.example.com with Caddy TLS reverse proxy when you want clean HTTPS endpoints on ports 80/443.",
-            "All SSH/SCP probes enforce -o ConnectTimeout=5 and refuse to overwrite occupied ports.",
+            "Pass --require-token true to issue invite tokens with monthly bandwidth quotas when sharing with teammates.",
+            "Pass --domain relay.example.com if you prefer HTTPS over a custom domain.",
+            "On 1 GB VPS instances, the script downloads a prebuilt binary cleanly without heavy source builds.",
           ],
           callout: {
             tone: "tip",
-            title: "Small VPS Protection",
-            body: "On hosts with <= 1 GB free RAM, setup-relay.sh downloads the release binary (x86_64/aarch64) instead of running cargo build so co-hosted services stay online.",
+            title: "Prefer not cloning the repo?",
+            body: "Grab fastdesk-server-linux-x64 from GitHub Releases directly and paste your server's fastdesk://relay?data=... link inside Workspace Settings.",
           },
         },
         {
-          id: "binary",
-          label: "02 Prebuilt Binary & URI",
-          summary: "Prefer running without cloning the repo? Download fastdesk-server-linux-x64 from Releases and generate a one-click import URI locally.",
-          codeTitle: "Standalone VPS execution + Python URI builder",
-          code: `# 1. On your Linux VPS (with /etc/fastdesk/server.toml configured)
-chmod +x fastdesk-server-linux-x64
-./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
-
-# 2. Generate a client import link locally
-python3 - << 'PY'
-import base64, json
-payload = {
-    "v": 1,
-    "relay_url": "http://203.0.113.10:3340",
-    "rendezvous_url": "http://203.0.113.10:3341",
-    "access_token": "",
-    "region_label": "hk-vps"
-}
-raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-b64 = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-print(f"fastdesk://relay?data={b64}")
-PY`,
-          bullets: [
-            "Set require_invite = true in /etc/fastdesk/server.toml and include the generated token inside access_token for invite-only use.",
-            "Switch http://<IP>:<port> to https:// your domain if fronting with Caddy.",
-          ],
-        },
-        {
           id: "firewall",
-          label: "03 Cloud Firewall Checklist",
-          summary: "If local /health succeeds over SSH but curl http://<IP>:3341/health times out remotely, open inbound TCP ports on both the OS firewall and cloud security group.",
-          codeTitle: "Host UFW commands",
-          code: `# Open raw TCP Relay & Rendezvous ports
+          label: "02 Open Server Ports",
+          summary: "If your VPS runs locally but remote devices cannot reach it yet, allow TCP ports 3340 and 3341 in both Linux UFW and your cloud provider's firewall.",
+          codeTitle: "Linux UFW commands",
+          code: `# Allow direct Relay & Rendezvous TCP ports
 sudo ufw allow 3340/tcp && sudo ufw allow 3341/tcp
 
-# Or only 80/443 when terminating TLS via Caddy
+# Or 80/443 only when fronting with HTTPS domain proxy
 sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`,
           bullets: [
-            "AWS Lightsail: Instance -> Networking -> IPv4 Firewall -> allow TCP 3340 & 3341.",
-            "Aliyun / Tencent Cloud: Security Group / Firewall -> allow inbound TCP 3340 & 3341.",
-            "Oracle Cloud (OCI): Allow 3340, 3341 in VCN Security List AND remove Ubuntu's default iptables REJECT rule.",
+            "Aliyun / Tencent Cloud: Firewall / Security Group -> allow inbound TCP 3340 & 3341.",
+            "AWS Lightsail: Networking -> IPv4 Firewall -> allow TCP 3340 & 3341.",
+            "Oracle Cloud (OCI): Allow 3340 & 3341 in VCN Security List and clear Ubuntu's default iptables REJECT rule.",
           ],
         },
         {
           id: "ops",
-          label: "04 Import, Quota & Uninstall",
-          summary: "Paste the generated fastdesk://relay?data=... link under Workspace -> Self-Hosted Relay. Your existing 125-bit workspace secret stays untouched.",
-          codeTitle: "Health check, quota query, logs & clean removal",
-          code: `# Verify health & config
+          label: "03 Import & Everyday Checks",
+          summary: "Paste the generated fastdesk://relay?data=... URI under Workspace Settings -> Self-Hosted Relay and click Import. Your existing pairing secret stays intact.",
+          codeTitle: "Check health, invite quota, logs, or uninstall cleanly",
+          code: `# Check if relay service is healthy
 curl -s --max-time 5 http://203.0.113.10:3341/health
 
-# Inspect monthly quota used by an invite token
+# Check monthly traffic for an invite token
 curl -s --max-time 5 -H "X-Invite-Code: <TOKEN>" "http://203.0.113.10:3341/v1/quota"
 
-# Stream recent systemd logs
+# Read recent relay logs
 ssh -o ConnectTimeout=5 ubuntu@203.0.113.10 "journalctl -u fastdesk-server -n 50 --no-pager"
 
-# Cleanly stop and uninstall
+# Cleanly remove relay from VPS anytime
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10 --uninstall`,
           bullets: [
-            "Traffic uses your blind relay only when both peers fail direct P2P hole-punching—LAN and open networks consume zero VPS bandwidth.",
+            "Your VPS uses zero bandwidth whenever peers connect directly over Wi-Fi or direct P2P.",
           ],
         },
       ],
     },
 
     faq: {
-      eyebrow: "TROUBLESHOOTING & FAQ",
-      heading: "Troubleshooting & Frequently Asked Questions",
-      lead: "Filter common questions across P2P networking, display/4:4:4 fidelity, and platform permissions.",
+      heading: "FAQ & Troubleshooting",
+      lead: "Practical answers to the questions people run into most often.",
       categories: [
         { id: "all", label: "All" },
-        { id: "network", label: "Network & P2P" },
-        { id: "display", label: "Display & 4:4:4" },
+        { id: "network", label: "Connections" },
+        { id: "display", label: "Display & Audio" },
         { id: "platform", label: "OS & Permissions" },
       ],
       items: [
         {
           id: "why-free-120",
           category: "network",
-          q: "Why are 120Hz and 10-bit 4:4:4 unlocked for free without a paywall?",
-          a: "Commercial remote tools route video through central vendor servers and cap free tiers at 30/60fps or 4:2:0 to recover bandwidth costs. FastDesk connects devices directly via LAN mDNS and QUIC hole-punching by default, so zero central video bandwidth bills means zero quality paywalls.",
+          q: "Why are 120Hz and 4:4:4 completely free without subscriptions?",
+          a: "Commercial remote desktop apps pay steep cloud server bills to relay everyone's video, so they limit free accounts to 30/60fps. FastDesk connects your computers directly peer-to-peer by default, avoiding central video bandwidth costs altogether.",
         },
         {
           id: "vpn-bypass",
           category: "network",
-          q: "Will a running system proxy or VPN slow down FastDesk P2P connections?",
-          a: "FastDesk probes multi-interface routes with physical-NIC VPN bypass (crates/transport/src/net_bypass.rs) so LAN and campus links stay direct rather than looping through TUN tunnels. If a strict VPN blocks all non-tunnel UDP, pair it with a private TCP :3340 blind relay.",
+          q: "Will a running proxy or VPN slow down FastDesk?",
+          a: "FastDesk automatically probes your physical network interfaces first so local Wi-Fi and campus connections bypass system proxies cleanly. If a strict VPN blocks all non-tunnel traffic, point FastDesk to a private relay or exclude ports 3340/3341.",
         },
         {
           id: "collision",
           category: "network",
-          q: "Can 125-bit workspace secrets collide or be scanned by strangers?",
-          a: "No. Unlike short numeric IDs, a local 125-bit Base32 passphrase stretched with 100k PBKDF2 rounds and domain-separated BLAKE3 keeps discovery hashes blinded and metadata AEAD-encrypted, reinforced by optional per-device Ed25519 EndpointId allowlists.",
+          q: "Can a stranger guess my connection code or see my computer?",
+          a: "No. Unlike short numeric IDs, FastDesk uses a 25-character 125-bit local passphrase paired with per-device cryptographic allowlists—unapproved devices cannot see your host or start a session.",
         },
         {
           id: "when-relay",
           category: "network",
-          q: "When is a private relay required, and do I need a domain name?",
-          a: "Only when both machines sit behind symmetric NATs or firewalls blocking UDP hole-punching. A domain is optional—http://<IP>:3340 and :3341 already carry end-to-end QUIC encryption, or you can attach Caddy HTTPS later.",
+          q: "When do I actually need a private relay, and do I need a domain?",
+          a: "Only when strict corporate firewalls on both sides prevent direct UDP connections. You do not need a domain name—plain IP addresses still carry full end-to-end QUIC encryption.",
         },
         {
           id: "headless-windows",
           category: "display",
-          q: "Can I stream a headless Windows PC or closed-lid laptop at 120Hz?",
-          a: "Yes. FastDesk's installer bundles SudoVDA so Super Screen mode creates a 120Hz virtual display matching your controller's aspect ratio with no HDMI dummy plug, automatically blanking physical screens and restoring them on disconnect.",
+          q: "Can I control a monitorless Windows PC or closed-lid laptop at 120Hz?",
+          a: "Yes. The installer includes a virtual display driver so Super Screen spawns a matched 120Hz display automatically with zero HDMI dummy plug required, restoring your real display setup when you leave.",
         },
         {
           id: "privacy-blackout",
           category: "display",
-          q: "How does Physical Privacy Shield work, and can it get stuck black?",
-          a: "Physical Privacy toggles a serialized WDA_EXCLUDEFROMCAPTURE blackout curtain in <5 ms with mutex protection against mode-switch deadlocks. Both your session topbar shield and host disconnect handlers automatically restore physical screens.",
+          q: "Will my host screen stay stuck black if I lose connection while Privacy Shield is on?",
+          a: "No. The background service restores physical displays automatically if a session drops, and you can toggle Privacy Shield off anytime from the topbar.",
         },
         {
           id: "mac-444-blur",
           category: "display",
-          q: "Why might an older Mac or laptop fall back to 4:2:0 instead of 4:4:4?",
-          a: "FastDesk negotiates LocalDecoderCaps on connect. Apple Silicon and Windows RTX / Intel Core Ultra GPUs enable true HEVC 10-bit 4:4:4 zero-copy decode automatically, whereas older GPUs gracefully clamp to 4:2:0 or H.264. Check or override settings anytime under Control Center -> Pro Encoding Rules.",
+          q: "Why did an older laptop connect in 4:2:0 instead of 4:4:4?",
+          a: "FastDesk checks each client's hardware decoder automatically. Apple Silicon Macs and recent Windows GPUs unlock full 10-bit 4:4:4 out of the box, while older chips fall back safely to 4:2:0 or H.264 to stay smooth.",
         },
         {
           id: "mac-gatekeeper",
           category: "platform",
-          q: "macOS says the developer is unverified or mouse clicks don't register—how do I fix it?",
-          a: "Click Open Anyway once in System Settings -> Privacy & Security (or clear quarantine via Terminal below). To allow remote control on a Mac host, enable both Screen Recording and Accessibility for FastDesk (re-toggle once after app updates if macOS TCC resets).",
-          commandTitle: "Clear macOS quarantine attribute",
+          q: "macOS blocks the app as unverified, or clicks don't respond on the Mac host—what do I check?",
+          a: "Click Open Anyway once under System Settings -> Privacy & Security (or run the Terminal command below). If you can view the Mac screen but clicks do not register, enable both Screen Recording and Accessibility for FastDesk (re-toggle once after app updates if needed).",
+          commandTitle: "Allow FastDesk in Terminal (optional)",
           command: "xattr -cr /Applications/FastDesk.app",
         },
         {
           id: "win-lockscreen",
           category: "platform",
-          q: "Can FastDesk control Windows UAC prompts or unlock the Win11 lock screen?",
-          a: "Yes. Installing via FastDesk-Setup-x64.exe registers FastDeskService (Session 0), maintaining capture across Winlogon transitions and optionally unlocking Windows 11 in ~0.7s with locally encrypted credentials.",
+          q: "Can FastDesk handle the Windows lock screen or admin prompts?",
+          a: "Yes, when installed via FastDesk-Setup-x64.exe, the background service keeps capture alive through UAC prompts and lock screens—and optional locally saved credentials unlock Windows 11 in under a second.",
         },
         {
           id: "mac-win-ctrlc",
           category: "platform",
-          q: "On Mac controlling Windows, will Cmd+C break Ctrl+C inside remote terminals?",
-          a: "No. FastDesk's 2×2 shortcut matrix translates Cmd+C/V/F/S into Windows Ctrl while passing physical control+C straight through to Windows Terminal, PowerShell, and WSL untouched.",
+          q: "On Mac controlling Windows, will Cmd+C interfere with Ctrl+C in terminals?",
+          a: "Never. Cmd+C sends Windows Copy while your physical control+C key passes straight through unchanged to Windows Terminal, PowerShell, and WSL.",
         },
       ],
     },
 
     footerCard: {
-      title: "Inspect the Source or Return to Live Demo",
-      desc: "FastDesk Core, Sidecar, P2P tunnel, mobile FFI, and installers are open source under GPL-3.0.",
+      title: "Ready to Try the Live Demo or Browse Source Code?",
+      desc: "FastDesk's desktop clients, mobile core, and relay server are 100% open source with checksummed installers on GitHub Releases.",
       primaryCta: "Back to Interactive Desktop Demo",
       links: [
-        { label: "GitHub Repository & Build Guide", href: "https://github.com/PineappleEater/FastDesk" },
-        { label: "All Releases & SHA256SUMS", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
-        { label: "Report Security Vulnerability", href: "https://github.com/PineappleEater/FastDesk/security/advisories/new" },
+        { label: "GitHub Repository", href: "https://github.com/PineappleEater/FastDesk" },
+        { label: "Downloads & SHA256", href: "https://github.com/PineappleEater/FastDesk/releases/latest" },
+        { label: "Report an Issue", href: "https://github.com/PineappleEater/FastDesk/issues" },
       ],
     },
   },
@@ -1346,13 +1095,13 @@ export function buildSearchIndex(lang: Lang): DocsSearchEntry[] {
     });
   }
 
-  for (const row of c.compatibility.matrixRows) {
+  for (const row of c.architecture.compatRows) {
     entries.push({
       id: `compat-${row.platform}`,
       title: row.platform,
       excerpt: `${row.status} ${row.detail}`,
-      sectionId: "compatibility",
-      sectionLabel: sectionLabelMap.get("compatibility") || "",
+      sectionId: "architecture",
+      sectionLabel: sectionLabelMap.get("architecture") || "",
     });
   }
 
@@ -1364,16 +1113,6 @@ export function buildSearchIndex(lang: Lang): DocsSearchEntry[] {
       sectionId: "relay",
       sectionLabel: sectionLabelMap.get("relay") || "",
       relayTab: r.id,
-    });
-  }
-
-  for (const p of c.security.portsRows) {
-    entries.push({
-      id: `port-${p[0]}`,
-      title: `${p[0]} · ${p[1]}`,
-      excerpt: `${p[2]} ${p[3]}`,
-      sectionId: "security",
-      sectionLabel: sectionLabelMap.get("security") || "",
     });
   }
 

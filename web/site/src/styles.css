@@ -5122,24 +5122,9 @@ html[lang="zh-CN"] .hero-title {
   gap: 12px;
 }
 
-.docs-hero-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.docs-meta-badge {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 0.5px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
+.docs-version-note {
+  font-size: 12px;
+  color: var(--text-3);
 }
 
 .docs-hero-grid {
@@ -5430,32 +5415,6 @@ html[lang="zh-CN"] .hero-title {
   z-index: 1;
 }
 
-.docs-sidebar-links {
-  padding-top: 16px;
-  border-top: 0.5px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.docs-ext-link {
-  padding: 6px 12px;
-  border-radius: 9px;
-  text-decoration: none;
-  font-size: 12px;
-  color: var(--text-2);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.docs-ext-link:hover {
-  background: var(--bg-subtle);
-  color: var(--text-1);
-}
-
 .docs-content {
   display: flex;
   flex-direction: column;
@@ -5473,13 +5432,6 @@ html[lang="zh-CN"] .hero-title {
   flex-direction: column;
   gap: 6px;
   margin-bottom: 20px;
-}
-
-.docs-section-eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--accent);
 }
 
 .docs-mt-6 { margin-top: 6px; }
@@ -5918,68 +5870,6 @@ html[lang="zh-CN"] .hero-title {
   color: var(--text-1);
 }
 
-/* Relay Spec Strip & Derived Key Lab */
-.docs-specs-strip {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.docs-spec-chip-box {
-  border-radius: 14px;
-  border: 0.5px solid var(--border);
-  background: var(--bg-subtle);
-  padding: 13px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.docs-spec-chip-box span {
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-
-.docs-spec-chip-box strong {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-1);
-  overflow-wrap: anywhere;
-}
-
-.docs-derived-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 0.5px solid var(--border);
-}
-
-.docs-derived-grid > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.docs-derived-grid span {
-  font-size: 10.5px;
-  color: var(--text-3);
-}
-
-.docs-derived-grid strong {
-  font-size: 11.5px;
-  color: var(--text-1);
-  overflow-wrap: anywhere;
-}
-
-.docs-lab-footnote {
-  font-size: 11.5px;
-  color: var(--text-3);
-  line-height: 1.5;
-}
-
 /* FAQ Accordion */
 .docs-faq-list {
   display: flex;
@@ -6183,10 +6073,6 @@ html[lang="zh-CN"] .hero-title {
     gap: 12px;
   }
 
-  .docs-sidebar-links {
-    display: none;
-  }
-
   .docs-toc {
     flex-direction: row;
     overflow-x: auto;
@@ -6225,9 +6111,7 @@ html[lang="zh-CN"] .hero-title {
   .docs-steps-grid,
   .docs-card-grid,
   .docs-shortcut-grid,
-  .docs-route-grid,
-  .docs-specs-strip,
-  .docs-derived-grid {
+  .docs-route-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowLeft,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -12,7 +11,6 @@ import {
   Download,
   ExternalLink,
   Info,
-  KeyRound,
   Layers,
   Lightbulb,
   RefreshCw,
@@ -55,82 +53,20 @@ function generate125BitPassphrase(): string {
   return groups.join("-");
 }
 
-function fnvFallbackHex(input: string, len = 64): string {
-  let out = "";
-  let seed = 0x811c9dc5;
-  for (let pass = 0; out.length < len; pass++) {
-    let h = (seed ^ pass * 0x9e3779b9) >>> 0;
+async function sha256Hex(input: string): Promise<string> {
+  if (!window.crypto?.subtle) {
+    let h = 0x811c9dc5;
     for (let i = 0; i < input.length; i++) {
-      h ^= input.charCodeAt(i) + pass;
-      h = Math.imul(h, 0x01000193) >>> 0;
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
     }
-    out += h.toString(16).padStart(8, "0");
-    seed = h;
+    return (h >>> 0).toString(16).padStart(8, "0").repeat(4);
   }
-  return out.slice(0, len);
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
+  const bytes = new TextEncoder().encode(input);
+  const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-}
-
-async function derivePreviewKeys(passphrase: string): Promise<{
-  masterHex: string;
-  namespaceHex: string;
-  authHex: string;
-}> {
-  if (!window.crypto?.subtle) {
-    return {
-      masterHex: fnvFallbackHex(`master:${passphrase}`, 64),
-      namespaceHex: fnvFallbackHex(`ns:${passphrase}`, 64),
-      authHex: fnvFallbackHex(`auth:${passphrase}`, 64),
-    };
-  }
-  const enc = new TextEncoder();
-  const baseKey = await window.crypto.subtle.importKey(
-    "raw",
-    enc.encode(passphrase),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-  const masterBits = await window.crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: enc.encode("fastdesk-zk-workspace-v1"),
-      iterations: 100000,
-      hash: "SHA-256",
-    },
-    baseKey,
-    512
-  );
-  const masterBytes = new Uint8Array(masterBits);
-  const masterDigest = new Uint8Array(
-    await window.crypto.subtle.digest("SHA-256", masterBytes)
-  );
-
-  const nsPayload = new Uint8Array(masterBytes.length + 20);
-  nsPayload.set(enc.encode("fastdesk/v1/namespace"), 0);
-  nsPayload.set(masterBytes, 20);
-  const nsDigest = new Uint8Array(
-    await window.crypto.subtle.digest("SHA-256", nsPayload)
-  );
-
-  const authContext = enc.encode("fastdesk/v1/tunnel-auth");
-  const authPayload = new Uint8Array(authContext.length + masterBytes.length);
-  authPayload.set(authContext, 0);
-  authPayload.set(masterBytes, authContext.length);
-  const authDigest = new Uint8Array(
-    await window.crypto.subtle.digest("SHA-256", authPayload)
-  );
-
-  return {
-    masterHex: bytesToHex(masterDigest),
-    namespaceHex: bytesToHex(nsDigest),
-    authHex: bytesToHex(authDigest),
-  };
 }
 
 function CodeBlock({
@@ -192,17 +128,14 @@ function Callout({ data }: { data: DocsCalloutData }) {
 }
 
 function SectionHead({
-  eyebrow,
   title,
   lead,
 }: {
-  eyebrow: string;
   title: string;
   lead?: string;
 }) {
   return (
     <div className="docs-section-head">
-      <span className="docs-section-eyebrow mono">{eyebrow}</span>
       <h2 className="adv-title">{title}</h2>
       {lead ? <p className="panel-copy">{lead}</p> : null}
     </div>
@@ -229,19 +162,15 @@ export function DocsPage({
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [secretKey, setSecretKey] = useState(() => generate125BitPassphrase());
-  const [derived, setDerived] = useState({
-    masterHex: "...",
-    namespaceHex: "...",
-    authHex: "...",
-  });
+  const [roomHash, setRoomHash] = useState("...");
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
-    derivePreviewKeys(secretKey).then((res) => {
-      if (alive) setDerived(res);
+    sha256Hex(`fastdesk:room:v1:${secretKey}`).then((hex) => {
+      if (alive) setRoomHash(hex);
     });
     return () => {
       alive = false;
@@ -268,9 +197,7 @@ export function DocsPage({
       "display-modes",
       "input-mobile",
       "architecture",
-      "compatibility",
       "compare",
-      "security",
       "relay",
       "faq",
     ];
@@ -381,18 +308,11 @@ export function DocsPage({
               <ArrowLeft size={14} />
               <span>{d.backHome}</span>
             </button>
-            <div className="docs-hero-badges">
-              {content.metaBadges.map((b) => (
-                <span key={b} className="docs-meta-badge mono">
-                  {b}
-                </span>
-              ))}
-            </div>
+            <span className="docs-version-note mono">{content.versionLabel}</span>
           </div>
 
           <div className="docs-hero-grid">
             <div className="docs-hero-copy">
-              <div className="hero-eyebrow mono">{d.eyebrow}</div>
               <h1 className="docs-title">{d.title}</h1>
               <p className="docs-lead">{d.lead}</p>
             </div>
@@ -465,7 +385,7 @@ export function DocsPage({
         </motion.div>
 
         <div className="docs-layout">
-          <aside className="docs-sidebar" aria-label={d.eyebrow}>
+          <aside className="docs-sidebar" aria-label={d.title}>
             <nav className="docs-toc">
               {content.tocGroups.map((group) => (
                 <div key={group.groupTitle} className="docs-toc-group">
@@ -499,29 +419,12 @@ export function DocsPage({
                 </div>
               ))}
             </nav>
-
-            <div className="docs-sidebar-links">
-              <span className="docs-toc-group-title">{content.sidebarLinksTitle}</span>
-              {content.externalLinks.map((link) => (
-                <a
-                  key={link.label}
-                  href={link.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="docs-ext-link"
-                >
-                  <span className="mono">{link.label}</span>
-                  <ArrowUpRight size={12} />
-                </a>
-              ))}
-            </div>
           </aside>
 
           <div className="docs-content">
-            {/* 01. QUICKSTART & PLATFORM PERMISSIONS */}
+            {/* 01. INSTALL & PERMISSIONS */}
             <section id="quickstart" className="docs-section">
               <SectionHead
-                eyebrow={content.quickstart.eyebrow}
                 title={content.quickstart.heading}
                 lead={content.quickstart.lead}
               />
@@ -614,10 +517,9 @@ export function DocsPage({
               </AnimatePresence>
             </section>
 
-            {/* 02. SUPER SCREEN, MULTI-MONITOR & PRO CODEC */}
+            {/* 02. DISPLAYS, QUALITY & PRIVACY SHIELD */}
             <section id="display-modes" className="docs-section">
               <SectionHead
-                eyebrow={content.displayModes.eyebrow}
                 title={content.displayModes.heading}
                 lead={content.displayModes.lead}
               />
@@ -630,7 +532,7 @@ export function DocsPage({
                     <p>{card.desc}</p>
                     <div className="docs-chip-row">
                       {card.specs.map((spec) => (
-                        <span key={spec} className="docs-chip mono">
+                        <span key={spec} className="docs-chip">
                           {spec}
                         </span>
                       ))}
@@ -654,7 +556,7 @@ export function DocsPage({
                       <tr key={row[0]}>
                         <td className="docs-td-strong">{row[0]}</td>
                         <td>{row[1]}</td>
-                        <td className="mono docs-td-mono">{row[2]}</td>
+                        <td>{row[2]}</td>
                         <td>{row[3]}</td>
                       </tr>
                     ))}
@@ -667,10 +569,9 @@ export function DocsPage({
               </div>
             </section>
 
-            {/* 03. CROSS-OS SHORTCUTS & MOBILE */}
+            {/* 03. SHORTCUTS, TOOLS & MOBILE */}
             <section id="input-mobile" className="docs-section">
               <SectionHead
-                eyebrow={content.inputMobile.eyebrow}
                 title={content.inputMobile.heading}
                 lead={content.inputMobile.lead}
               />
@@ -687,7 +588,7 @@ export function DocsPage({
                   <tbody>
                     {content.inputMobile.matrixRows.map((row) => (
                       <tr key={row[0]}>
-                        <td className="docs-td-strong mono">{row[0]}</td>
+                        <td className="docs-td-strong">{row[0]}</td>
                         <td>{row[1]}</td>
                         <td>{row[2]}</td>
                       </tr>
@@ -716,7 +617,7 @@ export function DocsPage({
               <div className="docs-steps-grid">
                 {content.inputMobile.mobileModes.map((mode) => (
                   <div key={mode.title} className="docs-step-card">
-                    <span className="docs-step-num mono">{mode.badge}</span>
+                    <span className="docs-step-num">{mode.badge}</span>
                     <h3>{mode.title}</h3>
                     <p>{mode.desc}</p>
                   </div>
@@ -724,17 +625,14 @@ export function DocsPage({
               </div>
             </section>
 
-            {/* 04. DUAL-PLANE ARCHITECTURE & ZERO-COPY PIPELINE */}
+            {/* 04. HOW IT WORKS & DEVICE COMPATIBILITY */}
             <section id="architecture" className="docs-section">
-              <div className="bento-pipeline-card">
-                <span className="docs-section-eyebrow mono">{content.architecture.eyebrow}</span>
-                <div className="adv-split-head docs-mt-6">
-                  <div>
-                    <h2 className="section-heading">{adv.pipelineHeading}</h2>
-                    <p className="section-lead">{adv.pipelineLead}</p>
-                  </div>
-                </div>
+              <SectionHead
+                title={content.architecture.heading}
+                lead={content.architecture.lead}
+              />
 
+              <div className="bento-pipeline-card">
                 <div className="pipeline-compare">
                   <div className="pipeline-row is-ours">
                     <div className="pipeline-row-head">
@@ -792,35 +690,12 @@ export function DocsPage({
                 </div>
               </div>
 
-              <h3 className="docs-sub-heading">{content.architecture.dualPlaneTitle}</h3>
-              <p className="panel-copy docs-mb-14">{content.architecture.dualPlaneLead}</p>
-              <div className="docs-table-wrap">
-                <table className="docs-spec-table">
-                  <thead>
-                    <tr>
-                      {content.architecture.dualPlaneHeaders.map((h) => (
-                        <th key={h}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {content.architecture.dualPlaneRows.map((row) => (
-                      <tr key={row[0]}>
-                        <td className="docs-td-strong">{row[0]}</td>
-                        <td>{row[1]}</td>
-                        <td>{row[2]}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
               <h3 className="docs-sub-heading">{content.architecture.routesTitle}</h3>
               <div className="docs-route-grid">
                 {content.architecture.routes.map((route) => (
                   <div key={route.order} className="docs-step-card">
                     <div className="docs-route-head">
-                      <span className="docs-step-num mono">{route.order}</span>
+                      <span className="docs-step-num">{route.order}</span>
                       <span className="docs-chip mono">{route.rtt}</span>
                     </div>
                     <h3>{route.title}</h3>
@@ -828,31 +703,24 @@ export function DocsPage({
                   </div>
                 ))}
               </div>
-            </section>
 
-            {/* 05. COMPATIBILITY MATRIX & HARDWARE BENCHMARKS */}
-            <section id="compatibility" className="docs-section">
-              <SectionHead
-                eyebrow={content.compatibility.eyebrow}
-                title={content.compatibility.heading}
-                lead={content.compatibility.lead}
-              />
-
+              <h3 className="docs-sub-heading">{content.architecture.compatTitle}</h3>
+              <p className="panel-copy docs-mb-14">{content.architecture.compatLead}</p>
               <div className="docs-table-wrap">
                 <table className="docs-spec-table">
                   <thead>
                     <tr>
-                      {content.compatibility.matrixHeaders.map((h) => (
+                      {content.architecture.compatHeaders.map((h) => (
                         <th key={h}>{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {content.compatibility.matrixRows.map((row) => (
+                    {content.architecture.compatRows.map((row) => (
                       <tr key={row.platform}>
                         <td className="docs-td-strong">{row.platform}</td>
                         <td>
-                          <span className={`docs-status-pill is-${row.tone} mono`}>
+                          <span className={`docs-status-pill is-${row.tone}`}>
                             {row.status}
                           </span>
                         </td>
@@ -862,45 +730,12 @@ export function DocsPage({
                   </tbody>
                 </table>
               </div>
-
-              <h3 className="docs-sub-heading">{content.compatibility.benchTitle}</h3>
-              <p className="panel-copy docs-mb-14">{content.compatibility.benchLead}</p>
-              <div className="docs-table-wrap">
-                <table className="docs-spec-table">
-                  <thead>
-                    <tr>
-                      {content.compatibility.benchHeaders.map((h) => (
-                        <th key={h}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {content.compatibility.benchRows.map((row) => (
-                      <tr key={row[0]}>
-                        <td className="docs-td-strong mono">{row[0]}</td>
-                        <td className="mono docs-td-mono">{row[1]}</td>
-                        <td className="mono docs-td-mono">{row[2]}</td>
-                        <td className="mono docs-td-mono">{row[3]}</td>
-                        <td className="mono docs-td-mono">{row[4]}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="docs-mt-16">
-                <Callout data={content.compatibility.benchNote} />
-              </div>
             </section>
 
-            {/* 06. COMPARISON TABLE */}
+            {/* 05. COMPARISON */}
             <section id="compare" className="docs-section">
               <div className="docs-section-head">
-                <span className="docs-section-eyebrow mono">{content.compare.eyebrow}</span>
-                <div className="adv-subhead">
-                  <h2 className="adv-title">{adv.compareHeading}</h2>
-                  <span className="mono adv-kicker">{adv.compareKicker}</span>
-                </div>
+                <h2 className="adv-title">{adv.compareHeading}</h2>
               </div>
 
               <div className="compare-table-wrap">
@@ -927,32 +762,33 @@ export function DocsPage({
               </div>
             </section>
 
-            {/* 07. CRYPTOGRAPHY & PROTOCOL */}
-            <section id="security" className="docs-section">
+            {/* 06. PRIVACY & OPTIONAL SELF-HOSTED RELAY */}
+            <section id="relay" className="docs-section">
+              <span id="security" />
               <SectionHead
-                eyebrow={content.security.eyebrow}
-                title={content.security.heading}
-                lead={content.security.lead}
+                title={content.relay.heading}
+                lead={content.relay.lead}
               />
 
-              <div className="docs-card-grid">
-                {content.security.kdfSteps.map((s) => (
-                  <div key={s.step} className="docs-feature-card">
-                    <div className="panel-title-row">
-                      <KeyRound size={15} color="var(--accent)" />
-                      <h3>{s.step}</h3>
-                    </div>
-                    <p>{s.detail}</p>
+              <div className="docs-steps-grid">
+                {content.relay.privacyCards.map((card) => (
+                  <div key={card.title} className="docs-step-card">
+                    <h3>{card.title}</h3>
+                    <p>{card.desc}</p>
                   </div>
                 ))}
+              </div>
+
+              <div className="docs-mt-16">
+                <Callout data={content.relay.disclosure} />
               </div>
 
               <div className="adv-col-panel docs-mt-20">
                 <div className="panel-title-row">
                   <ShieldCheck size={16} color="var(--text-1)" />
-                  <h3>{adv.secHeading}</h3>
+                  <h3>{content.relay.labTitle}</h3>
                 </div>
-                <p className="panel-copy">{adv.secCopy}</p>
+                <p className="panel-copy">{content.relay.labDesc}</p>
 
                 <div className="crypto-lab">
                   <div className="crypto-row">
@@ -966,70 +802,17 @@ export function DocsPage({
                       <span>{adv.regenKey}</span>
                     </button>
                   </div>
-                  <div className="docs-derived-grid mono">
-                    <div>
-                      <span>{content.security.masterLabel}</span>
-                      <strong>{derived.masterHex.slice(0, 24)}…</strong>
-                    </div>
-                    <div>
-                      <span>{content.security.namespaceLabel}</span>
-                      <strong>{derived.namespaceHex.slice(0, 24)}…</strong>
-                    </div>
-                    <div>
-                      <span>{content.security.authLabel}</span>
-                      <strong>{derived.authHex.slice(0, 24)}…</strong>
-                    </div>
+                  <div className="crypto-hash mono">
+                    <span>{adv.roomHashLabel}</span>
+                    <strong>{roomHash.slice(0, 28)}…</strong>
                   </div>
-                  <p className="docs-lab-footnote">{content.security.labNote}</p>
                 </div>
               </div>
 
-              <h3 className="docs-sub-heading">{content.security.portsTitle}</h3>
-              <div className="docs-table-wrap">
-                <table className="docs-spec-table">
-                  <thead>
-                    <tr>
-                      {content.security.portsHeaders.map((h) => (
-                        <th key={h}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {content.security.portsRows.map((row) => (
-                      <tr key={row[0]}>
-                        <td className="docs-td-strong mono">{row[0]}</td>
-                        <td className="mono docs-td-mono">{row[1]}</td>
-                        <td>{row[2]}</td>
-                        <td>{row[3]}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <h3 className="docs-sub-heading">{content.relay.relayGuideHeading}</h3>
+              <p className="panel-copy docs-mb-14">{content.relay.relayGuideLead}</p>
 
-              <div className="docs-mt-16">
-                <Callout data={content.security.relayDisclosure} />
-              </div>
-            </section>
-
-            {/* 08. SELF-HOSTED BLIND RELAY RUNBOOK */}
-            <section id="relay" className="docs-section">
-              <SectionHead
-                eyebrow={content.relay.eyebrow}
-                title={content.relay.heading}
-                lead={content.relay.lead}
-              />
-
-              <div className="docs-specs-strip">
-                {content.relay.specs.map((item) => (
-                  <div key={item.label} className="docs-spec-chip-box">
-                    <span>{item.label}</span>
-                    <strong className="mono">{item.value}</strong>
-                  </div>
-                ))}
-              </div>
-
-              <div className="docs-seg-tabs docs-mt-20" role="tablist" aria-label={content.relay.heading}>
+              <div className="docs-seg-tabs" role="tablist" aria-label={content.relay.relayGuideHeading}>
                 {content.relay.tabs.map((tab) => {
                   const selected = tab.id === relayTab;
                   return (
@@ -1090,10 +873,9 @@ export function DocsPage({
               </AnimatePresence>
             </section>
 
-            {/* 09. TROUBLESHOOTING & FAQ ACCORDION */}
+            {/* 07. TROUBLESHOOTING & FAQ ACCORDION */}
             <section id="faq" className="docs-section">
               <SectionHead
-                eyebrow={content.faq.eyebrow}
                 title={content.faq.heading}
                 lead={content.faq.lead}
               />
