@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto",
+    "crates/core-proto",
+    "crates/p2p",
+    "crates/relay-server",
+    "crates/transport",
+    "crates/input-map",
+    "crates/clipboard",
+    "crates/host-proto",
+    "crates/host-mac",
+    "crates/host-win",
+    "crates/sidecar",
+    "crates/moonlight-sys",
+    "crates/moonlight-client",
+    "crates/render-mac",
+    "crates/render-win",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.2.10"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/PineappleEater/FastDesk"
+homepage = "https://fastdesk.pages.dev"
+description = "120Hz HEVC 10-bit 4:4:4 cross-platform remote desktop with zero-copy GPU rendering and direct-first P2P encryption"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 16
+lto = false
+incremental = false

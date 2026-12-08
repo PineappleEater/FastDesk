@@ -1,0 +1,3 @@
+# Fast parallel linkers to cut release link latency on Windows & Linux
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

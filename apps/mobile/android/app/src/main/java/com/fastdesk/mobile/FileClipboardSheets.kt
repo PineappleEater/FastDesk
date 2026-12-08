@@ -1,0 +1,347 @@
+package com.fastdesk.mobile
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FileTransferSheet(
+    hostName: String,
+    baseUrl: String,
+    trustToken: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentPath by remember { mutableStateOf("::desktop") }
+    var listing by remember { mutableStateOf<RemoteDirListing?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    fun loadDir(path: String) {
+        currentPath = path
+        scope.launch {
+            loading = true
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.sidecarListFiles(baseUrl, trustToken, path)
+            }
+            val parsed = runCatching {
+                NativeCore.json.decodeFromString(RemoteDirListing.serializer(), raw)
+            }.getOrNull()
+            if (parsed?.ok == true) {
+                listing = parsed
+                statusMsg = null
+            } else {
+                statusMsg = parsed?.error ?: "读取目录失败"
+            }
+            loading = false
+        }
+    }
+
+    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val fileName = resolveFileName(context, uri)
+            val bytes = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } ?: return@launch
+            statusMsg = "正在上传 $fileName..."
+            val targetDir = listing?.current_dir ?: "::desktop"
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.sidecarUploadFile(baseUrl, trustToken, targetDir, fileName, bytes)
+            }
+            val res = runCatching {
+                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+            }.getOrNull()
+            statusMsg = if (res?.ok == true) "已上传 $fileName" else (res?.error ?: "上传失败")
+            loadDir(targetDir)
+        }
+    }
+
+    LaunchedEffect(Unit) { loadDir("::desktop") }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 380.dp, max = 600.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("文件传输 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Button(onClick = { uploadLauncher.launch(arrayOf("*/*")) }) {
+                    Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("上传文件")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("桌面" to "::desktop", "下载" to "::downloads", "文档" to "::documents").forEach { (lbl, p) ->
+                    FilterChip(
+                        selected = currentPath == p,
+                        onClick = { loadDir(p) },
+                        label = { Text(lbl, fontSize = 12.sp) }
+                    )
+                }
+                listing?.parent_dir?.let { parent ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { loadDir(parent) },
+                        label = { Text("上一级", fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            listing?.current_dir?.let {
+                Text(
+                    it,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+
+            if (loading) {
+                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                    items(listing?.entries ?: emptyList(), key = { it.path }) { entry ->
+                        ListItem(
+                            headlineContent = { Text(entry.name, maxLines = 1) },
+                            supportingContent = { Text(entry.formattedSize(), fontSize = 12.sp) },
+                            leadingContent = {
+                                Icon(
+                                    if (entry.is_dir) Icons.Outlined.Folder else Icons.Outlined.Description,
+                                    contentDescription = null
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    if (entry.is_dir) Icons.Outlined.ChevronRight else Icons.Outlined.Download,
+                                    contentDescription = null
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                if (entry.is_dir) {
+                                    loadDir(entry.path)
+                                } else {
+                                    scope.launch {
+                                        statusMsg = "正在拉取 ${entry.name}..."
+                                        val bytes = withContext(Dispatchers.IO) {
+                                            NativeCore.sidecarDownloadFile(baseUrl, trustToken, entry.path)
+                                        }
+                                        if (bytes != null) {
+                                            val safeName = File(entry.name.replace('\\', '/')).name.ifBlank { "download.bin" }
+                                            val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                                ?: context.cacheDir
+                                            val dest = File(outDir, safeName)
+                                            withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
+                                            statusMsg = "已保存至下载目录: ${dest.name} (${entry.formattedSize()})"
+                                        } else {
+                                            statusMsg = "下载失败，请检查远端文件权限或网络连接"
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (statusMsg != null) {
+                Text(
+                    statusMsg ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+private fun resolveFileName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) {
+            return cursor.getString(idx)
+        }
+    }
+    return uri.lastPathSegment ?: "upload.bin"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ClipboardSyncSheet(
+    hostName: String,
+    baseUrl: String,
+    trustToken: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var composeText by remember { mutableStateOf("") }
+    var lastSha by remember { mutableStateOf("") }
+    var remotePreview by remember { mutableStateOf<String?>(null) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("剪贴板同步 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip
+                        val txt = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        } else {
+                            ""
+                        }
+                        if (txt.isEmpty()) {
+                            statusMsg = "本机剪贴板为空"
+                            return@Button
+                        }
+                        scope.launch {
+                            val raw = withContext(Dispatchers.IO) {
+                                NativeCore.sidecarPushClipboardText(baseUrl, trustToken, txt)
+                            }
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                            }.getOrNull()
+                            statusMsg = if (res?.ok == true) "已推送本机文本到桌面" else (res?.error ?: "推送失败")
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("发送本机剪贴板", fontSize = 12.sp)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val raw = withContext(Dispatchers.IO) {
+                                NativeCore.sidecarGetClipboard(baseUrl, trustToken, lastSha)
+                            }
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(ClipboardGetResp.serializer(), raw)
+                            }.getOrNull()
+                            if (res?.ok == true && res.changed && res.payload != null) {
+                                lastSha = res.payload.sha256
+                                val txt = res.payload.text
+                                if (txt != null) {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("FastDesk", txt))
+                                    remotePreview = txt
+                                    statusMsg = "已拉取远端文本到本机"
+                                } else {
+                                    remotePreview = "[远端图片]"
+                                    statusMsg = "收到远端图片剪贴板"
+                                }
+                            } else {
+                                statusMsg = "远端剪贴板无新变化"
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("拉取桌面剪贴板", fontSize = 12.sp)
+                }
+            }
+
+            OutlinedTextField(
+                value = composeText,
+                onValueChange = { composeText = it },
+                label = { Text("输入文本直接推送至远端") },
+                trailingIcon = {
+                    TextButton(
+                        onClick = {
+                            val txt = composeText
+                            scope.launch {
+                                val raw = withContext(Dispatchers.IO) {
+                                    NativeCore.sidecarPushClipboardText(baseUrl, trustToken, txt)
+                                }
+                                val res = runCatching {
+                                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                }.getOrNull()
+                                if (res?.ok == true) {
+                                    composeText = ""
+                                    statusMsg = "已推送文本"
+                                } else {
+                                    statusMsg = res?.error ?: "推送文本失败"
+                                }
+                            }
+                        },
+                        enabled = composeText.isNotEmpty()
+                    ) {
+                        Text("发送")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (remotePreview != null) {
+                Surface(tonalElevation = 1.dp, shape = MaterialTheme.shapes.medium) {
+                    Text(
+                        remotePreview ?: "",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4
+                    )
+                }
+            }
+
+            if (statusMsg != null) {
+                Text(
+                    statusMsg ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}

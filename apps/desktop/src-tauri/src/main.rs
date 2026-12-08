@@ -1,0 +1,8794 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod routing;
+mod sidecar_client;
+mod updater;
+
+use base64::Engine;
+use fastdesk_moonlight_client::{
+    cancel_session, clear_pinned_cert, fetch_server_info_with_https, generate_pin,
+    is_cert_pin_mismatch, launch_desktop_session_with_https, pair_with_host_with_https,
+    resume_or_launch_desktop_session_with_https, HostServerInfo,
+};
+use fastdesk_p2p::crypto::{
+    assess_passphrase_strength, decrypt_meta, derive_workspace_keys, encrypt_meta,
+    generate_hex_secret, generate_random_passphrase, PassphraseStrength, QrPairingPayload,
+    RelayConfigPayload,
+};
+use fastdesk_p2p::rendezvous::verify_invite_and_quota_via;
+use fastdesk_p2p::tunnel::{TunnelBridge, TunnelDialMode};
+use fastdesk_p2p::{detect_local_media_status, P2pRuntime};
+use fastdesk_proto::{
+    DisplayMode, HiddenPeer, KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset,
+    RemoteDisplayInfo, RouteCandidate, RouteKind, StreamConfig, StreamTelemetry, WorkspaceConfig,
+};
+use fastdesk_transport::{
+    discover_tailscale_peers, get_tailscale_relay_summary, inspect_live_tailscale_peer,
+    merge_discovered_peers_with_prefs, probe_fast_lan_candidate_verified, probe_host_media,
+    probe_single_tailscale_peer, select_best_route,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sidecar_client::ClipHistoryEntry;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write as IoWrite};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[cfg(target_os = "macos")]
+use fastdesk_render_mac::{
+    get_main_screen_pixels, probe_local_decoder_caps,
+    send_special_combo as native_send_special_combo,
+    set_nswindow_appearance as set_native_window_appearance, stop_moonlight_sync,
+    MacAuxStreamHandle as NativeAuxStreamHandle, MacStreamHandle as NativeStreamHandle,
+};
+
+#[cfg(target_os = "windows")]
+use fastdesk_render_win::{
+    get_main_screen_pixels, probe_local_decoder_caps,
+    send_special_combo as native_send_special_combo, set_native_window_appearance,
+    stop_moonlight_sync, WinAuxStreamHandle as NativeAuxStreamHandle,
+    WinStreamHandle as NativeStreamHandle,
+};
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type PendingDisplayReply = (
+    u32,
+    u32,
+    u32,
+    DisplayMode,
+    Option<u32>,
+    String,
+    Vec<RemoteDisplayInfo>,
+);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct ActiveCoreSession {
+    client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+    host_ep_id: String,
+    owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
+    spec: Mutex<fastdesk_core_proto::control::StreamSpec>,
+    fec_pinned: AtomicBool,
+    displays: Mutex<Vec<RemoteDisplayInfo>>,
+    active_display_id: Mutex<String>,
+    stop: Arc<AtomicBool>,
+    pending_unlock: Mutex<Option<tokio::sync::oneshot::Sender<(bool, String)>>>,
+    pending_display: Mutex<Option<tokio::sync::oneshot::Sender<PendingDisplayReply>>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct ActiveAuxDisplay {
+    display_id: String,
+    handle: NativeAuxStreamHandle,
+    client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+    owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
+    stop: Arc<AtomicBool>,
+}
+
+struct ActiveSessionMeta {
+    session_id: u64,
+    peer_name: String,
+    raw_target: String,
+    host_ip: String,
+    https_port: u16,
+    sidecar_ip: String,
+    sidecar_port: u16,
+    remote_media_port: u16,
+    remote_sidecar_port: u16,
+    clip_stop: Arc<AtomicBool>,
+    monitor_stop: Arc<AtomicBool>,
+    last_privacy: bool,
+    current_config: StreamConfig,
+    link_mode: String,
+    _relay_region: String,
+    active_route_kind: RouteKind,
+    active_route_label: String,
+    active_rtt_ms: Option<u32>,
+    last_switch_at: Instant,
+    _bridge: Option<Arc<TunnelBridge>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    core: Option<Arc<ActiveCoreSession>>,
+}
+
+#[derive(Clone, Serialize)]
+struct BetterRouteEvent {
+    route_kind: RouteKind,
+    route_label: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    current_label: String,
+    current_rtt_ms: Option<u32>,
+    detail: String,
+}
+
+#[derive(Clone, Serialize)]
+struct RouteSwitchedEvent {
+    route_kind: RouteKind,
+    route_label: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    bitrate_kbps: u32,
+    auto_triggered: bool,
+    seamless: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct PortForwardInfo {
+    id: String,
+    host_ip: String,
+    local_port: u16,
+    remote_port: u16,
+    active: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct ConnectStepItem {
+    idx: u8,
+    label: String,
+    state: String, // "pending" | "active" | "done" | "error"
+    ms: Option<u64>,
+    meta: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ConnectStageEvent {
+    session_seq: u64,
+    stage: u8,
+    status: String, // "running" | "done" | "error"
+    percent: u8,
+    elapsed_ms: u64,
+    host_name: String,
+    local_name: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    protocol_line: String,
+    steps: Vec<ConnectStepItem>,
+}
+
+static CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+static PEER_PROBE_TIMES: std::sync::OnceLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::OnceLock::new();
+
+fn record_peer_probe_time(norm_name: &str) {
+    if let Ok(mut map) = PEER_PROBE_TIMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.insert(norm_name.to_string(), Instant::now());
+    }
+}
+
+fn is_peer_probe_fresh(norm_name: &str, max_age: Duration) -> bool {
+    PEER_PROBE_TIMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|m| m.get(norm_name).copied())
+        .map(|t| t.elapsed() <= max_age)
+        .unwrap_or(false)
+}
+
+fn is_loopback_target(raw: &str) -> bool {
+    let clean = raw.trim().trim_matches(&['[', ']'][..]);
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_unspecified(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| v4.is_loopback() || v4.is_unspecified())
+                    .unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
+fn apply_selected_route(dev: &mut PeerDevice, best: RouteCandidate) {
+    if !best.target.is_empty() {
+        dev.ip = best.target;
+    }
+    dev.link_mode = best.link_mode;
+    dev.rtt_ms = best.rtt_ms;
+    dev.transport_kind = match best.kind {
+        RouteKind::Tailscale => "Tailscale".into(),
+        RouteKind::LanDirect => "LAN".into(),
+        RouteKind::P2pDirect => "P2P".into(),
+        RouteKind::P2pRelay => "Relay".into(),
+        RouteKind::Auto => dev.transport_kind.clone(),
+    };
+    if !best.relay_region.is_empty() {
+        dev.relay_region = best.relay_region;
+    }
+    if best.media_port > 0 {
+        dev.media_port = best.media_port;
+    }
+    if best.sidecar_port > 0 {
+        dev.sidecar_port = best.sidecar_port;
+    }
+}
+
+struct PortForwardProc {
+    info: PortForwardInfo,
+    child: Child,
+}
+
+struct AppState {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    stream: Mutex<Option<NativeStreamHandle>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    aux_windows: Mutex<HashMap<String, ActiveAuxDisplay>>,
+    session_op_lock: tauri::async_runtime::Mutex<()>,
+    meta: Mutex<Option<ActiveSessionMeta>>,
+    peer_links: Mutex<HashMap<String, (String, String)>>,
+    peer_catalog: Mutex<HashMap<String, PeerDevice>>,
+    workspace_cfg: Mutex<WorkspaceConfig>,
+    p2p: tokio::sync::Mutex<Option<Arc<P2pRuntime>>>,
+    theme_mode: Mutex<i32>,
+    clip_paused: Arc<AtomicBool>,
+    clip_history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    host_muted: Mutex<bool>,
+    auto_lock_on_disconnect: Mutex<bool>,
+    hide_local_cursor: Mutex<Option<bool>>,
+    port_forwards: Mutex<HashMap<u16, PortForwardProc>>,
+    local_sidecar: Mutex<Option<Child>>,
+    #[cfg(target_os = "macos")]
+    local_mac_host: Mutex<Option<Arc<fastdesk_host_mac::MacHostHandle>>>,
+    #[cfg(target_os = "macos")]
+    local_mac_core: Mutex<
+        Option<Arc<fastdesk_core_proto::session::CoreHostServer<fastdesk_host_mac::MacCoreBackend>>>,
+    >,
+    local_sidecar_token: Mutex<Option<String>>,
+    update_in_progress: AtomicBool,
+    exiting: AtomicBool,
+    tray_status: Mutex<Option<MenuItem<tauri::Wry>>>,
+    tray_autostart: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
+impl AppState {
+    fn take_stop_meta_full(&self) -> Option<ActiveSessionMeta> {
+        if let Ok(mut g) = self.meta.lock() {
+            if let Some(m) = g.take() {
+                m.clip_stop.store(true, Ordering::Relaxed);
+                m.monitor_stop.store(true, Ordering::Relaxed);
+                return Some(m);
+            }
+        }
+        None
+    }
+}
+
+impl Drop for AppState {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.port_forwards.lock() {
+            for (_, mut p) in map.drain() {
+                let _ = p.child.kill();
+                let _ = p.child.wait();
+            }
+        }
+        if let Ok(mut sc) = self.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(mut mh) = self.local_mac_host.lock() {
+            let _ = mh.take();
+        }
+    }
+}
+
+fn workspace_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("FastDesk")
+        .join("workspace.json")
+}
+
+fn load_workspace_config() -> WorkspaceConfig {
+    let p = workspace_config_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(mut cfg) = serde_json::from_str::<WorkspaceConfig>(&raw) {
+            cfg.preferred_codec = fastdesk_core_proto::control::StreamSpec::normalize_preferred_codec(
+                &cfg.preferred_codec,
+            )
+            .to_string();
+            cfg.chroma_profile = fastdesk_core_proto::control::StreamSpec::normalize_chroma_profile(
+                &cfg.chroma_profile,
+            )
+            .to_string();
+            cfg.fec_group_size =
+                fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(
+                    cfg.fec_group_size,
+                );
+            if cfg.passphrase.trim().is_empty() {
+                cfg.passphrase = generate_random_passphrase();
+                let _ = persist_workspace_config(&cfg);
+            }
+            return cfg;
+        }
+    }
+    let mut cfg = WorkspaceConfig::default();
+    cfg.passphrase = generate_random_passphrase();
+    cfg.host_mode_enabled = true;
+    let _ = persist_workspace_config(&cfg);
+    cfg
+}
+
+fn default_sidecar_config_path() -> PathBuf {
+    if let Ok(p) = std::env::var("FASTDESK_SIDECAR_CONFIG") {
+        return PathBuf::from(p);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+        let prog_path = PathBuf::from(&pd).join("FastDesk").join("sidecar.json");
+        if prog_path.exists() {
+            return prog_path;
+        }
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FastDesk")
+            .join("sidecar.json")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join("Library/Application Support/FastDesk/sidecar.json")
+    }
+}
+
+fn find_sidecar_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "fastdesk-sidecar.exe"
+    } else {
+        "fastdesk-sidecar"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            // Also check dev workspace `target/{release,debug}/fastdesk-sidecar`
+            for anc in exe.ancestors().skip(1).take(5) {
+                for prof in ["release", "debug"] {
+                    let cand = anc.join(prof).join(bin_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_or_init_sidecar_token(cfg_path: &PathBuf, media_port: u16) -> Option<String> {
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
+            if let Some(tok) = val.get("trust_token").and_then(|v| v.as_str()) {
+                let trimmed = tok.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tok = generate_hex_secret(32);
+    let body = json!({
+        "listen": "127.0.0.1:27995",
+        "trust_token": tok,
+        "workspace_passphrase": "",
+        "rendezvous_url": "",
+        "relay_url": "",
+        "invite_code": "",
+        "media_port": media_port,
+        "enable_lan_mdns": false,
+    });
+    if fs::write(cfg_path, serde_json::to_string_pretty(&body).unwrap_or_default()).is_ok() {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+fn ensure_local_sidecar(state: &AppState) -> Option<String> {
+    let host_enabled = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.host_mode_enabled)
+        .unwrap_or(true);
+    if !host_enabled {
+        #[cfg(target_os = "macos")]
+        if let Ok(mut mh) = state.local_mac_host.lock() {
+            let _ = mh.take();
+        }
+        if let Ok(mut sc) = state.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        return None;
+    }
+
+    let cfg_path = default_sidecar_config_path();
+    let (_, _, media_port) = fastdesk_p2p::detect_local_media_status();
+    let tok = read_or_init_sidecar_token(&cfg_path, media_port)?;
+    if let Ok(mut g) = state.local_sidecar_token.lock() {
+        *g = Some(tok.clone());
+    }
+
+    // On macOS, host ScreenCaptureKit + CGEventPost + TCC permission checks MUST run in-process
+    // inside FastDesk.app (CFBundleExecutable = fastdesk-desktop) so macOS TCC permissions granted
+    // to FastDesk.app apply directly without child-binary identity mismatch!
+    #[cfg(target_os = "macos")]
+    {
+        let need_start = state
+            .local_mac_host
+            .lock()
+            .map(|g| g.is_none())
+            .unwrap_or(false);
+        if need_start && tokio::runtime::Handle::try_current().is_ok() {
+            let (already_ready, _, _) = fastdesk_p2p::detect_local_media_status();
+            if !already_ready {
+                let dev_name = state
+                    .workspace_cfg
+                    .lock()
+                    .map(|c| c.device_name.clone())
+                    .unwrap_or_else(|_| "FastDesk-Mac".into());
+                let host_name = if dev_name.trim().is_empty() {
+                    "FastDesk-Mac".into()
+                } else {
+                    dev_name
+                };
+                match fastdesk_host_mac::MacHostHandle::start_with_pin_token(
+                    host_name,
+                    fastdesk_host_mac::DEFAULT_MAC_HOST_PORT,
+                    Some(tok.clone()),
+                ) {
+                    Ok(h) => {
+                        if let Ok(mut g) = state.local_mac_host.lock() {
+                            *g = Some(Arc::new(h));
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to start in-process macOS native host: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    let addr: SocketAddr = ([127, 0, 0, 1], 27995).into();
+
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(90)).is_ok() {
+        return Some(tok);
+    }
+
+    let mut need_spawn = true;
+    if let Ok(mut sc) = state.local_sidecar.lock() {
+        if let Some(child) = sc.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                need_spawn = false;
+            }
+        }
+    }
+
+    if need_spawn {
+        if let Some(bin) = find_sidecar_binary() {
+            let mut cmd = Command::new(bin);
+            cmd.env("FASTDESK_SIDECAR_CONFIG", &cfg_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if let Ok(child) = cmd.spawn()
+            {
+                if let Ok(mut sc) = state.local_sidecar.lock() {
+                    *sc = Some(child);
+                }
+                for _ in 0..35 {
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
+    Some(tok)
+}
+
+fn persist_workspace_config(cfg: &WorkspaceConfig) -> Result<(), String> {
+    let p = workspace_config_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = p.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("create workspace.json tmp: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("write workspace.json tmp: {e}"))?;
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp, &p).map_err(|e| format!("save workspace.json: {e}"))
+}
+
+fn sanitize_ssh_user(raw: &str) -> Option<String> {
+    let u = raw.trim();
+    if u.is_empty()
+        || u.len() > 64
+        || u.starts_with('-')
+        || !u
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        None
+    } else {
+        Some(u.to_string())
+    }
+}
+
+fn parse_theme_int(theme: &str) -> i32 {
+    match theme.trim().to_lowercase().as_str() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+async fn resolve_ssh_target_async(state: &AppState, ip_or_ep: &str) -> Result<String, String> {
+    let fallback_user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .and_then(|s| sanitize_ssh_user(&s))
+        .unwrap_or_else(|| "user".into());
+
+    let (target_ip, catalog_user, sidecar_port, media_port, peer_name_hint) =
+        if let Ok(parsed_ip) = ip_or_ep.trim().parse::<IpAddr>() {
+            if parsed_ip.is_loopback() || parsed_ip.is_unspecified() {
+                return Err("拒绝连接本机回环地址".into());
+            }
+            let dev_opt = state
+                .peer_catalog
+                .lock()
+                .ok()
+                .and_then(|m| routing::find_peer_in_catalog(&m, ip_or_ep));
+            let user = dev_opt
+                .as_ref()
+                .and_then(|d| d.ssh_user.as_deref())
+                .and_then(sanitize_ssh_user);
+            let sport = dev_opt.as_ref().map(|d| d.sidecar_port).unwrap_or(27995);
+            let mport = dev_opt.as_ref().map(|d| d.media_port).unwrap_or(37989);
+            let hint = dev_opt
+                .as_ref()
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| ip_or_ep.trim().to_string());
+            (parsed_ip.to_string(), user, sport, mport, hint)
+        } else {
+            let dev = state
+                .peer_catalog
+                .lock()
+                .ok()
+                .and_then(|m| routing::find_peer_in_catalog(&m, ip_or_ep))
+                .ok_or_else(|| {
+                    "该主机当前通过加密 P2P 隧道连接且无直连局域网 IP；直连 SSH 请在同一局域网下使用，或直接进入桌面使用内置终端".to_string()
+                })?;
+            let mut chosen_ip: Option<String> = None;
+            for pref_kind in [RouteKind::LanDirect, RouteKind::Tailscale] {
+                if let Some(r) = dev
+                    .routes
+                    .iter()
+                    .find(|r| r.kind == pref_kind && r.available && r.target.parse::<IpAddr>().is_ok())
+                {
+                    if let Ok(ip_addr) = r.target.parse::<IpAddr>() {
+                        if !ip_addr.is_loopback() && !ip_addr.is_unspecified() {
+                            chosen_ip = Some(ip_addr.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            if chosen_ip.is_none() {
+                for addr in &dev.direct_addrs {
+                    let host_ip = addr.split(':').next().unwrap_or("").trim();
+                    if let Ok(IpAddr::V4(v4)) = host_ip.parse::<IpAddr>() {
+                        if v4.is_private() && !v4.is_loopback() {
+                            chosen_ip = Some(v4.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            let ip_str = chosen_ip.ok_or_else(|| {
+                "该主机当前通过加密 P2P 隧道连接且无直连局域网 IP；直连 SSH 请在同一局域网下使用，或直接进入桌面使用内置终端".to_string()
+            })?;
+            let user = dev.ssh_user.as_deref().and_then(sanitize_ssh_user);
+            (ip_str, user, dev.sidecar_port, dev.media_port, dev.name)
+        };
+
+    // If peer_catalog didn't know the remote OS username yet (e.g. Tailscale-only peer or
+    // freshly imported pairing link), query the remote FastDesk Sidecar /v1/health so we NEVER
+    // wrongly send the local Mac username (e.g. `admin`) to a Windows host with a different user!
+    let resolved_user = if let Some(u) = catalog_user {
+        u
+    } else {
+        let mut probed_user: Option<String> = None;
+        if let Ok((sc_ip, sc_port)) =
+            resolve_sidecar_endpoint(state, &peer_name_hint, ip_or_ep, sidecar_port, media_port)
+                .await
+        {
+            if let Some(h) = sidecar_client::fetch_sidecar_health(&sc_ip, sc_port).await {
+                probed_user = h
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .and_then(sanitize_ssh_user);
+            }
+        }
+        if let Some(ref u) = probed_user {
+            if let Ok(mut cat) = state.peer_catalog.lock() {
+                for d in cat.values_mut() {
+                    if d.name.eq_ignore_ascii_case(&peer_name_hint)
+                        || d.ip == target_ip
+                        || d.endpoint_id.as_deref() == Some(ip_or_ep)
+                    {
+                        d.ssh_user = Some(u.clone());
+                    }
+                }
+            }
+        }
+        probed_user.unwrap_or(fallback_user)
+    };
+
+    Ok(format!("{resolved_user}@{target_ip}"))
+}
+
+async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String> {
+    let sidecar_tok = ensure_local_sidecar(state);
+    let mut guard = state.p2p.lock().await;
+    if let Some(rt) = guard.as_ref() {
+        let has_active_stream = state
+            .meta
+            .lock()
+            .ok()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let has_host_conns = rt
+            .active_host_conns
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false);
+        if !has_active_stream && !has_host_conns && rt.physical_bypass_stale() {
+            // Wi-Fi or VPN state changed while idle: rebind iroh onto the fresh physical NIC
+            *guard = None;
+        } else {
+            if sidecar_tok.is_some() {
+                rt.set_local_sidecar_token(sidecar_tok).await;
+                let _ = rt.refresh_local_media_status().await;
+            }
+            return Ok(Arc::clone(rt));
+        }
+    }
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let rt = P2pRuntime::start_with_sidecar(cfg.clone(), sidecar_tok).await?;
+    sync_local_core_host(state, &rt, &cfg).await;
+    *guard = Some(Arc::clone(&rt));
+    Ok(rt)
+}
+
+#[cfg(target_os = "macos")]
+async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &WorkspaceConfig) {
+    use fastdesk_core_proto::session::{CoreHostConfig, CoreHostServer};
+    use fastdesk_p2p::crypto::derive_workspace_keys;
+    use fastdesk_p2p::tunnel::CoreConnDispatcher;
+
+    if !cfg.host_mode_enabled || cfg.passphrase.trim().is_empty() {
+        rt.set_core_dispatcher(None);
+        let existing = state.local_mac_core.lock().ok().and_then(|g| g.clone());
+        if let Some(srv) = existing {
+            srv.set_enabled(false);
+            srv.stop_active_session().await;
+        }
+        return;
+    }
+
+    let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+        rt.set_core_dispatcher(None);
+        return;
+    };
+    let allowed = if cfg.strict_peer_allowlist {
+        Some(cfg.trusted_endpoint_ids.iter().cloned().collect())
+    } else {
+        None
+    };
+    let core_cfg = CoreHostConfig {
+        auth_key: keys.auth_key,
+        allowed_clients: allowed,
+    };
+
+    let srv = {
+        let mut slot = state.local_mac_core.lock().unwrap();
+        if let Some(existing) = slot.as_ref() {
+            existing.update_config(core_cfg);
+            existing.set_enabled(true);
+            Arc::clone(existing)
+        } else {
+            let hn = if cfg.device_name.trim().is_empty() {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("USER"))
+                    .unwrap_or_else(|_| "FastDesk-Mac".into())
+            } else {
+                cfg.device_name.clone()
+            };
+            let backend = Arc::new(fastdesk_host_mac::MacCoreBackend::new(hn));
+            let created = CoreHostServer::new(backend, core_cfg);
+            *slot = Some(Arc::clone(&created));
+            created
+        }
+    };
+
+    let srv_disp = Arc::clone(&srv);
+    let dispatcher: CoreConnDispatcher = Arc::new(move |conn, local_ep| {
+        let s = Arc::clone(&srv_disp);
+        tokio::spawn(async move {
+            s.handle_connection(conn, local_ep).await;
+        });
+    });
+    rt.set_core_dispatcher(Some(dispatcher));
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn sync_local_core_host(_state: &AppState, _rt: &P2pRuntime, _cfg: &WorkspaceConfig) {}
+
+/// Resolve a reachable Sidecar `(ip, port)` for any Sidecar HTTP operation (preview, files,
+/// clipboard, display scale, privacy, system actions). If `target` resolves to a direct LAN/VPN IP
+/// whose host Sidecar binds `127.0.0.1:27995` only (standard on macOS and fresh Windows installs),
+/// transparently falls back to the peer's authenticated Zero-Knowledge P2P tunnel.
+async fn resolve_sidecar_endpoint(
+    state: &AppState,
+    peer_hint: &str,
+    target: &str,
+    sidecar_port: u16,
+    media_port: u16,
+) -> Result<(String, u16), String> {
+    let (eff_ip, eff_sport, _, _, bridge_opt) =
+        resolve_peer_endpoint(state, target, media_port, sidecar_port).await?;
+    if bridge_opt.is_some() || sidecar_client::is_sidecar_online(&eff_ip, eff_sport).await {
+        return Ok((eff_ip, eff_sport));
+    }
+    let ep_id_opt = state.peer_catalog.lock().ok().and_then(|cat| {
+        routing::find_peer_in_catalog(&cat, peer_hint)
+            .or_else(|| routing::find_peer_in_catalog(&cat, target))
+            .or_else(|| routing::find_peer_in_catalog(&cat, &eff_ip))
+            .and_then(|d| d.endpoint_id.clone())
+            .filter(|s| !s.trim().is_empty())
+    });
+    if let Some(ep_id) = ep_id_opt {
+        if let Ok((p2p_ip, p2p_sport, _, _, _)) =
+            resolve_peer_endpoint(state, &ep_id, media_port, sidecar_port).await
+        {
+            return Ok((p2p_ip, p2p_sport));
+        }
+    }
+    Ok((eff_ip, eff_sport))
+}
+
+/// Resolve a managed Sidecar endpoint for zero-browser auto-pairing.
+/// Checks the current route's `(eff_ip, eff_sport)` first; if unreachable (e.g. direct LAN/Tailscale
+/// against a macOS or Windows host whose Sidecar binds `127.0.0.1:27995` only), transparently falls
+/// back to the peer's authenticated Zero-Knowledge P2P tunnel (which auto-injects `X-FastDesk-Token`).
+async fn resolve_managed_sidecar_for_pairing(
+    state: &AppState,
+    peer_hint: &str,
+    eff_ip: &str,
+    eff_sport: u16,
+    media_port: u16,
+) -> Option<(String, u16)> {
+    if sidecar_client::is_sidecar_managed(eff_ip, eff_sport).await {
+        return Some((eff_ip.to_string(), eff_sport));
+    }
+    let ep_id = state.peer_catalog.lock().ok().and_then(|cat| {
+        routing::find_peer_in_catalog(&cat, peer_hint)
+            .or_else(|| routing::find_peer_in_catalog(&cat, eff_ip))
+            .and_then(|d| d.endpoint_id.clone())
+            .filter(|s| !s.trim().is_empty())
+    })?;
+    let (p2p_ip, p2p_sport, _, _, _) =
+        resolve_peer_endpoint(state, &ep_id, media_port, 27995).await.ok()?;
+    if sidecar_client::is_sidecar_managed(&p2p_ip, p2p_sport).await {
+        Some((p2p_ip, p2p_sport))
+    } else {
+        None
+    }
+}
+
+/// Resolve either a direct IP/Tailscale peer or an iroh `EndpointId` to `(effective_ip, sidecar_port, media_port, link_mode, bridge)`.
+async fn resolve_peer_endpoint(
+    state: &AppState,
+    target: &str,
+    media_port: u16,
+    sidecar_port: u16,
+) -> Result<(String, u16, u16, String, Option<Arc<TunnelBridge>>), String> {
+    let trimmed = target.trim();
+    if is_loopback_target(trimmed) {
+        return Err("拒绝访问本机回环地址".into());
+    }
+    if let Ok(parsed) = trimmed.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        // Keep IP unbracketed so moonlight-common-c getaddrinfo() works; HTTP clients bracket IPv6 themselves.
+        let host_fmt = parsed.to_string();
+        let link = state
+            .peer_links
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&host_fmt).or_else(|| m.get(trimmed)).map(|(lm, _)| lm.clone()))
+            .unwrap_or_else(|| "direct".into());
+        return Ok((host_fmt, sidecar_port, media_port, link, None));
+    }
+
+    // Reuse the active session's live bridge ONLY when targeting the active session's iroh EndpointId
+    // (prevents evicting an active RelayOnly/DirectPreferred streaming bridge on utility calls).
+    if let Ok(g) = state.meta.lock() {
+        if let Some(m) = g.as_ref() {
+            if let Some(ref br) = m._bridge {
+                if br.host_endpoint_id == trimmed && !br.is_closed() {
+                    return Ok((
+                        m.host_ip.clone(),
+                        m.sidecar_port,
+                        m.current_config.media_port,
+                        m.link_mode.clone(),
+                        Some(Arc::clone(br)),
+                    ));
+                }
+            }
+        }
+    }
+
+    let rt = ensure_p2p_runtime(state).await?;
+    let (local_ip, link_mode, rtt_ms, bridge) = rt
+        .ensure_tunnel_for_peer(trimmed, media_port, sidecar_port)
+        .await?;
+    let eff_sport = bridge.local_tcp_port(sidecar_port);
+    let eff_mport = bridge.local_tcp_port(media_port);
+    let has_custom_relay = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+    let region_label = if link_mode == "relay" {
+        if has_custom_relay {
+            "custom-relay"
+        } else {
+            "iroh-relay"
+        }
+    } else {
+        "p2p-direct"
+    };
+    if let Ok(mut map) = state.peer_links.lock() {
+        map.insert(trimmed.to_string(), (link_mode.clone(), region_label.into()));
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        for dev in cat.values_mut() {
+            if dev.endpoint_id.as_deref() == Some(trimmed) {
+                let target_kind = if link_mode == "relay" {
+                    RouteKind::P2pRelay
+                } else {
+                    RouteKind::P2pDirect
+                };
+                if let Some(r) = dev.routes.iter_mut().find(|r| r.kind == target_kind) {
+                    r.rtt_ms = rtt_ms;
+                    r.link_mode = link_mode.clone();
+                }
+                if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                    apply_selected_route(dev, best);
+                }
+            }
+        }
+    }
+    Ok((local_ip, eff_sport, eff_mport, link_mode, Some(bridge)))
+}
+
+fn derive_unlock_vault_key(cfg: &WorkspaceConfig) -> Result<[u8; 32], String> {
+    let seed = if !cfg.passphrase.trim().is_empty() {
+        cfg.passphrase.trim().to_string()
+    } else {
+        format!("fastdesk-local-unlock:{}", cfg.device_name)
+    };
+    derive_workspace_keys(&seed).map(|k| k.meta_key)
+}
+
+fn redact_workspace_config(mut cfg: WorkspaceConfig) -> WorkspaceConfig {
+    let redacted: HashMap<String, String> = cfg
+        .peer_unlock_secrets
+        .keys()
+        .map(|k| (k.clone(), "saved".to_string()))
+        .collect();
+    cfg.peer_unlock_secrets = redacted;
+    cfg
+}
+
+fn resolve_peer_unlock_password(
+    cfg: &WorkspaceConfig,
+    candidates: &[&str],
+) -> Option<String> {
+    let key = derive_unlock_vault_key(cfg).ok()?;
+    for raw in candidates {
+        let norm = raw.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        if let Some(ct) = cfg.peer_unlock_secrets.get(&norm) {
+            if let Ok(pw) = decrypt_meta::<String>(&key, ct) {
+                if !pw.is_empty() {
+                    return Some(pw);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn get_workspace_config(state: State<'_, AppState>) -> WorkspaceConfig {
+    redact_workspace_config(state.workspace_cfg.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn save_workspace_config(
+    state: State<'_, AppState>,
+    mut config: WorkspaceConfig,
+) -> Result<WorkspaceConfig, String> {
+    // Validate custom relay_url syntax BEFORE persisting or tearing down the live P2P runtime!
+    let relay_trim = config.relay_url.trim();
+    if !relay_trim.is_empty() {
+        let lower = relay_trim.to_ascii_lowercase();
+        if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+            || reqwest::Url::parse(relay_trim).is_err()
+        {
+            return Err(format!("无效的中继地址（需为合法 http(s):// URL）: {relay_trim}"));
+        }
+    }
+    config.preferred_codec =
+        fastdesk_core_proto::control::StreamSpec::normalize_preferred_codec(&config.preferred_codec)
+            .to_string();
+    config.chroma_profile =
+        fastdesk_core_proto::control::StreamSpec::normalize_chroma_profile(&config.chroma_profile)
+            .to_string();
+    config.fec_group_size =
+        fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(config.fec_group_size);
+    {
+        let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
+        config.peer_unlock_secrets = cfg_guard.peer_unlock_secrets.clone();
+        persist_workspace_config(&config)?;
+        *cfg_guard = config.clone();
+    }
+    let sidecar_tok = ensure_local_sidecar(&state);
+    if let Some(ctrl_tok) = sidecar_tok
+        .clone()
+        .or_else(|| local_sidecar_token_for_control(&state))
+    {
+        let _ = sidecar_client::set_local_host_active(
+            &ctrl_tok,
+            config.host_mode_enabled,
+            !config.host_mode_enabled,
+        )
+        .await;
+    }
+    sync_tray_host_status(&state, config.host_mode_enabled);
+
+    let mut p2p_guard = state.p2p.lock().await;
+    if let Some(rt) = p2p_guard.as_ref() {
+        let prev = rt.cfg.lock().await.clone();
+        if prev.relay_url != config.relay_url
+            || prev.direct_only != config.direct_only
+            || prev.invite_code != config.invite_code
+        {
+            rt.close_all_tunnels().await;
+            rt.close_incoming_host_conns();
+            if let Some(old_rt) = p2p_guard.take() {
+                old_rt.node.endpoint.close().await;
+                drop(old_rt);
+            }
+            let new_rt = P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?;
+            sync_local_core_host(&state, &new_rt, &config).await;
+            *p2p_guard = Some(new_rt);
+        } else {
+            rt.set_local_sidecar_token(sidecar_tok).await;
+            rt.apply_config(config.clone()).await?;
+            sync_local_core_host(&state, rt, &config).await;
+        }
+    } else if !config.passphrase.trim().is_empty() {
+        let new_rt = P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?;
+        sync_local_core_host(&state, &new_rt, &config).await;
+        *p2p_guard = Some(new_rt);
+    }
+
+    Ok(redact_workspace_config(config))
+}
+
+#[tauri::command]
+async fn save_peer_unlock_secret(
+    state: State<'_, AppState>,
+    peer_key: String,
+    password: String,
+) -> Result<WorkspaceConfig, String> {
+    let norm = peer_key.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err("无效的设备标识".into());
+    }
+    // Offload PBKDF2-HMAC-SHA256 (100k iters) + encryption to blocking pool so the main UI
+    // thread NEVER stalls and workspace_cfg mutex is never held across KDF work.
+    let encrypted_opt = if password.is_empty() {
+        None
+    } else {
+        let cfg_snap = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+        let ct = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let vault_key = derive_unlock_vault_key(&cfg_snap)?;
+            encrypt_meta(&vault_key, &password)
+        })
+        .await
+        .map_err(|e| format!("加密任务失败: {e}"))??;
+        Some(ct)
+    };
+    let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+    match encrypted_opt {
+        None => {
+            cfg_guard.peer_unlock_secrets.remove(&norm);
+        }
+        Some(ct) => {
+            cfg_guard.peer_unlock_secrets.insert(norm, ct);
+        }
+    }
+    persist_workspace_config(&cfg_guard)?;
+    Ok(redact_workspace_config(cfg_guard.clone()))
+}
+
+#[tauri::command]
+async fn unlock_remote_desktop(
+    state: State<'_, AppState>,
+    password: Option<String>,
+) -> Result<String, String> {
+    let session_info = {
+        let g = state.meta.lock().map_err(|e| e.to_string())?;
+        g.as_ref().map(|m| {
+            (
+                m.peer_name.clone(),
+                m.raw_target.clone(),
+                m.sidecar_ip.clone(),
+                m.sidecar_port,
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                m.core.clone(),
+            )
+        })
+    }
+    .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+
+    let (peer_name, raw_target, sidecar_ip, sidecar_port, core_opt) = session_info;
+    let pw = match password.filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => {
+            let cfg_snap = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+            let mut candidates: Vec<&str> = Vec::with_capacity(3);
+            if let Some(ref c) = core_opt {
+                candidates.push(c.host_ep_id.as_str());
+            }
+            candidates.push(raw_target.as_str());
+            candidates.push(peer_name.as_str());
+            resolve_peer_unlock_password(&cfg_snap, &candidates)
+                .ok_or_else(|| "尚未为此 Windows 设备保存免密解锁密码，请在设备页或此处输入密码".to_string())?
+        }
+    };
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(core) = core_opt {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut slot) = core.pending_unlock.lock() {
+            *slot = Some(tx);
+        }
+        core.client
+            .send_control(fastdesk_core_proto::control::ControlMessage::UnlockDesktop {
+                password: pw,
+            })
+            .await
+            .map_err(|e| format!("发送 Core 解锁请求失败: {e}"))?;
+        match tokio::time::timeout(Duration::from_secs(12), rx).await {
+            Ok(Ok((true, msg))) => return Ok(msg),
+            Ok(Ok((false, msg))) => return Err(msg),
+            Ok(Err(_)) => return Err("解锁通道已关闭".into()),
+            Err(_) => return Err("等待远端锁屏解锁超时".into()),
+        }
+    }
+
+    if !sidecar_ip.is_empty() && sidecar_port > 0 {
+        return sidecar_client::unlock_remote_desktop(&sidecar_ip, sidecar_port, &pw).await;
+    }
+    Err("当前会话不支持免密解锁（未建立 Sidecar 或 Core 通道）".into())
+}
+
+#[tauri::command]
+fn generate_workspace_passphrase() -> String {
+    generate_random_passphrase()
+}
+
+#[tauri::command]
+fn assess_passphrase(passphrase: String) -> PassphraseStrength {
+    assess_passphrase_strength(&passphrase)
+}
+
+#[tauri::command]
+async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    if cfg.passphrase.trim().is_empty() {
+        return Err("请先设置或生成工作区密钥".into());
+    }
+    let (peer_ep, peer_name, peer_os, peer_addrs, peer_mport, peer_sport) =
+        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+            let ann = rt.local_announcement().await;
+            let os_s = match ann.os {
+                OsKind::MacOS => "macos",
+                OsKind::Windows => "windows",
+                OsKind::Linux => "linux",
+                OsKind::Unknown => "unknown",
+            };
+            (
+                ann.endpoint_id,
+                ann.hostname,
+                os_s.to_string(),
+                ann.direct_addrs,
+                ann.media_port,
+                ann.sidecar_port,
+            )
+        } else {
+            (String::new(), cfg.device_name.clone(), String::new(), Vec::new(), 37989, 27995)
+        };
+
+    let payload = QrPairingPayload {
+        v: 1,
+        passphrase: cfg.passphrase,
+        rendezvous_url: cfg.rendezvous_url,
+        relay_url: cfg.relay_url,
+        invite_code: cfg.invite_code,
+        peer_endpoint_id: peer_ep,
+        peer_name,
+        peer_os,
+        peer_direct_addrs: peer_addrs,
+        peer_media_port: peer_mport,
+        peer_sidecar_port: peer_sport,
+    };
+    payload.encode_uri()
+}
+
+#[tauri::command]
+async fn import_workspace_qr(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<WorkspaceConfig, String> {
+    // Allow users to paste an entire chat message (e.g. from WeChat/QQ/Slack) containing fastdesk://...
+    let extracted = if let Some(idx) = uri.find("fastdesk://") {
+        uri[idx..]
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '》' | '」' | '）' | ')')
+            })
+            .next()
+            .unwrap_or(uri.trim())
+            .to_string()
+    } else {
+        uri.trim().to_string()
+    };
+    let parsed = QrPairingPayload::decode_uri_or_json(&extracted)?;
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.passphrase = parsed.passphrase;
+    if !parsed.rendezvous_url.trim().is_empty() {
+        cfg.rendezvous_url = parsed.rendezvous_url;
+    }
+    if !parsed.relay_url.trim().is_empty() {
+        cfg.relay_url = parsed.relay_url;
+    }
+    if !parsed.invite_code.trim().is_empty() {
+        cfg.invite_code = parsed.invite_code;
+    }
+    let ep = parsed.peer_endpoint_id.trim().to_string();
+    if !ep.is_empty() {
+        let os_kind = match parsed.peer_os.trim().to_lowercase().as_str() {
+            "macos" => OsKind::MacOS,
+            "windows" => OsKind::Windows,
+            "linux" => OsKind::Linux,
+            _ => OsKind::Unknown,
+        };
+        let peer_name_clean = if parsed.peer_name.trim().is_empty() {
+            "Paired-Device".to_string()
+        } else {
+            parsed.peer_name.trim().to_string()
+        };
+        cfg.known_peers.retain(|p| p.endpoint_id != ep);
+        cfg.hidden_peers.retain(|h| {
+            let ep_match = h
+                .endpoint_id
+                .as_deref()
+                .map(|he| he.eq_ignore_ascii_case(&ep))
+                .unwrap_or(false);
+            let name_match = h.name.eq_ignore_ascii_case(&peer_name_clean);
+            !(ep_match || name_match)
+        });
+        cfg.known_peers.push(KnownPeer {
+            endpoint_id: ep.clone(),
+            name: peer_name_clean,
+            os: os_kind,
+            direct_addrs: parsed.peer_direct_addrs,
+            relay_url: if cfg.relay_url.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.relay_url.clone())
+            },
+            media_port: if parsed.peer_media_port > 0 {
+                parsed.peer_media_port
+            } else {
+                37989
+            },
+            sidecar_port: if parsed.peer_sidecar_port > 0 {
+                parsed.peer_sidecar_port
+            } else {
+                27995
+            },
+            ssh_user: None,
+        });
+        if !cfg.trusted_endpoint_ids.iter().any(|x| x == &ep) {
+            cfg.trusted_endpoint_ids.push(ep);
+        }
+    }
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn import_relay_uri(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<WorkspaceConfig, String> {
+    // Allow users to paste an entire chat message containing fastdesk://relay?data=...
+    let extracted = if let Some(idx) = uri.find("fastdesk://relay") {
+        uri[idx..]
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '》' | '」' | '）' | ')')
+            })
+            .next()
+            .unwrap_or(uri.trim())
+            .to_string()
+    } else {
+        uri.trim().to_string()
+    };
+    let parsed = RelayConfigPayload::decode_uri_or_json(&extracted)?;
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.relay_url = parsed.relay_url.trim().to_string();
+    if !parsed.rendezvous_url.trim().is_empty() {
+        cfg.rendezvous_url = parsed.rendezvous_url.trim().to_string();
+    }
+    if !parsed.access_token.trim().is_empty() {
+        cfg.invite_code = parsed.access_token.trim().to_string();
+    }
+    cfg.direct_only = false;
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+fn export_relay_uri(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    if cfg.relay_url.trim().is_empty() {
+        return Err("当前未配置私有中继服务器".into());
+    }
+    let payload = RelayConfigPayload {
+        v: 1,
+        relay_url: cfg.relay_url.trim().to_string(),
+        rendezvous_url: cfg.rendezvous_url.trim().to_string(),
+        access_token: cfg.invite_code.trim().to_string(),
+        region_label: String::new(),
+    };
+    payload.encode_uri()
+}
+
+#[tauri::command]
+async fn get_local_host_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let _ = ensure_local_sidecar(&state);
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let rt_opt = state.p2p.lock().await.clone();
+    let endpoint_id = rt_opt.as_ref().map(|rt| rt.canonical_host_endpoint_id());
+    let direct_addrs = rt_opt
+        .as_ref()
+        .map(|rt| rt.node.direct_addrs())
+        .unwrap_or_default();
+
+    let health = sidecar_client::fetch_sidecar_health("127.0.0.1", 27995).await;
+    let sidecar_ready = health.is_some();
+    #[cfg(target_os = "macos")]
+    let (screen_recording_granted, accessibility_granted) = (
+        fastdesk_host_mac::has_screen_recording_permission(),
+        fastdesk_host_mac::has_accessibility_permission(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (screen_recording_granted, accessibility_granted) = (
+        health
+            .as_ref()
+            .and_then(|h| h.get("screen_recording_granted").and_then(|v| v.as_bool()))
+            .unwrap_or(true),
+        health
+            .as_ref()
+            .and_then(|h| h.get("accessibility_granted").and_then(|v| v.as_bool()))
+            .unwrap_or(true),
+    );
+    let (media_ready, media_engine, media_port) = if let Some(ref rt) = rt_opt {
+        rt.refresh_local_media_status().await
+    } else {
+        tauri::async_runtime::spawn_blocking(detect_local_media_status)
+            .await
+            .unwrap_or((false, "none", 37989))
+    };
+    let tailscale_detected = tauri::async_runtime::spawn_blocking(|| {
+        fastdesk_transport::get_tailscale_relay_summary().1
+    })
+    .await
+    .unwrap_or(false);
+    let bypass_report = tauri::async_runtime::spawn_blocking(
+        fastdesk_transport::net_bypass::inspect_network_bypass,
+    )
+    .await
+    .unwrap_or_default();
+    let autostart_enabled = tauri::async_runtime::spawn_blocking(is_autostart_enabled)
+        .await
+        .unwrap_or(false);
+    let bound_physical_nic = rt_opt
+        .as_ref()
+        .and_then(|rt| rt.node.bound_physical_nic.clone())
+        .or_else(|| bypass_report.primary_nic.as_ref().map(|n| n.friendly_name.clone()));
+    let bound_physical_ip = rt_opt
+        .as_ref()
+        .and_then(|rt| rt.node.bound_physical_ip.map(|ip| ip.to_string()))
+        .or_else(|| bypass_report.primary_nic.as_ref().map(|n| n.ip.to_string()));
+    Ok(json!({
+        "host_mode_enabled": cfg.host_mode_enabled,
+        "os": std::env::consts::OS,
+        "endpoint_id": endpoint_id,
+        "direct_addrs": direct_addrs,
+        "sidecar_ready": sidecar_ready,
+        "media_ready": media_ready,
+        "media_engine": media_engine,
+        "media_port": media_port,
+        "screen_recording_granted": screen_recording_granted,
+        "accessibility_granted": accessibility_granted,
+        "tailscale_detected": tailscale_detected,
+        "autostart_enabled": autostart_enabled,
+        "vpn_active": bypass_report.vpn_active,
+        "vpn_ifaces": bypass_report.vpn_ifaces,
+        "bound_physical_nic": bound_physical_nic,
+        "bound_physical_ip": bound_physical_ip,
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Library")
+        .join("LaunchAgents")
+        .join("com.fastdesk.desktop.plist")
+}
+
+fn is_autostart_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_launch_agent_path().is_file()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("reg.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "FastDesk",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+fn apply_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist = macos_launch_agent_path();
+        if enabled {
+            if let Some(parent) = plist.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建 LaunchAgents 目录失败: {e}"))?;
+            }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let target_app = exe
+                .ancestors()
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+                .map(|p| p.to_path_buf())
+                .filter(|p| {
+                    let s = p.to_string_lossy();
+                    p.exists() && !s.starts_with("/Volumes/") && !s.contains("/AppTranslocation/")
+                })
+                .unwrap_or_else(|| PathBuf::from("/Applications/FastDesk.app"));
+            let app_str = target_app
+                .to_string_lossy()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;");
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\">\n\
+                 <dict>\n\
+                   <key>Label</key><string>com.fastdesk.desktop</string>\n\
+                   <key>ProgramArguments</key>\n\
+                   <array>\n\
+                     <string>/usr/bin/open</string>\n\
+                     <string>-g</string>\n\
+                     <string>-a</string>\n\
+                     <string>{app_str}</string>\n\
+                     <string>--args</string>\n\
+                     <string>--background</string>\n\
+                   </array>\n\
+                   <key>RunAtLoad</key><true/>\n\
+                   <key>LimitLoadToSessionType</key><string>Aqua</string>\n\
+                 </dict>\n\
+                 </plist>\n"
+            );
+            fs::write(&plist, xml).map_err(|e| format!("写入开机启动项失败: {e}"))?;
+        } else if plist.exists() {
+            fs::remove_file(&plist).map_err(|e| format!("移除开机启动项失败: {e}"))?;
+        }
+        Ok(is_autostart_enabled())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let val = format!("\"{}\" --background", exe.display());
+            let st = Command::new("reg.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "FastDesk",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|e| format!("设置开机启动失败: {e}"))?;
+            if !st.success() {
+                return Err("写入开机启动注册表失败".into());
+            }
+        } else {
+            let _ = Command::new("reg.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "FastDesk",
+                    "/f",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        Ok(is_autostart_enabled())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = enabled;
+        Err("当前系统暂不支持开机启动设置".into())
+    }
+}
+
+#[tauri::command]
+async fn set_autostart_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let actual = tauri::async_runtime::spawn_blocking(move || apply_autostart_enabled(enabled))
+        .await
+        .map_err(|e| e.to_string())??;
+    sync_tray_autostart(&state, actual);
+    Ok(actual)
+}
+
+#[tauri::command]
+async fn restart_local_host_service(state: State<'_, AppState>) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(mut mh) = state.local_mac_host.lock() {
+        let _ = mh.take();
+    }
+    if let Ok(mut sc) = state.local_sidecar.lock() {
+        if let Some(mut child) = sc.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("pkill").args(["-x", "fastdesk-sidecar"]).status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/F", "/IM", "fastdesk-sidecar.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    let tok = ensure_local_sidecar(&state);
+    if let Some(rt) = state.p2p.lock().await.clone() {
+        rt.set_local_sidecar_token(tok).await;
+        let _ = rt.refresh_local_media_status().await;
+    }
+    get_local_host_status(state).await
+}
+
+fn matches_hidden_peer(dev: &PeerDevice, hidden: &HiddenPeer) -> bool {
+    if dev.is_self {
+        return false;
+    }
+    if let (Some(dev_ep), Some(hid_ep)) = (dev.endpoint_id.as_deref(), hidden.endpoint_id.as_deref()) {
+        if !dev_ep.trim().is_empty()
+            && !hid_ep.trim().is_empty()
+            && dev_ep.trim().eq_ignore_ascii_case(hid_ep.trim())
+        {
+            return true;
+        }
+    }
+    if !hidden.id.trim().is_empty() && dev.id.trim().eq_ignore_ascii_case(hidden.id.trim()) {
+        return true;
+    }
+    if !hidden.name.trim().is_empty() && dev.name.trim().eq_ignore_ascii_case(hidden.name.trim()) {
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+async fn remove_known_peer(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+) -> Result<WorkspaceConfig, String> {
+    let ep = endpoint_id.trim().to_string();
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.known_peers.retain(|p| p.endpoint_id != ep);
+    cfg.trusted_endpoint_ids.retain(|id| id != &ep);
+    if !ep.is_empty() {
+        if let Some(rt) = state.p2p.lock().await.clone() {
+            rt.drop_tunnel_for_peer(&ep).await;
+        }
+    }
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn remove_device(
+    state: State<'_, AppState>,
+    device_id: String,
+    name: String,
+    endpoint_id: Option<String>,
+    ip: Option<String>,
+    media_port: Option<u16>,
+    extra_ips: Option<Vec<String>>,
+    hide_auto_discovery: Option<bool>,
+) -> Result<WorkspaceConfig, String> {
+    let clean_id = device_id.trim().to_string();
+    let clean_name = name.trim().to_string();
+    let clean_ep = endpoint_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // Refuse to delete the local self device
+    if let Ok(cat) = state.peer_catalog.lock() {
+        let is_self_match = cat.values().any(|d| {
+            d.is_self
+                && (d.id.eq_ignore_ascii_case(&clean_id)
+                    || (!clean_name.is_empty() && d.name.eq_ignore_ascii_case(&clean_name))
+                    || clean_ep
+                        .as_deref()
+                        .zip(d.endpoint_id.as_deref())
+                        .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .unwrap_or(false))
+        });
+        if is_self_match {
+            return Err("不能删除当前本机设备".into());
+        }
+    }
+
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.known_peers.retain(|p| {
+        let ep_match = clean_ep
+            .as_deref()
+            .map(|e| p.endpoint_id.eq_ignore_ascii_case(e))
+            .unwrap_or(false);
+        let name_match = !clean_name.is_empty() && p.name.eq_ignore_ascii_case(&clean_name);
+        !(ep_match || name_match)
+    });
+    if let Some(ref ep) = clean_ep {
+        cfg.trusted_endpoint_ids
+            .retain(|id| !id.eq_ignore_ascii_case(ep));
+    }
+    if !clean_name.is_empty() {
+        cfg.peer_route_prefs.remove(&clean_name.to_lowercase());
+    }
+
+    if hide_auto_discovery.unwrap_or(true) && (!clean_name.is_empty() || !clean_id.is_empty() || clean_ep.is_some()) {
+        let display_name = if clean_name.is_empty() {
+            clean_ep.clone().unwrap_or_else(|| clean_id.clone())
+        } else {
+            clean_name.clone()
+        };
+        cfg.hidden_peers.retain(|h| {
+            let ep_match = clean_ep
+                .as_deref()
+                .zip(h.endpoint_id.as_deref())
+                .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                .unwrap_or(false);
+            let id_match = !clean_id.is_empty() && h.id.eq_ignore_ascii_case(&clean_id);
+            let name_match = h.name.eq_ignore_ascii_case(&display_name);
+            !(ep_match || id_match || name_match)
+        });
+        cfg.hidden_peers.push(HiddenPeer {
+            id: clean_id.clone(),
+            name: display_name,
+            endpoint_id: clean_ep.clone(),
+        });
+    }
+
+    // Clear pinned TLS certificates for all known addresses of this device
+    let https_port = media_port.unwrap_or(37989).saturating_sub(5);
+    let mut cert_targets: Vec<String> = Vec::new();
+    let push_cert_target = |list: &mut Vec<String>, raw: &str| {
+        let t = raw.trim();
+        if !t.is_empty() && !t.starts_with("p2p://") && !list.iter().any(|x| x == t) {
+            list.push(t.to_string());
+        }
+    };
+    if let Some(ref raw_ip) = ip {
+        push_cert_target(&mut cert_targets, raw_ip);
+    }
+    if let Some(extras) = extra_ips {
+        for e in extras {
+            push_cert_target(&mut cert_targets, &e);
+        }
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        if let Some(existing) = cat.values().find(|d| {
+            !d.is_self
+                && (d.id.eq_ignore_ascii_case(&clean_id)
+                    || (!clean_name.is_empty() && d.name.eq_ignore_ascii_case(&clean_name))
+                    || clean_ep
+                        .as_deref()
+                        .zip(d.endpoint_id.as_deref())
+                        .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .unwrap_or(false))
+        }) {
+            push_cert_target(&mut cert_targets, &existing.ip);
+            for r in &existing.routes {
+                push_cert_target(&mut cert_targets, &r.target);
+            }
+        }
+        cat.retain(|_, d| {
+            d.is_self
+                || !(d.id.eq_ignore_ascii_case(&clean_id)
+                    || (!clean_name.is_empty() && d.name.eq_ignore_ascii_case(&clean_name))
+                    || clean_ep
+                        .as_deref()
+                        .zip(d.endpoint_id.as_deref())
+                        .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .unwrap_or(false))
+        });
+    }
+    for target in cert_targets {
+        let _ = clear_pinned_cert(&target, https_port);
+    }
+
+    if let Some(ref ep) = clean_ep {
+        if let Some(rt) = state.p2p.lock().await.clone() {
+            rt.drop_tunnel_for_peer(ep).await;
+        }
+    }
+
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn restore_hidden_devices(
+    state: State<'_, AppState>,
+    target: Option<String>,
+) -> Result<WorkspaceConfig, String> {
+    let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    match target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(needle) => {
+            cfg.hidden_peers.retain(|h| {
+                !(h.name.eq_ignore_ascii_case(needle)
+                    || h.id.eq_ignore_ascii_case(needle)
+                    || h.endpoint_id
+                        .as_deref()
+                        .map(|e| e.eq_ignore_ascii_case(needle))
+                        .unwrap_or(false))
+            });
+        }
+        None => {
+            cfg.hidden_peers.clear();
+        }
+    }
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+fn relaunch_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.exiting.store(true, Ordering::SeqCst);
+    remove_ui_wake_file();
+    #[cfg(target_os = "macos")]
+    if let Ok(mut mh) = state.local_mac_host.lock() {
+        let _ = mh.take();
+    }
+    if let Ok(mut sc) = state.local_sidecar.lock() {
+        if let Some(mut child) = sc.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("pkill").args(["-x", "fastdesk-sidecar"]).status();
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let app_bundle = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+            .map(|p| p.to_string_lossy().into_owned());
+        if let Some(bundle) = app_bundle {
+            let _ = Command::new("/bin/sh")
+                .args(["-c", "sleep 0.45 && open -a \"$1\"", "sh", &bundle])
+                .spawn();
+        } else {
+            let exe_s = exe.to_string_lossy().into_owned();
+            let _ = Command::new("/bin/sh")
+                .args(["-c", "sleep 0.45 && \"$1\" &", "sh", &exe_s])
+                .spawn();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let _ = Command::new(exe).spawn();
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_system_permission(kind: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let url = match kind.as_str() {
+            "screen" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "accessibility" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            _ => "x-apple.systempreferences:com.apple.preference.security",
+        };
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = kind;
+        Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "start", "", "ms-settings:privacy"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = kind;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn verify_server_invite(
+    state: State<'_, AppState>,
+    rendezvous_url: String,
+    invite_code: String,
+) -> Result<Value, String> {
+    let rt_opt = state.p2p.lock().await.clone();
+    let proxy = rt_opt.as_ref().and_then(|rt| rt.node.bypass_proxy_url().cloned());
+    let st = verify_invite_and_quota_via(proxy.as_ref(), &rendezvous_url, &invite_code).await?;
+    Ok(serde_json::to_value(st).map_err(|e| e.to_string())?)
+}
+
+#[tauri::command]
+async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let has_passphrase = !cfg.passphrase.trim().is_empty();
+    let rt_opt = state.p2p.lock().await.clone();
+    let (endpoint_id, direct_addrs, relay_url) = if let Some(rt) = rt_opt {
+        (
+            Some(rt.canonical_host_endpoint_id()),
+            rt.node.direct_addrs(),
+            rt.node.relay_url.as_ref().map(|u| u.to_string()),
+        )
+    } else {
+        (None, Vec::new(), None)
+    };
+    Ok(json!({
+        "configured": has_passphrase,
+        "endpoint_id": endpoint_id,
+        "direct_addrs": direct_addrs,
+        "relay_url": relay_url.unwrap_or(cfg.relay_url),
+        "rendezvous_url": cfg.rendezvous_url,
+        "enable_lan_mdns": cfg.enable_lan_mdns,
+        "enable_tailscale_fallback": cfg.enable_tailscale_fallback,
+    }))
+}
+
+async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+
+    let mut p2p_peers = Vec::new();
+    if !cfg.passphrase.trim().is_empty() {
+        if let Ok(rt) = ensure_p2p_runtime(state).await {
+            let _ = rt.announce_controller_presence(&cfg.device_name).await;
+            p2p_peers = rt.discover_workspace_peers().await;
+        }
+    }
+
+    let ts_peers = if cfg.enable_tailscale_fallback {
+        tauri::async_runtime::spawn_blocking(discover_tailscale_peers)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let prefs = cfg.peer_route_prefs.clone();
+    let mut list = tauri::async_runtime::spawn_blocking(move || {
+        merge_discovered_peers_with_prefs(p2p_peers, ts_peers, &prefs, true)
+    })
+    .await
+    .unwrap_or_default();
+
+    if !cfg.hidden_peers.is_empty() {
+        list.retain(|dev| !cfg.hidden_peers.iter().any(|h| matches_hidden_peer(dev, h)));
+    }
+
+    // Preserve recently probed (<= 60s) P2P/Relay RTTs when fresh discovery hasn't dialed yet,
+    // EXCEPT never restore stale P2pDirect RTT if the peer's live bridge is currently on Relay.
+    let live_relay_eps: std::collections::HashSet<String> = {
+        let mut set = std::collections::HashSet::new();
+        if let Some(rt) = state.p2p.lock().await.clone() {
+            let tunnels = rt.tunnels.lock().await;
+            for (ep, br) in tunnels.iter() {
+                if !br.is_closed() && br.path_status().is_relay {
+                    set.insert(ep.clone());
+                }
+            }
+        }
+        set
+    };
+    if let Ok(prev_cat) = state.peer_catalog.lock() {
+        for dev in &mut list {
+            if dev.is_self {
+                continue;
+            }
+            let norm = dev.name.to_lowercase();
+            let fresh = is_peer_probe_fresh(&norm, Duration::from_secs(60));
+            let ep_on_relay = dev
+                .endpoint_id
+                .as_deref()
+                .map(|ep| live_relay_eps.contains(ep))
+                .unwrap_or(false);
+            if fresh {
+                if let Some(prev) = prev_cat.get(&norm) {
+                    for r in &mut dev.routes {
+                        if r.rtt_ms.is_none()
+                            && matches!(r.kind, RouteKind::P2pDirect | RouteKind::P2pRelay)
+                        {
+                            if r.kind == RouteKind::P2pDirect && ep_on_relay {
+                                continue;
+                            }
+                            if let Some(old_r) = prev
+                                .routes
+                                .iter()
+                                .find(|pr| pr.kind == r.kind && pr.rtt_ms.is_some())
+                            {
+                                r.rtt_ms = old_r.rtt_ms;
+                                if r.kind == RouteKind::P2pDirect {
+                                    // Preserve relay-fallback truth too so we never stamp a Relay RTT onto "direct"
+                                    r.link_mode = old_r.link_mode.clone();
+                                    if !old_r.detail.is_empty() {
+                                        r.detail = old_r.detail.clone();
+                                    }
+                                    if !old_r.label.is_empty() {
+                                        r.label = old_r.label.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned()
+                    {
+                        apply_selected_route(dev, best);
+                    }
+                }
+            }
+        }
+    }
+
+    if !list.iter().any(|d| d.is_self) {
+        let (local_ep, local_direct_addrs) = if let Some(rt) = state.p2p.lock().await.clone() {
+            (Some(rt.canonical_host_endpoint_id()), rt.node.direct_addrs())
+        } else {
+            (None, Vec::new())
+        };
+        let (media_ready, _media_engine, media_port, phys_ip) =
+            tauri::async_runtime::spawn_blocking(|| {
+                let (ready, eng, port) = detect_local_media_status();
+                let ip = fastdesk_transport::net_bypass::inspect_network_bypass()
+                    .primary_nic
+                    .map(|n| n.ip.to_string())
+                    .unwrap_or_default();
+                (ready, eng, port, ip)
+            })
+            .await
+            .unwrap_or((false, "none", 37989, String::new()));
+        let local_os = match std::env::consts::OS {
+            "macos" => OsKind::MacOS,
+            "windows" => OsKind::Windows,
+            "linux" => OsKind::Linux,
+            _ => OsKind::Unknown,
+        };
+        let self_ip = if !phys_ip.is_empty() {
+            phys_ip
+        } else {
+            local_ep.clone().unwrap_or_else(|| "127.0.0.1".into())
+        };
+        let self_summary = if media_ready {
+            "本机已就绪 · 支持低延迟远程连接".to_string()
+        } else {
+            "本机远程服务初始化中".to_string()
+        };
+        list.push(PeerDevice {
+            id: local_ep.clone().unwrap_or_else(|| "local-self".into()),
+            name: cfg.device_name.clone(),
+            os: local_os,
+            ip: self_ip,
+            media_port,
+            sidecar_port: 27995,
+            online: true,
+            is_self: true,
+            host_ready: media_ready,
+            codec_summary: self_summary,
+            transport_kind: "P2P".into(),
+            link_mode: "local".into(),
+            relay_region: String::new(),
+            rtt_ms: Some(1),
+            endpoint_id: local_ep,
+            direct_addrs: local_direct_addrs,
+            relay_url: None,
+            ssh_user: None,
+            routes: Vec::new(),
+            preferred_route: RouteKind::Auto,
+        });
+    }
+
+    if let Ok(mut map) = state.peer_links.lock() {
+        for d in &list {
+            for r in &d.routes {
+                if !r.target.is_empty() && r.kind != RouteKind::P2pRelay {
+                    let reg = if !r.relay_region.is_empty() {
+                        r.relay_region.clone()
+                    } else {
+                        d.relay_region.clone()
+                    };
+                    map.insert(r.target.clone(), (r.link_mode.clone(), reg));
+                }
+            }
+            map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
+        }
+    }
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        cat.clear();
+        for d in &list {
+            cat.insert(d.name.to_lowercase(), d.clone());
+        }
+    }
+    list
+}
+
+#[tauri::command]
+async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
+    Ok(refresh_catalog_inner(&state).await)
+}
+
+#[tauri::command]
+async fn set_peer_route_preference(
+    state: State<'_, AppState>,
+    peer_name: String,
+    route_kind: RouteKind,
+) -> Result<WorkspaceConfig, String> {
+    let key = peer_name.trim().to_lowercase();
+    if key.is_empty() {
+        return Err("无效的设备名".into());
+    }
+    let next_cfg = {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        if route_kind == RouteKind::Auto {
+            cfg.peer_route_prefs.remove(&key);
+        } else {
+            cfg.peer_route_prefs.insert(key.clone(), route_kind);
+        }
+        persist_workspace_config(&cfg)?;
+        cfg.clone()
+    };
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        if let Some(dev) = cat.get_mut(&key) {
+            dev.preferred_route = route_kind;
+            if let Some(best) = select_best_route(&dev.routes, route_kind).cloned() {
+                apply_selected_route(dev, best);
+            }
+        }
+    }
+    Ok(next_cfg)
+}
+
+#[tauri::command]
+async fn set_auto_switch_better_route(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<WorkspaceConfig, String> {
+    let next_cfg = {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.auto_switch_better_route = enabled;
+        persist_workspace_config(&cfg)?;
+        cfg.clone()
+    };
+    let _ = app.emit("fastdesk-auto-switch-changed", enabled);
+    Ok(next_cfg)
+}
+
+async fn probe_peer_routes_inner(
+    state: &AppState,
+    peer_key: &str,
+    live_p2p_probe: bool,
+) -> Result<Vec<RouteCandidate>, String> {
+    let mut dev = {
+        let cat = state.peer_catalog.lock().map_err(|e| e.to_string())?;
+        routing::find_peer_in_catalog(&cat, peer_key)
+    };
+    if dev.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        let cat = state.peer_catalog.lock().map_err(|e| e.to_string())?;
+        dev = routing::find_peer_in_catalog(&cat, peer_key);
+    }
+    let mut dev = dev.ok_or_else(|| format!("未找到设备 {peer_key}"))?;
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let norm_name = dev.name.to_lowercase();
+
+    // 1. Collect all private direct address hints for LAN probing
+    let mut all_addrs = dev.direct_addrs.clone();
+    for r in &dev.routes {
+        for a in &r.direct_addrs {
+            if !all_addrs.contains(a) {
+                all_addrs.push(a.clone());
+            }
+        }
+    }
+    let mport = dev.media_port;
+    let sport = dev.sidecar_port;
+    let lan_peer_name = dev.name.clone();
+    let self_ipv4s: Vec<std::net::Ipv4Addr> = state
+        .peer_catalog
+        .lock()
+        .map(|cat| {
+            let mut ips = Vec::new();
+            for d in cat.values().filter(|d| d.is_self) {
+                for raw in d.direct_addrs.iter().chain(std::iter::once(&d.ip)) {
+                    let host = raw
+                        .rsplit_once(':')
+                        .map(|(h, _)| h)
+                        .unwrap_or(raw)
+                        .trim()
+                        .trim_matches(['[', ']']);
+                    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+                        if !ips.contains(&v4) {
+                            ips.push(v4);
+                        }
+                    }
+                }
+            }
+            ips
+        })
+        .unwrap_or_default();
+
+    // Run LAN probe & Tailscale probe concurrently
+    let lan_fut = tauri::async_runtime::spawn_blocking(move || {
+        probe_fast_lan_candidate_verified(
+            &all_addrs,
+            mport,
+            sport,
+            Some(&lan_peer_name),
+            &self_ipv4s,
+        )
+    });
+    let ts_enabled = cfg.enable_tailscale_fallback;
+    let ts_name = norm_name.clone();
+    let ts_fut = tauri::async_runtime::spawn_blocking(move || {
+        if !ts_enabled {
+            return None;
+        }
+        probe_single_tailscale_peer(&ts_name)
+            .and_then(|p| p.routes.into_iter().find(|r| r.kind == RouteKind::Tailscale))
+    });
+
+    // Check active session bridge (if any) so we avoid redialing an already-active iroh path
+    let active_bridge_info = state.meta.lock().ok().and_then(|g| {
+        let m = g.as_ref()?;
+        if m.peer_name.to_lowercase() != norm_name {
+            return None;
+        }
+        m._bridge
+            .as_ref()
+            .map(|b| (b.dial_mode(), b.path_status(), b.host_endpoint_id.clone()))
+    });
+
+    let ep_opt = dev.endpoint_id.clone();
+    let direct_only = cfg.direct_only;
+    let custom_relay = cfg.relay_url.trim().to_string();
+
+    // Probe P2P direct & relay concurrently when requested
+    let p2p_direct_fut = async {
+        let Some(ref ep) = ep_opt else {
+            return RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: String::new(),
+                detail: "同步工作区密钥后启用免 Tailscale 打洞".into(),
+                link_mode: "direct".into(),
+                available: false,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                relay_region: String::new(),
+                direct_addrs: Vec::new(),
+            };
+        };
+        if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
+            if &b_ep == ep && dm != TunnelDialMode::RelayOnly && !st.is_relay {
+                return RouteCandidate {
+                    id: "p2p_direct".into(),
+                    kind: RouteKind::P2pDirect,
+                    label: routing::route_label_for_kind(RouteKind::P2pDirect, &st.link_mode, ""),
+                    target: ep.clone(),
+                    detail: st
+                        .remote_addr
+                        .unwrap_or_else(|| "当前活跃 QUIC 直连".into()),
+                    link_mode: st.link_mode,
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    relay_region: "p2p-direct".into(),
+                    direct_addrs: dev.direct_addrs.clone(),
+                };
+            }
+        }
+        if live_p2p_probe {
+            if let Ok(rt) = ensure_p2p_runtime(state).await {
+                if let Ok(Ok(pw)) = tokio::time::timeout(
+                    Duration::from_millis(4200),
+                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::DirectPreferred),
+                )
+                .await
+                {
+                    let st = pw.status.clone();
+                    pw.close();
+                    let label = routing::route_label_for_kind(
+                        RouteKind::P2pDirect,
+                        &st.link_mode,
+                        "",
+                    );
+                    let detail = if st.is_relay {
+                        "当前 NAT 未打通直连（将回退中继）".into()
+                    } else {
+                        st.remote_addr
+                            .map(|a| format!("QUIC 直连 · {a}"))
+                            .unwrap_or_else(|| "QUIC 直连已就绪".into())
+                    };
+                    return RouteCandidate {
+                        id: "p2p_direct".into(),
+                        kind: RouteKind::P2pDirect,
+                        label,
+                        target: ep.clone(),
+                        detail,
+                        link_mode: st.link_mode,
+                        available: true,
+                        rtt_ms: st.rtt_ms,
+                        media_port: mport,
+                        sidecar_port: sport,
+                        relay_url: if custom_relay.is_empty() {
+                            None
+                        } else {
+                            Some(custom_relay.clone())
+                        },
+                        relay_region: if st.is_relay { "iroh-relay".into() } else { "p2p-direct".into() },
+                        direct_addrs: dev.direct_addrs.clone(),
+                    };
+                }
+            }
+        }
+        dev.routes
+            .iter()
+            .find(|r| r.kind == RouteKind::P2pDirect)
+            .cloned()
+            .unwrap_or_else(|| RouteCandidate {
+                id: "p2p_direct".into(),
+                kind: RouteKind::P2pDirect,
+                label: "FastDesk P2P".into(),
+                target: ep.clone(),
+                detail: "QUIC 打洞直连（端到端加密）".into(),
+                link_mode: "direct".into(),
+                available: true,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                relay_region: "p2p-direct".into(),
+                direct_addrs: dev.direct_addrs.clone(),
+            })
+    };
+
+    let p2p_relay_fut = async {
+        let Some(ref ep) = ep_opt else {
+            return None;
+        };
+        if direct_only {
+            return Some(RouteCandidate {
+                id: "p2p_relay".into(),
+                kind: RouteKind::P2pRelay,
+                label: "加密中继 (Relay)".into(),
+                target: ep.clone(),
+                detail: "工作区已开启「仅限纯直连」".into(),
+                link_mode: "relay".into(),
+                available: false,
+                rtt_ms: None,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: None,
+                relay_region: String::new(),
+                direct_addrs: Vec::new(),
+            });
+        }
+        if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
+            if &b_ep == ep && (dm == TunnelDialMode::RelayOnly || st.is_relay) {
+                return Some(RouteCandidate {
+                    id: "p2p_relay".into(),
+                    kind: RouteKind::P2pRelay,
+                    label: if custom_relay.is_empty() {
+                        "加密中继 (Relay)".into()
+                    } else {
+                        "私有中继 (Relay)".into()
+                    },
+                    target: ep.clone(),
+                    detail: if custom_relay.is_empty() {
+                        "当前活跃 QUIC 加密中继".into()
+                    } else {
+                        format!("经 {custom_relay}")
+                    },
+                    link_mode: "relay".into(),
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    direct_addrs: Vec::new(),
+                });
+            }
+        }
+        if live_p2p_probe {
+            if let Ok(rt) = ensure_p2p_runtime(state).await {
+                if let Ok(Ok(pw)) = tokio::time::timeout(
+                    Duration::from_millis(5000),
+                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::RelayOnly),
+                )
+                .await
+                {
+                    let st = pw.status.clone();
+                    pw.close();
+                    return Some(RouteCandidate {
+                        id: "p2p_relay".into(),
+                        kind: RouteKind::P2pRelay,
+                        label: if custom_relay.is_empty() {
+                            "加密中继 (Relay)".into()
+                        } else {
+                            "私有中继 (Relay)".into()
+                        },
+                        target: ep.clone(),
+                        detail: if custom_relay.is_empty() {
+                            "QUIC 端到端加密中继可用".into()
+                        } else {
+                            format!("经私有中继 {custom_relay}")
+                        },
+                        link_mode: "relay".into(),
+                        available: true,
+                        rtt_ms: st.rtt_ms,
+                        media_port: mport,
+                        sidecar_port: sport,
+                        relay_url: if custom_relay.is_empty() {
+                            None
+                        } else {
+                            Some(custom_relay.clone())
+                        },
+                        relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                        direct_addrs: Vec::new(),
+                    });
+                }
+            }
+        }
+        Some(
+            dev.routes
+                .iter()
+                .find(|r| r.kind == RouteKind::P2pRelay)
+                .cloned()
+                .unwrap_or_else(|| RouteCandidate {
+                    id: "p2p_relay".into(),
+                    kind: RouteKind::P2pRelay,
+                    label: if custom_relay.is_empty() {
+                        "加密中继 (Relay)".into()
+                    } else {
+                        "私有中继 (Relay)".into()
+                    },
+                    target: ep.clone(),
+                    detail: "QUIC 端到端加密中继兜底".into(),
+                    link_mode: "relay".into(),
+                    available: true,
+                    rtt_ms: None,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    direct_addrs: Vec::new(),
+                }),
+        )
+    };
+
+    let (lan_res, ts_res, p2p_direct_cand, p2p_relay_opt) =
+        tokio::join!(lan_fut, ts_fut, p2p_direct_fut, p2p_relay_fut);
+
+    let mut routes = Vec::new();
+    if let Ok(lan_c) = lan_res {
+        routes.push(lan_c);
+    }
+    routes.push(p2p_direct_cand);
+    if let Ok(Some(ts_c)) = ts_res {
+        routes.push(ts_c);
+    } else if let Some(old_ts) = dev.routes.iter().find(|r| r.kind == RouteKind::Tailscale) {
+        routes.push(old_ts.clone());
+    }
+    if let Some(relay_c) = p2p_relay_opt {
+        routes.push(relay_c);
+    }
+
+    dev.routes = routes.clone();
+    let pref = cfg
+        .peer_route_prefs
+        .get(&norm_name)
+        .copied()
+        .unwrap_or(dev.preferred_route);
+    dev.preferred_route = pref;
+    if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
+        apply_selected_route(&mut dev, best);
+    }
+    record_peer_probe_time(&norm_name);
+    if let Ok(mut cat) = state.peer_catalog.lock() {
+        cat.insert(norm_name, dev);
+    }
+    Ok(routes)
+}
+
+#[tauri::command]
+async fn probe_peer_routes(
+    state: State<'_, AppState>,
+    peer_key: String,
+) -> Result<Vec<RouteCandidate>, String> {
+    probe_peer_routes_inner(&state, &peer_key, true).await
+}
+
+#[tauri::command]
+async fn get_active_session_routes(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Value, String> {
+    let meta_snap = state.meta.lock().map_err(|e| e.to_string())?.as_ref().map(|m| {
+        (
+            m.peer_name.clone(),
+            m.active_route_kind,
+            m.active_route_label.clone(),
+            m.link_mode.clone(),
+            m.active_rtt_ms,
+        )
+    });
+    let Some((peer_name, active_kind, active_label, link_mode, active_rtt)) = meta_snap else {
+        return Err("当前没有活跃远控会话".into());
+    };
+    let routes = if refresh.unwrap_or(false) {
+        // Lightweight probe during active stream: reads live bridge status + LAN/Tailscale TCP RTT
+        // without spawning disposable QUIC handshakes that contend with the running video stream.
+        probe_peer_routes_inner(&state, &peer_name, false).await?
+    } else {
+        let cached = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name))
+            .map(|d| d.routes);
+        match cached {
+            Some(r) if !r.is_empty() => r,
+            _ => probe_peer_routes_inner(&state, &peer_name, false).await?,
+        }
+    };
+    let auto_switch = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.auto_switch_better_route)
+        .unwrap_or(false);
+    Ok(json!({
+        "peer_name": peer_name,
+        "active_route_kind": active_kind.as_str(),
+        "active_route_label": active_label,
+        "link_mode": link_mode,
+        "active_rtt_ms": active_rtt,
+        "auto_switch_better_route": auto_switch,
+        "routes": routes,
+    }))
+}
+
+#[tauri::command]
+async fn check_host_status(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+) -> Result<HostServerInfo, String> {
+    let (eff_ip, _, eff_mport, _, bridge) =
+        resolve_peer_endpoint(&state, &ip, media_port, 27995).await?;
+    let https_override = bridge
+        .as_ref()
+        .map(|b| b.local_tcp_port(media_port.saturating_sub(5)));
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_server_info_with_https(&eff_ip, eff_mport, https_override)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn probe_device_rtt(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+    sidecar_port: u16,
+) -> Result<Value, String> {
+    let raw_key = ip.clone();
+    let (eff_ip, eff_sport, eff_mport, mut link_mode, bridge_opt) =
+        resolve_peer_endpoint(&state, &ip, media_port, sidecar_port).await?;
+
+    // For P2P tunnels, NEVER measure local 127.0.0.1 TCP accept (<1ms lie); read real QUIC path RTT!
+    let mut live_ts_region = String::new();
+    let probe_res = if let Some(ref br) = bridge_opt {
+        let st = br.path_status();
+        link_mode = st.link_mode;
+        st.rtt_ms
+    } else {
+        let ip_for_probe = eff_ip.clone();
+        let tcp_ms = tauri::async_runtime::spawn_blocking(move || {
+            use std::net::ToSocketAddrs;
+            let host_fmt = if ip_for_probe.contains(':') && !ip_for_probe.starts_with('[') {
+                format!("[{ip_for_probe}]")
+            } else {
+                ip_for_probe
+            };
+            for port in [eff_mport, eff_sport] {
+                if let Ok(mut addrs) = format!("{host_fmt}:{port}").to_socket_addrs() {
+                    if let Some(sock) = addrs.next() {
+                        let t0 = Instant::now();
+                        if TcpStream::connect_timeout(&sock, Duration::from_millis(750)).is_ok() {
+                            let ms = (t0.elapsed().as_millis() as u32).max(1);
+                            return Some(ms);
+                        }
+                    }
+                }
+            }
+            None
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if eff_ip.starts_with("100.") {
+            let ts_ip = eff_ip.clone();
+            if let Ok(Some((lm, _, reg))) = tauri::async_runtime::spawn_blocking(move || {
+                inspect_live_tailscale_peer(&ts_ip, tcp_ms)
+            })
+            .await
+            {
+                if lm != "offline" {
+                    link_mode = lm;
+                }
+                live_ts_region = reg;
+            }
+        }
+        tcp_ms
+    };
+
+    if let Some(rtt) = probe_res {
+        if let Ok(mut cat) = state.peer_catalog.lock() {
+            for (norm_name, dev) in cat.iter_mut() {
+                let matched_route = dev.routes.iter_mut().find(|r| {
+                    if bridge_opt.is_some() {
+                        r.target == raw_key
+                            && ((link_mode == "relay" && r.kind == RouteKind::P2pRelay)
+                                || (link_mode != "relay" && r.kind == RouteKind::P2pDirect))
+                    } else {
+                        r.target == raw_key
+                    }
+                });
+                if let Some(r) = matched_route {
+                    r.rtt_ms = Some(rtt);
+                    r.link_mode = link_mode.clone();
+                    r.available = true;
+                    if !live_ts_region.is_empty() {
+                        r.relay_region = live_ts_region.clone();
+                    }
+                    dev.online = true;
+                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned()
+                    {
+                        apply_selected_route(dev, best);
+                    }
+                    record_peer_probe_time(norm_name);
+                } else if dev.ip == raw_key {
+                    dev.rtt_ms = Some(rtt);
+                    dev.link_mode = link_mode.clone();
+                    dev.online = true;
+                    record_peer_probe_time(norm_name);
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": probe_res.is_some(),
+        "rtt_ms": probe_res,
+        "link_mode": link_mode,
+    }))
+}
+
+#[tauri::command]
+fn generate_pair_pin() -> String {
+    generate_pin()
+}
+
+#[tauri::command]
+fn reset_peer_pinned_cert(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+    extra_ips: Option<Vec<String>>,
+) -> bool {
+    let https_port = media_port.saturating_sub(5);
+    let mut targets: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("p2p://") && !list.iter().any(|x| x == trimmed) {
+            list.push(trimmed.to_string());
+        }
+    };
+    push_unique(&mut targets, &ip);
+    if let Some(extras) = extra_ips {
+        for e in extras {
+            push_unique(&mut targets, &e);
+        }
+    }
+    if let Ok(cat) = state.peer_catalog.lock() {
+        if let Some(dev) = cat.values().find(|d| {
+            d.ip == ip
+                || d.endpoint_id.as_deref().map(|eid| format!("p2p://{eid}") == ip).unwrap_or(false)
+        }) {
+            push_unique(&mut targets, &dev.ip);
+            for r in &dev.routes {
+                push_unique(&mut targets, &r.target);
+            }
+        }
+    }
+    let mut cleared = false;
+    for t in targets {
+        if clear_pinned_cert(&t, https_port) {
+            cleared = true;
+        }
+    }
+    cleared
+}
+
+#[tauri::command]
+async fn pair_host(
+    state: State<'_, AppState>,
+    ip: String,
+    media_port: u16,
+    pin: String,
+) -> Result<String, String> {
+    let (eff_ip, _, eff_mport, _, bridge) =
+        resolve_peer_endpoint(&state, &ip, media_port, 27995).await?;
+    let https_override = bridge
+        .as_ref()
+        .map(|b| b.local_tcp_port(media_port.saturating_sub(5)));
+    tauri::async_runtime::spawn_blocking(move || {
+        pair_with_host_with_https(&eff_ip, eff_mport, &pin, https_override)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_app_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+) -> Result<(), String> {
+    let mode = parse_theme_int(&theme);
+    if let Ok(mut g) = state.theme_mode.lock() {
+        *g = mode;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(ns) = main_win.ns_window() {
+                set_native_window_appearance(ns, mode);
+            }
+        }
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                handle.set_appearance(mode);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(hwnd) = main_win.hwnd() {
+                set_native_window_appearance(hwnd.0 as *mut std::ffi::c_void, mode);
+            }
+        }
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                handle.set_appearance(mode);
+            }
+        }
+    }
+    let _ = app.emit("fastdesk-theme-changed", theme);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_screen_resolution() -> (u32, u32) {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        get_main_screen_pixels()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        (2560, 1600)
+    }
+}
+
+#[tauri::command]
+async fn get_network_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let p2p_online = state.p2p.lock().await.is_some();
+    let custom_relay = !cfg.relay_url.trim().is_empty() && !cfg.direct_only;
+    if !cfg.passphrase.trim().is_empty() {
+        return Ok(json!({
+            "relay_region": if cfg.direct_only { "strict-direct" } else if custom_relay { "custom-relay" } else { "p2p-direct" },
+            "relay_label": if cfg.direct_only {
+                "纯直连模式（已禁用中继）".to_string()
+            } else if custom_relay {
+                format!("私有中继 ({})", cfg.relay_url)
+            } else {
+                "P2P 直连".to_string()
+            },
+            "relay_ip": cfg.relay_url,
+            "active": p2p_online || cfg.enable_lan_mdns,
+            "mode": "zk-p2p",
+        }));
+    }
+    let (region, active) = tauri::async_runtime::spawn_blocking(get_tailscale_relay_summary)
+        .await
+        .unwrap_or_else(|_| ("p2p-direct".into(), false));
+    Ok(json!({
+        "relay_region": region,
+        "relay_label": if active { "P2P / 直连优先" } else { "等待配置工作区" },
+        "relay_ip": cfg.relay_url,
+        "active": active,
+        "mode": "direct",
+    }))
+}
+
+#[tauri::command]
+async fn fetch_host_preview(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    refresh: Option<bool>,
+) -> Result<Value, String> {
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::fetch_preview(&eff_ip, eff_sport, refresh.unwrap_or(false), 960).await
+}
+
+fn parse_rtsp_port(url: &str) -> Option<u16> {
+    let tail = url.rsplit(':').next()?;
+    tail.split('/').next()?.parse::<u16>().ok()
+}
+
+fn rewrite_rtsp_url_host_port(url: &str, new_host: &str, new_port: u16) -> String {
+    let Some((scheme, after_scheme)) = url.split_once("://") else {
+        return rewrite_rtsp_url_port(url, new_port);
+    };
+    let path_start = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let path = &after_scheme[path_start..];
+    format!("{scheme}://{new_host}:{new_port}{path}")
+}
+
+fn rewrite_rtsp_url_port(url: &str, new_port: u16) -> String {
+    let Some((scheme_host, rest)) = url.rsplit_once(':') else {
+        return url.to_string();
+    };
+    let digits_len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits_len == 0 {
+        return url.to_string();
+    }
+    format!("{scheme_host}:{new_port}{}", &rest[digits_len..])
+}
+
+struct ResolvedSessionRoute {
+    eff_ip: String,
+    eff_sport: u16,
+    eff_mport: u16,
+    remote_media_port: u16,
+    remote_sidecar_port: u16,
+    link_mode: String,
+    relay_region: String,
+    route_kind: RouteKind,
+    route_label: String,
+    rtt_ms: Option<u32>,
+    bridge: Option<Arc<TunnelBridge>>,
+}
+
+async fn resolve_route_for_session(
+    state: &AppState,
+    peer_name: &str,
+    fallback_target: &str,
+    media_port: u16,
+    sidecar_port: u16,
+    requested: RouteKind,
+) -> Result<ResolvedSessionRoute, String> {
+    let mut dev = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .and_then(|cat| {
+            routing::find_peer_in_catalog(&cat, peer_name)
+                .or_else(|| routing::find_peer_in_catalog(&cat, fallback_target))
+        });
+
+    if dev.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        dev = state.peer_catalog.lock().ok().and_then(|cat| {
+            routing::find_peer_in_catalog(&cat, peer_name)
+                .or_else(|| routing::find_peer_in_catalog(&cat, fallback_target))
+        });
+    }
+
+    let chosen_opt = dev
+        .as_ref()
+        .and_then(|d| select_best_route(&d.routes, requested).cloned());
+
+    if requested != RouteKind::Auto {
+        if let Some(ref d) = dev {
+            if let Some(exact) = d.routes.iter().find(|r| r.kind == requested) {
+                if !exact.available {
+                    return Err(format!(
+                        "{} 当前不可用：{}",
+                        exact.label,
+                        if exact.detail.is_empty() {
+                            "目标路径未就绪"
+                        } else {
+                            &exact.detail
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(cand) = chosen_opt {
+        let r_mport = if cand.media_port > 0 {
+            cand.media_port
+        } else {
+            media_port
+        };
+        let r_sport = if cand.sidecar_port > 0 {
+            cand.sidecar_port
+        } else {
+            sidecar_port
+        };
+        let peer_relay_region = dev
+            .as_ref()
+            .map(|d| d.relay_region.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "p2p-direct".into());
+
+        match cand.kind {
+            RouteKind::LanDirect | RouteKind::Tailscale => {
+                let target_ip = cand.target.clone();
+                let mut rtt = cand.rtt_ms;
+                let mut eff_link_mode = cand.link_mode.clone();
+                let mut eff_relay_region = peer_relay_region.clone();
+                // Quick RTT & Tailscale live CurAddr refresh when missing or previously cached as idle relay
+                if rtt.is_none() || (cand.kind == RouteKind::Tailscale && eff_link_mode == "relay") {
+                    let ip_p = target_ip.clone();
+                    let probed = tauri::async_runtime::spawn_blocking(move || {
+                        probe_host_media(&ip_p, &[r_mport]).map(|(_, _, ms)| ms)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if probed.is_some() {
+                        rtt = probed;
+                    }
+                    if cand.kind == RouteKind::Tailscale {
+                        let ip_ts = target_ip.clone();
+                        if let Ok(Some((live_mode, _, live_reg))) =
+                            tauri::async_runtime::spawn_blocking(move || {
+                                inspect_live_tailscale_peer(&ip_ts, rtt)
+                            })
+                            .await
+                        {
+                            if live_mode != "offline" {
+                                eff_link_mode = live_mode;
+                            }
+                            if !live_reg.is_empty() {
+                                eff_relay_region = live_reg;
+                            }
+                        }
+                    }
+                }
+                let label = routing::route_label_for_kind(
+                    cand.kind,
+                    &eff_link_mode,
+                    &eff_relay_region,
+                );
+                return Ok(ResolvedSessionRoute {
+                    eff_ip: target_ip,
+                    eff_sport: r_sport,
+                    eff_mport: r_mport,
+                    remote_media_port: r_mport,
+                    remote_sidecar_port: r_sport,
+                    link_mode: eff_link_mode,
+                    relay_region: eff_relay_region,
+                    route_kind: cand.kind,
+                    route_label: label,
+                    rtt_ms: rtt,
+                    bridge: None,
+                });
+            }
+            RouteKind::P2pDirect | RouteKind::P2pRelay => {
+                let dial_mode = if cand.kind == RouteKind::P2pRelay {
+                    TunnelDialMode::RelayOnly
+                } else {
+                    TunnelDialMode::DirectPreferred
+                };
+                let rt = ensure_p2p_runtime(state).await?;
+                let prewarmed = rt.prewarm_tunnel_for_peer(&cand.target, dial_mode).await?;
+                let install_res = rt
+                    .install_prewarmed_tunnel_for_stream(prewarmed, r_mport, r_sport)
+                    .await;
+                let (local_ip, link_mode, rtt_ms, bridge) = match install_res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        // In Auto mode on Windows, if local Hyper-V/WSL2 reserves the remote's UDP
+                        // media port block (e.g. 47998-48000), seamlessly fall back to a direct
+                        // LAN or Tailscale route which requires zero local loopback UDP binds.
+                        if requested == RouteKind::Auto {
+                            if let Some(ref d) = dev {
+                                if let Some(direct_fb) = d.routes.iter().find(|r| {
+                                    r.available
+                                        && matches!(r.kind, RouteKind::LanDirect | RouteKind::Tailscale)
+                                        && r.link_mode != "relay"
+                                }) {
+                                    let fb_mport = if direct_fb.media_port > 0 {
+                                        direct_fb.media_port
+                                    } else {
+                                        r_mport
+                                    };
+                                    let fb_sport = if direct_fb.sidecar_port > 0 {
+                                        direct_fb.sidecar_port
+                                    } else {
+                                        r_sport
+                                    };
+                                    let fb_label = routing::route_label_for_kind(
+                                        direct_fb.kind,
+                                        &direct_fb.link_mode,
+                                        &direct_fb.relay_region,
+                                    );
+                                    return Ok(ResolvedSessionRoute {
+                                        eff_ip: direct_fb.target.clone(),
+                                        eff_sport: fb_sport,
+                                        eff_mport: fb_mport,
+                                        remote_media_port: fb_mport,
+                                        remote_sidecar_port: fb_sport,
+                                        link_mode: direct_fb.link_mode.clone(),
+                                        relay_region: direct_fb.relay_region.clone(),
+                                        route_kind: direct_fb.kind,
+                                        route_label: fb_label,
+                                        rtt_ms: direct_fb.rtt_ms,
+                                        bridge: None,
+                                    });
+                                }
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
+                let eff_sport = bridge.local_tcp_port(r_sport);
+                let eff_mport = bridge.local_tcp_port(r_mport);
+                let actual_kind = if dial_mode == TunnelDialMode::RelayOnly {
+                    RouteKind::P2pRelay
+                } else {
+                    RouteKind::P2pDirect
+                };
+                let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+                let r_reg = if link_mode == "relay" {
+                    if has_custom {
+                        "custom-relay".to_string()
+                    } else {
+                        "iroh-relay".to_string()
+                    }
+                } else {
+                    "p2p-direct".to_string()
+                };
+                let label = routing::route_label_for_kind(actual_kind, &link_mode, &r_reg);
+                return Ok(ResolvedSessionRoute {
+                    eff_ip: local_ip,
+                    eff_sport,
+                    eff_mport,
+                    remote_media_port: r_mport,
+                    remote_sidecar_port: r_sport,
+                    link_mode,
+                    relay_region: r_reg,
+                    route_kind: actual_kind,
+                    route_label: label,
+                    rtt_ms,
+                    bridge: Some(bridge),
+                });
+            }
+            RouteKind::Auto => {}
+        }
+    }
+
+    // Fallback: resolve raw target directly (use exclusive stream bridge for non-IP EndpointId targets)
+    let fallback_clean = fallback_target.trim();
+    if is_loopback_target(fallback_clean) {
+        return Err("拒绝访问本机回环地址".into());
+    }
+    let (eff_ip, eff_sport, eff_mport, link_mode, rtt_live, bridge) =
+        if let Ok(parsed) = fallback_clean.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+            let host_fmt = parsed.to_string();
+            let link = state
+                .peer_links
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&host_fmt).or_else(|| m.get(fallback_clean)).map(|(lm, _)| lm.clone()))
+                .unwrap_or_else(|| "direct".into());
+            (host_fmt, sidecar_port, media_port, link, None, None)
+        } else {
+            let rt = ensure_p2p_runtime(state).await?;
+            let pw = rt
+                .prewarm_tunnel_for_peer(fallback_clean, TunnelDialMode::Auto)
+                .await?;
+            let (local_ip, lm, rtt_ms, br) = rt
+                .install_prewarmed_tunnel_for_stream(pw, media_port, sidecar_port)
+                .await?;
+            let sp = br.local_tcp_port(sidecar_port);
+            let mp = br.local_tcp_port(media_port);
+            (local_ip, sp, mp, lm, rtt_ms, Some(br))
+        };
+    let inferred_kind = if bridge.is_some() {
+        if link_mode == "relay" {
+            RouteKind::P2pRelay
+        } else {
+            RouteKind::P2pDirect
+        }
+    } else if fallback_target.starts_with("100.") {
+        RouteKind::Tailscale
+    } else {
+        RouteKind::LanDirect
+    };
+    let rtt = rtt_live.or_else(|| dev.as_ref().and_then(|d| d.rtt_ms));
+    let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+    let r_reg = if link_mode == "relay" {
+        if has_custom {
+            "custom-relay".into()
+        } else {
+            "iroh-relay".into()
+        }
+    } else {
+        dev.as_ref()
+            .map(|d| d.relay_region.clone())
+            .filter(|s| !s.is_empty() && s != "custom-relay")
+            .unwrap_or_else(|| "p2p-direct".into())
+    };
+    let label = routing::route_label_for_kind(inferred_kind, &link_mode, &r_reg);
+    Ok(ResolvedSessionRoute {
+        eff_ip,
+        eff_sport,
+        eff_mport,
+        remote_media_port: media_port,
+        remote_sidecar_port: sidecar_port,
+        link_mode,
+        relay_region: r_reg,
+        route_kind: inferred_kind,
+        route_label: label,
+        rtt_ms: rtt,
+        bridge,
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+enum PreparedRouteSwitch {
+    DirectIp {
+        ip: String,
+        link_mode: String,
+        relay_region: String,
+        rtt_ms: Option<u32>,
+        remote_media_port: u16,
+        remote_sidecar_port: u16,
+        kind: RouteKind,
+        server_info: HostServerInfo,
+    },
+    IrohTunnel {
+        bridge: Arc<TunnelBridge>,
+        local_ip: String,
+        eff_sport: u16,
+        eff_mport: u16,
+        link_mode: String,
+        rtt_ms: Option<u32>,
+        relay_region: String,
+        kind: RouteKind,
+        server_info: HostServerInfo,
+    },
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl PreparedRouteSwitch {
+    fn close_in_background(self) {
+        if let PreparedRouteSwitch::IrohTunnel { bridge, .. } = self {
+            tokio::spawn(async move {
+                bridge.close().await;
+            });
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn execute_route_switch(
+    app: &AppHandle,
+    state: &AppState,
+    target_route: RouteKind,
+    auto_triggered: bool,
+    expected_session_id: Option<u64>,
+    expected_cur_kind: Option<RouteKind>,
+) -> Result<Value, String> {
+    if target_route == RouteKind::Auto {
+        return Err("请指定具体的目标链路".into());
+    }
+
+    // Snapshot session metadata WITHOUT holding session_op_lock during Stage A network prewarm
+    // so the live 120fps stream and UI controls remain 100% responsive while prewarming.
+    let (
+        session_id,
+        peer_name,
+        remote_mport,
+        remote_sport,
+        cur_kind,
+        cur_cfg,
+        cur_bridge_snap,
+        cur_core_snap,
+    ) = {
+        let g = state.meta.lock().map_err(|e| e.to_string())?;
+        let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+        if let Some(eid) = expected_session_id {
+            if m.session_id != eid {
+                return Err("会话已切换，取消过期切路".into());
+            }
+        }
+        if let Some(ek) = expected_cur_kind {
+            if m.active_route_kind != ek {
+                return Err("链路已变化，取消过期自动切路".into());
+            }
+        }
+        (
+            m.session_id,
+            m.peer_name.clone(),
+            m.remote_media_port,
+            m.remote_sidecar_port,
+            m.active_route_kind,
+            m.current_config.clone(),
+            m._bridge.clone(),
+            m.core.clone(),
+        )
+    };
+
+    // FastDesk Core v1 <50ms zero-restart hot path migration (NO encoder/window restart!)
+    if let Some(core_sess) = cur_core_snap {
+        if target_route == cur_kind {
+            return Err("当前已在使用该链路".into());
+        }
+        let target_dial = match target_route {
+            RouteKind::P2pRelay => TunnelDialMode::RelayOnly,
+            RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale => {
+                TunnelDialMode::DirectPreferred
+            }
+            RouteKind::Auto => TunnelDialMode::Auto,
+        };
+        let rt = ensure_p2p_runtime(state).await?;
+        // Stage A: lock-free background pre-dial while current Core path keeps streaming at full fps!
+        let dialed = rt
+            .connect_core_for_peer(&core_sess.host_ep_id, target_dial)
+            .await?;
+        let (new_conn, new_relay_ep, path_st, _) = dialed.into_parts();
+
+        let _op_guard = state.session_op_lock.lock().await;
+        // Re-check session still active after lock-free dial
+        let still_same = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.session_id == session_id))
+            .unwrap_or(false);
+        if !still_same {
+            new_conn.close(0u32.into(), b"switch_aborted");
+            if let Some(ep) = new_relay_ep {
+                ep.close().await;
+            }
+            return Err("会话已结束，取消切路".into());
+        }
+
+        let mut next_spec = core_sess
+            .spec
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let next_is_relay = path_st.is_relay || target_route == RouteKind::P2pRelay;
+        let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+            cur_cfg.bitrate_kbps,
+            next_spec.chroma444,
+            next_is_relay,
+        )
+        .current_bitrate_kbps();
+        next_spec.bitrate_kbps = next_bitrate;
+        next_spec.fec_group_size =
+            fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(
+                cur_cfg.fec_group_size,
+            );
+
+        let _resumed_hello = core_sess
+            .client
+            .hot_switch_connection(new_conn, next_spec.clone())
+            .await?;
+        let _ = core_sess
+            .client
+            .send_control(fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                bitrate_kbps: next_bitrate,
+            })
+            .await;
+        if let Ok(mut sg) = core_sess.spec.lock() {
+            *sg = next_spec;
+        }
+        let prev_ep = core_sess
+            .owned_relay_ep
+            .lock()
+            .ok()
+            .and_then(|mut g| std::mem::replace(&mut *g, new_relay_ep));
+        if let Some(ep) = prev_ep {
+            tauri::async_runtime::spawn(async move {
+                ep.close().await;
+            });
+        }
+
+        let new_link_mode = if target_route == RouteKind::P2pRelay {
+            "relay".to_string()
+        } else {
+            path_st.link_mode.clone()
+        };
+        let new_region = if new_link_mode == "relay" {
+            "p2p-relay".to_string()
+        } else {
+            "p2p-direct".to_string()
+        };
+        let new_label = routing::route_label_for_kind(target_route, &new_link_mode, "");
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                handle.set_route_info(
+                    new_link_mode.clone(),
+                    new_region.clone(),
+                    target_route.as_str().into(),
+                    new_label.clone(),
+                    path_st.rtt_ms,
+                );
+                handle.set_target_bitrate_kbps(next_bitrate);
+                if let Some(r) = path_st.rtt_ms {
+                    handle.update_core_rtt(r);
+                }
+            }
+        }
+        if let Ok(mut g) = state.meta.lock() {
+            if let Some(m) = g.as_mut().filter(|m| m.session_id == session_id) {
+                m.link_mode = new_link_mode.clone();
+                m._relay_region = new_region;
+                m.active_route_kind = target_route;
+                m.active_route_label = new_label.clone();
+                m.active_rtt_ms = path_st.rtt_ms;
+                m.last_switch_at = Instant::now();
+            }
+        }
+        let _ = app.emit(
+            "fastdesk-route-switched",
+            RouteSwitchedEvent {
+                route_kind: target_route,
+                route_label: new_label.clone(),
+                link_mode: new_link_mode.clone(),
+                rtt_ms: path_st.rtt_ms,
+                bitrate_kbps: next_bitrate,
+                auto_triggered,
+                seamless: true,
+            },
+        );
+        return Ok(json!({
+            "route_kind": target_route.as_str(),
+            "route_label": new_label,
+            "link_mode": new_link_mode,
+            "rtt_ms": path_st.rtt_ms,
+            "bitrate_kbps": next_bitrate,
+            "seamless": true,
+            "core_hot_switched": true,
+        }));
+    }
+
+    // Fast 0-blackout path: already on an active iroh bridge that natively migrated to direct!
+    if target_route == RouteKind::P2pDirect {
+        if let Some(ref br) = cur_bridge_snap {
+            let st = br.path_status();
+            if br.dial_mode() != TunnelDialMode::RelayOnly && !st.is_relay {
+                let label = routing::route_label_for_kind(RouteKind::P2pDirect, &st.link_mode, "");
+                if let Ok(slot) = state.stream.lock() {
+                    if let Some(handle) = slot.as_ref() {
+                        handle.set_route_info(
+                            st.link_mode.clone(),
+                            "p2p-direct".into(),
+                            RouteKind::P2pDirect.as_str().into(),
+                            label.clone(),
+                            st.rtt_ms,
+                        );
+                    }
+                }
+                if let Ok(mut g) = state.meta.lock() {
+                    if let Some(m) = g.as_mut().filter(|m| m.session_id == session_id) {
+                        m.link_mode = st.link_mode.clone();
+                        m.active_route_kind = RouteKind::P2pDirect;
+                        m.active_route_label = label.clone();
+                        m.active_rtt_ms = st.rtt_ms;
+                        m.last_switch_at = Instant::now();
+                    }
+                }
+                let _ = app.emit(
+                    "fastdesk-route-switched",
+                    RouteSwitchedEvent {
+                        route_kind: RouteKind::P2pDirect,
+                        route_label: label.clone(),
+                        link_mode: st.link_mode.clone(),
+                        rtt_ms: st.rtt_ms,
+                        bitrate_kbps: cur_cfg.bitrate_kbps,
+                        auto_triggered,
+                        seamless: true,
+                    },
+                );
+                return Ok(json!({
+                    "route_kind": RouteKind::P2pDirect.as_str(),
+                    "route_label": label,
+                    "link_mode": st.link_mode,
+                    "rtt_ms": st.rtt_ms,
+                    "seamless": true,
+                }));
+            }
+        }
+    }
+    drop(cur_bridge_snap);
+
+    if target_route == cur_kind {
+        return Err("当前已在使用该链路".into());
+    }
+
+    // Look up candidate route (refreshing if absent)
+    let mut peer_opt = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name));
+    if peer_opt.is_none() {
+        let _ = refresh_catalog_inner(state).await;
+        peer_opt = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name));
+    }
+    let peer = peer_opt.ok_or_else(|| format!("未找到主机 {peer_name} 的路由清单"))?;
+    let cand = peer
+        .routes
+        .iter()
+        .find(|r| r.kind == target_route)
+        .cloned()
+        .ok_or_else(|| format!("该主机暂不支持 {}", target_route.display_name()))?;
+    if !cand.available || cand.target.trim().is_empty() {
+        return Err(format!(
+            "{} 当前不可用：{}",
+            cand.label,
+            if cand.detail.is_empty() {
+                "路径未就绪"
+            } else {
+                &cand.detail
+            }
+        ));
+    }
+
+    let eff_remote_mport = if cand.media_port > 0 {
+        cand.media_port
+    } else {
+        remote_mport
+    };
+    let eff_remote_sport = if cand.sidecar_port > 0 {
+        cand.sidecar_port
+    } else {
+        remote_sport
+    };
+    let local_dev_name = state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.device_name.clone())
+        .unwrap_or_else(|_| "FastDesk-Client".into());
+
+    // ===== STAGE A: LOCK-FREE BACKGROUND PRE-WARM (Old session keeps streaming at 120fps!) =====
+    // TunnelBridge binds ephemeral :0 loopback ports, so we can activate the new bridge AND run
+    // serverinfo / auto-pairing completely BEFORE touching the live stream!
+    let prepared = match target_route {
+        RouteKind::LanDirect | RouteKind::Tailscale => {
+            let test_ip = cand.target.clone();
+            let probe_ip = test_ip.clone();
+            let (mut info, actual_rtt) = tauri::async_runtime::spawn_blocking(move || {
+                let t0 = Instant::now();
+                let info = fetch_server_info_with_https(&probe_ip, eff_remote_mport, None)?;
+                let ms = (t0.elapsed().as_millis() as u32).max(1);
+                Ok::<(HostServerInfo, u32), String>((info, ms))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            if !info.paired {
+                if let Some((sc_ip, sc_port)) = resolve_managed_sidecar_for_pairing(
+                    state,
+                    &cur_cfg.host_name,
+                    &test_ip,
+                    eff_remote_sport,
+                    eff_remote_mport,
+                )
+                .await
+                {
+                    sidecar_client::auto_pair_via_sidecar_split(
+                        &test_ip,
+                        eff_remote_mport,
+                        &sc_ip,
+                        sc_port,
+                        &local_dev_name,
+                        None,
+                    )
+                    .await?;
+                    let re_ip = test_ip.clone();
+                    if let Ok(Ok(fresh_info)) = tauri::async_runtime::spawn_blocking(move || {
+                        fetch_server_info_with_https(&re_ip, eff_remote_mport, None)
+                    })
+                    .await
+                    {
+                        info = fresh_info;
+                    }
+                }
+            }
+
+            let mut live_mode = cand.link_mode.clone();
+            let mut live_region = peer.relay_region.clone();
+            if target_route == RouteKind::Tailscale {
+                let ip_ts = test_ip.clone();
+                if let Ok(Some((lm, _, lreg))) = tauri::async_runtime::spawn_blocking(move || {
+                    inspect_live_tailscale_peer(&ip_ts, Some(actual_rtt))
+                })
+                .await
+                {
+                    if lm != "offline" {
+                        live_mode = lm;
+                    }
+                    if !lreg.is_empty() {
+                        live_region = lreg;
+                    }
+                }
+            }
+            PreparedRouteSwitch::DirectIp {
+                ip: test_ip,
+                link_mode: live_mode,
+                relay_region: live_region,
+                rtt_ms: Some(actual_rtt),
+                remote_media_port: eff_remote_mport,
+                remote_sidecar_port: eff_remote_sport,
+                kind: target_route,
+                server_info: info,
+            }
+        }
+        RouteKind::P2pDirect | RouteKind::P2pRelay => {
+            let dial_mode = if target_route == RouteKind::P2pRelay {
+                TunnelDialMode::RelayOnly
+            } else {
+                TunnelDialMode::DirectPreferred
+            };
+            let rt = ensure_p2p_runtime(state).await?;
+            let pw = rt
+                .prewarm_tunnel_for_peer(&cand.target, dial_mode)
+                .await
+                .map_err(|e| format!("预热 {} 失败（原会话保持不变）：{e}", cand.label))?;
+            let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+            let r_reg = if pw.status.is_relay {
+                if has_custom {
+                    "custom-relay".to_string()
+                } else {
+                    "iroh-relay".to_string()
+                }
+            } else {
+                "p2p-direct".to_string()
+            };
+            // Activate on fresh ephemeral :0 loopback ports right now (zero conflict with live bridge!)
+            let br = Arc::new(
+                TunnelBridge::activate_prewarmed_strict(pw, eff_remote_mport, eff_remote_sport)
+                    .await
+                    .map_err(|e| format!("准备 {} 隧道失败（原会话保持不变）：{e}", cand.label))?,
+            );
+            let local_ip = br.local_ip.clone();
+            let eff_sport = br.local_tcp_port(eff_remote_sport);
+            let eff_mport = br.local_tcp_port(eff_remote_mport);
+            let https_ovr = Some(br.local_tcp_port(eff_remote_mport.saturating_sub(5)));
+            let st = br.path_status();
+
+            // Pre-check serverinfo & auto-pair on the new bridge BEFORE interrupting the live video!
+            let ip_chk = local_ip.clone();
+            let mut info = match tauri::async_runtime::spawn_blocking(move || {
+                fetch_server_info_with_https(&ip_chk, eff_mport, https_ovr)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+            {
+                Ok(i) => i,
+                Err(e) => {
+                    tokio::spawn(async move {
+                        br.close().await;
+                    });
+                    return Err(format!("验证 {} 连通性失败（原会话保持不变）：{e}", cand.label));
+                }
+            };
+
+            if !info.paired {
+                if let Err(e) = sidecar_client::auto_pair_via_sidecar_split(
+                    &local_ip,
+                    eff_mport,
+                    &local_ip,
+                    eff_sport,
+                    &local_dev_name,
+                    https_ovr,
+                )
+                .await
+                {
+                    tokio::spawn(async move {
+                        br.close().await;
+                    });
+                    return Err(e);
+                }
+                let re_ip = local_ip.clone();
+                if let Ok(Ok(fresh_info)) = tauri::async_runtime::spawn_blocking(move || {
+                    fetch_server_info_with_https(&re_ip, eff_mport, https_ovr)
+                })
+                .await
+                {
+                    info = fresh_info;
+                }
+            }
+
+            PreparedRouteSwitch::IrohTunnel {
+                bridge: br,
+                local_ip,
+                eff_sport,
+                eff_mport,
+                link_mode: st.link_mode,
+                rtt_ms: st.rtt_ms,
+                relay_region: r_reg,
+                kind: target_route,
+                server_info: info,
+            }
+        }
+        RouteKind::Auto => unreachable!(),
+    };
+
+    // ===== STAGE B: FAST HOT CUTOVER (~150-350ms via /resume, zero VDD teardown or display flash) =====
+    let _op_guard = state.session_op_lock.lock().await;
+
+    let (raw_target, cur_cfg, old_bridge) = {
+        let g = state.meta.lock().map_err(|e| e.to_string())?;
+        let Some(m) = g.as_ref() else {
+            prepared.close_in_background();
+            return Err("当前远控会话已关闭".into());
+        };
+        if m.session_id != session_id || m.active_route_kind != cur_kind {
+            prepared.close_in_background();
+            return Err("链路已变化，取消过期切路".into());
+        }
+        (
+            m.raw_target.clone(),
+            m.current_config.clone(),
+            m._bridge.clone(),
+        )
+    };
+
+    // 1. Stop old clipboard sync & monitor flags, and stop old local Moonlight client
+    //    WITHOUT sending /cancel to the host so the virtual display & NVENC pipeline stay hot!
+    if let Ok(mut g) = state.meta.lock() {
+        if let Some(m) = g.as_mut() {
+            m.clip_stop.store(true, Ordering::Relaxed);
+            m.monitor_stop.store(true, Ordering::Relaxed);
+        }
+    }
+    let _ = tauri::async_runtime::spawn_blocking(stop_moonlight_sync).await;
+
+    // 2. Unpack already-activated transport & swap into P2pRuntime (defer closing old bridges!)
+    let mut bridges_to_close_async: Vec<Arc<TunnelBridge>> = Vec::new();
+    if let Some(ob) = old_bridge {
+        bridges_to_close_async.push(ob);
+    }
+
+    let (
+        new_ip,
+        new_sport,
+        new_mport,
+        new_link_mode,
+        new_relay_region,
+        new_kind,
+        new_rtt,
+        new_bridge,
+        pre_info,
+    ) = match prepared {
+        PreparedRouteSwitch::DirectIp {
+            ip,
+            link_mode,
+            relay_region,
+            rtt_ms,
+            remote_media_port,
+            remote_sidecar_port,
+            kind,
+            server_info,
+        } => {
+            if let Some(ref ep) = peer.endpoint_id {
+                if let Some(rt) = state.p2p.lock().await.clone() {
+                    if let Some(evicted) = rt.tunnels.lock().await.remove(ep) {
+                        bridges_to_close_async.push(evicted);
+                    }
+                }
+            }
+            (
+                ip,
+                remote_sidecar_port,
+                remote_media_port,
+                link_mode,
+                relay_region,
+                kind,
+                rtt_ms,
+                None,
+                server_info,
+            )
+        }
+        PreparedRouteSwitch::IrohTunnel {
+            bridge,
+            local_ip,
+            eff_sport,
+            eff_mport,
+            link_mode,
+            rtt_ms,
+            relay_region,
+            kind,
+            server_info,
+        } => {
+            if let Some(rt) = state.p2p.lock().await.clone() {
+                let evicted = rt.replace_tunnel_for_stream(Arc::clone(&bridge)).await;
+                bridges_to_close_async.extend(evicted);
+            }
+            (
+                local_ip,
+                eff_sport,
+                eff_mport,
+                link_mode,
+                relay_region,
+                kind,
+                rtt_ms,
+                Some(bridge),
+                server_info,
+            )
+        }
+    };
+
+    // 3. Auto-adapt bitrate on Relay <-> Direct switch when bitrate is Auto (0)
+    let chroma444 = matches!(cur_cfg.preset, QualityPreset::TrueColorOffice);
+    let eff_bitrate = if cur_cfg.bitrate_kbps == 0 {
+        if new_link_mode == "relay" {
+            20_000
+        } else if chroma444 {
+            160_000
+        } else {
+            60_000
+        }
+    } else {
+        cur_cfg.bitrate_kbps
+    };
+
+    let new_https_override = new_bridge
+        .as_ref()
+        .map(|b| b.local_tcp_port(eff_remote_mport.saturating_sub(5)));
+
+    // 4. Resume hot host session on the new path (falls back to /launch only if needed)
+    let launch_ip = new_ip.clone();
+    let tw = cur_cfg.width;
+    let th = cur_cfg.height;
+    let tfps = cur_cfg.fps;
+    let tvd = cur_cfg.virtual_display;
+    let mut launched = match tauri::async_runtime::spawn_blocking(move || {
+        resume_or_launch_desktop_session_with_https(
+            &launch_ip,
+            new_mport,
+            new_https_override,
+            Some(pre_info),
+            tw,
+            th,
+            tfps,
+            eff_bitrate,
+            tvd,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    {
+        Ok(l) => l,
+        Err(e) => {
+            if let Some(br) = new_bridge {
+                let ep = br.host_endpoint_id.clone();
+                if let Some(rt) = state.p2p.lock().await.clone() {
+                    let _ = rt.tunnels.lock().await.remove(&ep);
+                }
+                bridges_to_close_async.push(br);
+            }
+            tokio::spawn(async move {
+                for br in bridges_to_close_async {
+                    br.close().await;
+                }
+            });
+            teardown_active_session_locked(app, state, Some(session_id)).await;
+            return Err(format!("切换链路恢复画面失败，已关闭当前窗口: {e}"));
+        }
+    };
+
+    if let Some(ref br) = new_bridge {
+        if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+            if let Ok(local_rtsp) = br.ensure_tcp_port(rtsp_p).await {
+                launched.rtsp_session_url =
+                    rewrite_rtsp_url_host_port(&launched.rtsp_session_url, &br.local_ip, local_rtsp);
+            }
+        }
+        let (uv, uc, ua) = br.local_media_udp_ports();
+        launched.local_udp_video_port = uv;
+        launched.local_udp_control_port = uc;
+        launched.local_udp_audio_port = ua;
+    }
+
+    let new_label = routing::route_label_for_kind(new_kind, &new_link_mode, &new_relay_region);
+
+    if let Ok(slot) = state.stream.lock() {
+        if let Some(handle) = slot.as_ref() {
+            handle.set_route_info(
+                new_link_mode.clone(),
+                new_relay_region.clone(),
+                new_kind.as_str().into(),
+                new_label.clone(),
+                new_rtt,
+            );
+            handle.restart_stream(tvd, chroma444, tfps, eff_bitrate, &launched);
+        }
+    }
+
+    // 5. Commit updated session metadata immediately, then close old bridges & reattach clipboard in background
+    let (new_sc_ip, new_sc_port) = (new_ip.clone(), new_sport);
+    let new_clip_stop = Arc::new(AtomicBool::new(false));
+    let new_mon_stop = Arc::new(AtomicBool::new(false));
+    let mut updated_cfg = cur_cfg;
+    updated_cfg.host_ip = new_ip.clone();
+    updated_cfg.media_port = new_mport;
+    updated_cfg.preferred_route = new_kind;
+
+    if let Ok(mut g) = state.meta.lock() {
+        *g = Some(ActiveSessionMeta {
+            session_id,
+            peer_name: peer_name.clone(),
+            raw_target,
+            host_ip: new_ip,
+            https_port: launched.https_port,
+            sidecar_ip: new_sc_ip.clone(),
+            sidecar_port: new_sc_port,
+            remote_media_port: eff_remote_mport,
+            remote_sidecar_port: eff_remote_sport,
+            clip_stop: Arc::clone(&new_clip_stop),
+            monitor_stop: Arc::clone(&new_mon_stop),
+            last_privacy: updated_cfg.privacy_screen,
+            current_config: updated_cfg,
+            link_mode: new_link_mode.clone(),
+            _relay_region: new_relay_region,
+            active_route_kind: new_kind,
+            active_route_label: new_label.clone(),
+            active_rtt_ms: new_rtt,
+            last_switch_at: Instant::now(),
+            _bridge: new_bridge,
+            core: None,
+        });
+    }
+
+    spawn_route_monitor(app.clone(), session_id, new_mon_stop);
+
+    // Non-blocking teardown of evicted bridges & clipboard reattachment
+    let clip_paused = Arc::clone(&state.clip_paused);
+    let clip_history = Arc::clone(&state.clip_history);
+    tokio::spawn(async move {
+        for br in bridges_to_close_async {
+            br.close().await;
+        }
+        if sidecar_client::is_sidecar_online(&new_sc_ip, new_sc_port).await {
+            sidecar_client::spawn_clipboard_sync(
+                new_sc_ip,
+                new_sc_port,
+                new_clip_stop,
+                clip_paused,
+                clip_history,
+            );
+        }
+    });
+
+    let _ = app.emit(
+        "fastdesk-route-switched",
+        RouteSwitchedEvent {
+            route_kind: new_kind,
+            route_label: new_label.clone(),
+            link_mode: new_link_mode.clone(),
+            rtt_ms: new_rtt,
+            bitrate_kbps: eff_bitrate,
+            auto_triggered,
+            seamless: false,
+        },
+    );
+
+    Ok(json!({
+        "route_kind": new_kind.as_str(),
+        "route_label": new_label,
+        "link_mode": new_link_mode,
+        "rtt_ms": new_rtt,
+        "bitrate_kbps": eff_bitrate,
+        "seamless": false,
+    }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<AtomicBool>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick: u32 = 0;
+        let mut candidate_streak: Option<(RouteKind, u8)> = None;
+        let mut last_offered: Option<RouteKind> = None;
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+
+            let st = app.state::<AppState>();
+            let snap = {
+                let Ok(g) = st.meta.lock() else {
+                    break;
+                };
+                let Some(m) = g.as_ref() else {
+                    break;
+                };
+                if m.session_id != expected_session_id {
+                    break;
+                }
+                (
+                    m.peer_name.clone(),
+                    m.host_ip.clone(),
+                    m.active_route_kind,
+                    m.active_route_label.clone(),
+                    m.link_mode.clone(),
+                    m._relay_region.clone(),
+                    m.active_rtt_ms,
+                    m.current_config.bitrate_kbps,
+                    m.last_switch_at,
+                    m._bridge.clone(),
+                )
+            };
+
+            let (
+                peer_name,
+                cur_host_ip,
+                cur_kind,
+                cur_label,
+                cur_mode,
+                cur_region,
+                cur_rtt,
+                cur_bitrate_kbps,
+                last_switch,
+                mut bridge_opt,
+            ) = snap;
+
+            // 0. Auto-recover if the underlying P2P QUIC tunnel dropped unexpectedly (Wi-Fi roam / NAT rebind)
+            if bridge_opt.as_ref().map(|b| b.is_closed()).unwrap_or(false) {
+                let fallback_target = if cur_kind == RouteKind::P2pDirect {
+                    RouteKind::P2pRelay
+                } else {
+                    RouteKind::P2pDirect
+                };
+                bridge_opt = None;
+                let _ = &bridge_opt;
+                if execute_route_switch(
+                    &app,
+                    &st,
+                    fallback_target,
+                    true,
+                    Some(expected_session_id),
+                    Some(cur_kind),
+                )
+                .await
+                .is_ok()
+                {
+                    break; // new monitor spawned by execute_route_switch
+                }
+            }
+
+            // 1. Keep iroh QUIC path truth synchronized in real time (Relay <-> Direct + RTT)
+            if let Some(ref br) = bridge_opt {
+                let pst = br.path_status();
+                if br.dial_mode() != TunnelDialMode::RelayOnly {
+                    if cur_mode == "relay" && !pst.is_relay {
+                        let new_label =
+                            routing::route_label_for_kind(RouteKind::P2pDirect, &pst.link_mode, "");
+                        let mut applied = false;
+                        if let Ok(mut g) = st.meta.lock() {
+                            if let Some(m) = g.as_mut().filter(|m| m.session_id == expected_session_id) {
+                                m.link_mode = pst.link_mode.clone();
+                                m.active_route_kind = RouteKind::P2pDirect;
+                                m.active_route_label = new_label.clone();
+                                m.active_rtt_ms = pst.rtt_ms;
+                                m.last_switch_at = Instant::now();
+                                applied = true;
+                            }
+                        }
+                        if applied {
+                            if let Ok(slot) = st.stream.lock() {
+                                if let Some(h) = slot.as_ref() {
+                                    h.set_route_info(
+                                        pst.link_mode.clone(),
+                                        "p2p-direct".into(),
+                                        RouteKind::P2pDirect.as_str().into(),
+                                        new_label.clone(),
+                                        pst.rtt_ms,
+                                    );
+                                }
+                            }
+                            let _ = app.emit(
+                                "fastdesk-route-switched",
+                                RouteSwitchedEvent {
+                                    route_kind: RouteKind::P2pDirect,
+                                    route_label: new_label,
+                                    link_mode: pst.link_mode,
+                                    rtt_ms: pst.rtt_ms,
+                                    bitrate_kbps: cur_bitrate_kbps,
+                                    auto_triggered: true,
+                                    seamless: true,
+                                },
+                            );
+                        }
+                        continue;
+                    } else if pst.link_mode != cur_mode || pst.rtt_ms != cur_rtt {
+                        let actual_kind = if pst.is_relay {
+                            RouteKind::P2pRelay
+                        } else {
+                            RouteKind::P2pDirect
+                        };
+                        let region = if pst.is_relay {
+                            if cur_region == "custom-relay" {
+                                "custom-relay".to_string()
+                            } else {
+                                "iroh-relay".to_string()
+                            }
+                        } else {
+                            "p2p-direct".to_string()
+                        };
+                        let new_label =
+                            routing::route_label_for_kind(actual_kind, &pst.link_mode, &region);
+                        let mut applied = false;
+                        if let Ok(mut g) = st.meta.lock() {
+                            if let Some(m) = g.as_mut().filter(|m| m.session_id == expected_session_id) {
+                                m.link_mode = pst.link_mode.clone();
+                                m.active_route_kind = actual_kind;
+                                m.active_route_label = new_label.clone();
+                                m.active_rtt_ms = pst.rtt_ms;
+                                applied = true;
+                            }
+                        }
+                        if applied {
+                            if let Ok(slot) = st.stream.lock() {
+                                if let Some(h) = slot.as_ref() {
+                                    h.set_route_info(
+                                        pst.link_mode,
+                                        region,
+                                        actual_kind.as_str().into(),
+                                        new_label,
+                                        pst.rtt_ms,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else if pst.rtt_ms != cur_rtt {
+                    let mut applied = false;
+                    if let Ok(mut g) = st.meta.lock() {
+                        if let Some(m) = g.as_mut().filter(|m| m.session_id == expected_session_id) {
+                            m.active_rtt_ms = pst.rtt_ms;
+                            applied = true;
+                        }
+                    }
+                    if applied {
+                        if let Ok(slot) = st.stream.lock() {
+                            if let Some(h) = slot.as_ref() {
+                                h.set_route_info(
+                                    cur_mode.clone(),
+                                    cur_region.clone(),
+                                    cur_kind.as_str().into(),
+                                    cur_label.clone(),
+                                    pst.rtt_ms,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else if cur_kind == RouteKind::Tailscale && cur_mode == "relay" && tick % 2 == 0 {
+                // 1b. Detect Tailscale WireGuard DERP -> Direct promotion seamlessly
+                let ts_ip = cur_host_ip.clone();
+                if let Ok(Some((live_mode, _, live_reg))) = tauri::async_runtime::spawn_blocking(
+                    move || inspect_live_tailscale_peer(&ts_ip, cur_rtt),
+                )
+                .await
+                {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let same_session = st
+                        .meta
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|m| m.session_id == expected_session_id))
+                        .unwrap_or(false);
+                    if !same_session {
+                        break;
+                    }
+                    if live_mode != "relay" && live_mode != "offline" {
+                        let new_label = routing::route_label_for_kind(
+                            RouteKind::Tailscale,
+                            &live_mode,
+                            &live_reg,
+                        );
+                        let mut applied = false;
+                        if let Ok(mut g) = st.meta.lock() {
+                            if !stop_flag.load(Ordering::Relaxed) {
+                                if let Some(m) = g.as_mut().filter(|m| {
+                                    m.session_id == expected_session_id
+                                        && m.active_route_kind == RouteKind::Tailscale
+                                }) {
+                                    m.link_mode = live_mode.clone();
+                                    m._relay_region = live_reg.clone();
+                                    m.active_route_label = new_label.clone();
+                                    m.last_switch_at = Instant::now();
+                                    applied = true;
+                                }
+                            }
+                        }
+                        if applied {
+                            if let Ok(slot) = st.stream.lock() {
+                                if let Some(h) = slot.as_ref() {
+                                    h.set_route_info(
+                                        live_mode.clone(),
+                                        live_reg,
+                                        RouteKind::Tailscale.as_str().into(),
+                                        new_label.clone(),
+                                        cur_rtt,
+                                    );
+                                }
+                            }
+                            let _ = app.emit(
+                                "fastdesk-route-switched",
+                                RouteSwitchedEvent {
+                                    route_kind: RouteKind::Tailscale,
+                                    route_label: new_label,
+                                    link_mode: live_mode,
+                                    rtt_ms: cur_rtt,
+                                    bitrate_kbps: cur_bitrate_kbps,
+                                    auto_triggered: true,
+                                    seamless: true,
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // 2. Every 18 seconds, when on Relay or slow link (>= 25ms), probe lightweight alternate routes
+            //    without spawning duplicate disposable QUIC handshakes that contend with the live video stream.
+            if tick % 9 != 0 {
+                continue;
+            }
+            let cur_is_relay = cur_kind == RouteKind::P2pRelay || cur_mode == "relay";
+            let cur_is_slow = cur_rtt.map(|ms| ms >= 25).unwrap_or(false);
+            if !cur_is_relay && !cur_is_slow {
+                candidate_streak = None;
+                continue;
+            }
+
+            // Anti-flap cooldown: wait >= 15s after a manual/auto switch before offering another
+            let min_cooldown = if cur_is_relay { 10 } else { 20 };
+            if last_switch.elapsed() < Duration::from_secs(min_cooldown) {
+                continue;
+            }
+
+            // Lightweight TCP/LAN/Tailscale probe only — never dial disposable P2P QUIC handshakes
+            // on the shared iroh endpoint while video is actively streaming (iroh hole-punches natively).
+            let Ok(routes) = probe_peer_routes_inner(&st, &peer_name, false).await else {
+                continue;
+            };
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let best_upgrade = routes
+                .into_iter()
+                .filter(|c| routing::should_offer_upgrade(cur_kind, &cur_mode, cur_rtt, c))
+                .min_by_key(|c| fastdesk_transport::route_auto_score(c));
+
+            let Some(cand) = best_upgrade else {
+                candidate_streak = None;
+                continue;
+            };
+
+            let streak = match candidate_streak {
+                Some((k, n)) if k == cand.kind => n.saturating_add(1),
+                _ => 1,
+            };
+            candidate_streak = Some((cand.kind, streak));
+
+            // Require 2 consecutive confirmations (or 1 immediate confirmation if recovering from relay to <= 15ms direct)
+            let required_hits = if cur_is_relay && cand.rtt_ms.map(|m| m <= 15).unwrap_or(false) {
+                1
+            } else {
+                2
+            };
+            if streak < required_hits {
+                continue;
+            }
+
+            let auto_switch = st
+                .workspace_cfg
+                .lock()
+                .map(|c| c.auto_switch_better_route)
+                .unwrap_or(false);
+
+            if auto_switch {
+                // CRITICAL: Drop our Arc<TunnelBridge> BEFORE calling execute_route_switch
+                // so Stage B releases 127.0.0.1 TCP/UDP ports cleanly!
+                bridge_opt = None;
+                let _ = &bridge_opt;
+                if let Ok(res_val) = execute_route_switch(
+                    &app,
+                    &st,
+                    cand.kind,
+                    true,
+                    Some(expected_session_id),
+                    Some(cur_kind),
+                )
+                .await
+                {
+                    let seamless = res_val
+                        .get("seamless")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !seamless {
+                        break; // new monitor spawned by execute_route_switch
+                    }
+                    candidate_streak = None;
+                }
+            } else if last_offered != Some(cand.kind) {
+                last_offered = Some(cand.kind);
+                let _ = app.emit(
+                    "fastdesk-better-route-available",
+                    BetterRouteEvent {
+                        route_kind: cand.kind,
+                        route_label: cand.label,
+                        link_mode: cand.link_mode,
+                        rtt_ms: cand.rtt_ms,
+                        current_label: cur_label,
+                        current_rtt_ms: cur_rtt,
+                        detail: cand.detail,
+                    },
+                );
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn switch_active_route(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    route_kind: RouteKind,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        execute_route_switch(&app, &state, route_kind, false, None, None).await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, state, route_kind);
+        Err("Desktop only".into())
+    }
+}
+
+async fn teardown_active_session(app: &AppHandle, state: &AppState) {
+    let _op_guard = state.session_op_lock.lock().await;
+    teardown_active_session_locked(app, state, None).await;
+}
+
+async fn teardown_active_session_for(app: &AppHandle, state: &AppState, expected_session_id: u64) {
+    let _op_guard = state.session_op_lock.lock().await;
+    teardown_active_session_locked(app, state, Some(expected_session_id)).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn close_all_aux_windows(state: &AppState) {
+    let drained: Vec<ActiveAuxDisplay> = state
+        .aux_windows
+        .lock()
+        .ok()
+        .map(|mut map| map.drain().map(|(_, v)| v).collect())
+        .unwrap_or_default();
+    for aux in drained {
+        aux.stop.store(true, Ordering::SeqCst);
+        let handle = aux.handle;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            handle.close();
+            drop(handle);
+        })
+        .await;
+        let _ = tokio::time::timeout(Duration::from_millis(400), aux.client.close(false)).await;
+        if let Some(ep) = aux.owned_relay_ep.lock().ok().and_then(|mut g| g.take()) {
+            ep.close().await;
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn close_one_aux_window(state: &AppState, display_id: &str) {
+    let removed = state
+        .aux_windows
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(display_id));
+    if let Some(aux) = removed {
+        let _ = &aux.display_id;
+        aux.stop.store(true, Ordering::SeqCst);
+        let handle = aux.handle;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            handle.close();
+            drop(handle);
+        })
+        .await;
+        let _ = tokio::time::timeout(Duration::from_millis(400), aux.client.close(false)).await;
+        if let Some(ep) = aux.owned_relay_ep.lock().ok().and_then(|mut g| g.take()) {
+            ep.close().await;
+        }
+    }
+}
+
+async fn teardown_active_session_locked(
+    app: &AppHandle,
+    state: &AppState,
+    expected_session_id: Option<u64>,
+) {
+    if let Some(eid) = expected_session_id {
+        let matches = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.session_id == eid))
+            .unwrap_or(false);
+        if !matches {
+            return;
+        }
+    }
+
+    // Close all independent secondary monitor windows FIRST so remote host stops auxiliary
+    // capture streams cleanly before primary teardown restores physical monitors.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    close_all_aux_windows(state).await;
+
+    if let Some(orb) = app.get_webview_window("orb") {
+        let _ = orb.hide();
+    }
+
+    let meta_opt = state.take_stop_meta_full();
+    let auto_lock = state
+        .auto_lock_on_disconnect
+        .lock()
+        .map(|mut g| {
+            let v = *g;
+            *g = false;
+            v
+        })
+        .unwrap_or(false);
+    let was_muted = state
+        .host_muted
+        .lock()
+        .map(|mut g| {
+            let v = *g;
+            *g = false;
+            v
+        })
+        .unwrap_or(false);
+
+    // Keep meta_opt._bridge alive UNTIL cancel_session + sidecar unmute/lock complete!
+    // Extract prev_handle WITHOUT dropping it inside state.stream.lock() so Tokio workers never block.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let prev_handle = state.stream.lock().ok().and_then(|mut slot| slot.take());
+        let prev_cancel = prev_handle.as_ref().and_then(|h| h.take_cancel_on_close());
+        let fallback_cancel = meta_opt
+            .as_ref()
+            .filter(|m| !m.host_ip.is_empty() && m.https_port > 0)
+            .map(|m| (m.host_ip.clone(), m.https_port));
+        let eff_cancel = prev_cancel.or(fallback_cancel);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            drop(prev_handle);
+            stop_moonlight_sync();
+            if let Some((cip, chp)) = eff_cancel {
+                let _ = cancel_session(&cip, chp);
+            }
+        })
+        .await;
+    }
+
+    if let Some(m) = meta_opt {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(core_sess) = m.core {
+            core_sess.stop.store(true, Ordering::SeqCst);
+            let _ = tokio::time::timeout(
+                Duration::from_millis(450),
+                core_sess.client.close(auto_lock),
+            )
+            .await;
+            if let Some(ep) = core_sess.owned_relay_ep.lock().ok().and_then(|mut g| g.take()) {
+                ep.close().await;
+            }
+        }
+        if was_muted && !m.sidecar_ip.is_empty() && m.sidecar_port > 0 {
+            let _ = sidecar_client::send_system_action(
+                &m.sidecar_ip,
+                m.sidecar_port,
+                "mute_host",
+                Some(false),
+            )
+            .await;
+        }
+        if auto_lock && !m.sidecar_ip.is_empty() && m.sidecar_port > 0 {
+            let _ = sidecar_client::send_system_action(&m.sidecar_ip, m.sidecar_port, "lock", None)
+                .await;
+        }
+        if let Some(br) = m._bridge {
+            let ep = br.host_endpoint_id.clone();
+            br.close().await;
+            if let Some(rt) = state.p2p.lock().await.clone() {
+                rt.drop_tunnel_for_peer(&ep).await;
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn open_stream_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut config: StreamConfig,
+) -> Result<String, String> {
+    let target_ip = config.host_ip.trim();
+    let is_loopback_target_addr = is_loopback_target(target_ip);
+    let is_local_ep = state
+        .p2p
+        .lock()
+        .await
+        .as_ref()
+        .map(|rt| rt.is_local_endpoint(target_ip))
+        .unwrap_or(false);
+    let catalog_is_self = state
+        .peer_catalog
+        .lock()
+        .ok()
+        .map(|cat| cat.values().any(|d| d.is_self && d.ip == target_ip))
+        .unwrap_or(false);
+    if is_loopback_target_addr || is_local_ep || catalog_is_self {
+        return Err("当前为本机，无需远控连接自身".to_string());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        teardown_active_session_locked(&app, &state, None).await;
+
+        if config.width == 0 || config.height == 0 {
+            let (sw, sh) = get_main_screen_pixels();
+            config.width = sw;
+            config.height = sh;
+        }
+        // Keep legacy virtual_display / privacy_screen flags strictly aligned with display_mode
+        config.virtual_display = config.display_mode.uses_virtual_display();
+        config.privacy_screen = config.display_mode.hides_physical_displays();
+        let ws_defaults = state
+            .workspace_cfg
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let raw_pref_codec = if config.preferred_codec.trim().is_empty() {
+            ws_defaults.preferred_codec.as_str()
+        } else {
+            config.preferred_codec.as_str()
+        };
+        config.preferred_codec =
+            fastdesk_core_proto::control::StreamSpec::normalize_preferred_codec(raw_pref_codec)
+                .to_string();
+        let raw_chroma_profile = if config.chroma_profile.trim().is_empty() {
+            ws_defaults.chroma_profile.as_str()
+        } else {
+            config.chroma_profile.as_str()
+        };
+        config.chroma_profile =
+            fastdesk_core_proto::control::StreamSpec::normalize_chroma_profile(raw_chroma_profile)
+                .to_string();
+        config.fec_group_size =
+            fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(
+                config.fec_group_size,
+            );
+        let preset_chroma444 = matches!(config.preset, QualityPreset::TrueColorOffice);
+        let (req_codec, req_chroma444, req_ten_bit) =
+            fastdesk_core_proto::control::StreamSpec::resolve_encoding_profile(
+                &config.preferred_codec,
+                &config.chroma_profile,
+                preset_chroma444,
+            );
+        let chroma444 = req_chroma444;
+        let sidecar_port = 27995u16;
+        let raw_target = config.host_ip.clone();
+        let local_dev_name = ws_defaults.device_name.clone();
+
+        let seq = CONNECT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let mut steps = vec![
+            ConnectStepItem {
+                idx: 1,
+                label: "网络探测".into(),
+                state: "active".into(),
+                ms: None,
+                meta: "探测中".into(),
+            },
+            ConnectStepItem {
+                idx: 2,
+                label: "设备鉴权".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 3,
+                label: "显示配置".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+            ConnectStepItem {
+                idx: 4,
+                label: "硬件解码".into(),
+                state: "pending".into(),
+                ms: None,
+                meta: String::new(),
+            },
+        ];
+
+        let emit_stage = |stage_idx: u8,
+                          status: &str,
+                          pct: u8,
+                          lmode: &str,
+                          rtt: Option<u32>,
+                          pline: String,
+                          cur_steps: &[ConnectStepItem]| {
+            let _ = app.emit(
+                "fastdesk-connect-stage",
+                ConnectStageEvent {
+                    session_seq: seq,
+                    stage: stage_idx,
+                    status: status.into(),
+                    percent: pct,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    host_name: config.host_name.clone(),
+                    local_name: local_dev_name.clone(),
+                    link_mode: lmode.into(),
+                    rtt_ms: rtt,
+                    protocol_line: pline,
+                    steps: cur_steps.to_vec(),
+                },
+            );
+        };
+
+        emit_stage(
+            1,
+            "running",
+            16,
+            "probing",
+            None,
+            "正在探测可用网络路径...".into(),
+            &steps,
+        );
+
+        let step1_t = Instant::now();
+        // Fast media-readiness precheck BEFORE binding strict loopback media ports:
+        // if the remote peer advertises no active streaming engine,
+        // confirm via lightweight non-strict Sidecar health check and surface a clear guidance
+        // message instead of failing on a local Windows Hyper-V/WSL2 UDP port bind.
+        let known_not_ready = state
+            .peer_catalog
+            .lock()
+            .ok()
+            .and_then(|cat| {
+                routing::find_peer_in_catalog(&cat, &config.host_name)
+                    .or_else(|| routing::find_peer_in_catalog(&cat, &raw_target))
+            })
+            .map(|d| !d.host_ready)
+            .unwrap_or(false);
+        if known_not_ready {
+            if let Ok((probe_ip, probe_sport, _, _, _)) =
+                resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await
+            {
+                if let Some(h) = sidecar_client::fetch_sidecar_health(&probe_ip, probe_sport).await
+                {
+                    let ready = h
+                        .get("media_ready")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !ready {
+                        let remote_os = h
+                            .get("os")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(match config.host_os {
+                                OsKind::MacOS => "macos",
+                                OsKind::Windows => "windows",
+                                _ => "unknown",
+                            });
+                        let err_msg = if remote_os == "macos" {
+                            format!(
+                                "目标 Mac（{}）的远程桌面服务尚未就绪，请在目标 Mac 上重启 FastDesk 后重试。",
+                                config.host_name
+                            )
+                        } else {
+                            format!(
+                                "目标电脑（{}）的远程桌面服务尚未启动，请在对方电脑上打开 FastDesk 后重试。",
+                                config.host_name
+                            )
+                        };
+                        steps[0].state = "error".into();
+                        steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+                        steps[0].meta = "未就绪".into();
+                        emit_stage(1, "error", 16, "probing", None, err_msg.clone(), &steps);
+                        return Err(err_msg);
+                    }
+                }
+            }
+        }
+
+        let requested_route = if config.preferred_route != RouteKind::Auto {
+            config.preferred_route
+        } else {
+            state
+                .workspace_cfg
+                .lock()
+                .ok()
+                .and_then(|c| c.peer_route_prefs.get(&config.host_name.to_lowercase()).copied())
+                .unwrap_or(RouteKind::Auto)
+        };
+
+        // FastDesk Core v1 is now the DEFAULT native single-QUIC engine!
+        // Users can opt into Apollo fallback via `use_apollo_fallback`, and older hosts without Core
+        // still automatically fall back to Apollo seamlessly.
+        let use_core_engine = state
+            .workspace_cfg
+            .lock()
+            .map(|c| !c.use_apollo_fallback)
+            .unwrap_or(true);
+        if use_core_engine {
+            let core_ep_opt = state
+                .peer_catalog
+                .lock()
+                .ok()
+                .and_then(|cat| {
+                    routing::find_peer_in_catalog(&cat, &config.host_name)
+                        .or_else(|| routing::find_peer_in_catalog(&cat, &raw_target))
+                        .and_then(|d| d.endpoint_id.clone())
+                })
+                .or_else(|| {
+                    raw_target
+                        .trim()
+                        .parse::<fastdesk_p2p::iroh::EndpointId>()
+                        .ok()
+                        .map(|_| raw_target.trim().to_string())
+                });
+            if let Some(peer_ep_id) = core_ep_opt {
+                if let Ok(rt) = ensure_p2p_runtime(&state).await {
+                    if let Some(keys) = rt.workspace_keys().await {
+                        let dial_mode = match requested_route {
+                            RouteKind::P2pRelay => TunnelDialMode::RelayOnly,
+                            RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale => {
+                                TunnelDialMode::DirectPreferred
+                            }
+                            RouteKind::Auto => TunnelDialMode::Auto,
+                        };
+                        // Pre-resolve saved Windows auto-unlock password in parallel with QUIC dial
+                        // & Core handshake so PBKDF2 adds 0ms once the session attaches!
+                        let pre_unlock_task = {
+                            let snap = state.workspace_cfg.lock().ok().and_then(|c| {
+                                if c.auto_unlock_on_connect && !c.peer_unlock_secrets.is_empty() {
+                                    Some((
+                                        c.clone(),
+                                        vec![
+                                            peer_ep_id.clone(),
+                                            raw_target.clone(),
+                                            config.host_name.clone(),
+                                        ],
+                                    ))
+                                } else {
+                                    None
+                                }
+                            });
+                            snap.map(|(cfg_u, cands)| {
+                                tokio::task::spawn_blocking(move || {
+                                    let refs: Vec<&str> = cands.iter().map(|s| s.as_str()).collect();
+                                    resolve_peer_unlock_password(&cfg_u, &refs)
+                                })
+                            })
+                        };
+                        emit_stage(
+                            1,
+                            "running",
+                            24,
+                            "probing",
+                            None,
+                            "正在通过 FastDesk Core 原生单路 QUIC 建连...".into(),
+                            &steps,
+                        );
+                        if let Ok(dialed) = rt.connect_core_for_peer(&peer_ep_id, dial_mode).await {
+                            let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
+                            let core_link_mode = if requested_route == RouteKind::P2pRelay {
+                                "relay".to_string()
+                            } else {
+                                path_st.link_mode.clone()
+                            };
+                            let core_route_kind = if core_link_mode == "relay" {
+                                RouteKind::P2pRelay
+                            } else {
+                                RouteKind::P2pDirect
+                            };
+                            let core_route_label =
+                                routing::route_label_for_kind(core_route_kind, &core_link_mode, "");
+                            let core_lane = routing::ui_lane_for_route(core_route_kind, &core_link_mode);
+                            let eff_fps = if config.fps == 0 { 60 } else { config.fps };
+                            let req_fec = config.fec_group_size;
+                            let mut req_spec = fastdesk_core_proto::control::StreamSpec {
+                                width: config.width,
+                                height: config.height,
+                                fps: eff_fps,
+                                bitrate_kbps: config.bitrate_kbps,
+                                codec: req_codec,
+                                chroma444: req_chroma444,
+                                ten_bit: req_ten_bit,
+                                color_full_range: config.color_full_range,
+                                virtual_display: config.display_mode.uses_virtual_display(),
+                                privacy_screen: config.display_mode.hides_physical_displays(),
+                                display_mode: config.display_mode,
+                                dpi_percent: config.dpi_percent,
+                                target_display_id: None,
+                                secondary_display: false,
+                                vfr_enabled: config.vfr_enabled,
+                                fec_group_size: req_fec,
+                            };
+                            // Automatically clamp requested codec/chroma/bit-depth to real local
+                            // hardware decode capabilities so Windows/Intel Macs never black-screen!
+                            req_spec.clamp_to_decoder_caps(probe_local_decoder_caps());
+                            let eff_br = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+                                config.bitrate_kbps,
+                                req_spec.chroma444,
+                                core_link_mode == "relay",
+                            )
+                            .current_bitrate_kbps();
+                            req_spec.bitrate_kbps = eff_br;
+                            match fastdesk_core_proto::session::CoreClientSession::attach(
+                                conn,
+                                *rt.node.endpoint_id().as_bytes(),
+                                keys.auth_key,
+                                local_dev_name.clone(),
+                                P2pRuntime::local_os(),
+                                req_spec,
+                            )
+                            .await
+                            {
+                                Ok((client, mut streams)) => {
+                                    let neg = client.server_hello.negotiated.clone();
+                                    let init_displays = client.server_hello.displays.clone();
+                                    let init_active_display_id =
+                                        client.server_hello.active_display_id.clone();
+                                    let eff_host_os = if client.server_hello.host_os != OsKind::Unknown {
+                                        client.server_hello.host_os
+                                    } else {
+                                        config.host_os
+                                    };
+                                    let client_arc = Arc::new(client);
+                                    if neg.vfr_enabled {
+                                        let _ = client_arc
+                                            .send_control(
+                                                fastdesk_core_proto::control::ControlMessage::SetVfr {
+                                                    enabled: true,
+                                                    min_idle_fps: 15,
+                                                },
+                                            )
+                                            .await;
+                                    }
+                                    let core_stop = Arc::new(AtomicBool::new(false));
+                                    let clip_stop = Arc::new(AtomicBool::new(false));
+                                    let monitor_stop = Arc::new(AtomicBool::new(false));
+                                    let active_core = Arc::new(ActiveCoreSession {
+                                        client: Arc::clone(&client_arc),
+                                        host_ep_id: peer_ep_id.clone(),
+                                        owned_relay_ep: Mutex::new(owned_relay_ep),
+                                        spec: Mutex::new(neg.clone()),
+                                        fec_pinned: AtomicBool::new(req_fec != 4),
+                                        displays: Mutex::new(init_displays),
+                                        active_display_id: Mutex::new(init_active_display_id),
+                                        stop: Arc::clone(&core_stop),
+                                        pending_unlock: Mutex::new(None),
+                                        pending_display: Mutex::new(None),
+                                    });
+
+                                    steps[0].state = "done".into();
+                                    steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+                                    steps[0].meta = core_route_label.clone();
+                                    steps[1].state = "done".into();
+                                    steps[1].ms = Some(0);
+                                    steps[1].meta = "1-RTT Core".into();
+                                    steps[2].state = "done".into();
+                                    steps[2].ms = Some(0);
+                                    steps[2].meta = format!("{}×{}", neg.width, neg.height);
+                                    steps[3].state = "active".into();
+                                    steps[3].meta = "解码中".into();
+                                    emit_stage(
+                                        4,
+                                        "running",
+                                        90,
+                                        &core_lane,
+                                        path_st.rtt_ms,
+                                        "FastDesk Core 1-RTT 握手完成，启动硬件解码...".into(),
+                                        &steps,
+                                    );
+
+                                    let orb_win = app
+                                        .get_webview_window("orb")
+                                        .ok_or_else(|| "orb window not found".to_string())?;
+                                    #[cfg(target_os = "macos")]
+                                    let orb_native_addr: usize = orb_win
+                                        .ns_window()
+                                        .map(|p| p as usize)
+                                        .map_err(|e| format!("failed to get orb ns_window: {e}"))?;
+                                    #[cfg(target_os = "windows")]
+                                    let orb_native_addr: usize = orb_win
+                                        .hwnd()
+                                        .map(|h| h.0 as usize)
+                                        .map_err(|e| format!("failed to get orb hwnd: {e}"))?;
+                                    let orb_native = orb_native_addr as *mut std::ffi::c_void;
+                                    let title = format!("FastDesk Core · {}", config.host_name);
+                                    let theme_mode =
+                                        state.theme_mode.lock().map(|g| *g).unwrap_or(0);
+                                    if let Ok(mut g) = state.host_muted.lock() {
+                                        *g = false;
+                                    }
+                                    if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
+                                        *g = false;
+                                    }
+                                    if let Ok(mut g) = state.hide_local_cursor.lock() {
+                                        *g = None;
+                                    }
+
+                                    let (input_tx, mut input_rx) =
+                                        tokio::sync::mpsc::unbounded_channel::<
+                                            fastdesk_core_proto::control::CoreInputEvent,
+                                        >();
+                                    let core_feeder = {
+                                        let mut slot =
+                                            state.stream.lock().map_err(|e| e.to_string())?;
+                                        let handle = NativeStreamHandle::open(
+                                            &title,
+                                            config.host_name.clone(),
+                                            eff_host_os,
+                                            1280.0,
+                                            820.0,
+                                            orb_native,
+                                            config.keymap_mode,
+                                            config.mouse_mode,
+                                            neg.privacy_screen,
+                                            neg.virtual_display,
+                                            neg.chroma444,
+                                            core_link_mode.clone(),
+                                            if core_link_mode == "relay" {
+                                                "p2p-relay".into()
+                                            } else {
+                                                "p2p-direct".into()
+                                            },
+                                            neg.fps,
+                                            neg.bitrate_kbps,
+                                            None,
+                                        );
+                                        handle.set_route_info(
+                                            core_link_mode.clone(),
+                                            if core_link_mode == "relay" {
+                                                "p2p-relay".into()
+                                            } else {
+                                                "p2p-direct".into()
+                                            },
+                                            core_route_kind.as_str().into(),
+                                            core_route_label.clone(),
+                                            path_st.rtt_ms,
+                                        );
+                                        handle.set_display_mode(neg.display_mode);
+                                        handle.set_stream_engine("core");
+                                        handle.set_appearance(theme_mode);
+                                        handle.set_core_color_full_range(neg.color_full_range);
+                                        handle.attach_core_session(
+                                            neg.width,
+                                            neg.height,
+                                            neg.fps,
+                                            neg.codec
+                                                != fastdesk_core_proto::wire::VideoCodec::H264,
+                                            neg.chroma444,
+                                            neg.ten_bit,
+                                            Arc::new(move |ev| {
+                                                let _ = input_tx.send(ev);
+                                            }),
+                                        );
+                                        if let Some(r) = path_st.rtt_ms {
+                                            handle.update_core_rtt(r);
+                                        }
+                                        let feeder = handle.core_feeder();
+                                        let app_orb = app.clone();
+                                        handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
+                                            let _ = app_orb.emit_to(
+                                                "orb",
+                                                "fastdesk-orb-state",
+                                                json!({ "is_fullscreen": is_fs, "visible": visible }),
+                                            );
+                                        }));
+                                        let app_on_close = app.clone();
+                                        handle.set_on_closed_hook(Arc::new(move || {
+                                            let app_c = app_on_close.clone();
+                                            tauri::async_runtime::spawn(async move {
+                                                let st = app_c.state::<AppState>();
+                                                teardown_active_session_for(&app_c, &st, seq).await;
+                                            });
+                                        }));
+                                        *slot = Some(handle);
+                                        feeder
+                                    };
+
+                                    let mut stored_cfg = config.clone();
+                                    stored_cfg.host_os = eff_host_os;
+                                    stored_cfg.width = neg.width;
+                                    stored_cfg.height = neg.height;
+                                    stored_cfg.fps = neg.fps;
+                                    stored_cfg.display_mode = neg.display_mode;
+                                    stored_cfg.virtual_display = neg.display_mode.uses_virtual_display();
+                                    stored_cfg.privacy_screen = neg.display_mode.hides_physical_displays();
+                                    stored_cfg.dpi_percent = neg.dpi_percent;
+                                    stored_cfg.preferred_route = core_route_kind;
+                                    stored_cfg.color_full_range = neg.color_full_range;
+                                    stored_cfg.fec_group_size = req_fec;
+                                    stored_cfg.vfr_enabled = neg.vfr_enabled;
+                                    if let Ok(mut g) = state.meta.lock() {
+                                        *g = Some(ActiveSessionMeta {
+                                            session_id: seq,
+                                            peer_name: config.host_name.clone(),
+                                            raw_target: raw_target.clone(),
+                                            host_ip: String::new(),
+                                            https_port: 0,
+                                            sidecar_ip: String::new(),
+                                            sidecar_port: 0,
+                                            remote_media_port: config.media_port,
+                                            remote_sidecar_port: sidecar_port,
+                                            clip_stop: Arc::clone(&clip_stop),
+                                            monitor_stop: Arc::clone(&monitor_stop),
+                                            last_privacy: stored_cfg.privacy_screen,
+                                            current_config: stored_cfg,
+                                            link_mode: core_link_mode.clone(),
+                                            _relay_region: if core_link_mode == "relay" {
+                                                "p2p-relay".into()
+                                            } else {
+                                                "p2p-direct".into()
+                                            },
+                                            active_route_kind: core_route_kind,
+                                            active_route_label: core_route_label.clone(),
+                                            active_rtt_ms: path_st.rtt_ms,
+                                            last_switch_at: Instant::now(),
+                                            _bridge: None,
+                                            core: Some(Arc::clone(&active_core)),
+                                        });
+                                    }
+
+                                    // Pump 1: Lock-free video frames -> native hardware decoder (ZERO state.stream lock!)
+                                    let feeder_v = core_feeder.clone();
+                                    let stop_v = Arc::clone(&core_stop);
+                                    let cli_v = Arc::clone(&client_arc);
+                                    tauri::async_runtime::spawn(async move {
+                                        while let Some(vf) = streams.video_rx.recv().await {
+                                            if stop_v.load(Ordering::Relaxed) {
+                                                break;
+                                            }
+                                            let need_idr = feeder_v.submit_video(
+                                                &vf.payload,
+                                                vf.meta.is_keyframe(),
+                                                vf.meta.frame_id,
+                                                vf.meta.capture_ts_us as u64,
+                                            );
+                                            if need_idr {
+                                                cli_v.request_idr_throttled("decoder_need_idr").await;
+                                            }
+                                        }
+                                    });
+
+                                    // Pump 2: Lock-free Opus audio packets -> CoreAudio / WASAPI (ZERO state.stream lock!)
+                                    let feeder_a = core_feeder;
+                                    let stop_a = Arc::clone(&core_stop);
+                                    tauri::async_runtime::spawn(async move {
+                                        while let Some(ap) = streams.audio_rx.recv().await {
+                                            if stop_a.load(Ordering::Relaxed) {
+                                                break;
+                                            }
+                                            feeder_a.submit_audio(&ap.opus_payload);
+                                        }
+                                    });
+
+                                    // Pump 3: Coalesced & batched binary input forwarding (prevents 240Hz mouse queue buildup!)
+                                    let stop_i = Arc::clone(&core_stop);
+                                    let cli_i = Arc::clone(&client_arc);
+                                    tauri::async_runtime::spawn(async move {
+                                        use fastdesk_core_proto::control::CoreInputEvent;
+                                        let mut batch: Vec<CoreInputEvent> = Vec::with_capacity(16);
+                                        while let Some(first) = input_rx.recv().await {
+                                            if stop_i.load(Ordering::Relaxed) {
+                                                break;
+                                            }
+                                            batch.clear();
+                                            batch.push(first);
+                                            while let Ok(next) = input_rx.try_recv() {
+                                                match (batch.last_mut(), &next) {
+                                                    (
+                                                        Some(CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h }),
+                                                        CoreInputEvent::MouseMoveAbs {
+                                                            x: nx,
+                                                            y: ny,
+                                                            ref_w: nrw,
+                                                            ref_h: nrh,
+                                                        },
+                                                    ) => {
+                                                        *x = *nx;
+                                                        *y = *ny;
+                                                        *ref_w = *nrw;
+                                                        *ref_h = *nrh;
+                                                    }
+                                                    (
+                                                        Some(CoreInputEvent::MouseMoveRel { dx, dy }),
+                                                        CoreInputEvent::MouseMoveRel { dx: ndx, dy: ndy },
+                                                    ) => {
+                                                        *dx = dx.saturating_add(*ndx);
+                                                        *dy = dy.saturating_add(*ndy);
+                                                    }
+                                                    _ => batch.push(next),
+                                                }
+                                                if batch.len() >= 32 {
+                                                    break;
+                                                }
+                                            }
+                                            let _ = cli_i.send_input_batch(&batch).await;
+                                        }
+                                    });
+
+                                    // Pump 4: Control telemetry, real loss_ppm -> ABR, RTT & auto-unlock
+                                    let app_c = app.clone();
+                                    let stop_c = Arc::clone(&core_stop);
+                                    let cli_c = Arc::clone(&client_arc);
+                                    let active_core_c = Arc::clone(&active_core);
+                                    let auto_br = config.bitrate_kbps == 0;
+                                    let cfg_cap_kbps = config.bitrate_kbps;
+                                    let init_is_relay = core_link_mode == "relay";
+                                    let auto_unlock_pw_task = if eff_host_os == OsKind::Windows {
+                                        pre_unlock_task
+                                    } else {
+                                        None
+                                    };
+                                    let neg_chroma444 = neg.chroma444;
+                                    tauri::async_runtime::spawn(async move {
+                                        let auto_unlock_pw: Option<String> = match auto_unlock_pw_task {
+                                            Some(h) => h.await.ok().flatten(),
+                                            None => None,
+                                        };
+                                        let mut abr =
+                                            fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+                                                cfg_cap_kbps,
+                                                neg_chroma444,
+                                                init_is_relay,
+                                            );
+                                        // Fast one-shot auto-unlock: triggers immediately on the first
+                                        // LockScreen state (arrives in ~6ms from Ping #1), with a 220ms
+                                        // fallback if initial state is Reattaching; never retries in a loop!
+                                        let mut auto_unlock_armed = auto_unlock_pw.is_some();
+                                        let mut auto_unlock_in_flight = false;
+                                        let mut saw_normal_desktop = false;
+                                        let mut initial_unlock_done = !auto_unlock_armed;
+                                        let fallback_unlock_sleep =
+                                            tokio::time::sleep(Duration::from_millis(220));
+                                        tokio::pin!(fallback_unlock_sleep);
+                                        let mut ping_seq = 1u64;
+                                        let mut tick =
+                                            tokio::time::interval(Duration::from_secs(1));
+                                        loop {
+                                            tokio::select! {
+                                                _ = &mut fallback_unlock_sleep, if !initial_unlock_done && auto_unlock_armed && !auto_unlock_in_flight => {
+                                                    initial_unlock_done = true;
+                                                    if let Some(ref pw) = auto_unlock_pw {
+                                                        auto_unlock_armed = false;
+                                                        auto_unlock_in_flight = true;
+                                                        let _ = app_c.emit_to(
+                                                            "orb",
+                                                            "fastdesk-unlock-status",
+                                                            json!({ "phase": "unlocking", "ok": true, "message": "" }),
+                                                        );
+                                                        let _ = cli_c
+                                                            .send_control(
+                                                                fastdesk_core_proto::control::ControlMessage::UnlockDesktop {
+                                                                    password: pw.clone(),
+                                                                },
+                                                            )
+                                                            .await;
+                                                    }
+                                                }
+                                                _ = tick.tick() => {
+                                                    if stop_c.load(Ordering::Relaxed) {
+                                                        break;
+                                                    }
+                                                    let path = fastdesk_p2p::tunnel::inspect_connection_path(
+                                                        &cli_c.current_connection(),
+                                                    );
+                                                    let rtt = path.rtt_ms.unwrap_or(20);
+                                                    let real_loss_ppm = cli_c.take_loss_ppm();
+                                                    let st = app_c.state::<AppState>();
+                                                    if let Ok(slot) = st.stream.lock() {
+                                                        if let Some(h) = slot.as_ref() {
+                                                            h.update_core_rtt(rtt);
+                                                        }
+                                                    }
+                                                    if auto_br {
+                                                        let dec = abr.on_sample(
+                                                            fastdesk_core_proto::abr::NetworkSample {
+                                                                rtt_ms: rtt,
+                                                                loss_ppm: real_loss_ppm,
+                                                                is_relay: path.is_relay,
+                                                                client_queue_frames: 0,
+                                                            },
+                                                        );
+                                                        if dec.changed {
+                                                            let _ = cli_c
+                                                                .send_control(
+                                                                    fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                                                                        bitrate_kbps: dec.target_bitrate_kbps,
+                                                                    },
+                                                                )
+                                                                .await;
+                                                            if !active_core_c.fec_pinned.load(Ordering::Relaxed) {
+                                                                let _ = cli_c
+                                                                    .send_control(
+                                                                        fastdesk_core_proto::control::ControlMessage::SetFec {
+                                                                            group_size: dec.fec_group_size,
+                                                                        },
+                                                                    )
+                                                                    .await;
+                                                            }
+                                                            if let Ok(slot) = st.stream.lock() {
+                                                                if let Some(h) = slot.as_ref() {
+                                                                    h.set_target_bitrate_kbps(dec.target_bitrate_kbps);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    let _ = cli_c
+                                                        .send_control(
+                                                            fastdesk_core_proto::control::ControlMessage::Ping {
+                                                                seq: ping_seq,
+                                                                client_ts_us: 0,
+                                                            },
+                                                        )
+                                                        .await;
+                                                    ping_seq = ping_seq.wrapping_add(1);
+                                                }
+                                                msg_opt = streams.control_rx.recv() => {
+                                                    let Some(msg) = msg_opt else {
+                                                        break;
+                                                    };
+                                                    if stop_c.load(Ordering::Relaxed) {
+                                                        break;
+                                                    }
+                                                    match msg {
+                                                        fastdesk_core_proto::control::ControlMessage::DisplayChanged {
+                                                            width,
+                                                            height,
+                                                            fps,
+                                                            virtual_display: _,
+                                                            display_mode,
+                                                            dpi_percent,
+                                                            active_display_id,
+                                                            displays,
+                                                        } => {
+                                                            if let Ok(mut sg) = active_core_c.spec.lock() {
+                                                                sg.width = width;
+                                                                sg.height = height;
+                                                                sg.fps = fps;
+                                                                sg.display_mode = display_mode;
+                                                                sg.virtual_display = display_mode.uses_virtual_display();
+                                                                sg.privacy_screen = display_mode.hides_physical_displays();
+                                                                if dpi_percent.is_some() {
+                                                                    sg.dpi_percent = dpi_percent;
+                                                                }
+                                                            }
+                                                            if !active_display_id.is_empty() {
+                                                                if let Ok(mut ad) = active_core_c.active_display_id.lock() {
+                                                                    *ad = active_display_id.clone();
+                                                                }
+                                                            }
+                                                            if !displays.is_empty() {
+                                                                if let Ok(mut dl) = active_core_c.displays.lock() {
+                                                                    *dl = displays.clone();
+                                                                }
+                                                            }
+                                                            let st = app_c.state::<AppState>();
+                                                            if let Ok(mut mg) = st.meta.lock() {
+                                                                if let Some(m) = mg.as_mut() {
+                                                                    m.current_config.width = width;
+                                                                    m.current_config.height = height;
+                                                                    m.current_config.fps = fps;
+                                                                    m.current_config.display_mode = display_mode;
+                                                                    m.current_config.virtual_display = display_mode.uses_virtual_display();
+                                                                    m.current_config.privacy_screen = display_mode.hides_physical_displays();
+                                                                    m.last_privacy = display_mode.hides_physical_displays();
+                                                                    if dpi_percent.is_some() {
+                                                                        m.current_config.dpi_percent = dpi_percent;
+                                                                    }
+                                                                }
+                                                            }
+                                                            if let Ok(slot) = st.stream.lock() {
+                                                                if let Some(h) = slot.as_ref() {
+                                                                    h.set_display_mode(display_mode);
+                                                                    h.update_video_size(width, height);
+                                                                }
+                                                            }
+                                                            if let Ok(mut slot) = active_core_c.pending_display.lock() {
+                                                                if let Some(tx) = slot.take() {
+                                                                    let _ = tx.send((
+                                                                        width,
+                                                                        height,
+                                                                        fps,
+                                                                        display_mode,
+                                                                        dpi_percent,
+                                                                        active_display_id,
+                                                                        displays,
+                                                                    ));
+                                                                }
+                                                            }
+                                                        }
+                                                        fastdesk_core_proto::control::ControlMessage::DisplayList {
+                                                            active_display_id,
+                                                            displays,
+                                                        } => {
+                                                            if !active_display_id.is_empty() {
+                                                                if let Ok(mut ad) = active_core_c.active_display_id.lock() {
+                                                                    *ad = active_display_id;
+                                                                }
+                                                            }
+                                                            if !displays.is_empty() {
+                                                                if let Ok(mut dl) = active_core_c.displays.lock() {
+                                                                    *dl = displays;
+                                                                }
+                                                            }
+                                                        }
+                                                        fastdesk_core_proto::control::ControlMessage::UnlockResult { ok, message } => {
+                                                            let was_auto = auto_unlock_in_flight;
+                                                            auto_unlock_in_flight = false;
+                                                            let manual_waiter = active_core_c
+                                                                .pending_unlock
+                                                                .lock()
+                                                                .ok()
+                                                                .and_then(|mut slot| slot.take());
+                                                            if let Some(tx) = manual_waiter {
+                                                                let _ = tx.send((ok, message));
+                                                            } else if was_auto {
+                                                                // Never spam retries on failed auto-unlock; update topbar cleanly.
+                                                                let _ = app_c.emit_to(
+                                                                    "orb",
+                                                                    "fastdesk-unlock-status",
+                                                                    json!({ "phase": "done", "ok": ok, "message": message }),
+                                                                );
+                                                            }
+                                                        }
+                                                        fastdesk_core_proto::control::ControlMessage::EncoderStats {
+                                                            desktop_state,
+                                                            ..
+                                                        } => {
+                                                            match desktop_state {
+                                                                fastdesk_core_proto::control::DesktopState::Normal => {
+                                                                    saw_normal_desktop = true;
+                                                                    initial_unlock_done = true;
+                                                                    // Re-arm once the desktop has genuinely been unlocked
+                                                                    if auto_unlock_pw.is_some() && !auto_unlock_in_flight {
+                                                                        auto_unlock_armed = true;
+                                                                    }
+                                                                }
+                                                                fastdesk_core_proto::control::DesktopState::LockScreen => {
+                                                                    if (!initial_unlock_done || saw_normal_desktop)
+                                                                        && auto_unlock_armed
+                                                                        && !auto_unlock_in_flight
+                                                                    {
+                                                                        initial_unlock_done = true;
+                                                                        if let Some(ref pw) = auto_unlock_pw {
+                                                                            auto_unlock_armed = false;
+                                                                            auto_unlock_in_flight = true;
+                                                                            let _ = app_c.emit_to(
+                                                                                "orb",
+                                                                                "fastdesk-unlock-status",
+                                                                                json!({ "phase": "unlocking", "ok": true, "message": "" }),
+                                                                            );
+                                                                            let _ = cli_c
+                                                                                .send_control(
+                                                                                    fastdesk_core_proto::control::ControlMessage::UnlockDesktop {
+                                                                                        password: pw.clone(),
+                                                                                    },
+                                                                                )
+                                                                                .await;
+                                                                        }
+                                                                    }
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                    spawn_route_monitor(app.clone(), seq, monitor_stop);
+                                    steps[3].state = "done".into();
+                                    steps[3].ms = Some(0);
+                                    steps[3].meta = "就绪".into();
+                                    emit_stage(
+                                        4,
+                                        "done",
+                                        100,
+                                        &core_lane,
+                                        path_st.rtt_ms,
+                                        "FastDesk Core 画面已就绪，正在打开窗口...".into(),
+                                        &steps,
+                                    );
+                                    return Ok("live_stream_core".into());
+                                }
+                                Err(e) => {
+                                    eprintln!("[FastDesk Core] fallback to legacy engine: {e}");
+                                    if let Some(ep) = owned_relay_ep {
+                                        ep.close().await;
+                                    }
+                                    emit_stage(
+                                        1,
+                                        "running",
+                                        20,
+                                        "probing",
+                                        None,
+                                        "远端暂未启用 Core 内核，自动回退兼容引擎...".into(),
+                                        &steps,
+                                    );
+                                }
+                            }
+                        } else {
+                            emit_stage(
+                                1,
+                                "running",
+                                20,
+                                "probing",
+                                None,
+                                "远端暂不支持 Core 内核，自动回退兼容引擎...".into(),
+                                &steps,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let resolved = match resolve_route_for_session(
+            &state,
+            &config.host_name,
+            &raw_target,
+            config.media_port,
+            sidecar_port,
+            requested_route,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                steps[0].state = "error".into();
+                steps[0].meta = "失败".into();
+                emit_stage(1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
+                return Err(e);
+            }
+        };
+
+        let ResolvedSessionRoute {
+            mut eff_ip,
+            mut eff_sport,
+            eff_mport,
+            mut remote_media_port,
+            mut remote_sidecar_port,
+            mut link_mode,
+            mut relay_region,
+            mut route_kind,
+            mut route_label,
+            rtt_ms: mut known_rtt,
+            bridge: mut bridge_opt,
+        } = resolved;
+
+        let mut ui_link_lane = routing::ui_lane_for_route(route_kind, &link_mode);
+
+        steps[0].state = "done".into();
+        steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+        steps[0].meta = route_label.clone();
+        steps[1].state = "active".into();
+        steps[1].meta = "握手中".into();
+
+        // Auto bitrate adapts to direct vs relay so direct 4:4:4 gets full 160 Mbps VBR headroom
+        // while relay stays smooth and frugal at 20 Mbps
+        let mut effective_bitrate = if config.bitrate_kbps == 0 {
+            if link_mode == "relay" {
+                20_000
+            } else if chroma444 {
+                160_000
+            } else {
+                60_000
+            }
+        } else {
+            config.bitrate_kbps
+        };
+
+        let w = config.width;
+        let h = config.height;
+        let fps = config.fps;
+        let vd = config.virtual_display;
+
+        emit_stage(
+            2,
+            "running",
+            38,
+            &ui_link_lane,
+            known_rtt,
+            "正在完成设备鉴权与编码协商...".into(),
+            &steps,
+        );
+
+        let step2_t = Instant::now();
+        let ip_chk = eff_ip.clone();
+        let mut eff_mport_live = eff_mport;
+        let mut https_override = bridge_opt
+            .as_ref()
+            .map(|b| b.local_tcp_port(remote_media_port.saturating_sub(5)));
+        let cleanup_bridge = |b_opt: Option<Arc<TunnelBridge>>| async {
+            if let Some(br) = b_opt {
+                let ep = br.host_endpoint_id.clone();
+                br.close().await;
+                if let Some(rt) = state.p2p.lock().await.clone() {
+                    rt.drop_tunnel_for_peer(&ep).await;
+                }
+            }
+        };
+        let mut info_opt = match tauri::async_runtime::spawn_blocking(move || {
+            fetch_server_info_with_https(&ip_chk, eff_mport_live, https_override)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        {
+            Ok(info) => Some(info),
+            Err(e) if is_cert_pin_mismatch(&e) => {
+                steps[1].state = "error".into();
+                steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+                steps[1].meta = "证书异常".into();
+                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                cleanup_bridge(bridge_opt).await;
+                return Err(e);
+            }
+            Err(_) => None,
+        };
+
+        // If configured media port did not answer, first try alternate routes in Auto mode
+        // (e.g. raw LanDirect blocked by Clash/Mihomo/CorpLink TUN -> seamlessly fall back to
+        // FastDesk P2P physical-NIC bypass or Tailscale), then inspect remote Sidecar health.
+        if info_opt.is_none() && requested_route == RouteKind::Auto && bridge_opt.is_none() {
+            for fb_kind in [RouteKind::P2pDirect, RouteKind::Tailscale] {
+                if fb_kind == route_kind {
+                    continue;
+                }
+                let Ok(fb_res) = resolve_route_for_session(
+                    &state,
+                    &config.host_name,
+                    &raw_target,
+                    config.media_port,
+                    sidecar_port,
+                    fb_kind,
+                )
+                .await
+                else {
+                    continue;
+                };
+                let fb_https = fb_res
+                    .bridge
+                    .as_ref()
+                    .map(|b| b.local_tcp_port(fb_res.remote_media_port.saturating_sub(5)));
+                let fb_ip = fb_res.eff_ip.clone();
+                let fb_mport = fb_res.eff_mport;
+                match tauri::async_runtime::spawn_blocking(move || {
+                    fetch_server_info_with_https(&fb_ip, fb_mport, fb_https)
+                })
+                .await
+                {
+                    Ok(Ok(fb_info)) => {
+                        eff_ip = fb_res.eff_ip;
+                        eff_sport = fb_res.eff_sport;
+                        eff_mport_live = fb_res.eff_mport;
+                        remote_media_port = fb_res.remote_media_port;
+                        remote_sidecar_port = fb_res.remote_sidecar_port;
+                        link_mode = fb_res.link_mode;
+                        relay_region = fb_res.relay_region;
+                        route_kind = fb_res.route_kind;
+                        route_label = fb_res.route_label;
+                        known_rtt = fb_res.rtt_ms;
+                        bridge_opt = fb_res.bridge;
+                        https_override = fb_https;
+                        ui_link_lane = routing::ui_lane_for_route(route_kind, &link_mode);
+                        steps[0].meta = route_label.clone();
+                        if config.bitrate_kbps == 0 {
+                            effective_bitrate = if link_mode == "relay" {
+                                20_000
+                            } else if chroma444 {
+                                160_000
+                            } else {
+                                60_000
+                            };
+                        }
+                        info_opt = Some(fb_info);
+                        break;
+                    }
+                    Ok(Err(e)) if is_cert_pin_mismatch(&e) => {
+                        cleanup_bridge(fb_res.bridge).await;
+                        steps[1].state = "error".into();
+                        steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+                        steps[1].meta = "证书异常".into();
+                        emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                        return Err(e);
+                    }
+                    _ => {
+                        cleanup_bridge(fb_res.bridge).await;
+                    }
+                }
+            }
+        }
+
+        if info_opt.is_none() {
+            let (health_ip, health_sport) = if bridge_opt.is_some() {
+                (eff_ip.clone(), eff_sport)
+            } else {
+                resolve_sidecar_endpoint(
+                    &state,
+                    &config.host_name,
+                    &eff_ip,
+                    eff_sport,
+                    remote_media_port,
+                )
+                .await
+                .unwrap_or_else(|_| (eff_ip.clone(), eff_sport))
+            };
+            let health = sidecar_client::fetch_sidecar_health(&health_ip, health_sport).await;
+            if let Some(ref h) = health {
+                let alt_port = h.get("media_port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                let ready = h.get("media_ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                if ready && alt_port > 0 && alt_port != remote_media_port {
+                    if bridge_opt.is_none() {
+                        let ip_retry = eff_ip.clone();
+                        match tauri::async_runtime::spawn_blocking(move || {
+                            fetch_server_info_with_https(&ip_retry, alt_port, None)
+                        })
+                        .await
+                        {
+                            Ok(Ok(alt_info)) => {
+                                eff_mport_live = alt_port;
+                                remote_media_port = alt_port;
+                                info_opt = Some(alt_info);
+                            }
+                            Ok(Err(e)) if is_cert_pin_mismatch(&e) => {
+                                steps[1].state = "error".into();
+                                steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+                                steps[1].meta = "证书异常".into();
+                                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                                cleanup_bridge(bridge_opt).await;
+                                return Err(e);
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        // P2P bridge was opened with a stale media_port (e.g. 27989 vs 37989);
+                        // rebuild the tunnel on the live media_port reported by remote Sidecar!
+                        cleanup_bridge(bridge_opt.take()).await;
+                        if let Ok(rebuilt) = resolve_route_for_session(
+                            &state,
+                            &config.host_name,
+                            &raw_target,
+                            alt_port,
+                            sidecar_port,
+                            route_kind,
+                        )
+                        .await
+                        {
+                            let rb_https = rebuilt
+                                .bridge
+                                .as_ref()
+                                .map(|b| b.local_tcp_port(alt_port.saturating_sub(5)));
+                            let rb_ip = rebuilt.eff_ip.clone();
+                            let rb_mport = rebuilt.eff_mport;
+                            match tauri::async_runtime::spawn_blocking(move || {
+                                fetch_server_info_with_https(&rb_ip, rb_mport, rb_https)
+                            })
+                            .await
+                            {
+                                Ok(Ok(alt_info)) => {
+                                    eff_ip = rebuilt.eff_ip;
+                                    eff_sport = rebuilt.eff_sport;
+                                    eff_mport_live = rebuilt.eff_mport;
+                                    remote_media_port = alt_port;
+                                    remote_sidecar_port = rebuilt.remote_sidecar_port;
+                                    bridge_opt = rebuilt.bridge;
+                                    https_override = rb_https;
+                                    info_opt = Some(alt_info);
+                                }
+                                Ok(Err(e)) if is_cert_pin_mismatch(&e) => {
+                                    cleanup_bridge(rebuilt.bridge).await;
+                                    steps[1].state = "error".into();
+                                    steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+                                    steps[1].meta = "证书异常".into();
+                                    emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                                    return Err(e);
+                                }
+                                _ => {
+                                    cleanup_bridge(rebuilt.bridge).await;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if info_opt.is_none() {
+                let remote_os = health
+                    .as_ref()
+                    .and_then(|h| h.get("os").and_then(|v| v.as_str()))
+                    .unwrap_or(match config.host_os {
+                        OsKind::MacOS => "macos",
+                        OsKind::Windows => "windows",
+                        _ => "unknown",
+                    });
+                let err_msg = if health.is_some() {
+                    if remote_os == "macos" {
+                        format!(
+                            "目标 Mac（{}）的远程桌面服务未响应，请在目标 Mac 上重启 FastDesk 并确认已开启屏幕录制权限。",
+                            config.host_name
+                        )
+                    } else {
+                        format!(
+                            "目标电脑（{}）的远程桌面服务未响应，请确认对方电脑已打开 FastDesk 且允许被远程连接。",
+                            config.host_name
+                        )
+                    }
+                } else {
+                    format!(
+                        "无法连接目标主机（{}）的视频流服务（端口 {} 无响应），请确认设备在线且允许当前链路访问。",
+                        config.host_name, remote_media_port
+                    )
+                };
+                steps[1].state = "error".into();
+                steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+                steps[1].meta = "未就绪".into();
+                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, err_msg.clone(), &steps);
+                cleanup_bridge(bridge_opt).await;
+                return Err(err_msg);
+            }
+        }
+
+        let eff_mport = eff_mport_live;
+        let info = info_opt.expect("checked above");
+        let (session_sc_ip, session_sc_port) = if bridge_opt.is_some() {
+            (eff_ip.clone(), eff_sport)
+        } else {
+            resolve_sidecar_endpoint(
+                &state,
+                &config.host_name,
+                &eff_ip,
+                eff_sport,
+                remote_media_port,
+            )
+            .await
+            .unwrap_or_else(|_| (eff_ip.clone(), eff_sport))
+        };
+        let launch_res = {
+            if !info.paired {
+                if let Some((sc_ip, sc_port)) = resolve_managed_sidecar_for_pairing(
+                    &state,
+                    &config.host_name,
+                    &session_sc_ip,
+                    session_sc_port,
+                    remote_media_port,
+                )
+                .await
+                {
+                    if let Err(e) = sidecar_client::auto_pair_via_sidecar_split(
+                        &eff_ip,
+                        eff_mport,
+                        &sc_ip,
+                        sc_port,
+                        &local_dev_name,
+                        https_override,
+                    )
+                    .await
+                    {
+                        steps[1].state = "error".into();
+                        steps[1].meta = "失败".into();
+                        emit_stage(2, "error", 42, &ui_link_lane, known_rtt, format!("鉴权失败：{e}"), &steps);
+                        cleanup_bridge(bridge_opt).await;
+                        return Err(e);
+                    }
+                } else {
+                    // Return NOT_PAIRED directly without emitting an error stage event
+                    // so the frontend cleanly opens the PIN pairing dialog without racing an error overlay.
+                    cleanup_bridge(bridge_opt).await;
+                    return Err("NOT_PAIRED".to_string());
+                }
+            }
+            sidecar_client::set_remote_privacy(&session_sc_ip, session_sc_port, config.privacy_screen).await;
+            steps[1].state = "done".into();
+            steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
+            steps[1].meta = if chroma444 { "4:4:4 10-bit".into() } else { "HEVC Main10".into() };
+
+            steps[2].state = "active".into();
+            steps[2].meta = "配置中".into();
+            emit_stage(
+                3,
+                "running",
+                72,
+                &ui_link_lane,
+                known_rtt,
+                format!("正在配置显示输出 {}×{} @ {}Hz...", w, h, fps),
+                &steps,
+            );
+
+            let step3_t = Instant::now();
+            let ip_launch = eff_ip.clone();
+            let mut launched = match tauri::async_runtime::spawn_blocking(move || {
+                launch_desktop_session_with_https(
+                    &ip_launch,
+                    eff_mport,
+                    https_override,
+                    w,
+                    h,
+                    fps,
+                    effective_bitrate,
+                    vd,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            {
+                Ok(l) => l,
+                Err(e) => {
+                    steps[2].state = "error".into();
+                    steps[2].meta = "失败".into();
+                    emit_stage(3, "error", 72, &ui_link_lane, known_rtt, format!("启动桌面失败：{e}"), &steps);
+                    cleanup_bridge(bridge_opt).await;
+                    return Err(e);
+                }
+            };
+
+            if let Some(ref br) = bridge_opt {
+                if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+                    if let Ok(local_rtsp) = br.ensure_tcp_port(rtsp_p).await {
+                        launched.rtsp_session_url = rewrite_rtsp_url_host_port(
+                            &launched.rtsp_session_url,
+                            &br.local_ip,
+                            local_rtsp,
+                        );
+                    }
+                }
+                let (uv, uc, ua) = br.local_media_udp_ports();
+                launched.local_udp_video_port = uv;
+                launched.local_udp_control_port = uc;
+                launched.local_udp_audio_port = ua;
+            }
+            steps[2].state = "done".into();
+            steps[2].ms = Some(step3_t.elapsed().as_millis() as u64);
+            steps[2].meta = format!("{}×{}", w, h);
+            Some(launched)
+        };
+
+        let orb_win = match app.get_webview_window("orb") {
+            Some(w) => w,
+            None => {
+                cleanup_bridge(bridge_opt).await;
+                return Err("orb window not found".to_string());
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let orb_native_res: Result<usize, String> = orb_win
+            .ns_window()
+            .map(|p| p as usize)
+            .map_err(|e| format!("failed to get orb ns_window: {e}"));
+        #[cfg(target_os = "windows")]
+        let orb_native_res: Result<usize, String> = orb_win
+            .hwnd()
+            .map(|h| h.0 as usize)
+            .map_err(|e| format!("failed to get orb hwnd: {e}"));
+        let orb_native_addr = match orb_native_res {
+            Ok(addr) => addr,
+            Err(e) => {
+                cleanup_bridge(bridge_opt).await;
+                return Err(e);
+            }
+        };
+        let orb_native = orb_native_addr as *mut std::ffi::c_void;
+
+        let title = format!("FastDesk · {}", config.host_name);
+        let theme_mode = state.theme_mode.lock().map(|g| *g).unwrap_or(0);
+
+        if let Ok(mut g) = state.host_muted.lock() {
+            *g = false;
+        }
+        if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
+            *g = false;
+        }
+        if let Ok(mut g) = state.hide_local_cursor.lock() {
+            *g = None;
+        }
+
+        {
+            let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
+            let handle = NativeStreamHandle::open(
+                &title,
+                config.host_name.clone(),
+                config.host_os,
+                1280.0,
+                820.0,
+                orb_native,
+                config.keymap_mode,
+                config.mouse_mode,
+                config.privacy_screen,
+                config.virtual_display,
+                chroma444,
+                link_mode.clone(),
+                relay_region.clone(),
+                fps,
+                effective_bitrate,
+                launch_res.as_ref(),
+            );
+            handle.set_route_info(
+                link_mode.clone(),
+                relay_region.clone(),
+                route_kind.as_str().into(),
+                route_label.clone(),
+                known_rtt,
+            );
+            handle.set_display_mode(config.display_mode);
+            handle.set_stream_engine("apollo");
+            handle.set_appearance(theme_mode);
+            let app_orb = app.clone();
+            handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
+                let _ = app_orb.emit_to(
+                    "orb",
+                    "fastdesk-orb-state",
+                    json!({ "is_fullscreen": is_fs, "visible": visible }),
+                );
+            }));
+            let app_on_close = app.clone();
+            handle.set_on_closed_hook(Arc::new(move || {
+                let app_c = app_on_close.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_c.state::<AppState>();
+                    teardown_active_session_for(&app_c, &st, seq).await;
+                });
+            }));
+            *slot = Some(handle);
+        }
+
+        // Populate state.meta IMMEDIATELY (with session_id = seq) BEFORE spawning the Stage-4 IDR poller
+        // and BEFORE any async sidecar probe so the IDR poller never observes state.meta == None!
+        if let Some(ref launched_info) = launch_res {
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let monitor_stop = Arc::new(AtomicBool::new(false));
+            let peer_name_stored = config.host_name.clone();
+            let mut stored_cfg = config.clone();
+            stored_cfg.host_ip = eff_ip.clone();
+            stored_cfg.media_port = eff_mport;
+            stored_cfg.preferred_route = route_kind;
+            if let Ok(mut g) = state.meta.lock() {
+                *g = Some(ActiveSessionMeta {
+                    session_id: seq,
+                    peer_name: peer_name_stored,
+                    raw_target: raw_target.clone(),
+                    host_ip: eff_ip.clone(),
+                    https_port: launched_info.https_port,
+                    sidecar_ip: session_sc_ip.clone(),
+                    sidecar_port: session_sc_port,
+                    remote_media_port,
+                    remote_sidecar_port,
+                    clip_stop: Arc::clone(&stop_flag),
+                    monitor_stop: Arc::clone(&monitor_stop),
+                    last_privacy: stored_cfg.privacy_screen,
+                    current_config: stored_cfg,
+                    link_mode,
+                    _relay_region: relay_region,
+                    active_route_kind: route_kind,
+                    active_route_label: route_label,
+                    active_rtt_ms: known_rtt,
+                    last_switch_at: Instant::now(),
+                    _bridge: bridge_opt,
+                    core: None,
+                });
+            }
+            // Start sidecar clipboard sync asynchronously (guarded by stop_flag)
+            let legacy_auto_unlock_pw: Option<String> = if config.host_os == OsKind::Windows {
+                state.workspace_cfg.lock().ok().and_then(|c| {
+                    if c.auto_unlock_on_connect {
+                        resolve_peer_unlock_password(
+                            &c,
+                            &[raw_target.as_str(), config.host_name.as_str()],
+                        )
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let clip_ip = session_sc_ip;
+            let clip_sport = session_sc_port;
+            let init_privacy = config.privacy_screen;
+            let clip_paused = Arc::clone(&state.clip_paused);
+            let clip_history = Arc::clone(&state.clip_history);
+            tauri::async_runtime::spawn(async move {
+                if stop_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                if sidecar_client::is_sidecar_online(&clip_ip, clip_sport).await
+                    && !stop_flag.load(Ordering::Relaxed)
+                {
+                    if init_privacy {
+                        sidecar_client::set_remote_privacy(&clip_ip, clip_sport, true).await;
+                    }
+                    if let Some(pw) = legacy_auto_unlock_pw {
+                        let _ = sidecar_client::unlock_remote_desktop(&clip_ip, clip_sport, &pw).await;
+                    }
+                    sidecar_client::spawn_clipboard_sync(
+                        clip_ip,
+                        clip_sport,
+                        stop_flag,
+                        clip_paused,
+                        clip_history,
+                    );
+                }
+            });
+            spawn_route_monitor(app.clone(), seq, monitor_stop);
+        }
+
+        steps[3].state = "active".into();
+        steps[3].meta = "解码中".into();
+        emit_stage(
+            4,
+            "running",
+            92,
+            &ui_link_lane,
+            known_rtt,
+            if cfg!(target_os = "macos") {
+                "正在初始化 VideoToolbox 硬件解码...".into()
+            } else {
+                "正在初始化 Direct3D11 硬件解码...".into()
+            },
+            &steps,
+        );
+
+        let app_fin = app.clone();
+        let host_fin = config.host_name.clone();
+        let local_fin = local_dev_name.clone();
+        let lane_fin = ui_link_lane.clone();
+        let mut steps_fin = steps.clone();
+        tauri::async_runtime::spawn(async move {
+            let idr_t = Instant::now();
+            for _ in 0..36 {
+                let (still_current, ready) = {
+                    let st = app_fin.state::<AppState>();
+                    let cur = st
+                        .meta
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|m| m.session_id == seq))
+                        .unwrap_or(false);
+                    if !cur {
+                        (false, false)
+                    } else {
+                        let ok = if let Ok(slot) = st.stream.lock() {
+                            slot.as_ref()
+                                .map(|h| {
+                                    let tel = h.telemetry();
+                                    tel.active && (tel.measured_fps > 0.5 || tel.width > 0)
+                                })
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        (true, ok)
+                    }
+                };
+                if !still_current {
+                    return;
+                }
+                if ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let still_active = {
+                let st = app_fin.state::<AppState>();
+                st.meta
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|m| m.session_id == seq))
+                    .unwrap_or(false)
+            };
+            if !still_active {
+                return;
+            }
+            steps_fin[3].state = "done".into();
+            steps_fin[3].ms = Some(idr_t.elapsed().as_millis() as u64);
+            steps_fin[3].meta = "就绪".into();
+            let _ = app_fin.emit(
+                "fastdesk-connect-stage",
+                ConnectStageEvent {
+                    session_seq: seq,
+                    stage: 4,
+                    status: "done".into(),
+                    percent: 100,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    host_name: host_fin,
+                    local_name: local_fin,
+                    link_mode: lane_fin,
+                    rtt_ms: known_rtt,
+                    protocol_line: "画面已就绪，正在打开窗口...".into(),
+                    steps: steps_fin,
+                },
+            );
+        });
+
+        Ok(if launch_res.is_some() {
+            "live_stream".into()
+        } else {
+            "local_metal".into()
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, state, config);
+        Err("Desktop stream window supported on macOS and Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn reconfigure_stream(
+    state: State<'_, AppState>,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    chroma444: bool,
+    virtual_display: bool,
+    display_mode: Option<DisplayMode>,
+    dpi_percent: Option<u32>,
+    target_display_id: Option<String>,
+    fec_group_size: Option<u8>,
+    preferred_codec: Option<String>,
+    chroma_profile: Option<String>,
+    color_full_range: Option<bool>,
+    vfr_enabled: Option<bool>,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        let eff_fec_opt = fec_group_size
+            .map(fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size);
+        let eff_codec_opt = preferred_codec.as_deref().map(|s| {
+            fastdesk_core_proto::control::StreamSpec::normalize_preferred_codec(s).to_string()
+        });
+        let eff_chroma_opt = chroma_profile.as_deref().map(|s| {
+            fastdesk_core_proto::control::StreamSpec::normalize_chroma_profile(s).to_string()
+        });
+        let any_enc_pref = eff_fec_opt.is_some()
+            || eff_codec_opt.is_some()
+            || eff_chroma_opt.is_some()
+            || color_full_range.is_some()
+            || vfr_enabled.is_some();
+        if any_enc_pref {
+            if let Ok(mut wcfg) = state.workspace_cfg.lock() {
+                if let Some(g) = eff_fec_opt {
+                    wcfg.fec_group_size = g;
+                }
+                if let Some(ref c) = eff_codec_opt {
+                    wcfg.preferred_codec = c.clone();
+                }
+                if let Some(ref cp) = eff_chroma_opt {
+                    wcfg.chroma_profile = cp.clone();
+                }
+                if let Some(fr) = color_full_range {
+                    wcfg.color_full_range = fr;
+                }
+                if let Some(vfr) = vfr_enabled {
+                    wcfg.vfr_enabled = vfr;
+                }
+                let _ = persist_workspace_config(&wcfg);
+            }
+        }
+        let (mut cfg, link_mode, sidecar_ip, sidecar_port, https_port, br_opt, core_opt) = {
+            let g = state.meta.lock().map_err(|e| e.to_string())?;
+            let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+            (
+                m.current_config.clone(),
+                m.link_mode.clone(),
+                m.sidecar_ip.clone(),
+                m.sidecar_port,
+                m.https_port,
+                m._bridge.clone(),
+                m.core.clone(),
+            )
+        };
+
+        let eff_mode = display_mode.unwrap_or_else(|| {
+            if !virtual_display {
+                if cfg.display_mode == DisplayMode::PhysicalPrivacy {
+                    DisplayMode::PhysicalPrivacy
+                } else {
+                    DisplayMode::Physical
+                }
+            } else if cfg.display_mode.uses_virtual_display() {
+                cfg.display_mode
+            } else {
+                DisplayMode::SuperScreen
+            }
+        });
+        let eff_vd = eff_mode.uses_virtual_display();
+        let eff_priv = eff_mode.hides_physical_displays();
+
+        let (tw, th) = if width == 0 || height == 0 {
+            get_main_screen_pixels()
+        } else {
+            (width, height)
+        };
+        let eff_bitrate = if bitrate_kbps == 0 {
+            if link_mode == "relay" {
+                20_000
+            } else if chroma444 {
+                80_000
+            } else {
+                60_000
+            }
+        } else {
+            bitrate_kbps
+        };
+
+        // FastDesk Core v1 zero-restart live bitrate, FEC, VFR, 4-mode display & multi-monitor switching!
+        if let Some(core_sess) = core_opt {
+            if eff_mode == DisplayMode::SuperScreen {
+                // SuperScreen turns off physical monitors, so close auxiliary physical monitor windows;
+                // keep aux windows intact for Physical, PhysicalPrivacy, and VirtualExtended modes.
+                close_all_aux_windows(&state).await;
+            }
+            let need_display = tw != cfg.width
+                || th != cfg.height
+                || fps != cfg.fps
+                || eff_mode != cfg.display_mode
+                || dpi_percent.is_some()
+                || target_display_id.is_some();
+            let bitrate_changed = bitrate_kbps != cfg.bitrate_kbps;
+            let fec_changed = eff_fec_opt.map(|g| g != cfg.fec_group_size).unwrap_or(false);
+            let vfr_changed = vfr_enabled.map(|v| v != cfg.vfr_enabled).unwrap_or(false);
+            let codec_changed = eff_codec_opt
+                .as_ref()
+                .map(|c| c != &cfg.preferred_codec)
+                .unwrap_or(false);
+            let chroma_changed = eff_chroma_opt
+                .as_ref()
+                .map(|cp| cp != &cfg.chroma_profile)
+                .unwrap_or(false);
+            let range_changed = color_full_range
+                .map(|fr| fr != cfg.color_full_range)
+                .unwrap_or(false);
+            let any_enc_changed =
+                fec_changed || vfr_changed || codec_changed || chroma_changed || range_changed;
+            let apply_bitrate = bitrate_changed || need_display || !any_enc_changed;
+            if apply_bitrate {
+                let _ = core_sess
+                    .client
+                    .send_control(fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                        bitrate_kbps: eff_bitrate,
+                    })
+                    .await;
+            }
+            if let Some(g) = eff_fec_opt {
+                if fec_changed {
+                    core_sess.fec_pinned.store(g != 4, Ordering::Relaxed);
+                    let _ = core_sess
+                        .client
+                        .send_control(fastdesk_core_proto::control::ControlMessage::SetFec {
+                            group_size: g,
+                        })
+                        .await;
+                }
+            }
+            if let Some(vfr) = vfr_enabled {
+                if vfr_changed {
+                    let _ = core_sess
+                        .client
+                        .send_control(fastdesk_core_proto::control::ControlMessage::SetVfr {
+                            enabled: vfr,
+                            min_idle_fps: if vfr { 15 } else { 0 },
+                        })
+                        .await;
+                }
+            }
+            let (mut out_w, mut out_h, mut out_fps, mut out_mode, mut out_dpi) = (
+                cfg.width,
+                cfg.height,
+                cfg.fps,
+                cfg.display_mode,
+                cfg.dpi_percent,
+            );
+            let mut out_active_id = core_sess
+                .active_display_id
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let mut out_displays = core_sess
+                .displays
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if need_display {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if let Ok(mut slot) = core_sess.pending_display.lock() {
+                    *slot = Some(tx);
+                }
+                core_sess
+                    .client
+                    .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                        width: tw,
+                        height: th,
+                        fps,
+                        virtual_display: eff_vd,
+                        dpi_percent,
+                        display_mode: Some(eff_mode),
+                        target_display_id: target_display_id.clone(),
+                    })
+                    .await?;
+                if let Ok(Ok((aw, ah, afps, amode, adpi, aid, adisps))) =
+                    tokio::time::timeout(Duration::from_secs(6), rx).await
+                {
+                    out_w = aw;
+                    out_h = ah;
+                    out_fps = afps;
+                    out_mode = amode;
+                    out_dpi = adpi.or(dpi_percent);
+                    if !aid.is_empty() {
+                        out_active_id = aid;
+                    }
+                    if !adisps.is_empty() {
+                        out_displays = adisps;
+                    }
+                } else {
+                    if let Ok(mut slot) = core_sess.pending_display.lock() {
+                        *slot = None;
+                    }
+                    out_w = tw;
+                    out_h = th;
+                    out_fps = fps;
+                    out_mode = eff_mode;
+                    out_dpi = dpi_percent.or(cfg.dpi_percent);
+                }
+            }
+            let mut actual_chroma444 = chroma444;
+            let mut out_bitrate = eff_bitrate;
+            let mut actual_fec = eff_fec_opt.unwrap_or(cfg.fec_group_size);
+            let mut actual_full_range = color_full_range.unwrap_or(cfg.color_full_range);
+            let mut actual_vfr = vfr_enabled.unwrap_or(cfg.vfr_enabled);
+            let mut requires_reconnect = false;
+            if let Ok(mut sg) = core_sess.spec.lock() {
+                if apply_bitrate {
+                    sg.bitrate_kbps = eff_bitrate;
+                } else {
+                    out_bitrate = sg.bitrate_kbps;
+                }
+                sg.width = out_w;
+                sg.height = out_h;
+                sg.fps = out_fps;
+                sg.display_mode = out_mode;
+                sg.virtual_display = out_mode.uses_virtual_display();
+                sg.privacy_screen = out_mode.hides_physical_displays();
+                if out_dpi.is_some() {
+                    sg.dpi_percent = out_dpi;
+                }
+                if let Some(g) = eff_fec_opt {
+                    sg.fec_group_size = g;
+                }
+                if let Some(vfr) = vfr_enabled {
+                    sg.vfr_enabled = vfr;
+                }
+                if codec_changed || chroma_changed {
+                    let next_codec_str = eff_codec_opt.as_deref().unwrap_or(&cfg.preferred_codec);
+                    let next_chroma_str = eff_chroma_opt.as_deref().unwrap_or(&cfg.chroma_profile);
+                    let (req_c, req_c444, req_t10) =
+                        fastdesk_core_proto::control::StreamSpec::resolve_encoding_profile(
+                            next_codec_str,
+                            next_chroma_str,
+                            chroma444,
+                        );
+                    let mut probe_spec = sg.clone();
+                    probe_spec.codec = req_c;
+                    probe_spec.chroma444 = req_c444;
+                    probe_spec.ten_bit = req_t10;
+                    probe_spec.clamp_to_decoder_caps(probe_local_decoder_caps());
+                    if probe_spec.codec != sg.codec
+                        || probe_spec.chroma444 != sg.chroma444
+                        || probe_spec.ten_bit != sg.ten_bit
+                    {
+                        requires_reconnect = true;
+                    }
+                }
+                if let Some(fr) = color_full_range {
+                    if fr != sg.color_full_range {
+                        requires_reconnect = true;
+                    }
+                    sg.color_full_range = fr;
+                }
+                actual_chroma444 = sg.chroma444;
+                actual_fec = sg.fec_group_size;
+                actual_full_range = sg.color_full_range;
+                actual_vfr = sg.vfr_enabled;
+            }
+            cfg.width = out_w;
+            cfg.height = out_h;
+            cfg.fps = out_fps;
+            cfg.bitrate_kbps = bitrate_kbps;
+            cfg.display_mode = out_mode;
+            cfg.virtual_display = out_mode.uses_virtual_display();
+            cfg.privacy_screen = out_mode.hides_physical_displays();
+            if out_dpi.is_some() {
+                cfg.dpi_percent = out_dpi;
+            }
+            if let Some(g) = eff_fec_opt {
+                cfg.fec_group_size = g;
+            }
+            if let Some(ref c) = eff_codec_opt {
+                cfg.preferred_codec = c.clone();
+            }
+            if let Some(ref cp) = eff_chroma_opt {
+                cfg.chroma_profile = cp.clone();
+            }
+            if let Some(fr) = color_full_range {
+                cfg.color_full_range = fr;
+            }
+            if let Some(vfr) = vfr_enabled {
+                cfg.vfr_enabled = vfr;
+            }
+            let resp_pref_codec = cfg.preferred_codec.clone();
+            let resp_chroma_profile = cfg.chroma_profile.clone();
+            if let Ok(slot) = state.stream.lock() {
+                if let Some(handle) = slot.as_ref() {
+                    if apply_bitrate {
+                        handle.set_target_bitrate_kbps(out_bitrate);
+                    }
+                    handle.set_display_mode(out_mode);
+                    handle.update_video_size(out_w, out_h);
+                    if range_changed {
+                        if let Some(fr) = color_full_range {
+                            handle.set_core_color_full_range(fr);
+                        }
+                    }
+                }
+            }
+            if let Ok(mut g) = state.meta.lock() {
+                if let Some(m) = g.as_mut() {
+                    m.last_privacy = cfg.privacy_screen;
+                    m.current_config = cfg;
+                }
+            }
+            return Ok(json!({
+                "width": out_w,
+                "height": out_h,
+                "fps": out_fps,
+                "bitrate_kbps": out_bitrate,
+                "chroma444": actual_chroma444,
+                "virtual_display": out_mode.uses_virtual_display(),
+                "privacy_screen": out_mode.hides_physical_displays(),
+                "display_mode": out_mode.as_str(),
+                "dpi_percent": out_dpi,
+                "active_display_id": out_active_id,
+                "displays": out_displays,
+                "fec_group_size": actual_fec,
+                "preferred_codec": resp_pref_codec,
+                "chroma_profile": resp_chroma_profile,
+                "color_full_range": actual_full_range,
+                "vfr_enabled": actual_vfr,
+                "requires_reconnect": requires_reconnect,
+                "core_live_reconfigured": true,
+            }));
+        }
+
+        // Heal legacy paired clients that had always_use_virtual_display=true so switching to physical display works
+        if !eff_vd && cfg.host_os == OsKind::Windows {
+            let (sc_ip, sc_port) = if let Some(ref br) = br_opt {
+                (br.local_ip.clone(), br.local_tcp_port(sidecar_port))
+            } else {
+                (cfg.host_ip.clone(), sidecar_port)
+            };
+            let local_dev_name = state
+                .workspace_cfg
+                .lock()
+                .ok()
+                .map(|w| w.device_name.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "FastDesk-Mac".into());
+            sidecar_client::ensure_client_dynamic_display(&sc_ip, sc_port, &local_dev_name).await;
+        }
+        let ip = cfg.host_ip.clone();
+        let port = cfg.media_port;
+        let hp_override = if https_port > 0 { Some(https_port) } else { None };
+        let prev_w = cfg.width.max(1280);
+        let prev_h = cfg.height.max(800);
+        let prev_fps = cfg.fps.max(60);
+        let prev_c444 = !matches!(cfg.preset, QualityPreset::SmoothLowBandwidth);
+        let prev_vd = cfg.virtual_display;
+        let prev_eff_bitrate = if cfg.bitrate_kbps == 0 {
+            if link_mode == "relay" {
+                20_000
+            } else if prev_c444 {
+                160_000
+            } else {
+                60_000
+            }
+        } else {
+            cfg.bitrate_kbps
+        };
+        let ip_relaunch = ip.clone();
+        let launch_res = tauri::async_runtime::spawn_blocking(move || {
+            stop_moonlight_sync();
+            let hp = if https_port > 0 {
+                https_port
+            } else {
+                port.saturating_sub(5)
+            };
+            let _ = cancel_session(&ip_relaunch, hp);
+            launch_desktop_session_with_https(
+                &ip_relaunch,
+                port,
+                hp_override,
+                tw,
+                th,
+                fps,
+                eff_bitrate,
+                eff_vd,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let mut launched = match launch_res {
+            Ok(l) => l,
+            Err(orig_err) => {
+                // Roll back to previous working configuration so the window never becomes a dead zombie
+                let ip_rb = ip.clone();
+                if let Ok(Ok(mut rb)) = tauri::async_runtime::spawn_blocking(move || {
+                    launch_desktop_session_with_https(
+                        &ip_rb,
+                        port,
+                        hp_override,
+                        prev_w,
+                        prev_h,
+                        prev_fps,
+                        prev_eff_bitrate,
+                        prev_vd,
+                    )
+                })
+                .await
+                {
+                    if let Some(ref br) = br_opt {
+                        if let Some(rtsp_p) = parse_rtsp_port(&rb.rtsp_session_url) {
+                            if let Ok(local_rtsp) = br.ensure_tcp_port(rtsp_p).await {
+                                rb.rtsp_session_url = rewrite_rtsp_url_host_port(
+                                    &rb.rtsp_session_url,
+                                    &br.local_ip,
+                                    local_rtsp,
+                                );
+                            }
+                        }
+                        let (uv, uc, ua) = br.local_media_udp_ports();
+                        rb.local_udp_video_port = uv;
+                        rb.local_udp_control_port = uc;
+                        rb.local_udp_audio_port = ua;
+                    }
+                    if let Ok(slot) = state.stream.lock() {
+                        if let Some(handle) = slot.as_ref() {
+                            handle.restart_stream(prev_vd, prev_c444, prev_fps, prev_eff_bitrate, &rb);
+                        }
+                    }
+                }
+                return Err(orig_err);
+            }
+        };
+
+        if let Some(ref br) = br_opt {
+            if let Some(rtsp_p) = parse_rtsp_port(&launched.rtsp_session_url) {
+                if let Ok(local_rtsp) = br.ensure_tcp_port(rtsp_p).await {
+                    launched.rtsp_session_url = rewrite_rtsp_url_host_port(
+                        &launched.rtsp_session_url,
+                        &br.local_ip,
+                        local_rtsp,
+                    );
+                }
+            }
+            let (uv, uc, ua) = br.local_media_udp_ports();
+            launched.local_udp_video_port = uv;
+            launched.local_udp_control_port = uc;
+            launched.local_udp_audio_port = ua;
+        }
+
+        cfg.width = tw;
+        cfg.height = th;
+        cfg.fps = fps;
+        cfg.bitrate_kbps = bitrate_kbps;
+        cfg.display_mode = eff_mode;
+        cfg.virtual_display = eff_vd;
+        cfg.privacy_screen = eff_priv;
+        cfg.preset = if chroma444 {
+            QualityPreset::TrueColorOffice
+        } else {
+            QualityPreset::SmoothLowBandwidth
+        };
+        if let Some(g) = eff_fec_opt {
+            cfg.fec_group_size = g;
+        }
+        if let Some(ref c) = eff_codec_opt {
+            cfg.preferred_codec = c.clone();
+        }
+        if let Some(ref cp) = eff_chroma_opt {
+            cfg.chroma_profile = cp.clone();
+        }
+        if let Some(fr) = color_full_range {
+            cfg.color_full_range = fr;
+        }
+        if let Some(vfr) = vfr_enabled {
+            cfg.vfr_enabled = vfr;
+        }
+        let resp_fec = cfg.fec_group_size;
+        let resp_codec = cfg.preferred_codec.clone();
+        let resp_chroma = cfg.chroma_profile.clone();
+        let resp_full_range = cfg.color_full_range;
+        let resp_vfr = cfg.vfr_enabled;
+
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                handle.restart_stream(eff_vd, chroma444, fps, eff_bitrate, &launched);
+                handle.set_display_mode(eff_mode);
+            }
+        }
+
+        if cfg.host_os == OsKind::Windows && !sidecar_ip.is_empty() && sidecar_port > 0 {
+            sidecar_client::set_remote_privacy(&sidecar_ip, sidecar_port, eff_priv).await;
+        }
+
+        if let Ok(mut g) = state.meta.lock() {
+            if let Some(m) = g.as_mut() {
+                m.https_port = launched.https_port;
+                m.last_privacy = eff_priv;
+                m.current_config = cfg;
+            }
+        }
+
+        let _ = sidecar_port;
+        Ok(json!({
+            "width": tw,
+            "height": th,
+            "fps": fps,
+            "bitrate_kbps": eff_bitrate,
+            "chroma444": chroma444,
+            "virtual_display": eff_vd,
+            "privacy_screen": eff_priv,
+            "display_mode": eff_mode.as_str(),
+            "fec_group_size": resp_fec,
+            "preferred_codec": resp_codec,
+            "chroma_profile": resp_chroma,
+            "color_full_range": resp_full_range,
+            "vfr_enabled": resp_vfr,
+            "requires_reconnect": false,
+        }))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (
+            state,
+            width,
+            height,
+            fps,
+            bitrate_kbps,
+            chroma444,
+            virtual_display,
+            display_mode,
+            dpi_percent,
+            target_display_id,
+            fec_group_size,
+            preferred_codec,
+            chroma_profile,
+            color_full_range,
+            vfr_enabled,
+        );
+        Err("Desktop only".into())
+    }
+}
+
+fn cap_aspect_even(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let cap_w = (max_w & !1).max(64);
+    let cap_h = (max_h & !1).max(64);
+    let src_w = w.max(64);
+    let src_h = h.max(64);
+    if src_w <= cap_w && src_h <= cap_h {
+        return ((src_w & !1).max(64), (src_h & !1).max(64));
+    }
+    let scale = (cap_w as f64 / src_w as f64).min(cap_h as f64 / src_h as f64);
+    let out_w = ((((src_w as f64 * scale) / 2.0).round() as u32) * 2).clamp(64, cap_w);
+    let out_h = ((((src_h as f64 * scale) / 2.0).round() as u32) * 2).clamp(64, cap_h);
+    (out_w, out_h)
+}
+
+#[tauri::command]
+async fn switch_remote_display(
+    state: State<'_, AppState>,
+    display_id: String,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        let core_sess = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
+            .ok_or_else(|| "多屏无缝 Tab 切换需要 FastDesk Core 会话".to_string())?;
+        let spec = core_sess
+            .spec
+            .lock()
+            .map(|s| s.clone())
+            .map_err(|e| e.to_string())?;
+        let target_disp = core_sess
+            .displays
+            .lock()
+            .ok()
+            .and_then(|dl| dl.iter().find(|d| d.id == display_id).cloned());
+        let (target_w, target_h) = if let Some(ref d) = target_disp {
+            if d.width >= 320 && d.height >= 240 {
+                (d.width, d.height)
+            } else {
+                (spec.width, spec.height)
+            }
+        } else {
+            (spec.width, spec.height)
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut slot) = core_sess.pending_display.lock() {
+            *slot = Some(tx);
+        }
+        core_sess
+            .client
+            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                width: target_w,
+                height: target_h,
+                fps: spec.fps,
+                virtual_display: spec.display_mode.uses_virtual_display(),
+                dpi_percent: spec.dpi_percent,
+                display_mode: Some(spec.display_mode),
+                target_display_id: Some(display_id.clone()),
+            })
+            .await?;
+        let (aw, ah, afps, amode, adpi, aid, adisps) =
+            match tokio::time::timeout(Duration::from_secs(4), rx).await {
+                Ok(Ok(reply)) => reply,
+                _ => {
+                    if let Ok(mut slot) = core_sess.pending_display.lock() {
+                        *slot = None;
+                    }
+                    let cur_disps = core_sess
+                        .displays
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    (
+                        target_w,
+                        target_h,
+                        spec.fps,
+                        spec.display_mode,
+                        spec.dpi_percent,
+                        display_id.clone(),
+                        cur_disps,
+                    )
+                }
+            };
+        Ok(json!({
+            "ok": true,
+            "width": aw,
+            "height": ah,
+            "fps": afps,
+            "display_mode": amode.as_str(),
+            "dpi_percent": adpi,
+            "active_display_id": aid,
+            "displays": adisps,
+        }))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (state, display_id);
+        Err("Desktop only".into())
+    }
+}
+
+#[tauri::command]
+async fn set_remote_display_enabled(
+    state: State<'_, AppState>,
+    display_id: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        if !enabled {
+            close_one_aux_window(&state, &display_id).await;
+        }
+        let core_sess = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
+            .ok_or_else(|| "开关单个显示器需要 FastDesk Core 会话".to_string())?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut slot) = core_sess.pending_display.lock() {
+            *slot = Some(tx);
+        }
+        core_sess
+            .client
+            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplayEnabled {
+                display_id: display_id.clone(),
+                enabled,
+            })
+            .await?;
+        let (aw, ah, afps, amode, adpi, aid, adisps) =
+            match tokio::time::timeout(Duration::from_secs(6), rx).await {
+                Ok(Ok(reply)) => reply,
+                _ => {
+                    if let Ok(mut slot) = core_sess.pending_display.lock() {
+                        *slot = None;
+                    }
+                    return Err("远端响应开关显示器超时".into());
+                }
+            };
+        if !enabled
+            && adisps
+                .iter()
+                .any(|d| d.enabled && d.id.eq_ignore_ascii_case(display_id.trim()))
+        {
+            return Err("无法关闭该显示器（至少需保留一个活跃屏幕）".into());
+        }
+        if enabled
+            && adisps
+                .iter()
+                .any(|d| !d.enabled && d.id.eq_ignore_ascii_case(display_id.trim()))
+        {
+            return Err("开启该显示器未生效，请检查远端显示设置".into());
+        }
+        Ok(json!({
+            "ok": true,
+            "width": aw,
+            "height": ah,
+            "fps": afps,
+            "display_mode": amode.as_str(),
+            "dpi_percent": adpi,
+            "active_display_id": aid,
+            "displays": adisps,
+        }))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (state, display_id, enabled);
+        Err("Desktop only".into())
+    }
+}
+
+#[tauri::command]
+async fn open_aux_display_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    display_id: String,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        if let Ok(map) = state.aux_windows.lock() {
+            if map.contains_key(&display_id) {
+                return Ok(json!({
+                    "ok": true,
+                    "already_open": true,
+                    "display_id": display_id,
+                }));
+            }
+        }
+        let (core_sess, peer_name, route_kind, link_mode, stored_host_os, stored_keymap_mode) =
+            state
+                .meta
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.as_ref().and_then(|m| {
+                        m.core.clone().map(|c| {
+                            (
+                                c,
+                                m.peer_name.clone(),
+                                m.active_route_kind,
+                                m.link_mode.clone(),
+                                m.current_config.host_os,
+                                m.current_config.keymap_mode,
+                            )
+                        })
+                    })
+                })
+                .ok_or_else(|| "双窗口多屏查看需要活跃的 FastDesk Core 会话".to_string())?;
+
+        let base_spec = core_sess
+            .spec
+            .lock()
+            .map(|s| s.clone())
+            .map_err(|e| e.to_string())?;
+        let target_disp = core_sess
+            .displays
+            .lock()
+            .ok()
+            .and_then(|dl| dl.iter().find(|d| d.id == display_id).cloned());
+        let (raw_tw, raw_th, tfps, disp_label) = if let Some(ref d) = target_disp {
+            (
+                d.width.max(640),
+                d.height.max(480),
+                if d.fps > 0 {
+                    d.fps.clamp(30, 120)
+                } else {
+                    base_spec.fps.clamp(30, 120)
+                },
+                if d.name.trim().is_empty() {
+                    format!("显示器 {}", display_id)
+                } else {
+                    d.name.clone()
+                },
+            )
+        } else {
+            (
+                base_spec.width.max(640),
+                base_spec.height.max(480),
+                base_spec.fps.clamp(30, 120),
+                format!("显示器 {}", display_id),
+            )
+        };
+        let dec_caps = probe_local_decoder_caps();
+        let (max_w, max_h) = if dec_caps.hevc {
+            (3840u32, 2400u32)
+        } else {
+            (2560u32, 1600u32)
+        };
+        let (tw, th) = cap_aspect_even(raw_tw, raw_th, max_w, max_h);
+
+        let rt = ensure_p2p_runtime(&state).await?;
+        let keys = rt
+            .workspace_keys()
+            .await
+            .ok_or_else(|| "P2P 工作区密钥未就绪".to_string())?;
+        let dial_mode = match route_kind {
+            RouteKind::P2pRelay => TunnelDialMode::RelayOnly,
+            RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale => {
+                TunnelDialMode::DirectPreferred
+            }
+            RouteKind::Auto => TunnelDialMode::Auto,
+        };
+        let dialed = rt
+            .connect_core_for_peer(&core_sess.host_ep_id, dial_mode)
+            .await?;
+        let (conn, owned_relay_ep, _path_st, _) = dialed.into_parts();
+
+        let is_relay = link_mode == "relay";
+        let mut aux_spec = fastdesk_core_proto::control::StreamSpec {
+            width: tw,
+            height: th,
+            fps: if is_relay { tfps.min(60) } else { tfps },
+            bitrate_kbps: if is_relay { 12_000 } else { 28_000 },
+            codec: base_spec.codec,
+            chroma444: base_spec.chroma444,
+            ten_bit: base_spec.ten_bit,
+            color_full_range: base_spec.color_full_range,
+            virtual_display: false,
+            privacy_screen: false,
+            display_mode: DisplayMode::Physical,
+            dpi_percent: None,
+            target_display_id: Some(display_id.clone()),
+            secondary_display: true,
+            vfr_enabled: base_spec.vfr_enabled,
+            fec_group_size: base_spec.fec_group_size,
+        };
+        aux_spec.clamp_to_decoder_caps(dec_caps);
+
+        let local_dev_name = state
+            .workspace_cfg
+            .lock()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_else(|_| "FastDesk-Client".into());
+
+        let (client, mut streams) = match fastdesk_core_proto::session::CoreClientSession::attach(
+            conn,
+            *rt.node.endpoint_id().as_bytes(),
+            keys.auth_key,
+            format!("{local_dev_name}-Aux"),
+            P2pRuntime::local_os(),
+            aux_spec,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(ep) = owned_relay_ep {
+                    ep.close().await;
+                }
+                return Err(format!("打开独立显示器窗口失败：{e}"));
+            }
+        };
+
+        let eff_host_os = if client.server_hello.host_os != OsKind::Unknown {
+            client.server_hello.host_os
+        } else {
+            stored_host_os
+        };
+        let neg = client.server_hello.negotiated.clone();
+        let client_arc = Arc::new(client);
+        let aux_stop = Arc::new(AtomicBool::new(false));
+        let (input_tx, mut input_rx) =
+            tokio::sync::mpsc::unbounded_channel::<fastdesk_core_proto::control::CoreInputEvent>();
+
+        let app_for_close = app.clone();
+        let did_for_close = display_id.clone();
+        let title = format!("FastDesk · {} · {}", peer_name, disp_label);
+        let handle = NativeAuxStreamHandle::open_ex(
+            &title,
+            1160.0,
+            720.0,
+            neg.width,
+            neg.height,
+            neg.fps,
+            neg.codec != fastdesk_core_proto::wire::VideoCodec::H264,
+            neg.chroma444,
+            neg.ten_bit,
+            Arc::new(move |ev| {
+                let _ = input_tx.send(ev);
+            }),
+            Arc::new(move || {
+                let app_c = app_for_close.clone();
+                let did_c = did_for_close.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_c.state::<AppState>();
+                    close_one_aux_window(&st, &did_c).await;
+                });
+            }),
+            eff_host_os,
+            stored_keymap_mode,
+            neg.color_full_range,
+        );
+        let feeder = handle.feeder();
+
+        // Pump 1: Secondary monitor video frames -> independent native decoder
+        let stop_v = Arc::clone(&aux_stop);
+        let cli_v = Arc::clone(&client_arc);
+        tauri::async_runtime::spawn(async move {
+            while let Some(vf) = streams.video_rx.recv().await {
+                if stop_v.load(Ordering::Relaxed) {
+                    break;
+                }
+                let need_idr = feeder.submit_video(
+                    &vf.payload,
+                    vf.meta.is_keyframe(),
+                    vf.meta.frame_id,
+                    vf.meta.capture_ts_us as u64,
+                );
+                if need_idr {
+                    cli_v.request_idr_throttled("aux_decoder_need_idr").await;
+                }
+            }
+        });
+
+        // Pump 2: Coalesced input forwarding for secondary monitor window
+        let stop_i = Arc::clone(&aux_stop);
+        let cli_i = Arc::clone(&client_arc);
+        tauri::async_runtime::spawn(async move {
+            use fastdesk_core_proto::control::CoreInputEvent;
+            let mut batch: Vec<CoreInputEvent> = Vec::with_capacity(16);
+            while let Some(first) = input_rx.recv().await {
+                if stop_i.load(Ordering::Relaxed) {
+                    break;
+                }
+                batch.clear();
+                batch.push(first);
+                while let Ok(next) = input_rx.try_recv() {
+                    match (batch.last_mut(), &next) {
+                        (
+                            Some(CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h }),
+                            CoreInputEvent::MouseMoveAbs {
+                                x: nx,
+                                y: ny,
+                                ref_w: nrw,
+                                ref_h: nrh,
+                            },
+                        ) => {
+                            *x = *nx;
+                            *y = *ny;
+                            *ref_w = *nrw;
+                            *ref_h = *nrh;
+                        }
+                        (
+                            Some(CoreInputEvent::MouseMoveRel { dx, dy }),
+                            CoreInputEvent::MouseMoveRel { dx: ndx, dy: ndy },
+                        ) => {
+                            *dx = dx.saturating_add(*ndx);
+                            *dy = dy.saturating_add(*ndy);
+                        }
+                        _ => batch.push(next),
+                    }
+                    if batch.len() >= 32 {
+                        break;
+                    }
+                }
+                let _ = cli_i.send_input_batch(&batch).await;
+            }
+        });
+
+        // Pump 3: Keepalive ping + drain control messages
+        let stop_c = Arc::clone(&aux_stop);
+        let cli_c = Arc::clone(&client_arc);
+        tauri::async_runtime::spawn(async move {
+            let mut seq = 1u64;
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        if stop_c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if cli_c
+                            .send_control(fastdesk_core_proto::control::ControlMessage::Ping {
+                                seq,
+                                client_ts_us: 0,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        seq = seq.wrapping_add(1);
+                    }
+                    msg = streams.control_rx.recv() => {
+                        if msg.is_none() || stop_c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        if let Ok(mut map) = state.aux_windows.lock() {
+            map.insert(
+                display_id.clone(),
+                ActiveAuxDisplay {
+                    display_id: display_id.clone(),
+                    handle,
+                    client: client_arc,
+                    owned_relay_ep: Mutex::new(owned_relay_ep),
+                    stop: aux_stop,
+                },
+            );
+        }
+
+        Ok(json!({
+            "ok": true,
+            "display_id": display_id,
+            "width": neg.width,
+            "height": neg.height,
+            "fps": neg.fps,
+            "name": disp_label,
+        }))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, state, display_id);
+        Err("Desktop only".into())
+    }
+}
+
+#[tauri::command]
+async fn close_aux_display_window(
+    state: State<'_, AppState>,
+    display_id: String,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        close_one_aux_window(&state, &display_id).await;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = (state, display_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_stream_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    teardown_active_session(&app, &state).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_orb_expanded(
+    state: State<'_, AppState>,
+    expanded: bool,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.resize_orb(expanded, width, height);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_fullscreen(state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.toggle_fullscreen();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_topbar_dragging(state: State<'_, AppState>, dragging: bool) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_topbar_dragging(dragging);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.move_stream_by(dx, dy);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_topbar_hover(state: State<'_, AppState>, hovered: bool) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_topbar_hover(hovered);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_hud_prefs(
+    state: State<'_, AppState>,
+    show_hud: Option<bool>,
+    opacity: Option<f32>,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_hud_prefs(show_hud, opacity);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = (state, show_hud, opacity);
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_stream_options(
+    state: State<'_, AppState>,
+    keymap_mode: KeymapMode,
+    mouse_mode: MouseMode,
+    privacy_screen: bool,
+    virtual_display: bool,
+    chroma444: bool,
+    show_hud: bool,
+    audio_muted: Option<bool>,
+    hide_local_cursor: Option<bool>,
+) -> Result<(), String> {
+    if let Some(h) = hide_local_cursor {
+        if let Ok(mut g) = state.hide_local_cursor.lock() {
+            *g = Some(h);
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.update_options(
+                keymap_mode,
+                mouse_mode,
+                privacy_screen,
+                virtual_display,
+                chroma444,
+                show_hud,
+                audio_muted.unwrap_or(false),
+            );
+            if let Some(h) = hide_local_cursor {
+                handle.set_hide_local_cursor(h);
+            }
+        }
+    }
+    let target = state.meta.lock().ok().and_then(|mut g| {
+        let m = g.as_mut()?;
+        m.current_config.keymap_mode = keymap_mode;
+        m.current_config.mouse_mode = mouse_mode;
+        m.current_config.privacy_screen = privacy_screen;
+        m.current_config.virtual_display = virtual_display;
+        m.current_config.preset = if chroma444 {
+            QualityPreset::TrueColorOffice
+        } else {
+            QualityPreset::SmoothLowBandwidth
+        };
+        if m.last_privacy != privacy_screen {
+            m.last_privacy = privacy_screen;
+            Some((m.sidecar_ip.clone(), m.sidecar_port))
+        } else {
+            None
+        }
+    });
+    if let Some((ip, sport)) = target {
+        sidecar_client::set_remote_privacy(&ip, sport, privacy_screen).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_window_options(
+    state: State<'_, AppState>,
+    scale_mode: String,
+    always_on_top: bool,
+    mini_mode: bool,
+    read_only: bool,
+    fs_pin_topbar: bool,
+    host_muted: Option<bool>,
+    auto_lock_on_disconnect: Option<bool>,
+) -> Result<(), String> {
+    let scale_i = match scale_mode.as_str() {
+        "actual" => 1,
+        "fill" => 2,
+        _ => 0,
+    };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_window_options(
+                scale_i,
+                always_on_top,
+                mini_mode,
+                read_only,
+                fs_pin_topbar,
+            );
+        }
+    }
+
+    if let Some(lock) = auto_lock_on_disconnect {
+        if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
+            *g = lock;
+        }
+    }
+
+    if let Some(hm) = host_muted {
+        let cur = state.host_muted.lock().map(|g| *g).unwrap_or(false);
+        if cur != hm {
+            let target = state
+                .meta
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|m| (m.sidecar_ip.clone(), m.sidecar_port)));
+            if let Some((ip, sport)) = target {
+                sidecar_client::send_system_action(&ip, sport, "mute_host", Some(hm)).await?;
+            }
+            if let Ok(mut g) = state.host_muted.lock() {
+                *g = hm;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result<(), String> {
+    let target = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|m| (m.sidecar_ip.clone(), m.sidecar_port)));
+
+    match combo.as_str() {
+        "cad" => {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(0);
+            Ok(())
+        }
+        "taskmgr" => {
+            if let Some((ip, sport)) = target {
+                if sidecar_client::send_system_action(&ip, sport, "taskmgr", None)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(1);
+            Ok(())
+        }
+        "show_desktop" => {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(2);
+            Ok(())
+        }
+        "lock" => {
+            if let Some((ip, sport)) = target {
+                if sidecar_client::send_system_action(&ip, sport, "lock", None)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_send_special_combo(3);
+            Ok(())
+        }
+        other => Err(format!("未知快捷键动作: {other}")),
+    }
+}
+
+#[tauri::command]
+async fn capture_remote_screenshot(state: State<'_, AppState>) -> Result<String, String> {
+    let (ip, sport, host_name) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|m| {
+                (
+                    m.sidecar_ip.clone(),
+                    m.sidecar_port,
+                    m.current_config.host_name.clone(),
+                )
+            })
+        })
+        .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+
+    let val = sidecar_client::fetch_preview(&ip, sport, true, 1920).await?;
+    let b64 = val
+        .get("data_base64")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "截屏返回数据为空".to_string())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("解码截屏失败: {e}"))?;
+
+    let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+    let safe_host: String = host_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let out_path = desktop.join(format!("FastDesk_{safe_host}_{ts}.jpg"));
+    let out_str = out_path.to_string_lossy().to_string();
+
+    tauri::async_runtime::spawn_blocking(move || fs::write(&out_path, &bytes))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("保存截屏失败: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "set the clipboard to (read (POSIX file \"{}\") as JPEG picture)",
+            out_str.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let _ = Command::new("osascript").args(["-e", &script]).output();
+    }
+
+    Ok(out_str)
+}
+
+#[tauri::command]
+async fn get_remote_display_scale(state: State<'_, AppState>) -> Result<Value, String> {
+    let (ip, sport, core_snap) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|m| {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let c = m.core.clone();
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let c: Option<()> = None;
+                (m.sidecar_ip.clone(), m.sidecar_port, c)
+            })
+        })
+        .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(core_sess) = core_snap {
+        let (w, dpi_opt, mode) = core_sess
+            .spec
+            .lock()
+            .map(|s| (s.width, s.dpi_percent, s.display_mode))
+            .unwrap_or((2560, Some(150), DisplayMode::SuperScreen));
+        let rec = if w >= 3400 {
+            200
+        } else if w >= 2400 {
+            150
+        } else if w >= 1900 {
+            125
+        } else {
+            100
+        };
+        let cur = dpi_opt.unwrap_or(rec);
+        return Ok(json!({
+            "ok": true,
+            "percent": cur,
+            "available": [100, 125, 150, 175, 200],
+            "current_percent": cur,
+            "recommended_percent": rec,
+            "supported_percents": [100, 125, 150, 175, 200],
+            "display_mode": mode.as_str(),
+        }));
+    }
+    sidecar_client::get_display_scale(&ip, sport).await
+}
+
+#[tauri::command]
+async fn set_remote_display_scale(
+    state: State<'_, AppState>,
+    percent: u32,
+) -> Result<Value, String> {
+    let (ip, sport, core_snap) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|m| {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let c = m.core.clone();
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let c: Option<()> = None;
+                (m.sidecar_ip.clone(), m.sidecar_port, c)
+            })
+        })
+        .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(core_sess) = core_snap {
+        let spec = core_sess
+            .spec
+            .lock()
+            .map(|s| s.clone())
+            .map_err(|e| e.to_string())?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut slot) = core_sess.pending_display.lock() {
+            *slot = Some(tx);
+        }
+        core_sess
+            .client
+            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                width: spec.width,
+                height: spec.height,
+                fps: spec.fps,
+                virtual_display: spec.display_mode.uses_virtual_display(),
+                dpi_percent: Some(percent),
+                display_mode: Some(spec.display_mode),
+                target_display_id: None,
+            })
+            .await?;
+        let applied = match tokio::time::timeout(Duration::from_secs(4), rx).await {
+            Ok(Ok((_, _, _, _, adpi, _, _))) => adpi.unwrap_or(percent),
+            _ => {
+                if let Ok(mut slot) = core_sess.pending_display.lock() {
+                    *slot = None;
+                }
+                percent
+            }
+        };
+        if let Ok(mut sg) = core_sess.spec.lock() {
+            sg.dpi_percent = Some(applied);
+        }
+        if let Ok(mut mg) = state.meta.lock() {
+            if let Some(m) = mg.as_mut() {
+                m.current_config.dpi_percent = Some(applied);
+            }
+        }
+        return Ok(json!({
+            "ok": true,
+            "percent": applied,
+            "applied_percent": applied,
+            "current_percent": applied,
+            "available": [100, 125, 150, 175, 200],
+            "supported_percents": [100, 125, 150, 175, 200],
+        }));
+    }
+    sidecar_client::set_display_scale(&ip, sport, percent).await
+}
+
+#[tauri::command]
+async fn set_host_display_scale(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    percent: u32,
+) -> Result<Value, String> {
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::set_display_scale(&eff_ip, eff_sport, percent).await
+}
+
+#[tauri::command]
+async fn list_remote_files(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    path: Option<String>,
+) -> Result<Value, String> {
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::list_remote_files(&eff_ip, eff_sport, path).await
+}
+
+#[tauri::command]
+async fn upload_local_file(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    remote_dir: String,
+    local_path: String,
+) -> Result<Value, String> {
+    let p = PathBuf::from(&local_path);
+    let fname = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无效的本地文件名".to_string())?
+        .to_string();
+    let bytes = tauri::async_runtime::spawn_blocking(move || fs::read(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("读取本地文件失败: {e}"))?;
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &fname, bytes).await
+}
+
+#[tauri::command]
+async fn upload_file_bytes(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    remote_dir: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &filename, bytes).await
+}
+
+#[tauri::command]
+async fn download_remote_file(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    remote_path: String,
+) -> Result<String, String> {
+    let raw_name = remote_path
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("downloaded.bin");
+    let cleaned: String = raw_name
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect::<String>()
+        .trim_end_matches(|c| c == '.' || c == ' ')
+        .to_string();
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_win_reserved = matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let fname = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "downloaded.bin".to_string()
+    } else if is_win_reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    };
+    let downloads = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+    let mut dest = downloads.join(&fname);
+    if dest.exists() {
+        let stem = dest
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        let ext = dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        dest = downloads.join(format!("{stem}_{ts}{ext}"));
+    }
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::download_remote_file(&eff_ip, eff_sport, &remote_path, &dest).await?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn open_remote_terminal(
+    state: State<'_, AppState>,
+    ip: String,
+    host_os: OsKind,
+    shell: String,
+) -> Result<(), String> {
+    let target = resolve_ssh_target_async(&state, &ip).await?;
+    #[cfg(target_os = "macos")]
+    {
+        let cmd = match (host_os, shell.as_str()) {
+            (OsKind::Windows, "wsl2") => format!("ssh -t -o ConnectTimeout=5 -- {target} wsl"),
+            (OsKind::Windows, "powershell") => {
+                format!("ssh -t -o ConnectTimeout=5 -- {target} powershell")
+            }
+            _ => format!("ssh -o ConnectTimeout=5 -- {target}"),
+        };
+        let status = Command::new("osascript")
+            .env("FD_SSH_CMD", &cmd)
+            .args([
+                "-e",
+                "tell application \"Terminal\" to activate",
+                "-e",
+                "tell application \"Terminal\" to do script (system attribute \"FD_SSH_CMD\")",
+            ])
+            .status()
+            .map_err(|e| format!("拉起 Terminal 失败: {e}"))?;
+        if !status.success() {
+            return Err("AppleScript 打开 Terminal 失败".into());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let remote_args = match (host_os, shell.as_str()) {
+            (OsKind::Windows, "wsl2") => vec!["-t", "-o", "ConnectTimeout=5", "--", &target, "wsl"],
+            (OsKind::Windows, "powershell") => {
+                vec!["-t", "-o", "ConnectTimeout=5", "--", &target, "powershell"]
+            }
+            _ => vec!["-o", "ConnectTimeout=5", "--", &target],
+        };
+        Command::new("powershell.exe")
+            .env("FD_SSH_ARGS", remote_args.join(" "))
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Process -FilePath ssh -ArgumentList $env:FD_SSH_ARGS",
+            ])
+            .spawn()
+            .map_err(|e| format!("拉起终端失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = cmd;
+        Err("Desktop only".into())
+    }
+}
+
+#[tauri::command]
+fn get_clipboard_history(state: State<'_, AppState>) -> Value {
+    let paused = state.clip_paused.load(Ordering::Relaxed);
+    let items = state
+        .clip_history
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    json!({ "paused": paused, "items": items })
+}
+
+#[tauri::command]
+fn set_clipboard_paused(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
+    state.clip_paused.store(paused, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+async fn push_clipboard_item(
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+    sha256: String,
+) -> Result<(), String> {
+    let payload = state
+        .clip_history
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.iter()
+                .find(|item| item.sha256 == sha256)
+                .and_then(|item| item.full_payload.clone())
+        })
+        .ok_or_else(|| "未找到该条剪贴板历史".to_string())?;
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::push_clipboard_payload(&eff_ip, eff_sport, &payload).await
+}
+
+#[tauri::command]
+fn list_port_forwards(state: State<'_, AppState>) -> Vec<PortForwardInfo> {
+    if let Ok(mut map) = state.port_forwards.lock() {
+        // Reap any SSH child processes that exited on their own
+        map.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
+        return map.values().map(|p| p.info.clone()).collect();
+    }
+    Vec::new()
+}
+
+#[tauri::command]
+async fn start_port_forward(
+    state: State<'_, AppState>,
+    ip: String,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<PortForwardInfo, String> {
+    {
+        let mut map = state.port_forwards.lock().map_err(|e| e.to_string())?;
+        map.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
+        if map.contains_key(&local_port) {
+            return Err(format!("本地端口 {local_port} 已被占用"));
+        }
+    }
+    let target = resolve_ssh_target_async(&state, &ip).await?;
+    let spec = format!("{local_port}:127.0.0.1:{remote_port}");
+    let mut ssh_cmd = Command::new("ssh");
+    ssh_cmd
+        .args([
+            "-N",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-L",
+            &spec,
+            "--",
+            &target,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        ssh_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = ssh_cmd
+        .spawn()
+        .map_err(|e| format!("启动 SSH 隧道失败: {e}"))?;
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            let mut err_msg = String::new();
+            if let Some(mut se) = child.stderr.take() {
+                use std::io::Read;
+                let _ = se.read_to_string(&mut err_msg);
+            }
+            return Err(format!("端口转发退出 ({status}): {}", err_msg.trim()));
+        }
+        Ok(None) => {}
+        Err(e) => return Err(format!("检查隧道状态失败: {e}")),
+    }
+
+    let info = PortForwardInfo {
+        id: format!("{local_port}->{ip}:{remote_port}"),
+        host_ip: ip,
+        local_port,
+        remote_port,
+        active: true,
+    };
+
+    if let Ok(mut map) = state.port_forwards.lock() {
+        if map.contains_key(&local_port) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("本地端口 {local_port} 已被占用"));
+        }
+        map.insert(
+            local_port,
+            PortForwardProc {
+                info: info.clone(),
+                child,
+            },
+        );
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+fn stop_port_forward(state: State<'_, AppState>, local_port: u16) -> Result<(), String> {
+    let mut map = state.port_forwards.lock().map_err(|e| e.to_string())?;
+    if let Some(mut proc_entry) = map.remove(&local_port) {
+        let _ = proc_entry.child.kill();
+        let _ = proc_entry.child.wait();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "无效的链接地址".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("仅支持打开 http/https 地址".into());
+    }
+    let safe_url = parsed.to_string();
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .env("FD_EXT_URL", &safe_url)
+            .args(["-NoProfile", "-Command", "Start-Process -FilePath $env:FD_EXT_URL"])
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = safe_url;
+        Err("Desktop only".into())
+    }
+}
+
+#[tauri::command]
+fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
+    let (auto_switch, ws_pref_codec, ws_chroma_profile, ws_full_range, ws_fec, ws_vfr) = state
+        .workspace_cfg
+        .lock()
+        .map(|c| {
+            (
+                c.auto_switch_better_route,
+                c.preferred_codec.clone(),
+                c.chroma_profile.clone(),
+                c.color_full_range,
+                c.fec_group_size,
+                c.vfr_enabled,
+            )
+        })
+        .unwrap_or((false, "auto".into(), "auto".into(), true, 4, false));
+    let host_muted = state.host_muted.lock().map(|g| *g).unwrap_or(false);
+    let auto_lock = state
+        .auto_lock_on_disconnect
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(false);
+    let hide_local_cursor_override = state
+        .hide_local_cursor
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(None);
+    let (
+        host_os_opt,
+        cfg_bitrate_opt,
+        supports_vd,
+        supports_priv,
+        disp_mode,
+        eng_name,
+        displays,
+        active_display_id,
+        active_pref_codec,
+        active_chroma_profile,
+        active_full_range,
+        active_fec,
+        active_vfr,
+    ) = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|m| {
+                let is_win = m.current_config.host_os == OsKind::Windows;
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr) =
+                    if let Some(ref c) = m.core {
+                        let caps = &c.client.server_hello.capabilities;
+                        let dlist = c.displays.lock().map(|v| v.clone()).unwrap_or_default();
+                        let aid = c
+                            .active_display_id
+                            .lock()
+                            .map(|v| v.clone())
+                            .unwrap_or_default();
+                        let (sfr, svfr) = c
+                            .spec
+                            .lock()
+                            .map(|s| (s.color_full_range, s.vfr_enabled))
+                            .unwrap_or((
+                                m.current_config.color_full_range,
+                                m.current_config.vfr_enabled,
+                            ));
+                        (
+                            caps.supports_virtual_display,
+                            caps.supports_privacy_screen,
+                            "core".to_string(),
+                            dlist,
+                            aid,
+                            sfr,
+                            svfr,
+                        )
+                    } else {
+                        (
+                            is_win,
+                            is_win,
+                            "apollo".to_string(),
+                            Vec::new(),
+                            String::new(),
+                            m.current_config.color_full_range,
+                            m.current_config.vfr_enabled,
+                        )
+                    };
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr) = (
+                    is_win,
+                    is_win,
+                    "apollo".to_string(),
+                    Vec::new(),
+                    String::new(),
+                    m.current_config.color_full_range,
+                    m.current_config.vfr_enabled,
+                );
+                (
+                    Some(m.current_config.host_os),
+                    Some(m.current_config.bitrate_kbps),
+                    svd,
+                    spriv,
+                    m.current_config.display_mode,
+                    eng,
+                    disps,
+                    act_id,
+                    m.current_config.preferred_codec.clone(),
+                    m.current_config.chroma_profile.clone(),
+                    spec_full_range,
+                    m.current_config.fec_group_size,
+                    spec_vfr,
+                )
+            })
+        })
+        .unwrap_or((
+            None,
+            None,
+            false,
+            false,
+            DisplayMode::SuperScreen,
+            String::new(),
+            Vec::new(),
+            String::new(),
+            ws_pref_codec.clone(),
+            ws_chroma_profile.clone(),
+            ws_full_range,
+            ws_fec,
+            ws_vfr,
+        ));
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let open_aux_display_ids: Vec<String> = state
+        .aux_windows
+        .lock()
+        .ok()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if let Ok(slot) = state.stream.lock() {
+            if let Some(handle) = slot.as_ref() {
+                let mut tel = handle.telemetry();
+                tel.auto_switch_better_route = auto_switch;
+                tel.host_muted = host_muted;
+                tel.auto_lock_on_disconnect = auto_lock;
+                tel.host_os = host_os_opt;
+                tel.configured_bitrate_kbps = cfg_bitrate_opt;
+                tel.supports_virtual_display = supports_vd;
+                tel.supports_privacy_screen = supports_priv;
+                tel.display_mode = disp_mode;
+                tel.virtual_display = disp_mode.uses_virtual_display();
+                tel.privacy_screen = disp_mode.hides_physical_displays();
+                tel.displays = displays;
+                tel.active_display_id = active_display_id;
+                tel.open_aux_display_ids = open_aux_display_ids;
+                tel.preferred_codec = active_pref_codec;
+                tel.chroma_profile = active_chroma_profile;
+                tel.color_full_range = active_full_range;
+                tel.fec_group_size = active_fec;
+                tel.vfr_enabled = active_vfr;
+                if let Some(h) = hide_local_cursor_override {
+                    tel.hide_local_cursor = h;
+                }
+                if !eng_name.is_empty() {
+                    tel.stream_engine = eng_name;
+                }
+                return tel;
+            }
+        }
+    }
+    StreamTelemetry {
+        active: false,
+        host_name: String::new(),
+        chroma: "HEVC 10-bit 4:4:4".into(),
+        show_hud: true,
+        mouse_mode: format!("{:?}", MouseMode::FreeAbsolute),
+        keymap_mode: format!("{:?}", KeymapMode::OfficeSmart),
+        scale_mode: "fit".into(),
+        auto_switch_better_route: auto_switch,
+        host_muted,
+        auto_lock_on_disconnect: auto_lock,
+        preferred_codec: ws_pref_codec,
+        chroma_profile: ws_chroma_profile,
+        color_full_range: ws_full_range,
+        fec_group_size: ws_fec,
+        vfr_enabled: ws_vfr,
+        ..Default::default()
+    }
+}
+
+#[tauri::command]
+fn local_os() -> OsKind {
+    #[cfg(target_os = "macos")]
+    {
+        OsKind::MacOS
+    }
+    #[cfg(target_os = "windows")]
+    {
+        OsKind::Windows
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        OsKind::Linux
+    }
+}
+
+#[tauri::command]
+fn get_app_version_info() -> Value {
+    let (install_kind, target_path, is_installed_app) = updater::detect_install_target();
+    json!({
+        "version": updater::current_app_version(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "install_kind": install_kind,
+        "install_target": target_path.display().to_string(),
+        "is_installed_app": is_installed_app,
+    })
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<updater::AppUpdateInfo, String> {
+    updater::check_for_updates_with_version(updater::current_app_version()).await
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("更新正在进行中，请稍候".into());
+    }
+
+    let result: Result<(), String> = async {
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "checking".into(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 2.0,
+                message: "正在获取最新版本清单...".into(),
+            },
+        );
+
+        let info =
+            updater::check_for_updates_with_version(updater::current_app_version()).await?;
+        if info.download_url.trim().is_empty() {
+            return Err("当前版本未发布适用于本系统的自动更新包".into());
+        }
+
+        let dl_dir = std::env::temp_dir().join("fastdesk-updates");
+        let app_emit = app.clone();
+        let pkg_path = updater::download_and_verify_asset(
+            &info.download_url,
+            &info.asset_name,
+            info.asset_size,
+            info.asset_sha256.as_deref(),
+            &dl_dir,
+            move |ev| {
+                let _ = app_emit.emit("fastdesk-update-progress", ev);
+            },
+        )
+        .await?;
+
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "installing".into(),
+                downloaded_bytes: info.asset_size,
+                total_bytes: info.asset_size,
+                percent: 100.0,
+                message: "校验通过，正在原地替换应用并准备重启...".into(),
+            },
+        );
+
+        // Cleanly close any active remote desktop session & restore remote host state before restarting
+        teardown_active_session(&app, &state).await;
+
+        // Stop managed child sidecar & in-process macOS host cleanly before swapping binaries
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(mut mh) = state.local_mac_host.lock() {
+                let _ = mh.take();
+            }
+            let core_srv = state.local_mac_core.lock().ok().and_then(|mut g| g.take());
+            if let Some(srv) = core_srv {
+                srv.set_enabled(false);
+                srv.stop_active_session().await;
+            }
+        }
+        if let Ok(mut sc) = state.local_sidecar.lock() {
+            if let Some(mut child) = sc.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
+        let (_, target_path, _) = updater::detect_install_target();
+        #[cfg(target_os = "macos")]
+        updater::stage_and_spawn_macos_update(&pkg_path, &target_path)?;
+
+        #[cfg(target_os = "windows")]
+        updater::stage_and_spawn_windows_update(&pkg_path, &info.install_kind, &target_path)?;
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (&pkg_path, &target_path);
+            return Err("当前平台暂不支持自动替换".into());
+        }
+
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "restarting".into(),
+                downloaded_bytes: info.asset_size,
+                total_bytes: info.asset_size,
+                percent: 100.0,
+                message: "更新已完成，正在重新启动 FastDesk...".into(),
+            },
+        );
+
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        state.exiting.store(true, Ordering::SeqCst);
+        remove_ui_wake_file();
+        app.exit(0);
+        Ok(())
+    }
+    .await;
+
+    if let Err(ref e) = result {
+        let _ = app.emit(
+            "fastdesk-update-progress",
+            updater::UpdateProgressEvent {
+                phase: "error".into(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 0.0,
+                message: e.clone(),
+            },
+        );
+        state.update_in_progress.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn ui_wake_file_path() -> PathBuf {
+    workspace_config_path().with_file_name("ui-wake.json")
+}
+
+fn remove_ui_wake_file() {
+    let _ = fs::remove_file(ui_wake_file_path());
+}
+
+fn try_wake_existing_instance(start_bg: bool) -> bool {
+    let Ok(raw) = fs::read_to_string(ui_wake_file_path()) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(port) = val.get("port").and_then(|v| v.as_u64()).map(|p| p as u16) else {
+        return false;
+    };
+    let Some(token) = val.get("token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let cmd = if start_bg { "PING" } else { "SHOW" };
+    if writeln!(stream, "{cmd} {token}").is_err() {
+        return false;
+    }
+    let mut reply = String::new();
+    let mut reader = BufReader::new(stream);
+    reader.read_line(&mut reply).is_ok() && reply.trim() == "OK"
+}
+
+fn bind_single_instance_listener() -> Option<(TcpListener, String)> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let token = generate_hex_secret(16);
+    let path = ui_wake_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let body = json!({ "port": port, "token": token }).to_string();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(mut f) = fs::File::create(&path) {
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            let _ = f.write_all(body.as_bytes());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fs::write(&path, body);
+    }
+    Some((listener, token))
+}
+
+fn spawn_single_instance_listener(app: AppHandle, listener: TcpListener, expected_token: String) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                let mut parts = line.trim().splitn(2, ' ');
+                let verb = parts.next().unwrap_or("");
+                let tok = parts.next().unwrap_or("");
+                if tok == expected_token && matches!(verb, "SHOW" | "PING") {
+                    if verb == "SHOW" {
+                        show_main_window(&app);
+                    }
+                    let mut sock = reader.into_inner();
+                    let _ = writeln!(sock, "OK");
+                }
+            }
+        }
+    });
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+fn local_sidecar_token_for_control(state: &AppState) -> Option<String> {
+    if let Ok(g) = state.local_sidecar_token.lock() {
+        if let Some(ref t) = *g {
+            if !t.trim().is_empty() {
+                return Some(t.clone());
+            }
+        }
+    }
+    let cfg_path = default_sidecar_config_path();
+    let raw = fs::read_to_string(cfg_path).ok()?;
+    let val = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
+    val.get("trust_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn sync_tray_host_status(state: &AppState, host_enabled: bool) {
+    if let Ok(g) = state.tray_status.lock() {
+        if let Some(ref item) = *g {
+            let text = if host_enabled {
+                "后台运行中 · 可被远程连接"
+            } else {
+                "后台运行中 · 仅主控模式"
+            };
+            let _ = item.set_text(text);
+        }
+    }
+}
+
+fn sync_tray_autostart(state: &AppState, enabled: bool) {
+    if let Ok(g) = state.tray_autostart.lock() {
+        if let Some(ref item) = *g {
+            let _ = item.set_checked(enabled);
+        }
+    }
+}
+
+async fn quit_app_completely(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if state
+        .exiting
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    // 1. Cleanly close any active outgoing remote session
+    teardown_active_session(&app, &state).await;
+
+    // 2. Stop local host engine & P2P acceptor (including FastDeskService's managed engine on Windows!)
+    //    Persist pause across reboot if autostart is OFF or host_mode_enabled is OFF.
+    let persist_pause = !state
+        .workspace_cfg
+        .lock()
+        .map(|c| c.host_mode_enabled)
+        .unwrap_or(true)
+        || !is_autostart_enabled();
+    if let Some(tok) = local_sidecar_token_for_control(&state) {
+        let _ = sidecar_client::set_local_host_active(&tok, false, persist_pause).await;
+    }
+
+    // 3. Stop in-process macOS host, managed child sidecar, and P2P endpoint
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(mut mh) = state.local_mac_host.lock() {
+            let _ = mh.take();
+        }
+        let core_srv = state.local_mac_core.lock().ok().and_then(|mut g| g.take());
+        if let Some(srv) = core_srv {
+            srv.set_enabled(false);
+            srv.stop_active_session().await;
+        }
+    }
+    if let Ok(mut sc) = state.local_sidecar.lock() {
+        if let Some(mut child) = sc.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    if let Some(old_rt) = state.p2p.lock().await.take() {
+        old_rt.close_all_tunnels().await;
+        old_rt.close_incoming_host_conns();
+        old_rt.node.endpoint.close().await;
+    }
+    remove_ui_wake_file();
+    app.exit(0);
+}
+
+fn main() {
+    let start_bg = std::env::args().any(|a| a == "--background" || a == "--autostart");
+    if try_wake_existing_instance(start_bg) {
+        return;
+    }
+    let wake_listener = bind_single_instance_listener();
+
+    let initial_ws = load_workspace_config();
+    let initial_host_enabled = initial_ws.host_mode_enabled;
+    tauri::Builder::default()
+        .manage(AppState {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            stream: Mutex::new(None),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            aux_windows: Mutex::new(HashMap::new()),
+            session_op_lock: tauri::async_runtime::Mutex::new(()),
+            meta: Mutex::new(None),
+            peer_links: Mutex::new(HashMap::new()),
+            peer_catalog: Mutex::new(HashMap::new()),
+            workspace_cfg: Mutex::new(initial_ws),
+            p2p: tokio::sync::Mutex::new(None),
+            theme_mode: Mutex::new(0),
+            clip_paused: Arc::new(AtomicBool::new(false)),
+            clip_history: Arc::new(Mutex::new(Vec::new())),
+            host_muted: Mutex::new(false),
+            auto_lock_on_disconnect: Mutex::new(false),
+            hide_local_cursor: Mutex::new(None),
+            port_forwards: Mutex::new(HashMap::new()),
+            local_sidecar: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            local_mac_host: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            local_mac_core: Mutex::new(None),
+            local_sidecar_token: Mutex::new(None),
+            update_in_progress: AtomicBool::new(false),
+            exiting: AtomicBool::new(false),
+            tray_status: Mutex::new(None),
+            tray_autostart: Mutex::new(None),
+        })
+        .setup(move |app| {
+            // 1. Native system tray icon (Windows bottom-right notification area / macOS menu bar)
+            let autostart_now = is_autostart_enabled();
+            let status_txt = if initial_host_enabled {
+                "后台运行中 · 可被远程连接"
+            } else {
+                "后台运行中 · 仅主控模式"
+            };
+            let item_show = MenuItem::with_id(app, "tray_show", "打开 FastDesk 主界面", true, None::<&str>)?;
+            let item_status = MenuItem::with_id(app, "tray_status", status_txt, false, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let item_autostart = CheckMenuItem::with_id(
+                app,
+                "tray_autostart",
+                "开机自动启动",
+                true,
+                autostart_now,
+                None::<&str>,
+            )?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let item_quit = MenuItem::with_id(app, "tray_quit", "退出 FastDesk", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[
+                    &item_show,
+                    &item_status,
+                    &sep1,
+                    &item_autostart,
+                    &sep2,
+                    &item_quit,
+                ],
+            )?;
+
+            {
+                let st = app.state::<AppState>();
+                if let Ok(mut g) = st.tray_status.lock() {
+                    *g = Some(item_status);
+                };
+                if let Ok(mut g) = st.tray_autostart.lock() {
+                    *g = Some(item_autostart);
+                };
+            }
+
+            let mut tray_builder = TrayIconBuilder::with_id("fastdesk-tray")
+                .tooltip("FastDesk · 后台运行中")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "tray_show" => show_main_window(app),
+                    "tray_autostart" => {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let target = !is_autostart_enabled();
+                            if let Ok(Ok(actual)) = tauri::async_runtime::spawn_blocking(move || {
+                                apply_autostart_enabled(target)
+                            })
+                            .await
+                            {
+                                let st = app_c.state::<AppState>();
+                                sync_tray_autostart(&st, actual);
+                                let _ = app_c.emit("fastdesk-autostart-changed", actual);
+                            }
+                        });
+                    }
+                    "tray_quit" => {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(quit_app_completely(app_c));
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } = event
+                    {
+                        if cfg!(not(target_os = "macos")) {
+                            show_main_window(tray.app_handle());
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app)?;
+
+            // 2. Show window on normal launch; stay cleanly in system tray on --background autostart
+            if !start_bg {
+                show_main_window(app.handle());
+            }
+
+            // 3. Single-instance wake listener so relaunching FastDesk from Start Menu / Desktop restores tray window
+            if let Some((listener, tok)) = wake_listener {
+                spawn_single_instance_listener(app.handle().clone(), listener, tok);
+            }
+
+            // 4. Start P2P runtime & sync local host engine active state with host_mode_enabled
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let st = handle.state::<AppState>();
+                let host_enabled = st
+                    .workspace_cfg
+                    .lock()
+                    .map(|c| c.host_mode_enabled)
+                    .unwrap_or(true);
+                let _ = ensure_p2p_runtime(&st).await;
+                if let Some(ctrl_tok) = local_sidecar_token_for_control(&st) {
+                    let _ = sidecar_client::set_local_host_active(
+                        &ctrl_tok,
+                        host_enabled,
+                        !host_enabled,
+                    )
+                    .await;
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let st = window.state::<AppState>();
+                    if !st.exiting.load(Ordering::SeqCst) {
+                        // Hide to system tray (Windows右下角 / macOS菜单栏) so FastDesk stays
+                        // visibly running in background; tray menu "退出 FastDesk" fully stops it.
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_workspace_config,
+            save_workspace_config,
+            save_peer_unlock_secret,
+            unlock_remote_desktop,
+            generate_workspace_passphrase,
+            assess_passphrase,
+            get_workspace_qr,
+            import_workspace_qr,
+            import_relay_uri,
+            export_relay_uri,
+            get_local_host_status,
+            set_autostart_enabled,
+            restart_local_host_service,
+            remove_known_peer,
+            remove_device,
+            restore_hidden_devices,
+            relaunch_app,
+            open_system_permission,
+            verify_server_invite,
+            get_p2p_status,
+            discover_devices,
+            set_peer_route_preference,
+            set_auto_switch_better_route,
+            probe_peer_routes,
+            get_active_session_routes,
+            switch_active_route,
+            check_host_status,
+            probe_device_rtt,
+            generate_pair_pin,
+            reset_peer_pinned_cert,
+            pair_host,
+            set_app_theme,
+            get_screen_resolution,
+            get_network_status,
+            fetch_host_preview,
+            open_stream_window,
+            reconfigure_stream,
+            switch_remote_display,
+            set_remote_display_enabled,
+            open_aux_display_window,
+            close_aux_display_window,
+            close_stream_window,
+            set_orb_expanded,
+            toggle_fullscreen,
+            set_topbar_dragging,
+            move_stream_window,
+            set_topbar_hover,
+            set_hud_prefs,
+            update_stream_options,
+            update_window_options,
+            send_special_combo,
+            capture_remote_screenshot,
+            get_remote_display_scale,
+            set_remote_display_scale,
+            set_host_display_scale,
+            list_remote_files,
+            upload_local_file,
+            upload_file_bytes,
+            download_remote_file,
+            open_remote_terminal,
+            get_clipboard_history,
+            set_clipboard_paused,
+            push_clipboard_item,
+            list_port_forwards,
+            start_port_forward,
+            stop_port_forward,
+            open_external_url,
+            get_stream_telemetry,
+            local_os,
+            get_app_version_info,
+            check_app_update,
+            install_app_update,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building FastDesk")
+        .run(|app_handle, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    show_main_window(app_handle);
+                }
+            }
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                let st = app_handle.state::<AppState>();
+                if !st.exiting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    let app_c = app_handle.clone();
+                    tauri::async_runtime::spawn(quit_app_completely(app_c));
+                }
+            }
+            _ => {}
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_peer(id: &str, name: &str, endpoint_id: Option<&str>, is_self: bool) -> PeerDevice {
+        PeerDevice {
+            id: id.into(),
+            name: name.into(),
+            os: OsKind::Windows,
+            ip: "100.64.0.10".into(),
+            media_port: 37989,
+            sidecar_port: 27995,
+            online: true,
+            is_self,
+            host_ready: true,
+            codec_summary: String::new(),
+            transport_kind: "P2P".into(),
+            link_mode: "direct".into(),
+            relay_region: String::new(),
+            rtt_ms: Some(4),
+            endpoint_id: endpoint_id.map(ToString::to_string),
+            direct_addrs: vec![],
+            relay_url: None,
+            ssh_user: None,
+            routes: vec![],
+            preferred_route: RouteKind::Auto,
+        }
+    }
+
+    #[test]
+    fn hidden_peer_matching_never_hides_self_and_matches_case_insensitively() {
+        let hidden = HiddenPeer {
+            id: "dev-abc".into(),
+            name: "Studio-PC".into(),
+            endpoint_id: Some("ep-12345".into()),
+        };
+        assert!(!matches_hidden_peer(
+            &mk_peer("dev-abc", "Studio-PC", Some("ep-12345"), true),
+            &hidden
+        ));
+        assert!(matches_hidden_peer(
+            &mk_peer("other", "other", Some("EP-12345"), false),
+            &hidden
+        ));
+        assert!(matches_hidden_peer(
+            &mk_peer("DEV-ABC", "renamed", None, false),
+            &hidden
+        ));
+        assert!(matches_hidden_peer(
+            &mk_peer("tailscale-1", "studio-pc", None, false),
+            &hidden
+        ));
+        assert!(!matches_hidden_peer(
+            &mk_peer("tailscale-2", "Office-Mac", Some("ep-99999"), false),
+            &hidden
+        ));
+    }
+
+    #[test]
+    fn cap_aspect_even_scales_5k_6k_and_portrait_without_distortion() {
+        assert_eq!(cap_aspect_even(5120, 2880, 3840, 2400), (3840, 2160));
+        assert_eq!(cap_aspect_even(6016, 3384, 3840, 2400), (3840, 2160));
+        assert_eq!(cap_aspect_even(5120, 2880, 2560, 1600), (2560, 1440));
+        assert_eq!(cap_aspect_even(2160, 3840, 3840, 2400), (1350, 2400));
+        assert_eq!(cap_aspect_even(2560, 1440, 3840, 2400), (2560, 1440));
+    }
+}

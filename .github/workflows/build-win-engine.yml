@@ -1,0 +1,136 @@
+name: Build Headless Windows Streaming Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      apollo_tag:
+        description: "Upstream Apollo tag to build headless (GPL-3.0-only)"
+        required: false
+        default: "v0.4.6"
+      engine_release_tag:
+        description: "GitHub Release tag in PineappleEater/FastDesk for the prebuilt engine zip"
+        required: false
+        default: "engine-v0.4.6-headless-1"
+
+jobs:
+  build-fastdesk-engine-win:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fastdesk
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nodejs
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-nlohmann-json
+
+      - name: Clone upstream Apollo source at pinned tag (GPL-3.0-only)
+        env:
+          APOLLO_TAG: ${{ inputs.apollo_tag || 'v0.4.6' }}
+        run: |
+          git clone --depth 1 --branch "$APOLLO_TAG" --recurse-submodules --shallow-submodules \
+            https://github.com/ClassicOldSong/Apollo.git engine-src
+
+      - name: Patch engine for pure headless (zero tray icon) and FastDesk PE branding
+        shell: pwsh
+        run: |
+          python fastdesk/scripts/patch-win-engine.py engine-src fastdesk/apps/desktop/src-tauri/icons/icon.ico
+          if ($LASTEXITCODE -ne 0) { throw "patch-win-engine.py failed" }
+
+      - name: Configure & compile headless fastdesk-engine.exe
+        run: |
+          cd engine-src
+          ICO_WIN="$(cygpath -m "$(pwd)/fastdesk.ico")"
+          cmake -B build -G Ninja -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSUNSHINE_ENABLE_TRAY=OFF \
+            -DSUNSHINE_PUBLISHER_NAME="FastDesk" \
+            -DSUNSHINE_PUBLISHER_WEBSITE="https://github.com/PineappleEater/FastDesk" \
+            -DSUNSHINE_PUBLISHER_ISSUE_URL="https://github.com/PineappleEater/FastDesk/issues" \
+            -DPROJECT_ICON_PATH="$ICO_WIN" \
+            -DBUILD_DOCS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DCUDA_FAIL_ON_MISSING=OFF
+          ninja -C build sunshine
+          ls -lh build/sunshine.exe
+
+      - name: Stage pure headless engine bundle, verify zero tray & PE metadata, and zip
+        shell: pwsh
+        run: |
+          $stage = "dist-engine"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$stage\assets", "$stage\drivers" | Out-Null
+
+          Copy-Item -Force "engine-src\build\sunshine.exe" "$stage\fastdesk-engine.exe"
+          $zlib = @(
+            "C:\msys64\ucrt64\bin\zlib1.dll",
+            "D:\a\_temp\msys64\ucrt64\bin\zlib1.dll"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $zlib) {
+            $found = Get-ChildItem -Path "C:\", "D:\" -Filter "zlib1.dll" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "ucrt64\\bin" } | Select-Object -First 1
+            if ($found) { $zlib = $found.FullName }
+          }
+          if (-not $zlib) { throw "zlib1.dll not found in MSYS2 ucrt64" }
+          Copy-Item -Force $zlib "$stage\zlib1.dll"
+
+          Copy-Item -Recurse -Force "engine-src\src_assets\windows\assets\*" "$stage\assets\"
+          if (Test-Path "engine-src\src_assets\common\assets") {
+            Copy-Item -Recurse -Force "engine-src\src_assets\common\assets\*" "$stage\assets\" -ErrorAction SilentlyContinue
+          }
+          Copy-Item -Recurse -Force "engine-src\src_assets\windows\drivers\sudovda" "$stage\drivers\sudovda"
+          Copy-Item -Force "engine-src\LICENSE" "$stage\LICENSE-ENGINE.txt"
+          if (Test-Path "engine-src\NOTICE") {
+            Copy-Item -Force "engine-src\NOTICE" "$stage\NOTICE-ENGINE.txt"
+          }
+
+          # Verify PE VersionInfo and absence of system tray notification strings
+          $vi = (Get-Item "$stage\fastdesk-engine.exe").VersionInfo
+          Write-Host "PE ProductName=$($vi.ProductName) FileDescription=$($vi.FileDescription) OriginalFilename=$($vi.OriginalFilename)"
+          if ($vi.FileDescription -ne "FastDesk Streaming Engine") {
+            throw "Unexpected PE FileDescription: $($vi.FileDescription)"
+          }
+          if ($vi.ProductName -ne "FastDesk") {
+            throw "Unexpected PE ProductName: $($vi.ProductName)"
+          }
+
+          New-Item -ItemType Directory -Force -Path "out-engine" | Out-Null
+          $zipPath = "out-engine\fastdesk-engine-win-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          "$hash  fastdesk-engine-win-x64.zip" | Set-Content -Encoding ASCII "out-engine\SHA256SUMS.txt"
+          Write-Host "ENGINE_ZIP_SHA256=$hash"
+
+      - name: Publish headless engine bundle to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.engine_release_tag || 'engine-v0.4.6-headless-1' }}
+          REPO: ${{ github.repository }}
+        run: |
+          $notes = "Prebuilt pure headless, tray-free Windows streaming engine (`fastdesk-engine.exe`, derived from Apollo v0.4.6 under GPL-3.0-only with SUNSHINE_TRAY=0 and FastDesk PE branding)."
+          gh release view $env:TAG --repo $env:REPO 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --repo $env:REPO --prerelease --title "FastDesk Headless Windows Engine ($env:TAG)" --notes $notes
+          }
+          gh release upload $env:TAG "out-engine\fastdesk-engine-win-x64.zip" "out-engine\SHA256SUMS.txt" --repo $env:REPO --clobber

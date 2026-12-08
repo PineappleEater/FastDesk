@@ -1,0 +1,548 @@
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use dashmap::DashMap;
+use iroh_base::RelayUrl;
+use iroh_relay::server::{
+    Access, AccessControl, ClientRateLimit, ClientRequest, Limits,
+    RelayConfig as IrohRelayConfig, Server as IrohRelayServer, ServerConfig as IrohServerConfig,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RelayServerSettings {
+    pub relay_bind: String,
+    pub rendezvous_bind: String,
+    pub public_relay_url: Option<String>,
+    pub region_label: String,
+    pub require_invite: bool,
+    pub invite_codes: Vec<String>,
+    /// Per-client upstream cap on relay (Mbps), 0 = uncapped (direct P2P is always uncapped)
+    pub relay_client_max_mbps: u32,
+    /// Monthly quota budget per invite code in GB (tracked & exposed on /v1/quota)
+    pub monthly_quota_gb: u64,
+    /// Max stored peer records per room namespace
+    pub max_peers_per_room: usize,
+    /// Max number of rooms held in memory
+    pub max_rooms: usize,
+}
+
+impl Default for RelayServerSettings {
+    fn default() -> Self {
+        Self {
+            relay_bind: "0.0.0.0:3340".into(),
+            rendezvous_bind: "0.0.0.0:3341".into(),
+            public_relay_url: None,
+            region_label: "custom".into(),
+            require_invite: false,
+            invite_codes: Vec::new(),
+            relay_client_max_mbps: 25,
+            monthly_quota_gb: 50,
+            max_peers_per_room: 32,
+            max_rooms: 4096,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerCipherRecord {
+    pub device_id: String,
+    pub ciphertext_b64: String,
+    pub updated_at: u64,
+    #[serde(skip)]
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnnounceBody {
+    pub device_id: String,
+    pub ciphertext_b64: String,
+    #[serde(default = "default_ttl")]
+    pub ttl_secs: u64,
+}
+
+fn default_ttl() -> u64 {
+    90
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerState {
+    pub settings: RelayServerSettings,
+    pub invites: Arc<HashSet<String>>,
+    /// Zero-knowledge room store: namespace_id (hex) -> (device_id -> encrypted blob)
+    /// Server NEVER sees hostnames, IPs, OS, or screenshots.
+    pub rooms: Arc<DashMap<String, DashMap<String, PeerCipherRecord>>>,
+    pub quota_bytes: Arc<DashMap<String, AtomicU64>>,
+    pub total_relay_connections: Arc<AtomicU64>,
+}
+
+impl ServerState {
+    pub fn new(settings: RelayServerSettings) -> Self {
+        let invites: HashSet<String> = settings
+            .invite_codes
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        Self {
+            settings,
+            invites: Arc::new(invites),
+            rooms: Arc::new(DashMap::new()),
+            quota_bytes: Arc::new(DashMap::new()),
+            total_relay_connections: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn is_invite_allowed(&self, code: Option<&str>) -> bool {
+        if !self.settings.require_invite && self.invites.is_empty() {
+            return true;
+        }
+        let Some(raw) = code.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        if !self.invites.contains(raw) {
+            return false;
+        }
+        let limit = self.quota_limit_bytes();
+        if limit > 0 && self.used_bytes_for(raw) >= limit {
+            return false;
+        }
+        true
+    }
+
+    pub fn quota_limit_bytes(&self) -> u64 {
+        self.settings
+            .monthly_quota_gb
+            .saturating_mul(1024 * 1024 * 1024)
+    }
+
+    pub fn used_bytes_for(&self, code: &str) -> u64 {
+        self.quota_bytes
+            .get(code)
+            .map(|v| v.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    pub fn record_bytes(&self, code: &str, bytes: u64) {
+        if !self.invites.contains(code) {
+            return;
+        }
+        let entry = self
+            .quota_bytes
+            .entry(code.to_string())
+            .or_insert_with(|| AtomicU64::new(0));
+        entry.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn prune_expired(&self, now_secs: u64) {
+        let mut empty_rooms = Vec::new();
+        for room in self.rooms.iter() {
+            room.value().retain(|_, rec| rec.expires_at > now_secs);
+            if room.value().is_empty() {
+                empty_rooms.push(room.key().clone());
+            }
+        }
+        for k in empty_rooms {
+            self.rooms.remove_if(&k, |_, map| map.is_empty());
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InviteRelayAccess {
+    pub state: ServerState,
+}
+
+impl AccessControl for InviteRelayAccess {
+    async fn on_connect(&self, request: &ClientRequest) -> Access {
+        let token = request.auth_token();
+        if self.state.is_invite_allowed(token.as_deref()) {
+            self.state
+                .total_relay_connections
+                .fetch_add(1, Ordering::Relaxed);
+            Access::Allow
+        } else {
+            Access::Deny {
+                reason: Some("invalid_or_exhausted_invite_code".to_string()),
+            }
+        }
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn extract_invite(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-invite-code")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_valid_hex_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn health(State(st): State<ServerState>) -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "service": "fastdesk-server",
+        "region": st.settings.region_label,
+        "require_invite": st.settings.require_invite || !st.invites.is_empty(),
+        "rooms_active": st.rooms.len(),
+        "relay_conns": st.total_relay_connections.load(Ordering::Relaxed),
+    }))
+}
+
+async fn verify_invite(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> impl IntoResponse {
+    let code = extract_invite(&headers).or_else(|| {
+        body.and_then(|b| {
+            b.get("invite_code")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+        })
+    });
+    let valid = st.is_invite_allowed(code.as_deref());
+    let limit = st.quota_limit_bytes();
+    let used = code
+        .as_deref()
+        .map(|c| st.used_bytes_for(c))
+        .unwrap_or(0);
+    let status = if valid {
+        StatusCode::OK
+    } else {
+        StatusCode::FORBIDDEN
+    };
+    (
+        status,
+        Json(json!({
+            "valid": valid,
+            "quota_limit_gb": st.settings.monthly_quota_gb,
+            "limit_bytes": limit,
+            "used_bytes": used,
+        })),
+    )
+}
+
+async fn get_quota(State(st): State<ServerState>, headers: HeaderMap) -> impl IntoResponse {
+    let code = extract_invite(&headers).unwrap_or_default();
+    if !st.is_invite_allowed(Some(&code)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "invalid_or_exhausted_invite_code" })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "invite_code": code,
+            "used_bytes": st.used_bytes_for(&code),
+            "limit_bytes": st.quota_limit_bytes(),
+            "quota_limit_gb": st.settings.monthly_quota_gb,
+        })),
+    )
+}
+
+async fn announce_peer(
+    State(st): State<ServerState>,
+    Path(namespace_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<AnnounceBody>,
+) -> impl IntoResponse {
+    let code = extract_invite(&headers);
+    if !st.is_invite_allowed(code.as_deref()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "invalid_or_exhausted_invite_code" })),
+        );
+    }
+    if !is_valid_hex_id(&namespace_id) || !is_valid_hex_id(&body.device_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_namespace_or_device_id" })),
+        );
+    }
+    if body.ciphertext_b64.is_empty() || body.ciphertext_b64.len() > 8 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_ciphertext_size" })),
+        );
+    }
+
+    let now = now_unix_secs();
+
+    if !st.rooms.contains_key(&namespace_id) && st.rooms.len() >= st.settings.max_rooms {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "room_capacity_reached" })),
+        );
+    }
+
+    let room = st
+        .rooms
+        .entry(namespace_id)
+        .or_insert_with(DashMap::new);
+
+    if !room.contains_key(&body.device_id) && room.len() >= st.settings.max_peers_per_room {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "room_peer_limit_reached" })),
+        );
+    }
+
+    let ttl = body.ttl_secs.clamp(15, 300);
+    room.insert(
+        body.device_id.clone(),
+        PeerCipherRecord {
+            device_id: body.device_id,
+            ciphertext_b64: body.ciphertext_b64,
+            updated_at: now,
+            expires_at: now + ttl,
+        },
+    );
+
+    if let Some(c) = code.as_deref() {
+        st.record_bytes(c, 512);
+    }
+
+    (StatusCode::OK, Json(json!({ "ok": true, "ttl_secs": ttl })))
+}
+
+async fn list_peers(
+    State(st): State<ServerState>,
+    Path(namespace_id): Path<String>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let code = extract_invite(&headers);
+    if !st.is_invite_allowed(code.as_deref()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "invalid_or_exhausted_invite_code" })),
+        );
+    }
+    if !is_valid_hex_id(&namespace_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_namespace" })),
+        );
+    }
+
+    let now = now_unix_secs();
+    let mut peers = Vec::new();
+    if let Some(room) = st.rooms.get(&namespace_id) {
+        room.retain(|_, rec| rec.expires_at > now);
+        for item in room.iter() {
+            peers.push(item.value().clone());
+        }
+    }
+
+    if let Some(c) = code.as_deref() {
+        st.record_bytes(c, (peers.len() as u64 + 1) * 256);
+    }
+
+    (StatusCode::OK, Json(json!({ "peers": peers })))
+}
+
+pub fn build_rendezvous_router(state: ServerState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/invite/verify", post(verify_invite))
+        .route("/v1/quota", get(get_quota))
+        .route("/v1/rooms/{namespace_id}/announce", post(announce_peer))
+        .route("/v1/rooms/{namespace_id}/peers", get(list_peers))
+        .with_state(state)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub struct RunningFastDeskServer {
+    pub relay_server: IrohRelayServer,
+    pub relay_addr: SocketAddr,
+    pub relay_url: RelayUrl,
+    pub rendezvous_addr: SocketAddr,
+    pub rendezvous_url: String,
+    pub state: ServerState,
+    _rv_task: AbortOnDrop,
+    _reaper_task: AbortOnDrop,
+}
+
+impl RunningFastDeskServer {
+    pub async fn shutdown(self) {
+        self._rv_task.0.abort();
+        self._reaper_task.0.abort();
+        let _ = self.relay_server.shutdown().await;
+    }
+}
+
+pub async fn start_fastdesk_server(
+    settings: RelayServerSettings,
+) -> Result<RunningFastDeskServer, String> {
+    let relay_bind: SocketAddr = settings
+        .relay_bind
+        .parse()
+        .map_err(|e| format!("invalid relay_bind: {e}"))?;
+    let rv_bind: SocketAddr = settings
+        .rendezvous_bind
+        .parse()
+        .map_err(|e| format!("invalid rendezvous_bind: {e}"))?;
+
+    let state = ServerState::new(settings.clone());
+
+    let rv_listener = tokio::net::TcpListener::bind(rv_bind)
+        .await
+        .map_err(|e| format!("bind rendezvous {rv_bind}: {e}"))?;
+    let rendezvous_addr = rv_listener.local_addr().map_err(|e| e.to_string())?;
+    let rv_router = build_rendezvous_router(state.clone());
+
+    let std_relay_listener = std::net::TcpListener::bind(relay_bind)
+        .map_err(|e| format!("bind relay {relay_bind}: {e}"))?;
+    let relay_addr = std_relay_listener.local_addr().map_err(|e| e.to_string())?;
+    let relay_url_str = settings
+        .public_relay_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{relay_addr}"));
+    let relay_url: RelayUrl = relay_url_str
+        .parse()
+        .map_err(|e| format!("invalid relay URL {relay_url_str}: {e}"))?;
+
+    let mut relay_cfg = IrohRelayConfig::from_http_listener(std_relay_listener)
+        .map_err(|e| format!("relay config from listener: {e}"))?;
+    relay_cfg.access = Arc::new(InviteRelayAccess {
+        state: state.clone(),
+    });
+
+    if settings.relay_client_max_mbps > 0 {
+        let bytes_per_sec = (settings.relay_client_max_mbps as u64) * 125_000;
+        if let Some(rate) = NonZeroU32::new(bytes_per_sec.min(u32::MAX as u64) as u32) {
+            let mut lim = Limits::default();
+            lim.client_rx = Some(ClientRateLimit::new(rate));
+            relay_cfg.limits = lim;
+        }
+    }
+
+    let mut server_cfg = IrohServerConfig::default();
+    server_cfg.relay = Some(relay_cfg);
+
+    let relay_server = IrohRelayServer::spawn(server_cfg)
+        .await
+        .map_err(|e| format!("spawn iroh-relay failed: {e:#}"))?;
+
+    // Spawn rendezvous & reaper only after relay server is cleanly up (no leaked tasks on error)
+    let rv_task = tokio::spawn(async move {
+        let _ = axum::serve(rv_listener, rv_router).await;
+    });
+
+    // Background TTL reaper
+    let prune_state = state.clone();
+    let reaper_task = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            tick.tick().await;
+            prune_state.prune_expired(now_unix_secs());
+        }
+    });
+
+    Ok(RunningFastDeskServer {
+        relay_server,
+        relay_addr,
+        relay_url,
+        rendezvous_addr,
+        rendezvous_url: format!("http://{rendezvous_addr}"),
+        state,
+        _rv_task: AbortOnDrop(rv_task),
+        _reaper_task: AbortOnDrop(reaper_task),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invite_gating_and_room_isolation() {
+        let cfg = RelayServerSettings {
+            relay_bind: "127.0.0.1:0".into(),
+            rendezvous_bind: "127.0.0.1:0".into(),
+            require_invite: true,
+            invite_codes: vec!["FRIEND-ALPHA".into()],
+            monthly_quota_gb: 1,
+            ..Default::default()
+        };
+        let srv = start_fastdesk_server(cfg).await.expect("start server");
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bad = client
+            .post(format!("{}/v1/rooms/aaaa/announce", srv.rendezvous_url))
+            .header("X-Invite-Code", "WRONG")
+            .json(&json!({"device_id":"d1","ciphertext_b64":"Zm9v"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let ok_a = client
+            .post(format!("{}/v1/rooms/aaaa1111/announce", srv.rendezvous_url))
+            .header("X-Invite-Code", "FRIEND-ALPHA")
+            .json(&json!({"device_id":"1111","ciphertext_b64":"Y2lwaGVyX2E="}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_a.status(), reqwest::StatusCode::OK);
+
+        let ok_b = client
+            .post(format!("{}/v1/rooms/bbbb2222/announce", srv.rendezvous_url))
+            .header("X-Invite-Code", "FRIEND-ALPHA")
+            .json(&json!({"device_id":"2222","ciphertext_b64":"Y2lwaGVyX2I="}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_b.status(), reqwest::StatusCode::OK);
+
+        // Room A must never return Room B's peers
+        let peers_a: Value = client
+            .get(format!("{}/v1/rooms/aaaa1111/peers", srv.rendezvous_url))
+            .header("X-Invite-Code", "FRIEND-ALPHA")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let arr = peers_a["peers"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["device_id"], "1111");
+
+        // Quota exhaustion rejects subsequent operations
+        srv.state
+            .record_bytes("FRIEND-ALPHA", 2 * 1024 * 1024 * 1024);
+        assert!(!srv.state.is_invite_allowed(Some("FRIEND-ALPHA")));
+
+        srv.shutdown().await;
+    }
+}

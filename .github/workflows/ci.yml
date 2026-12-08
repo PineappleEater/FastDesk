@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "opensource"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Type-check & build desktop frontend
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+
+  rust-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native dependencies & moonlight-common-c
+        run: |
+          brew install openssl@3 opus cmake
+          git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Build desktop frontend placeholder
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - name: Run Rust workspace tests (macOS)
+        env:
+          OPENSSL_DIR: /opt/homebrew/opt/openssl@3
+          OPUS_ROOT_DIR: /opt/homebrew/opt/opus
+        run: cargo test --workspace --exclude fastdesk-render-win
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Clone moonlight-common-c
+        shell: bash
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
+          key: vcpkg-opus-win-x64-v1
+      - name: Configure OpenSSL & Opus
+        shell: pwsh
+        run: |
+          $sslRoot = "C:\Program Files\OpenSSL-Win64"
+          if (Test-Path "$sslRoot\include\openssl\evp.h") {
+            echo "OPENSSL_ROOT_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_INCLUDE_DIR=$sslRoot\include" >> $env:GITHUB_ENV
+            if (Test-Path "$sslRoot\lib\VC\x64\MD\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib\VC\x64\MD" >> $env:GITHUB_ENV
+            } elseif (Test-Path "$sslRoot\lib\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib" >> $env:GITHUB_ENV
+            }
+          } else {
+            vcpkg install openssl:x64-windows-static-md
+            echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+          }
+          vcpkg install opus:x64-windows-static-md
+          echo "OPUS_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build desktop frontend placeholder
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci && npm run build
+      - name: Run Rust workspace tests (Windows)
+        shell: pwsh
+        run: cargo test --workspace --exclude fastdesk-render-mac
+
+  mobile-rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+      - name: Run mobile Rust core tests
+        working-directory: apps/mobile/rust-core
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --all-targets
+
+  mobile-ios-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+      - name: Build Rust iOS staticlib
+        working-directory: apps/mobile/rust-core
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: |
+          cargo build --release --target aarch64-apple-ios
+          rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
+      - name: Build unsigned iOS app & verify static linkage
+        working-directory: apps/mobile/ios
+        run: |
+          xcodegen generate
+          xcodebuild -project FastDeskMobile.xcodeproj -scheme FastDeskMobile -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR=build clean build
+          otool -L build/FastDeskMobile.app/FastDeskMobile
+          if otool -L build/FastDeskMobile.app/FastDeskMobile | grep -q "libfastdesk_mobile_core"; then
+            echo "ERROR: FastDeskMobile dynamically linked libfastdesk_mobile_core.dylib!"
+            exit 1
+          fi
+
+  mobile-android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+      - name: Build Android NDK lib & debug APK
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          cd apps/mobile/rust-core
+          cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
+          cd ../android
+          gradle assembleDebug

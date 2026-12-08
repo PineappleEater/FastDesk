@@ -1,0 +1,22 @@
+# FastDesk Zero-Knowledge Rendezvous & Invite-Gated iroh Relay Configuration
+# Server admin CANNOT decrypt friend room hostnames, IPs, screenshots, or video/clipboard traffic.
+
+relay_bind = "0.0.0.0:3340"
+rendezvous_bind = "0.0.0.0:3341"
+# Set to your server's public HTTPS domain or IP:
+public_relay_url = "https://relay.your-domain.com"
+region_label = "custom"
+
+# Optional access tokens: set require_invite = true if you want to restrict relay usage
+require_invite = false
+invite_codes = [
+  "CHANGE-ME-TOKEN-1"
+]
+
+# Cap relayed traffic per client (Mbps). Direct LAN/Campus/NAT-punched P2P is ALWAYS uncapped.
+relay_client_max_mbps = 25
+
+# Monthly relay quota per invite code in GB (optional VPS bandwidth cap)
+monthly_quota_gb = 30
+max_peers_per_room = 32
+max_rooms = 4096

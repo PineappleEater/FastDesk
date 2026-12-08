@@ -1,0 +1,327 @@
+name: FastDesk Multi-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  macos-dmg:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: bash scripts/setup-deps.sh || git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install OpenSSL 3 & Opus static libs
+        run: brew install openssl@3 opus
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: true
+      - name: Import persistent macOS signing certificate (preserves TCC across updates)
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ -z "${MACOS_CERT_P12_BASE64:-}" ]; then
+            echo "No MACOS_CERT_P12_BASE64 secret configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+          KC_PATH="$RUNNER_TEMP/fastdesk-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 16)"
+          security create-keychain -p "$KC_PASS" "$KC_PATH"
+          security set-keychain-settings -lut 21600 "$KC_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+          echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -k "$KC_PATH" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+          security list-keychains -d user -s "$KC_PATH" $(security list-keychains -d user | tr -d '"')
+          echo "FASTDESK_SIGN_KEYCHAIN=$KC_PATH" >> "$GITHUB_ENV"
+          echo "FASTDESK_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY:-FastDesk Release Signing}" >> "$GITHUB_ENV"
+      - name: Build & verify static macOS DMG
+        env:
+          FASTDESK_VERSION: ${{ github.ref_name }}
+        run: |
+          VER="${FASTDESK_VERSION#v}"
+          FASTDESK_VERSION="$VER" bash installers/macos/build_dmg.sh
+      - name: Clean up temporary signing keychain
+        if: always() && env.FASTDESK_SIGN_KEYCHAIN != ''
+        run: security delete-keychain "$FASTDESK_SIGN_KEYCHAIN" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-macos
+          path: dist-release/*.dmg
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        shell: bash
+        run: git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
+          key: vcpkg-opus-win-x64-v1
+      - name: Configure OpenSSL & Opus (preinstalled OpenSSL + vcpkg Opus)
+        shell: pwsh
+        run: |
+          $sslRoot = "C:\Program Files\OpenSSL-Win64"
+          if (Test-Path "$sslRoot\include\openssl\evp.h") {
+            echo "OPENSSL_ROOT_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$sslRoot" >> $env:GITHUB_ENV
+            echo "OPENSSL_INCLUDE_DIR=$sslRoot\include" >> $env:GITHUB_ENV
+            if (Test-Path "$sslRoot\lib\VC\x64\MD\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib\VC\x64\MD" >> $env:GITHUB_ENV
+            } elseif (Test-Path "$sslRoot\lib\libcrypto.lib") {
+              echo "OPENSSL_LIB_DIR=$sslRoot\lib" >> $env:GITHUB_ENV
+            }
+          } else {
+            vcpkg install openssl:x64-windows-static-md
+            echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+            echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+          }
+          vcpkg install opus:x64-windows-static-md
+          echo "OPUS_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: true
+      - name: Build desktop & sidecar release
+        shell: pwsh
+        run: |
+          cd apps/desktop
+          npm install
+          npm run build
+          cd ../..
+          cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
+      - name: Stage binaries, build Portable ZIP & Inno Setup installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win-stage, dist-release | Out-Null
+          Copy-Item -Force target\release\fastdesk-desktop.exe dist-win-stage\
+          Copy-Item -Force target\release\fastdesk-sidecar.exe dist-win-stage\
+          Copy-Item -Force installers\windows\bootstrap_host.ps1 dist-win-stage\
+          .\scripts\fetch-win-engine.ps1 -OutDir dist-win-stage\engine
+          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll") {
+            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll" dist-win-stage\
+          }
+          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll") {
+            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll" dist-win-stage\
+          }
+          Compress-Archive -Path "dist-win-stage\*" -DestinationPath "dist-release\FastDesk-Windows-x64.zip" -Force
+
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
+          $appVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $appVer) { $appVer = "0.2.10" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$appVer" installers\windows\FastDesk-Setup.iss
+          $exe = Get-ChildItem dist-release\FastDesk-Setup-*-x64.exe | Select-Object -First 1
+          if ($exe) {
+            Copy-Item -Force $exe.FullName "dist-release\FastDesk-Setup-x64.exe"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-windows
+          path: |
+            dist-release/*.exe
+            dist-release/*.zip
+
+  linux-relay-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build fastdesk-server
+        run: cargo build --release -p fastdesk-relay-server
+      - name: Package fastdesk-server
+        run: |
+          mkdir -p dist-release
+          cp target/release/fastdesk-server dist-release/fastdesk-server-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-server
+          path: dist-release/fastdesk-server-linux-x64
+
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+          save-if: true
+      - name: Accept preinstalled Android SDK licenses & build NDK libs
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          cd apps/mobile/rust-core
+          cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
+      - name: Build installable Android APK
+        run: |
+          cd apps/mobile/android
+          gradle assembleDebug
+          mkdir -p ../../../dist-release
+          cp app/build/outputs/apk/debug/app-debug.apk ../../../dist-release/FastDesk-Android-universal.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-android
+          path: dist-release/FastDesk-Android-universal.apk
+
+  ios-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone moonlight-common-c
+        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust-core
+          save-if: true
+      - name: Build Rust iOS staticlib
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: |
+          cd apps/mobile/rust-core
+          cargo build --release --target aarch64-apple-ios
+          rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
+      - name: Generate Xcode project, verify static linkage, and package unsigned IPA
+        run: |
+          cd apps/mobile/ios
+          xcodegen generate
+          xcodebuild -project FastDeskMobile.xcodeproj -scheme FastDeskMobile -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR=build clean build
+          otool -L build/FastDeskMobile.app/FastDeskMobile
+          if otool -L build/FastDeskMobile.app/FastDeskMobile | grep -q "libfastdesk_mobile_core"; then
+            echo "ERROR: FastDeskMobile dynamically linked libfastdesk_mobile_core.dylib!"
+            exit 1
+          fi
+          mkdir -p Payload ../../../dist-release
+          cp -R build/FastDeskMobile.app Payload/
+          zip -qry ../../../dist-release/FastDesk-iOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdesk-ios
+          path: dist-release/FastDesk-iOS.ipa
+
+  publish-release:
+    needs: [macos-dmg, windows-installer, linux-relay-server, android-apk, ios-ipa]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: fastdesk-*
+          merge-multiple: true
+          path: release-assets
+      - name: Generate SHA256SUMS.txt & latest.json manifest and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          python3 - << 'PY'
+          import hashlib, json, os, datetime
+
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("vV")
+          repo = os.environ["REPO"]
+          root = "release-assets"
+          assets = []
+          sums = []
+
+          notes_file = os.path.join("docs", "release-notes", f"{tag}.md")
+          if os.path.isfile(notes_file):
+              with open(notes_file, "r", encoding="utf-8") as nf:
+                  release_notes = nf.read().strip()
+          else:
+              release_notes = f"FastDesk {tag}: in-app SHA-256 verified updates, macOS (.dmg) / Windows (.exe, .zip) / iOS (.ipa) / Android (.apk) builds."
+
+          for fn in sorted(os.listdir(root)):
+              if fn in ("latest.json", "SHA256SUMS.txt"):
+                  continue
+              fp = os.path.join(root, fn)
+              if not os.path.isfile(fp):
+                  continue
+              h = hashlib.sha256()
+              with open(fp, "rb") as f:
+                  for chunk in iter(lambda: f.read(1048576), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              size = os.path.getsize(fp)
+              sums.append(f"{digest}  {fn}")
+              assets.append({
+                  "name": fn,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{fn}",
+                  "size": size,
+                  "sha256": digest,
+              })
+
+          with open(os.path.join(root, "SHA256SUMS.txt"), "w") as f:
+              f.write("\n".join(sums) + "\n")
+
+          manifest = {
+              "version": ver,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": release_notes,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+          }
+          with open(os.path.join(root, "latest.json"), "w") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+
+          NOTES_FILE="docs/release-notes/${TAG}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            NOTES_FILE="/tmp/fastdesk-release-notes.md"
+            echo "FastDesk ${TAG} — macOS (.dmg), Windows (.exe & .zip), iOS (.ipa), Android (.apk), and Linux blind relay binaries with SHA256SUMS." > "$NOTES_FILE"
+          fi
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "FastDesk $TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release edit "$TAG" --repo "$REPO" --title "FastDesk $TAG" --notes-file "$NOTES_FILE"
+          fi
+          if ls release-assets/* >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+          fi

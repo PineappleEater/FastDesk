@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest an improvement to streaming quality, UI, input, or transport
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow is currently difficult or unsupported?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would expect this to work.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component Area
+      options:
+        - Desktop Console & Control Center
+        - Video / Audio Pipeline
+        - Input & Keyboard Mapping
+        - P2P / Self-Hosted Relay
+        - iOS / Android Mobile Client
+        - Documentation / Packaging
+    validations:
+      required: false

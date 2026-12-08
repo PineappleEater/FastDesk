@@ -1,0 +1,46 @@
+[package]
+name = "fastdesk-render-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+cc = "1"
+
+[dependencies]
+fastdesk-core-proto = { path = "../core-proto" }
+fastdesk-input-map = { path = "../input-map" }
+fastdesk-moonlight-client = { path = "../moonlight-client" }
+fastdesk-proto = { path = "../proto" }
+serde.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+fastdesk-moonlight-sys = { path = "../moonlight-sys" }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+dirs = "6"
+fastdesk-p2p = { path = "../p2p" }
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+fastdesk-host-win = { path = "../host-win" }

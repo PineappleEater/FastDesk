@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT_DIR="$ROOT_DIR/dist-release"
+APP_NAME="FastDesk.app"
+APP_DIR="$OUT_DIR/$APP_NAME"
+DMG_STAGING="$OUT_DIR/dmg-root"
+ARCH="$(uname -m)"
+VERSION="${FASTDESK_VERSION:-0.2.10}"
+DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
+EVERGREEN_DMG="$OUT_DIR/FastDesk-macOS-${ARCH}.dmg"
+
+echo "[1/5] Building FastDesk frontend assets..."
+cd "$ROOT_DIR/apps/desktop"
+npm ci --prefer-offline >/dev/null 2>&1 || npm install
+npm run build
+
+echo "[2/5] Building static-linked release binaries (desktop + sidecar, zero Homebrew dylibs)..."
+OPENSSL_PREFIX="${OPENSSL_DIR:-$(brew --prefix openssl@3)}"
+OPUS_PREFIX="${OPUS_ROOT_DIR:-$(brew --prefix opus)}"
+if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
+  echo "ERROR: static archives missing (expected libcrypto.a in $OPENSSL_PREFIX/lib and libopus.a in $OPUS_PREFIX/lib)"
+  exit 1
+fi
+
+cd "$ROOT_DIR"
+OPENSSL_STATIC=1 \
+OPENSSL_DIR="$OPENSSL_PREFIX" \
+OPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+OPUS_ROOT_DIR="$OPUS_PREFIX" \
+cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
+
+BIN_PATH="$ROOT_DIR/target/release/fastdesk-desktop"
+SIDECAR_PATH="$ROOT_DIR/target/release/fastdesk-sidecar"
+if [ ! -x "$BIN_PATH" ] || [ ! -x "$SIDECAR_PATH" ]; then
+  echo "ERROR: release binary missing ($BIN_PATH or $SIDECAR_PATH)"
+  exit 1
+fi
+
+echo "[3/5] Running zero-Homebrew dynamic library audit (otool -L)..."
+for check_bin in "$BIN_PATH" "$SIDECAR_PATH"; do
+  echo "--- otool -L $(basename "$check_bin") ---"
+  OTOOL_OUT="$(otool -L "$check_bin")"
+  echo "$OTOOL_OUT"
+  if echo "$OTOOL_OUT" | grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar' >/dev/null; then
+    echo "ERROR: $check_bin still references external Homebrew/local dylibs! Refusing to package."
+    exit 1
+  fi
+done
+
+echo "[4/5] Assembling $APP_NAME and ad-hoc signing..."
+rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGING"
+
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/fastdesk-desktop"
+cp "$SIDECAR_PATH" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
+cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
+printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
+
+cat > "$APP_DIR/Contents/Info.plist" << PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>FastDesk</string>
+  <key>CFBundleExecutable</key>
+  <string>fastdesk-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.fastdesk.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>FastDesk</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${VERSION}</string>
+  <key>CFBundleVersion</key>
+  <string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>FastDesk Pairing Link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>fastdesk</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
+PLIST
+
+SIGN_ID="${FASTDESK_SIGN_IDENTITY:-}"
+SIGN_KEYCHAIN="${FASTDESK_SIGN_KEYCHAIN:-}"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"FastDesk Release Signing"'; then
+    SIGN_ID="FastDesk Release Signing"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"FastDesk Local Dev"'; then
+    SIGN_ID="FastDesk Local Dev"
+  else
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+  if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+fi
+
+SIGN_CMD=(codesign --force)
+if [ -n "$SIGN_KEYCHAIN" ]; then
+  SIGN_CMD+=(--keychain "$SIGN_KEYCHAIN")
+fi
+
+if [ -n "$SIGN_ID" ]; then
+  echo "    Signing $APP_NAME inside-out with stable identity: $SIGN_ID"
+  if echo "$SIGN_ID" | grep -q "Developer ID Application"; then
+    SIGN_CMD+=(--options runtime --timestamp)
+  fi
+  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.sidecar" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
+  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.desktop" "$APP_DIR"
+else
+  echo "    Signing $APP_NAME with ad-hoc identity (set FASTDESK_SIGN_IDENTITY or import 'FastDesk Release Signing' cert to keep macOS TCC grants across updates)"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
+  codesign --force --deep --sign - "$APP_DIR"
+fi
+codesign --verify --deep --strict "$APP_DIR"
+codesign -dr - "$APP_DIR" 2>&1 || true
+
+echo "[5/5] Creating compressed DMG installer..."
+cp -R "$APP_DIR" "$DMG_STAGING/"
+ln -s /Applications "$DMG_STAGING/Applications"
+hdiutil create \
+  -volname "FastDesk" \
+  -srcfolder "$DMG_STAGING" \
+  -ov -format UDZO \
+  "$DMG_PATH" >/dev/null
+rm -rf "$DMG_STAGING"
+
+cp -f "$DMG_PATH" "$EVERGREEN_DMG"
+ls -lh "$DMG_PATH" "$EVERGREEN_DMG"
+echo "DONE: $DMG_PATH"

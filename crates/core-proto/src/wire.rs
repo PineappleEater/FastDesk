@@ -1,0 +1,956 @@
+use bytes::{BufMut, Bytes, BytesMut};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
+pub const MAGIC_MEDIA_DGRAM: u8 = 0xFD;
+pub const MAGIC_UNI_VIDEO: u8 = 0xFE;
+
+pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
+pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
+pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
+
+pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
+pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
+pub const VIDEO_FLAG_FULL_RANGE: u8 = 1 << 2;
+pub const VIDEO_FLAG_CHROMA_444: u8 = 1 << 3;
+pub const VIDEO_FLAG_BIT_DEPTH_10: u8 = 1 << 4;
+
+pub const VIDEO_DGRAM_HEADER_LEN: usize = 20;
+pub const AUDIO_DGRAM_HEADER_LEN: usize = 12;
+
+/// Default MTU-safe payload cap (fits inside 1280-byte WireGuard/IPv6 MTU after QUIC + UDP overhead).
+pub const DEFAULT_MAX_VIDEO_SHARD_PAYLOAD: usize = 1120;
+
+/// Above this shard count (~134 KB), prefer a reliable QUIC uni-stream instead of blasting
+/// hundreds of unreliable datagrams. Covers up to ~130 Mbps @ 120fps P-frames over datagrams
+/// while routing giant keyframes & scene-cut frames reliably in-order.
+pub const MAX_DATAGRAM_SHARDS_PER_FRAME: usize = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum VideoCodec {
+    H264 = 0,
+    Hevc = 1,
+    Av1 = 2,
+}
+
+impl VideoCodec {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::H264),
+            1 => Some(Self::Hevc),
+            2 => Some(Self::Av1),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoFrameMeta {
+    pub frame_id: u32,
+    pub codec: VideoCodec,
+    pub flags: u8,
+    pub capture_ts_us: u32,
+}
+
+impl VideoFrameMeta {
+    pub fn is_keyframe(&self) -> bool {
+        (self.flags & VIDEO_FLAG_KEYFRAME) != 0
+    }
+    pub fn is_chroma_444(&self) -> bool {
+        (self.flags & VIDEO_FLAG_CHROMA_444) != 0
+    }
+    pub fn is_10bit(&self) -> bool {
+        (self.flags & VIDEO_FLAG_BIT_DEPTH_10) != 0
+    }
+    pub fn is_full_range(&self) -> bool {
+        (self.flags & VIDEO_FLAG_FULL_RANGE) != 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFrame {
+    pub meta: VideoFrameMeta,
+    pub payload: Bytes,
+    pub recovered_via_fec: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPacket {
+    pub seq: u16,
+    pub sample_rate: u32,
+    pub capture_ts_us: u32,
+    pub opus_payload: Bytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoShardHeader {
+    pub kind: u8,
+    pub flags: u8,
+    pub codec: VideoCodec,
+    pub frame_id: u32,
+    pub shard_idx: u16,
+    pub data_shards: u16,
+    pub parity_shards: u16,
+    pub payload_len: u16,
+    pub capture_ts_us: u32,
+}
+
+/// Split an encoded video access unit into MTU-safe datagrams, optionally appending stripe XOR-FEC
+/// parity shards (1 parity shard per `fec_group_size` data shards).
+pub fn packetize_video_frame(
+    meta: VideoFrameMeta,
+    payload: &[u8],
+    max_shard_payload: usize,
+    fec_group_size: u8,
+) -> Vec<Bytes> {
+    let chunk_cap = max_shard_payload.clamp(256, 60_000);
+    let data_chunks: Vec<&[u8]> = if payload.is_empty() {
+        vec![&[]]
+    } else {
+        payload.chunks(chunk_cap).collect()
+    };
+    let data_shards = data_chunks.len() as u16;
+    let group_sz = fec_group_size as usize;
+    let parity_shards: u16 = if group_sz > 0 && data_chunks.len() > 1 {
+        data_chunks.len().div_ceil(group_sz) as u16
+    } else {
+        0
+    };
+
+    let mut out = Vec::with_capacity(data_chunks.len() + parity_shards as usize);
+
+    for (idx, chunk) in data_chunks.iter().enumerate() {
+        let mut buf = BytesMut::with_capacity(VIDEO_DGRAM_HEADER_LEN + chunk.len());
+        buf.put_u8(MAGIC_MEDIA_DGRAM);
+        buf.put_u8(DGRAM_KIND_VIDEO_DATA);
+        buf.put_u8(meta.flags);
+        buf.put_u8(meta.codec as u8);
+        buf.put_u32(meta.frame_id);
+        buf.put_u16(idx as u16);
+        buf.put_u16(data_shards);
+        buf.put_u16(parity_shards);
+        buf.put_u16(chunk.len() as u16);
+        buf.put_u32(meta.capture_ts_us);
+        buf.put_slice(chunk);
+        out.push(buf.freeze());
+    }
+
+    if parity_shards > 0 {
+        // Stride-interleaved XOR-FEC: parity stripe `g` protects shards `{g, g+P, g+2P, ...}`
+        // where `P = parity_shards`. Any contiguous Wi-Fi burst drop of up to `P` consecutive
+        // UDP packets (e.g. 15 consecutive packets = 17 KB!) hits at most 1 shard per stripe
+        // and recovers 100% in 0.0ms with ZERO QUIC retransmit and ZERO HoL blocking!
+        let p = parity_shards as usize;
+        for g in 0..p {
+            let mut max_len = 0usize;
+            let mut idx = g;
+            while idx < data_chunks.len() {
+                max_len = max_len.max(data_chunks[idx].len());
+                idx += p;
+            }
+            if g >= data_chunks.len() {
+                break;
+            }
+            let mut xor_len: u16 = 0;
+            let mut xor_bytes = vec![0u8; max_len];
+            let mut idx = g;
+            while idx < data_chunks.len() {
+                let c = data_chunks[idx];
+                xor_len ^= c.len() as u16;
+                for (dst, src) in xor_bytes.iter_mut().zip(c.iter()) {
+                    *dst ^= *src;
+                }
+                idx += p;
+            }
+            let parity_payload_len = 2 + max_len;
+            let mut buf = BytesMut::with_capacity(VIDEO_DGRAM_HEADER_LEN + parity_payload_len);
+            buf.put_u8(MAGIC_MEDIA_DGRAM);
+            buf.put_u8(DGRAM_KIND_VIDEO_PARITY);
+            buf.put_u8(meta.flags);
+            buf.put_u8(meta.codec as u8);
+            buf.put_u32(meta.frame_id);
+            buf.put_u16(g as u16);
+            buf.put_u16(data_shards);
+            buf.put_u16(parity_shards);
+            buf.put_u16(parity_payload_len as u16);
+            buf.put_u32(meta.capture_ts_us);
+            buf.put_u16(xor_len);
+            buf.put_slice(&xor_bytes);
+            out.push(buf.freeze());
+        }
+    }
+
+    out
+}
+
+pub fn encode_audio_datagram(pkt: &AudioPacket) -> Bytes {
+    let mut buf = BytesMut::with_capacity(AUDIO_DGRAM_HEADER_LEN + pkt.opus_payload.len());
+    buf.put_u8(MAGIC_MEDIA_DGRAM);
+    buf.put_u8(DGRAM_KIND_AUDIO_OPUS);
+    buf.put_u16(pkt.seq);
+    buf.put_u32(pkt.sample_rate);
+    buf.put_u32(pkt.capture_ts_us);
+    buf.put_slice(&pkt.opus_payload);
+    buf.freeze()
+}
+
+pub enum ParsedMediaDatagram {
+    VideoShard {
+        header: VideoShardHeader,
+        payload: Bytes,
+    },
+    Audio(AudioPacket),
+}
+
+pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
+    if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
+        return None;
+    }
+    match raw[1] {
+        DGRAM_KIND_VIDEO_DATA | DGRAM_KIND_VIDEO_PARITY => {
+            if raw.len() < VIDEO_DGRAM_HEADER_LEN {
+                return None;
+            }
+            let codec = VideoCodec::from_u8(raw[3])?;
+            let frame_id = u32::from_be_bytes(raw[4..8].try_into().ok()?);
+            let shard_idx = u16::from_be_bytes(raw[8..10].try_into().ok()?);
+            let data_shards = u16::from_be_bytes(raw[10..12].try_into().ok()?);
+            let parity_shards = u16::from_be_bytes(raw[12..14].try_into().ok()?);
+            let payload_len = u16::from_be_bytes(raw[14..16].try_into().ok()?);
+            let capture_ts_us = u32::from_be_bytes(raw[16..20].try_into().ok()?);
+            let body = raw.slice(VIDEO_DGRAM_HEADER_LEN..);
+            if body.len() != payload_len as usize || data_shards == 0 {
+                return None;
+            }
+            Some(ParsedMediaDatagram::VideoShard {
+                header: VideoShardHeader {
+                    kind: raw[1],
+                    flags: raw[2],
+                    codec,
+                    frame_id,
+                    shard_idx,
+                    data_shards,
+                    parity_shards,
+                    payload_len,
+                    capture_ts_us,
+                },
+                payload: body,
+            })
+        }
+        DGRAM_KIND_AUDIO_OPUS => {
+            if raw.len() < AUDIO_DGRAM_HEADER_LEN {
+                return None;
+            }
+            let seq = u16::from_be_bytes(raw[2..4].try_into().ok()?);
+            let sample_rate = u32::from_be_bytes(raw[4..8].try_into().ok()?);
+            let capture_ts_us = u32::from_be_bytes(raw[8..12].try_into().ok()?);
+            Some(ParsedMediaDatagram::Audio(AudioPacket {
+                seq,
+                sample_rate,
+                capture_ts_us,
+                opus_payload: raw.slice(AUDIO_DGRAM_HEADER_LEN..),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Encode a complete video frame for reliable QUIC uni-stream delivery (used for giant keyframes
+/// exceeding `MAX_DATAGRAM_SHARDS_PER_FRAME` or tiny MTU paths).
+pub fn encode_uni_video_frame(meta: VideoFrameMeta, payload: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(16 + payload.len());
+    buf.put_u8(MAGIC_UNI_VIDEO);
+    buf.put_u8(meta.flags);
+    buf.put_u8(meta.codec as u8);
+    buf.put_u8(0);
+    buf.put_u32(meta.frame_id);
+    buf.put_u32(meta.capture_ts_us);
+    buf.put_u32(payload.len() as u32);
+    buf.put_slice(payload);
+    buf.freeze()
+}
+
+pub fn decode_uni_video_frame(raw: Bytes) -> Option<VideoFrame> {
+    if raw.len() < 16 || raw[0] != MAGIC_UNI_VIDEO {
+        return None;
+    }
+    let flags = raw[1];
+    let codec = VideoCodec::from_u8(raw[2])?;
+    let frame_id = u32::from_be_bytes(raw[4..8].try_into().ok()?);
+    let capture_ts_us = u32::from_be_bytes(raw[8..12].try_into().ok()?);
+    let payload_len = u32::from_be_bytes(raw[12..16].try_into().ok()?) as usize;
+    if raw.len() != 16 + payload_len {
+        return None;
+    }
+    Some(VideoFrame {
+        meta: VideoFrameMeta {
+            frame_id,
+            codec,
+            flags,
+            capture_ts_us,
+        },
+        payload: raw.slice(16..),
+        recovered_via_fec: false,
+    })
+}
+
+/// Encode a single video frame inside a persistent GOP-framed QUIC uni-stream
+/// (`MAGIC_GOP_VIDEO_STREAM`). Each frame carries a self-syncing 16-byte header followed by
+/// `payload.len()` bytes so consecutive frames stream back-to-back with zero per-frame stream
+/// setup overhead, zero datagram burst loss, and zero FEC bandwidth tax.
+pub fn encode_gop_stream_frame(meta: VideoFrameMeta, payload: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(16 + payload.len());
+    buf.put_u8(MAGIC_GOP_VIDEO_STREAM);
+    buf.put_u8(meta.flags);
+    buf.put_u8(meta.codec as u8);
+    buf.put_u8(0);
+    buf.put_u32(meta.frame_id);
+    buf.put_u32(meta.capture_ts_us);
+    buf.put_u32(payload.len() as u32);
+    buf.put_slice(payload);
+    buf.freeze()
+}
+
+/// Parse the 16-byte per-frame header from a persistent GOP-framed QUIC uni-stream.
+/// Returns `(meta, payload_len)` capped at 16 MiB to guard against malformed framing.
+pub fn decode_gop_stream_header(hdr: &[u8; 16]) -> Option<(VideoFrameMeta, usize)> {
+    if hdr[0] != MAGIC_GOP_VIDEO_STREAM {
+        return None;
+    }
+    let flags = hdr[1];
+    let codec = VideoCodec::from_u8(hdr[2])?;
+    let frame_id = u32::from_be_bytes(hdr[4..8].try_into().ok()?);
+    let capture_ts_us = u32::from_be_bytes(hdr[8..12].try_into().ok()?);
+    let payload_len = u32::from_be_bytes(hdr[12..16].try_into().ok()?) as usize;
+    if payload_len > 16 * 1024 * 1024 {
+        return None;
+    }
+    Some((
+        VideoFrameMeta {
+            frame_id,
+            codec,
+            flags,
+            capture_ts_us,
+        },
+        payload_len,
+    ))
+}
+
+struct InFlightFrame {
+    meta: VideoFrameMeta,
+    data_shards: usize,
+    parity_shards: usize,
+    received_data: usize,
+    data: Vec<Option<Bytes>>,
+    parity: Vec<Option<Bytes>>,
+    first_seen: Instant,
+    used_fec: bool,
+}
+
+impl InFlightFrame {
+    fn try_recover_with_fec(&mut self) {
+        if self.parity_shards == 0 || self.received_data >= self.data_shards {
+            return;
+        }
+        let p = self.parity_shards;
+        for g in 0..p {
+            let Some(ref parity_buf) = self.parity[g] else {
+                continue;
+            };
+            if parity_buf.len() < 2 || g >= self.data_shards {
+                continue;
+            }
+            let mut missing_idx: Option<usize> = None;
+            let mut missing_count = 0usize;
+            let mut i = g;
+            while i < self.data_shards {
+                if self.data[i].is_none() {
+                    missing_idx = Some(i);
+                    missing_count += 1;
+                }
+                i += p;
+            }
+            if missing_count != 1 {
+                continue;
+            }
+            let m = missing_idx.unwrap();
+            let mut rec_len = u16::from_be_bytes([parity_buf[0], parity_buf[1]]);
+            let mut rec = parity_buf[2..].to_vec();
+            let mut i = g;
+            while i < self.data_shards {
+                if i != m {
+                    if let Some(ref other) = self.data[i] {
+                        rec_len ^= other.len() as u16;
+                        for (dst, src) in rec.iter_mut().zip(other.iter()) {
+                            *dst ^= *src;
+                        }
+                    }
+                }
+                i += p;
+            }
+            let final_len = rec_len as usize;
+            if final_len <= rec.len() {
+                rec.truncate(final_len);
+                self.data[m] = Some(Bytes::from(rec));
+                self.received_data += 1;
+                self.used_fec = true;
+            }
+        }
+    }
+
+    fn assemble(self) -> VideoFrame {
+        let total: usize = self
+            .data
+            .iter()
+            .filter_map(|s| s.as_ref().map(|b| b.len()))
+            .sum();
+        let mut out = BytesMut::with_capacity(total);
+        for shard in self.data.into_iter().flatten() {
+            out.put_slice(&shard);
+        }
+        VideoFrame {
+            meta: self.meta,
+            payload: out.freeze(),
+            recovered_via_fec: self.used_fec,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ReassembleEvent {
+    pub frames: Vec<VideoFrame>,
+    pub dropped_frames: u32,
+    pub request_idr: bool,
+}
+
+/// Jitter-tolerant video frame reassembler with instant balanced XOR-FEC recovery,
+/// short-window in-order reorder buffer (so a tiny 2-shard frame N+1 never murders a
+/// healthy 22-shard or uni-stream frame N still 1ms in flight!), strict post-loss
+/// keyframe gating, and real packet-loss accounting for ABR.
+pub struct VideoReassembler {
+    in_flight: BTreeMap<u32, InFlightFrame>,
+    ready: BTreeMap<u32, (VideoFrame, Instant)>,
+    last_emitted_frame_id: Option<u32>,
+    last_keyframe_id: Option<u32>,
+    awaiting_keyframe: bool,
+    interval_emitted: u64,
+    interval_dropped: u64,
+    max_frame_age: Duration,
+    max_reorder_wait: Duration,
+    max_in_flight: usize,
+}
+
+impl Default for VideoReassembler {
+    fn default() -> Self {
+        Self::new(Duration::from_millis(80), 12)
+    }
+}
+
+impl VideoReassembler {
+    pub fn new(max_frame_age: Duration, max_in_flight: usize) -> Self {
+        Self {
+            in_flight: BTreeMap::new(),
+            ready: BTreeMap::new(),
+            last_emitted_frame_id: None,
+            last_keyframe_id: None,
+            awaiting_keyframe: true,
+            interval_emitted: 0,
+            interval_dropped: 0,
+            max_frame_age,
+            max_reorder_wait: Duration::from_millis(24),
+            max_in_flight: max_in_flight.max(6),
+        }
+    }
+
+    pub fn mark_awaiting_keyframe(&mut self) {
+        self.awaiting_keyframe = true;
+        self.ready.clear();
+    }
+
+    /// Return frame-loss ratio in parts-per-million over the last measurement interval and reset counters.
+    pub fn take_loss_ppm(&mut self) -> u32 {
+        let total = self.interval_emitted + self.interval_dropped;
+        let ppm = if total > 0 {
+            ((self.interval_dropped.saturating_mul(1_000_000)) / total).min(1_000_000) as u32
+        } else {
+            0
+        };
+        self.interval_emitted = 0;
+        self.interval_dropped = 0;
+        ppm
+    }
+
+    fn drain_ready_in_order(&mut self, ev: &mut ReassembleEvent) {
+        while let Some(last) = self.last_emitted_frame_id {
+            let next_id = last.wrapping_add(1);
+            if let Some((f, _)) = self.ready.remove(&next_id) {
+                self.in_flight.remove(&next_id);
+                self.last_emitted_frame_id = Some(next_id);
+                self.interval_emitted += 1;
+                ev.frames.push(f);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn check_reorder_timeout(&mut self, ev: &mut ReassembleEvent) {
+        if self.ready.is_empty() || self.awaiting_keyframe {
+            return;
+        }
+        let now = Instant::now();
+        let oldest_age = self
+            .ready
+            .values()
+            .map(|(_, ts)| now.duration_since(*ts))
+            .max()
+            .unwrap_or_default();
+        if oldest_age >= self.max_reorder_wait || self.ready.len() >= 5 {
+            // Genuine unrecoverable gap before the buffered ready frames:
+            // prune dead older in-flight/ready frames and request a clean IDR.
+            let drop_cnt = self.ready.len().max(1) as u32;
+            self.ready.clear();
+            self.in_flight.clear();
+            ev.dropped_frames += drop_cnt;
+            self.interval_dropped += drop_cnt as u64;
+            self.awaiting_keyframe = true;
+            ev.request_idr = true;
+        }
+    }
+
+    fn on_frame_completed(&mut self, frame: VideoFrame, ev: &mut ReassembleEvent) {
+        let completed_id = frame.meta.frame_id;
+        let is_kf = frame.meta.is_keyframe();
+
+        if is_kf {
+            if let Some(last_kf) = self.last_keyframe_id {
+                if completed_id <= last_kf && last_kf.wrapping_sub(completed_id) < 10_000 {
+                    return;
+                }
+            }
+            // Keyframe resets the reference chain cleanly: discard any older incomplete frames
+            let stale_if: Vec<u32> = self
+                .in_flight
+                .keys()
+                .copied()
+                .filter(|&k| k <= completed_id && completed_id.wrapping_sub(k) < 10_000)
+                .collect();
+            for k in stale_if {
+                self.in_flight.remove(&k);
+            }
+            let stale_r: Vec<u32> = self
+                .ready
+                .keys()
+                .copied()
+                .filter(|&k| k <= completed_id && completed_id.wrapping_sub(k) < 10_000)
+                .collect();
+            for k in stale_r {
+                self.ready.remove(&k);
+            }
+            self.awaiting_keyframe = false;
+            self.last_keyframe_id = Some(completed_id);
+            self.last_emitted_frame_id = Some(completed_id);
+            self.interval_emitted += 1;
+            ev.frames.push(frame);
+            self.drain_ready_in_order(ev);
+            return;
+        }
+
+        if let Some(last) = self.last_emitted_frame_id {
+            if completed_id <= last && last.wrapping_sub(completed_id) < 10_000 {
+                return;
+            }
+        }
+
+        if self.awaiting_keyframe {
+            // Never feed broken P-frames into VideoToolbox / D3D11!
+            ev.request_idr = true;
+            return;
+        }
+
+        let is_exact_next = self
+            .last_emitted_frame_id
+            .map(|prev| completed_id == prev.wrapping_add(1))
+            .unwrap_or(false);
+        if is_exact_next {
+            self.last_emitted_frame_id = Some(completed_id);
+            self.interval_emitted += 1;
+            ev.frames.push(frame);
+            self.drain_ready_in_order(ev);
+        } else {
+            // Frame completed slightly ahead of an in-flight datagram or uni-stream frame:
+            // hold it briefly in the reorder buffer instead of murdering the healthy older frame!
+            self.ready.entry(completed_id).or_insert((frame, Instant::now()));
+            self.check_reorder_timeout(ev);
+        }
+    }
+
+    pub fn push_shard(&mut self, header: VideoShardHeader, payload: Bytes) -> ReassembleEvent {
+        let mut ev = ReassembleEvent::default();
+
+        if let Some(last) = self.last_emitted_frame_id {
+            // Drop stale shards belonging to frames already emitted or superseded
+            if header.frame_id <= last && (last.wrapping_sub(header.frame_id) < 10_000) {
+                return ev;
+            }
+        }
+        if self.ready.contains_key(&header.frame_id) {
+            return ev;
+        }
+
+        let ds = header.data_shards as usize;
+        let ps = header.parity_shards as usize;
+        if ds == 0 || ds > 4096 || ps > 2048 {
+            return ev;
+        }
+
+        let entry = self.in_flight.entry(header.frame_id).or_insert_with(|| {
+            InFlightFrame {
+                meta: VideoFrameMeta {
+                    frame_id: header.frame_id,
+                    codec: header.codec,
+                    flags: header.flags,
+                    capture_ts_us: header.capture_ts_us,
+                },
+                data_shards: ds,
+                parity_shards: ps,
+                received_data: 0,
+                data: vec![None; ds],
+                parity: vec![None; ps],
+                first_seen: Instant::now(),
+                used_fec: false,
+            }
+        });
+
+        let idx = header.shard_idx as usize;
+        match header.kind {
+            DGRAM_KIND_VIDEO_DATA if idx < entry.data_shards => {
+                if entry.data[idx].is_none() {
+                    entry.data[idx] = Some(payload);
+                    entry.received_data += 1;
+                }
+            }
+            DGRAM_KIND_VIDEO_PARITY if idx < entry.parity_shards => {
+                if entry.parity[idx].is_none() {
+                    entry.parity[idx] = Some(payload);
+                }
+            }
+            _ => return ev,
+        }
+
+        entry.try_recover_with_fec();
+
+        if entry.received_data == entry.data_shards {
+            let completed = self.in_flight.remove(&header.frame_id).unwrap();
+            self.on_frame_completed(completed.assemble(), &mut ev);
+        } else {
+            self.gc_expired(&mut ev);
+            self.check_reorder_timeout(&mut ev);
+        }
+
+        ev
+    }
+
+    /// Submit a complete frame delivered out-of-band over a reliable QUIC uni-stream
+    /// through the exact same reorder buffer & keyframe gate as datagram frames.
+    pub fn push_external_frame(&mut self, frame: VideoFrame) -> ReassembleEvent {
+        let mut ev = ReassembleEvent::default();
+        self.in_flight.remove(&frame.meta.frame_id);
+        self.on_frame_completed(frame, &mut ev);
+        ev
+    }
+
+    fn gc_expired(&mut self, ev: &mut ReassembleEvent) {
+        let now = Instant::now();
+        let expired: Vec<u32> = self
+            .in_flight
+            .iter()
+            .filter(|(_, f)| now.duration_since(f.first_seen) > self.max_frame_age)
+            .map(|(&k, _)| k)
+            .collect();
+        for k in expired {
+            self.in_flight.remove(&k);
+            ev.dropped_frames += 1;
+            self.interval_dropped += 1;
+            self.awaiting_keyframe = true;
+            self.ready.clear();
+            ev.request_idr = true;
+        }
+        while self.in_flight.len() > self.max_in_flight {
+            if let Some(&oldest) = self.in_flight.keys().next() {
+                self.in_flight.remove(&oldest);
+                ev.dropped_frames += 1;
+                self.interval_dropped += 1;
+                self.awaiting_keyframe = true;
+                self.ready.clear();
+                ev.request_idr = true;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packetize_and_reassemble_with_single_shard_loss_recovers_byte_for_byte() {
+        // Non-multiple of shard size to verify exact trailing shard length recovery via XOR-FEC!
+        let original: Vec<u8> = (0..13_579u32).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+        let meta = VideoFrameMeta {
+            frame_id: 42,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_CHROMA_444 | VIDEO_FLAG_BIT_DEPTH_10 | VIDEO_FLAG_FULL_RANGE,
+            capture_ts_us: 987_654,
+        };
+        let dgrams = packetize_video_frame(meta, &original, 1000, 4);
+        // 14 data shards (13x1000 + 1x579) + ceil(14/4)=4 parity shards = 18 datagrams
+        assert_eq!(dgrams.len(), 18);
+
+        let mut reasm = VideoReassembler::default();
+        let mut recovered = None;
+        for (idx, pkt) in dgrams.into_iter().enumerate() {
+            // Drop shard 2 (middle of group 0) AND shard 13 (short trailing shard in group 3!)
+            if idx == 2 || idx == 13 {
+                continue;
+            }
+            let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+                parse_media_datagram(pkt)
+            else {
+                panic!("expected video shard");
+            };
+            let ev = reasm.push_shard(header, payload);
+            if let Some(f) = ev.frames.into_iter().next() {
+                recovered = Some(f);
+            }
+        }
+        let frame = recovered.expect("FEC should recover both dropped shards across separate stripes");
+        assert!(frame.recovered_via_fec);
+        assert_eq!(frame.meta, meta);
+        assert_eq!(frame.payload.as_ref(), original.as_slice());
+    }
+
+    #[test]
+    fn unrecoverable_loss_signals_idr_on_next_frame() {
+        let mut reasm = VideoReassembler::default();
+        // Establish clean baseline with Keyframe #0
+        let m0 = VideoFrameMeta {
+            frame_id: 0,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 500,
+        };
+        let p0 = packetize_video_frame(m0, &[9u8; 500], 1000, 0);
+        if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+            parse_media_datagram(p0[0].clone())
+        {
+            assert_eq!(reasm.push_shard(header, payload).frames.len(), 1);
+        }
+
+        // Test 1: mild out-of-order completion (#2 finishes 1ms before #1) MUST NOT drop #1!
+        let m1 = VideoFrameMeta {
+            frame_id: 1,
+            codec: VideoCodec::Hevc,
+            flags: 0,
+            capture_ts_us: 1000,
+        };
+        let p1 = packetize_video_frame(m1, &vec![1u8; 2000], 1000, 0);
+        assert_eq!(p1.len(), 2);
+        if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+            parse_media_datagram(p1[0].clone())
+        {
+            assert!(reasm.push_shard(header, payload).frames.is_empty());
+        }
+        let m2 = VideoFrameMeta {
+            frame_id: 2,
+            codec: VideoCodec::Hevc,
+            flags: 0,
+            capture_ts_us: 2000,
+        };
+        let p2 = packetize_video_frame(m2, &vec![2u8; 500], 1000, 0);
+        if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+            parse_media_datagram(p2[0].clone())
+        {
+            let ev = reasm.push_shard(header, payload);
+            assert!(ev.frames.is_empty(), "#2 must wait cleanly in reorder buffer for #1");
+            assert!(!ev.request_idr, "1ms reorder must NOT trigger false IDR!");
+        }
+        if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+            parse_media_datagram(p1[1].clone())
+        {
+            let ev = reasm.push_shard(header, payload);
+            assert_eq!(ev.frames.len(), 2, "completing #1 must flush [#1, #2] in exact order");
+            assert_eq!(ev.frames[0].meta.frame_id, 1);
+            assert_eq!(ev.frames[1].meta.frame_id, 2);
+            assert!(!ev.request_idr);
+        }
+        assert_eq!(reasm.take_loss_ppm(), 0);
+
+        // Test 2: genuine unrecoverable gap (#3 lost, #4..#8 arrive) triggers IDR & suppresses broken P-frames
+        let mut saw_idr = false;
+        for fid in 4..=8u32 {
+            let mf = VideoFrameMeta {
+                frame_id: fid,
+                codec: VideoCodec::Hevc,
+                flags: 0,
+                capture_ts_us: fid * 1000,
+            };
+            let pf = packetize_video_frame(mf, &vec![fid as u8; 500], 1000, 0);
+            if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+                parse_media_datagram(pf[0].clone())
+            {
+                let ev = reasm.push_shard(header, payload);
+                assert!(ev.frames.is_empty(), "broken P-frame must be suppressed until IDR");
+                if ev.request_idr {
+                    saw_idr = true;
+                }
+            }
+        }
+        assert!(saw_idr, "genuine gap must trigger IDR");
+        assert!(reasm.take_loss_ppm() > 0);
+
+        // Clean Keyframe #9 clears awaiting_keyframe immediately
+        let m9 = VideoFrameMeta {
+            frame_id: 9,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 9000,
+        };
+        let p9 = packetize_video_frame(m9, &vec![9u8; 500], 1000, 0);
+        if let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+            parse_media_datagram(p9[0].clone())
+        {
+            let ev = reasm.push_shard(header, payload);
+            assert_eq!(ev.frames.len(), 1);
+            assert!(!ev.request_idr);
+        }
+    }
+
+    #[test]
+    fn uni_video_and_audio_roundtrip() {
+        let meta = VideoFrameMeta {
+            frame_id: 99,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_CHROMA_444,
+            capture_ts_us: 55_000,
+        };
+        let raw = encode_uni_video_frame(meta, b"hevc-idr-bytes");
+        let dec = decode_uni_video_frame(raw).unwrap();
+        assert_eq!(dec.meta, meta);
+        assert_eq!(dec.payload.as_ref(), b"hevc-idr-bytes");
+
+        let audio = AudioPacket {
+            seq: 7,
+            sample_rate: 48_000,
+            capture_ts_us: 12_345,
+            opus_payload: Bytes::from_static(b"opus-frame"),
+        };
+        let a_raw = encode_audio_datagram(&audio);
+        match parse_media_datagram(a_raw).unwrap() {
+            ParsedMediaDatagram::Audio(a) => assert_eq!(a, audio),
+            _ => panic!("expected audio"),
+        }
+    }
+
+    #[test]
+    fn gop_stream_frame_roundtrip() {
+        let meta = VideoFrameMeta {
+            frame_id: 4242,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_CHROMA_444 | VIDEO_FLAG_BIT_DEPTH_10,
+            capture_ts_us: 987_654,
+        };
+        let payload = b"hevc-10bit-444-gop-payload";
+        let framed = encode_gop_stream_frame(meta, payload);
+        let hdr: [u8; 16] = framed[..16].try_into().unwrap();
+        let (dec_meta, dec_len) = decode_gop_stream_header(&hdr).unwrap();
+        assert_eq!(dec_meta, meta);
+        assert_eq!(dec_len, payload.len());
+        assert_eq!(&framed[16..], payload);
+    }
+
+    #[test]
+    fn fec_recovers_every_shard_count_and_group_size_byte_for_byte() {
+        for fec_group in [2u8, 4, 8] {
+            for shard_count in [2usize, 3, 5, 7, 8, 9, 10, 11, 13, 15, 16, 17, 23, 25, 33] {
+                let payload_len = (shard_count - 1) * 512 + 173;
+                let payload: Vec<u8> = (0..payload_len)
+                    .map(|i| ((i.wrapping_mul(37) ^ (i >> 3)) & 0xFF) as u8)
+                    .collect();
+                let meta = VideoFrameMeta {
+                    frame_id: 100,
+                    codec: VideoCodec::Hevc,
+                    flags: VIDEO_FLAG_KEYFRAME,
+                    capture_ts_us: 123_456,
+                };
+                let dgrams = packetize_video_frame(meta, &payload, 512, fec_group);
+                for drop_idx in [0usize, shard_count / 2, shard_count - 1] {
+                    let mut r = VideoReassembler::default();
+                    let mut recovered = None;
+                    for (i, pkt) in dgrams.iter().enumerate() {
+                        if i == drop_idx {
+                            continue;
+                        }
+                        if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
+                            parse_media_datagram(pkt.clone())
+                        {
+                            let ev = r.push_shard(header, p);
+                            if let Some(f) = ev.frames.into_iter().next() {
+                                recovered = Some(f);
+                            }
+                        }
+                    }
+                    let frame = recovered.unwrap_or_else(|| {
+                        panic!("FEC failed for fec_group={fec_group} shards={shard_count} drop={drop_idx}")
+                    });
+                    assert!(frame.recovered_via_fec);
+                    assert_eq!(
+                        frame.payload.as_ref(),
+                        payload.as_slice(),
+                        "FEC byte mismatch for fec_group={fec_group} shards={shard_count} drop={drop_idx}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interleaved_fec_recovers_full_consecutive_wifi_burst_drop() {
+        // 60 data shards + 15 parity shards (25% overhead) -> must recover 15 CONSECUTIVE dropped packets!
+        let payload_len = 59 * 1024 + 333;
+        let payload: Vec<u8> = (0..payload_len)
+            .map(|i: usize| ((i.wrapping_mul(131) ^ (i >> 5)) & 0xFF) as u8)
+            .collect();
+        let meta = VideoFrameMeta {
+            frame_id: 777,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 999_000,
+        };
+        let dgrams = packetize_video_frame(meta, &payload, 1024, 4);
+        assert_eq!(dgrams.len(), 60 + 15);
+        // Drop 15 consecutive data shards (#10..#25) in a single Wi-Fi interference burst!
+        let mut r = VideoReassembler::default();
+        let mut recovered = None;
+        for (i, pkt) in dgrams.iter().enumerate() {
+            if (10..25).contains(&i) {
+                continue;
+            }
+            if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
+                parse_media_datagram(pkt.clone())
+            {
+                let ev = r.push_shard(header, p);
+                if let Some(f) = ev.frames.into_iter().next() {
+                    recovered = Some(f);
+                }
+            }
+        }
+        let frame = recovered.expect("interleaved FEC must recover 15 consecutive dropped packets!");
+        assert!(frame.recovered_via_fec);
+        assert_eq!(frame.payload.as_ref(), payload.as_slice());
+    }
+}

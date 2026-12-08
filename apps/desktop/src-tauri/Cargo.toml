@@ -1,0 +1,40 @@
+[package]
+name = "fastdesk-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio = { version = "1", features = ["time", "fs", "io-util"] }
+sha2 = "0.10"
+hex = "0.4"
+dirs = "6"
+fastdesk-proto = { path = "../../../crates/proto" }
+fastdesk-core-proto = { path = "../../../crates/core-proto" }
+fastdesk-p2p = { path = "../../../crates/p2p" }
+fastdesk-transport = { path = "../../../crates/transport" }
+fastdesk-input-map = { path = "../../../crates/input-map" }
+fastdesk-clipboard = { path = "../../../crates/clipboard" }
+fastdesk-moonlight-client = { path = "../../../crates/moonlight-client" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fastdesk-render-mac = { path = "../../../crates/render-mac" }
+fastdesk-host-mac = { path = "../../../crates/host-mac" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+fastdesk-render-win = { path = "../../../crates/render-win" }

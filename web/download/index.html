@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="../site/public/favicon.svg" />
+  <title>FastDesk · 120Hz 真彩跨平台零知识远程桌面</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-subtle: #f5f6f8;
+      --border: #e5e7eb;
+      --text-1: #16181d;
+      --text-2: #595e69;
+      --text-3: #8c929e;
+      --accent: #2563eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #18191d;
+        --bg-subtle: #22252c;
+        --border: #2e323c;
+        --text-1: #eef0f4;
+        --text-2: #a0a6b3;
+        --text-3: #6c7280;
+        --accent: #3b82f6;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text-1);
+      line-height: 1.6;
+      padding: 48px 20px 80px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px; }
+    .hero { display: flex; flex-direction: column; gap: 12px; }
+    .badge {
+      align-self: flex-start;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    h1 { font-size: 34px; font-weight: 650; letter-spacing: -0.025em; }
+    .sub { font-size: 15px; color: var(--text-2); max-width: 640px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-1);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 550;
+      transition: transform 90ms ease, opacity 120ms ease;
+    }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .btn:active { transform: scale(0.97); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .card {
+      padding: 18px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .card h3 { font-size: 14.5px; font-weight: 600; }
+    .card p { font-size: 13px; color: var(--text-2); }
+    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .step-num { font-size: 12px; font-weight: 600; color: var(--accent); }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+    footer { font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); padding-top: 18px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="hero">
+      <span class="badge">HEVC 10-bit 4:4:4 · 120Hz · 点对点加密直连</span>
+      <h1>FastDesk</h1>
+      <p class="sub">
+        安装即可配对互连，无需额外部署组网工具或暴露内网端口。优先使用局域网与校园网直连，跨网支持 QUIC 点对点连接。
+      </p>
+      <div class="cta-row" id="downloads">
+        <a class="btn primary" id="btn-mac" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg">下载 macOS 版 (.dmg)</a>
+        <a class="btn" id="btn-win" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe">下载 Windows 整合版 (.exe)</a>
+        <a class="btn" id="btn-android" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk">Android (.apk)</a>
+        <a class="btn" id="btn-ios" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa">iOS (.ipa)</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>零知识隐私隔离</h3>
+        <p>设备名与画面由你的 125-bit 随机工作区密钥在本地派生 ChaCha20Poly1305 与 HMAC 加密；第三方及服务器无法解密或连入你的电脑。</p>
+      </div>
+      <div class="card">
+        <h3>直连优先网络寻径</h3>
+        <p>默认无需中继服务器：优先通过 mDNS 局域网与校园网直连，跨网建立 QUIC 点对点连接；受限网络下可选配置自建中继。</p>
+      </div>
+      <div class="card">
+        <h3>每台电脑双向互控</h3>
+        <p>内置自研 FastDesk Core 120Hz 单 QUIC 内核：macOS VideoToolbox 与 Windows D3D11VA (Y410) 双端真 10-bit 4:4:4 零拷贝硬解，支持超级屏、隐私盾牌、多屏热切与 0.7s 免密解锁。</p>
+      </div>
+    </section>
+
+    <section style="display:flex;flex-direction:column;gap:14px;">
+      <h2 style="font-size:18px;">三步开始直连</h2>
+      <div class="steps">
+        <div class="card">
+          <span class="step-num">STEP 01</span>
+          <h3>下载并安装客户端</h3>
+          <p>Windows 与 macOS 客户端均自带被控能力（macOS 拖入应用程序即可，如遇未公证提示在系统设置「隐私与安全性」点「仍要打开」）。</p>
+        </div>
+        <div class="card">
+          <span class="step-num">STEP 02</span>
+          <h3>生成 125-bit 工作区密钥</h3>
+          <p>点击右上角工作区图标 → 生成 125-bit 随机密钥 → 点击「保存并应用」（默认点对点直连，无需配置服务器）。</p>
+        </div>
+        <div class="card">
+          <span class="step-num">STEP 03</span>
+          <h3>另一台电脑或手机扫码互连</h3>
+          <p>在第二台设备上扫描二维码或粘贴配对链接，设备即刻出现在桌面列表，点击封面 120Hz 无边框接入。</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span class="mono">FastDesk v0.2.10 · FastDesk Core Single-QUIC 120Hz · End-to-End Encrypted P2P</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const ua = navigator.userAgent.toLowerCase();
+      const map = [
+        ["windows", "btn-win"],
+        ["mac", "btn-mac"],
+        ["android", "btn-android"],
+        ["iphone", "btn-ios"],
+        ["ipad", "btn-ios"],
+      ];
+      for (const [needle, id] of map) {
+        if (ua.includes(needle)) {
+          document.querySelectorAll(".btn").forEach((b) => b.classList.remove("primary"));
+          const el = document.getElementById(id);
+          if (el) el.classList.add("primary");
+          break;
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

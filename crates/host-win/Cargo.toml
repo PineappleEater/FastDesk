@@ -1,0 +1,15 @@
+[package]
+name = "fastdesk-host-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes = "1.11"
+fastdesk-core-proto = { path = "../core-proto" }
+fastdesk-host-proto = { path = "../host-proto" }
+fastdesk-moonlight-sys = { path = "../moonlight-sys" }
+fastdesk-proto = { path = "../proto" }
+
+[build-dependencies]
+cc = "1"

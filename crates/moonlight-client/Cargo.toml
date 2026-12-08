@@ -1,0 +1,17 @@
+[package]
+name = "fastdesk-moonlight-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+vendored-openssl = ["openssl/vendored"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+openssl = "0.10"
+dirs = "6"
+rand = "0.8"
+hex = "0.4"

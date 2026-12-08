@@ -1,0 +1,2911 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Shield,
+  Monitor,
+  X,
+  Volume2,
+  VolumeX,
+  SlidersHorizontal,
+  ChevronRight,
+  ChevronDown,
+  Image,
+  AppWindow,
+  Gamepad2,
+  Wrench,
+  Maximize2,
+  Minimize2,
+  LogOut,
+  Check,
+  Camera,
+  Lock,
+  KeyRound,
+  Network,
+  RefreshCw,
+  Zap,
+  Power,
+} from "lucide-react";
+import type {
+  BetterRouteEvent,
+  DisplayMode,
+  KeymapMode,
+  MouseMode,
+  RouteCandidate,
+  RouteKind,
+  RouteSwitchedEvent,
+  ScaleMode,
+  StreamTelemetry,
+} from "./types";
+import LiquidTabs from "./components/LiquidTabs";
+
+type SubmenuKey =
+  | null
+  | "network"
+  | "screen"
+  | "quality"
+  | "window"
+  | "audio"
+  | "security"
+  | "peripheral"
+  | "tools";
+
+const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
+  network: 332,
+  screen: 452,
+  quality: 336,
+  window: 312,
+  audio: 108,
+  security: 148,
+  peripheral: 248,
+  tools: 244,
+};
+
+function usesVirtualDisplay(mode: DisplayMode): boolean {
+  return mode === "super_screen" || mode === "virtual_extended";
+}
+
+function hidesPhysicalDisplays(mode: DisplayMode): boolean {
+  return mode === "super_screen" || mode === "physical_privacy";
+}
+
+function displayModeLabel(mode: DisplayMode): string {
+  switch (mode) {
+    case "super_screen":
+      return "超级屏";
+    case "virtual_extended":
+      return "虚拟扩展屏";
+    case "physical":
+    case "physical_privacy":
+      return "物理屏";
+  }
+}
+
+function formatDuration(totalSecs: number): string {
+  const h = Math.floor(totalSecs / 3600);
+  const m = Math.floor((totalSecs % 3600) / 60);
+  const s = totalSecs % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+function SignalBarsIcon({ relay = false }: { relay?: boolean }) {
+  return (
+    <svg
+      width="13"
+      height="11"
+      viewBox="0 0 14 12"
+      fill={relay ? "var(--amber)" : "var(--green)"}
+    >
+      <rect x="1" y="8" width="2.2" height="3.5" rx="0.8" />
+      <rect x="4.5" y="5.8" width="2.2" height="5.7" rx="0.8" />
+      <rect x="8" y="3.5" width="2.2" height="8" rx="0.8" opacity={relay ? 0.35 : 1} />
+      <rect x="11.5" y="1" width="2.2" height="10.5" rx="0.8" opacity={relay ? 0.25 : 1} />
+    </svg>
+  );
+}
+
+export default function OrbView() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuClosing, setMenuClosing] = useState(false);
+  const [submenu, setSubmenu] = useState<SubmenuKey>(null);
+  const [submenuTop, setSubmenuTop] = useState(0);
+  const [submenuSide, setSubmenuSide] = useState<"left" | "right">("left");
+  const [fsMenuRight, setFsMenuRight] = useState<number | null>(null);
+  const [tel, setTel] = useState<StreamTelemetry | null>(null);
+  const [isFsInstant, setIsFsInstant] = useState<boolean | null>(null);
+  const [fsBarVisible, setFsBarVisible] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [reconfiguring, setReconfiguring] = useState(false);
+  const [switchingDisplayId, setSwitchingDisplayId] = useState<string | null>(null);
+  const [optimisticDisplayId, setOptimisticDisplayId] = useState<string | null>(null);
+  const [openingAuxId, setOpeningAuxId] = useState<string | null>(null);
+  const [togglingDisplayId, setTogglingDisplayId] = useState<string | null>(null);
+  const [moreModesOpen, setMoreModesOpen] = useState(false);
+  const [proCodecOpen, setProCodecOpen] = useState(false);
+  const [shieldLockedPulse, setShieldLockedPulse] = useState(false);
+
+  const [displayMode, setDisplayMode] = useState<DisplayMode>("super_screen");
+  const [screenLabel, setScreenLabel] = useState("超级屏");
+  const [resKey, setResKey] = useState<string>("2560x1600");
+  const [dpiPct, setDpiPct] = useState<number>(150);
+  const [dpiAvailable, setDpiAvailable] = useState<number[]>([
+    100, 125, 150, 175, 200,
+  ]);
+  const [fps, setFps] = useState<number>(120);
+  const [bitrateKbps, setBitrateKbps] = useState<number>(0);
+  const [chroma444, setChroma444] = useState(true);
+  const [virtualDisplay, setVirtualDisplay] = useState(true);
+  const [preferredCodec, setPreferredCodec] = useState<string>("auto");
+  const [chromaProfile, setChromaProfile] = useState<string>("auto");
+  const [colorFullRange, setColorFullRange] = useState<boolean>(true);
+  const [fecGroupSize, setFecGroupSize] = useState<number>(4);
+  const [vfrEnabled, setVfrEnabled] = useState<boolean>(false);
+
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("fit");
+  const [fsPinTopbar, setFsPinTopbar] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
+  const [showHud, setShowHud] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("fastdesk_show_hud") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [hudOpacity, setHudOpacity] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem("fastdesk_hud_opacity"));
+      if (Number.isFinite(raw) && raw >= 20 && raw <= 100) return Math.round(raw);
+    } catch {}
+    return 88;
+  });
+
+  const [muted, setMuted] = useState(false);
+  const [hostMuted, setHostMuted] = useState(false);
+  const [privacyScreen, setPrivacyScreen] = useState(true);
+  const [autoLock, setAutoLock] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+
+  const [mouseMode, setMouseMode] = useState<MouseMode>("free_absolute");
+  const [keymapMode, setKeymapMode] = useState<KeymapMode>("office_smart");
+  const [hideLocalCursor, setHideLocalCursor] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("fastdesk_hide_local_cursor") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [screenPx, setScreenPx] = useState<[number, number]>([2560, 1600]);
+  const [isMacClient, setIsMacClient] = useState(true);
+
+  // Live multi-route state & better-route upgrade prompt
+  const [sessionRoutes, setSessionRoutes] = useState<RouteCandidate[]>([]);
+  const [activeRouteKind, setActiveRouteKind] = useState<string>("");
+  const [autoSwitchBetter, setAutoSwitchBetter] = useState(false);
+  const [probingRoutes, setProbingRoutes] = useState(false);
+  const [switchingRoute, setSwitchingRoute] = useState<string | null>(null);
+  const [betterRouteOffer, setBetterRouteOffer] = useState<BetterRouteEvent | null>(
+    null
+  );
+
+  const dragOrigin = useRef<{ x: number; y: number } | null>(null);
+  const topbarRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const dpiFetched = useRef(false);
+  const menuOpenRef = useRef(false);
+  const menuCloseTimerRef = useRef<number | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const menuSeqRef = useRef(0);
+  const betterOfferRef = useRef<BetterRouteEvent | null>(null);
+  const dismissedOffers = useRef<Set<string>>(new Set());
+  const showHudRef = useRef(showHud);
+  const hudOpacityRef = useRef(hudOpacity);
+  const hideLocalCursorRef = useRef(hideLocalCursor);
+  const lastOrbStateEventTsRef = useRef(0);
+  const pendingMutationsRef = useRef<Record<string, number>>({});
+
+  menuOpenRef.current = menuOpen;
+  betterOfferRef.current = betterRouteOffer;
+  showHudRef.current = showHud;
+  hudOpacityRef.current = hudOpacity;
+  hideLocalCursorRef.current = hideLocalCursor;
+
+  function markPending(group: string, ttlMs = 1000) {
+    pendingMutationsRef.current[group] = Date.now() + ttlMs;
+  }
+
+  function clearPending(group: string) {
+    pendingMutationsRef.current[group] = 0;
+  }
+
+  function isPending(group: string): boolean {
+    return (pendingMutationsRef.current[group] ?? 0) > Date.now();
+  }
+
+  useEffect(() => {
+    if (displayMode === "virtual_extended") {
+      setMoreModesOpen(true);
+    }
+  }, [displayMode]);
+
+  async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean) {
+    if (isMenuOpen) {
+      await invoke("set_orb_expanded", {
+        expanded: true,
+        width: 0,
+        height: 620,
+      }).catch(() => {});
+    } else if (hasOffer) {
+      await invoke("set_orb_expanded", {
+        expanded: true,
+        width: 0,
+        height: 136,
+      }).catch(() => {});
+    } else {
+      await invoke("set_orb_expanded", {
+        expanded: false,
+        width: 0,
+        height: 38,
+      }).catch(() => {});
+    }
+  }
+
+  async function refreshSessionRoutes(forceProbe = false) {
+    if (probingRoutes && forceProbe) return;
+    setProbingRoutes(true);
+    try {
+      const res = await invoke<{
+        active_route_kind: string;
+        auto_switch_better_route: boolean;
+        routes: RouteCandidate[];
+      }>("get_active_session_routes", { refresh: forceProbe });
+      if (res) {
+        setSessionRoutes(res.routes || []);
+        setActiveRouteKind(res.active_route_kind || "");
+        setAutoSwitchBetter(Boolean(res.auto_switch_better_route));
+      }
+    } catch {
+      // ignore if session inactive
+    } finally {
+      setProbingRoutes(false);
+    }
+  }
+
+  async function handleSwitchRoute(kind: RouteKind, label?: string) {
+    if (switchingRoute || reconfiguring) return;
+    markPending("route", 2500);
+    setSwitchingRoute(kind);
+    betterOfferRef.current = null;
+    setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    if (!menuOpenRef.current) {
+      await syncOverlayBounds(false, false);
+    }
+    flashNotice(`正在预热并切换至 ${label || kind}...`);
+    try {
+      const res = await invoke<{
+        route_label: string;
+        rtt_ms: number | null;
+        bitrate_kbps?: number;
+        seamless?: boolean;
+      }>("switch_active_route", { routeKind: kind });
+      setActiveRouteKind(kind);
+      markPending("route", 1000);
+      const rttTxt = res?.rtt_ms != null ? ` (${res.rtt_ms}ms)` : "";
+      const mbpsTxt =
+        res?.bitrate_kbps && res.bitrate_kbps > 0
+          ? ` · ${Math.round(res.bitrate_kbps / 1000)}M`
+          : "";
+      flashNotice(
+        res?.seamless
+          ? `已无感切换至 ${res.route_label}${rttTxt}`
+          : `已平滑切换至 ${res?.route_label || label || kind}${rttTxt}${mbpsTxt}`
+      );
+      refreshSessionRoutes(false);
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("当前已在使用该链路")) {
+        setActiveRouteKind(kind);
+        flashNotice(`当前已处于 ${label || kind}`);
+        refreshSessionRoutes(false);
+      } else {
+        flashNotice(`切换失败（原链路保持）：${msg}`);
+      }
+    } finally {
+      setSwitchingRoute(null);
+    }
+  }
+
+  async function handleToggleAutoSwitch(enabled: boolean, switchOfferNow?: BetterRouteEvent) {
+    markPending("route", 1000);
+    setAutoSwitchBetter(enabled);
+    try {
+      await invoke("set_auto_switch_better_route", { enabled });
+      if (enabled && switchOfferNow) {
+        await handleSwitchRoute(switchOfferNow.route_kind, switchOfferNow.route_label);
+      } else {
+        flashNotice(
+          enabled
+            ? "已开启：发现更优链路时自动热切换"
+            : "已关闭自动切换：发现更优链路时弹出提示"
+        );
+      }
+    } catch (e) {
+      clearPending("route");
+      setAutoSwitchBetter(!enabled);
+      flashNotice(`设置失败: ${String(e)}`);
+    }
+  }
+
+  async function dismissBetterRouteOffer() {
+    if (betterRouteOffer) {
+      dismissedOffers.current.add(betterRouteOffer.route_kind);
+    }
+    betterOfferRef.current = null;
+    setBetterRouteOffer(null);
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    await syncOverlayBounds(menuOpenRef.current, false);
+  }
+
+  function flashNotice(msg: string) {
+    setNotice(msg);
+    setTimeout(() => setNotice((cur) => (cur === msg ? "" : cur)), 2200);
+  }
+
+  async function refreshRemoteDpi() {
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        percent: number;
+        available: number[];
+      }>("get_remote_display_scale");
+      if (res?.ok && res.percent > 0) {
+        setDpiPct(res.percent);
+        if (Array.isArray(res.available) && res.available.length > 0) {
+          setDpiAvailable(res.available.filter((v) => v >= 100 && v <= 200).slice(0, 5));
+        }
+      }
+    } catch {
+      // ignore if sidecar absent
+    }
+  }
+
+  useEffect(() => {
+    invoke<[number, number]>("get_screen_resolution")
+      .then((px) => {
+        if (Array.isArray(px) && px.length === 2 && px[0] > 0 && px[1] > 0) {
+          setScreenPx(px);
+        }
+      })
+      .catch(() => {});
+    invoke<string>("local_os")
+      .then((os) => setIsMacClient(os === "macos"))
+      .catch(() => {});
+
+    const t = setInterval(async () => {
+      try {
+        const res = await invoke<StreamTelemetry>("get_stream_telemetry");
+        setTel(res);
+        if (res.active) {
+          if (Date.now() - lastOrbStateEventTsRef.current > 800) {
+            setIsFsInstant(Boolean(res.is_fullscreen));
+          }
+          const effMode: DisplayMode =
+            res.display_mode === "super_screen" ||
+            res.display_mode === "virtual_extended" ||
+            res.display_mode === "physical" ||
+            res.display_mode === "physical_privacy"
+              ? res.display_mode
+              : !res.virtual_display
+              ? res.privacy_screen
+                ? "physical_privacy"
+                : "physical"
+              : res.privacy_screen
+              ? "super_screen"
+              : "virtual_extended";
+          if (!isPending("display")) {
+            setDisplayMode(effMode);
+            setPrivacyScreen(res.privacy_screen);
+            setVirtualDisplay(res.virtual_display);
+            setScreenLabel(displayModeLabel(effMode));
+            if (res.target_fps > 0) setFps(res.target_fps);
+          }
+          if (!isPending("window")) {
+            setAlwaysOnTop(res.always_on_top);
+            setMiniMode(res.mini_mode);
+            setReadOnly(res.read_only);
+            setFsPinTopbar(res.fs_pin_topbar);
+            if (typeof res.auto_lock_on_disconnect === "boolean") {
+              setAutoLock(res.auto_lock_on_disconnect);
+            }
+            if (
+              res.scale_mode === "fit" ||
+              res.scale_mode === "actual" ||
+              res.scale_mode === "fill"
+            ) {
+              setScaleMode(res.scale_mode);
+            }
+          }
+          if (!isPending("audio") && typeof res.audio_muted === "boolean") {
+            setMuted(res.audio_muted);
+          }
+          if (!isPending("hostAudio") && typeof res.host_muted === "boolean") {
+            setHostMuted(res.host_muted);
+          }
+          if (!isPending("cursor") && typeof res.hide_local_cursor === "boolean") {
+            setHideLocalCursor(res.hide_local_cursor);
+          }
+          if (!isPending("route")) {
+            if (res.active_route_kind) setActiveRouteKind(res.active_route_kind);
+            if (typeof res.auto_switch_better_route === "boolean") {
+              setAutoSwitchBetter(res.auto_switch_better_route);
+            }
+          }
+          if (!isPending("proCodec")) {
+            if (typeof res.preferred_codec === "string" && res.preferred_codec) {
+              setPreferredCodec(res.preferred_codec);
+            }
+            if (typeof res.chroma_profile === "string" && res.chroma_profile) {
+              setChromaProfile(res.chroma_profile);
+            }
+            if (typeof res.color_full_range === "boolean") {
+              setColorFullRange(res.color_full_range);
+            }
+            if (typeof res.fec_group_size === "number") {
+              setFecGroupSize(res.fec_group_size);
+            }
+            if (typeof res.vfr_enabled === "boolean") {
+              setVfrEnabled(res.vfr_enabled);
+            }
+          }
+          if (!dpiFetched.current) {
+            dpiFetched.current = true;
+            // Hydrate initial session preferences from Console launch config
+            const initChroma = res.chroma.includes("4:4:4");
+            setChroma444(initChroma);
+            if (res.width > 0 && res.height > 0) {
+              const candidate = `${res.width}x${res.height}`;
+              const known = ["3840x2160", "2560x1600", "2560x1440", "1920x1200", "1920x1080"];
+              setResKey(known.includes(candidate) ? candidate : "match");
+            }
+            if (typeof res.configured_bitrate_kbps === "number") {
+              setBitrateKbps(res.configured_bitrate_kbps);
+            } else if (typeof res.target_bitrate_kbps === "number" && res.target_bitrate_kbps > 0) {
+              setBitrateKbps(res.target_bitrate_kbps);
+            }
+            const initMouse: MouseMode = res.mouse_mode.toLowerCase().includes("locked")
+              ? "locked_relative"
+              : "free_absolute";
+            const initKeymap: KeymapMode = res.keymap_mode.toLowerCase().includes("passthrough")
+              ? "passthrough"
+              : "office_smart";
+            setMouseMode(initMouse);
+            setKeymapMode(initKeymap);
+            if (!res.host_os || res.host_os === "windows") {
+              refreshRemoteDpi();
+            }
+            refreshSessionRoutes(false);
+            invoke("set_hud_prefs", {
+              showHud: showHudRef.current,
+              opacity: hudOpacityRef.current / 100,
+            }).catch(() => {});
+            // Sync persisted hide_local_cursor preference if user disabled it locally
+            if (hideLocalCursorRef.current === false && res.hide_local_cursor !== false) {
+              markPending("cursor", 1200);
+              invoke("update_stream_options", {
+                keymapMode: initKeymap,
+                mouseMode: initMouse,
+                privacyScreen: res.privacy_screen,
+                virtualDisplay: res.virtual_display,
+                chroma444: initChroma,
+                showHud: showHudRef.current,
+                audioMuted: Boolean(res.audio_muted),
+                hideLocalCursor: false,
+              }).catch(() => {});
+            }
+          }
+        } else {
+          if (dpiFetched.current || menuOpenRef.current || betterOfferRef.current) {
+            dpiFetched.current = false;
+            dismissedOffers.current.clear();
+            pendingMutationsRef.current = {};
+            menuSeqRef.current += 1;
+            if (menuCloseTimerRef.current) {
+              window.clearTimeout(menuCloseTimerRef.current);
+              menuCloseTimerRef.current = null;
+            }
+            if (hoverTimerRef.current) {
+              window.clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = null;
+            }
+            menuOpenRef.current = false;
+            betterOfferRef.current = null;
+            setMenuOpen(false);
+            setMenuClosing(false);
+            setSubmenu(null);
+            setProCodecOpen(false);
+            setPreferredCodec("auto");
+            setChromaProfile("auto");
+            setColorFullRange(true);
+            setFecGroupSize(4);
+            setVfrEnabled(false);
+            setIsFsInstant(null);
+            setFsBarVisible(true);
+            setOptimisticDisplayId(null);
+            setBetterRouteOffer(null);
+            setSwitchingRoute(null);
+            setReconfiguring(false);
+            setProbingRoutes(false);
+            setResKey("2560x1600");
+            setBitrateKbps(0);
+            setDpiPct(125);
+            setDpiAvailable([100, 125, 150, 175, 200]);
+            setNotice("");
+            setSessionRoutes([]);
+            setActiveRouteKind("");
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+            syncOverlayBounds(false, false);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }, 250);
+
+    let unlistenBetter: (() => void) | null = null;
+    listen<BetterRouteEvent>("fastdesk-better-route-available", (ev) => {
+      const offer = ev.payload;
+      if (!offer || dismissedOffers.current.has(offer.route_kind)) return;
+      setBetterRouteOffer(offer);
+      if (!menuOpenRef.current) {
+        syncOverlayBounds(false, true);
+      }
+    })
+      .then((fn) => {
+        unlistenBetter = fn;
+      })
+      .catch(() => {});
+
+    let unlistenSwitched: (() => void) | null = null;
+    listen<RouteSwitchedEvent>("fastdesk-route-switched", (ev) => {
+      const info = ev.payload;
+      if (!info) return;
+      betterOfferRef.current = null;
+      setBetterRouteOffer(null);
+      invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+      setActiveRouteKind(info.route_kind);
+      if (info.bitrate_kbps && info.bitrate_kbps > 0) {
+        setBitrateKbps(info.bitrate_kbps);
+      }
+      if (!menuOpenRef.current) {
+        syncOverlayBounds(false, false);
+      }
+      if (info.auto_triggered) {
+        const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms}ms)` : "";
+        flashNotice(
+          info.seamless
+            ? `已无感升级至 ${info.route_label}${rttTxt}`
+            : `已自动切换至 ${info.route_label}${rttTxt}`
+        );
+      }
+      refreshSessionRoutes(false);
+    })
+      .then((fn) => {
+        unlistenSwitched = fn;
+      })
+      .catch(() => {});
+
+    let unlistenAuto: (() => void) | null = null;
+    listen<boolean>("fastdesk-auto-switch-changed", (ev) => {
+      setAutoSwitchBetter(Boolean(ev.payload));
+    })
+      .then((fn) => {
+        unlistenAuto = fn;
+      })
+      .catch(() => {});
+
+    let unlistenOrbState: (() => void) | null = null;
+    listen<{ is_fullscreen: boolean; visible: boolean }>(
+      "fastdesk-orb-state",
+      (ev) => {
+        const p = ev.payload;
+        if (!p) return;
+        lastOrbStateEventTsRef.current = Date.now();
+        const fs = Boolean(p.is_fullscreen);
+        setIsFsInstant(fs);
+        setFsBarVisible(fs ? Boolean(p.visible) : true);
+      }
+    )
+      .then((fn) => {
+        unlistenOrbState = fn;
+      })
+      .catch(() => {});
+
+    let unlistenUnlockStatus: (() => void) | null = null;
+    listen<{ phase?: string; ok: boolean; message: string }>(
+      "fastdesk-unlock-status",
+      (ev) => {
+        const p = ev.payload;
+        if (!p) return;
+        if (p.phase === "unlocking") {
+          flashNotice("正在免密解锁...");
+        } else if (!p.ok) {
+          flashNotice("自动解锁未成功，请手动输入或核对密码");
+        } else {
+          setNotice("");
+        }
+      }
+    )
+      .then((fn) => {
+        unlistenUnlockStatus = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      clearInterval(t);
+      if (menuCloseTimerRef.current) {
+        window.clearTimeout(menuCloseTimerRef.current);
+        menuCloseTimerRef.current = null;
+      }
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (unlistenBetter) unlistenBetter();
+      if (unlistenSwitched) unlistenSwitched();
+      if (unlistenAuto) unlistenAuto();
+      if (unlistenOrbState) unlistenOrbState();
+      if (unlistenUnlockStatus) unlistenUnlockStatus();
+    };
+  }, []);
+
+  // Keep Orb menu state synchronized when native window enters/exits fullscreen
+  useEffect(() => {
+    if (!tel?.active) return;
+    if (menuOpenRef.current) {
+      menuSeqRef.current += 1;
+      if (menuCloseTimerRef.current) {
+        window.clearTimeout(menuCloseTimerRef.current);
+        menuCloseTimerRef.current = null;
+      }
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      menuOpenRef.current = false;
+      setMenuOpen(false);
+      setMenuClosing(false);
+      setSubmenu(null);
+      if (betterOfferRef.current) {
+        syncOverlayBounds(false, true);
+      }
+    }
+  }, [isFsInstant, tel?.is_fullscreen]);
+
+  // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (menuOpen && e.key === "Escape") {
+        e.preventDefault();
+        setControlCenter(false);
+        return;
+      }
+      const modOk = isMacClient
+        ? e.ctrlKey && e.metaKey && !e.altKey
+        : e.ctrlKey && e.altKey && !e.metaKey;
+      if (modOk && e.key >= "1" && e.key <= "9") {
+        const list = (tel?.displays ?? []).filter((d) => d.enabled !== false);
+        const idx = Number(e.key) - 1;
+        if (tel?.stream_engine === "core" && list.length > 1 && idx < list.length) {
+          e.preventDefault();
+          const target = list[idx];
+          if (target && target.id !== tel.active_display_id) {
+            handleSwitchDisplay(target.id, target.name || `屏 ${idx + 1}`);
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen, isMacClient, tel?.displays, tel?.active_display_id, tel?.stream_engine]);
+
+  function cancelHoverIntent() {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }
+
+  function resolveSubmenuSide(): "left" | "right" {
+    const menuEl = menuRef.current;
+    if (menuEl) {
+      const rect = menuEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        return window.innerWidth - rect.right >= 308 ? "right" : "left";
+      }
+    }
+    const barEl = topbarRef.current;
+    const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
+    if (fsNow && barEl) {
+      const rect = barEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        return window.innerWidth - rect.right >= 308 ? "right" : "left";
+      }
+    }
+    return "left";
+  }
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
+    if (fsNow && topbarRef.current) {
+      const barRect = topbarRef.current.getBoundingClientRect();
+      if (barRect.width > 0) {
+        const nextRight = Math.max(12, Math.round(window.innerWidth - barRect.right));
+        setFsMenuRight((cur) => (cur === nextRight ? cur : nextRight));
+      }
+    }
+    const menuEl = menuRef.current;
+    if (menuEl) {
+      const rect = menuEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        const nextSide = window.innerWidth - rect.right >= 308 ? "right" : "left";
+        setSubmenuSide((cur) => (cur === nextSide ? cur : nextSide));
+      }
+    }
+  }, [menuOpen, isFsInstant, tel?.is_fullscreen, fsMenuRight]);
+
+  async function setControlCenter(
+    open: boolean,
+    initialSubmenu: SubmenuKey = null,
+    immediate = false
+  ) {
+    const seq = ++menuSeqRef.current;
+    cancelHoverIntent();
+    if (menuCloseTimerRef.current) {
+      window.clearTimeout(menuCloseTimerRef.current);
+      menuCloseTimerRef.current = null;
+    }
+    if (open) {
+      const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
+      if (fsNow && topbarRef.current) {
+        const barRect = topbarRef.current.getBoundingClientRect();
+        if (barRect.width > 0) {
+          const nextRight = Math.max(12, Math.round(window.innerWidth - barRect.right));
+          setFsMenuRight(nextRight);
+          setSubmenuSide(nextRight >= 308 ? "right" : "left");
+        }
+      } else {
+        setFsMenuRight(null);
+        setSubmenuSide("left");
+      }
+      setMenuClosing(false);
+      setSubmenuTop(0);
+      if (!tel?.host_os || tel.host_os === "windows") {
+        refreshRemoteDpi();
+      }
+      refreshSessionRoutes(initialSubmenu === "network");
+      await syncOverlayBounds(true, false);
+      if (seq !== menuSeqRef.current) return;
+      requestAnimationFrame(() => {
+        if (seq !== menuSeqRef.current) return;
+        menuOpenRef.current = true;
+        setMenuOpen(true);
+        setSubmenu(initialSubmenu);
+      });
+    } else {
+      if (immediate || !menuOpenRef.current) {
+        menuOpenRef.current = false;
+        setMenuClosing(false);
+        setMenuOpen(false);
+        setSubmenu(null);
+        await syncOverlayBounds(false, Boolean(betterOfferRef.current));
+        return;
+      }
+      menuOpenRef.current = false;
+      setMenuClosing(true);
+      menuCloseTimerRef.current = window.setTimeout(() => {
+        menuCloseTimerRef.current = null;
+        if (seq !== menuSeqRef.current) return;
+        setMenuOpen(false);
+        setMenuClosing(false);
+        setSubmenu(null);
+        syncOverlayBounds(false, Boolean(betterOfferRef.current));
+      }, 140);
+    }
+  }
+
+  function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
+    cancelHoverIntent();
+    setSubmenuSide(resolveSubmenuSide());
+    const maxBottom = 560;
+    const h =
+      key === "quality" && proCodecOpen
+        ? 516
+        : key === "screen" && showDisplayManager
+        ? 556
+        : SUBMENU_HEIGHT[key];
+    const desired = Math.max(0, el.offsetTop - 4);
+    const clamped = Math.max(0, Math.min(desired, maxBottom - h));
+    setSubmenuTop(clamped);
+    setSubmenu(key);
+  }
+
+  function scheduleSubmenuAt(
+    key: SubmenuKey,
+    el: HTMLElement | null,
+    onOpen?: () => void
+  ) {
+    cancelHoverIntent();
+    if (key === submenu) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (!menuOpenRef.current) return;
+      if (key && el) {
+        openSubmenuAt(key, el);
+        onOpen?.();
+      } else {
+        setSubmenu(null);
+      }
+    }, 130);
+  }
+
+  function toggleShowHud() {
+    const next = !showHud;
+    setShowHud(next);
+    showHudRef.current = next;
+    try {
+      localStorage.setItem("fastdesk_show_hud", String(next));
+    } catch {}
+    invoke("set_hud_prefs", { showHud: next }).catch(() => {});
+  }
+
+  function handleHudOpacityChange(nextPct: number) {
+    const clamped = Math.max(20, Math.min(100, Math.round(nextPct)));
+    setHudOpacity(clamped);
+    hudOpacityRef.current = clamped;
+    try {
+      localStorage.setItem("fastdesk_hud_opacity", String(clamped));
+    } catch {}
+    if (!showHudRef.current) {
+      setShowHud(true);
+      showHudRef.current = true;
+      try {
+        localStorage.setItem("fastdesk_show_hud", "true");
+      } catch {}
+      invoke("set_hud_prefs", {
+        showHud: true,
+        opacity: clamped / 100,
+      }).catch(() => {});
+    } else {
+      invoke("set_hud_prefs", { opacity: clamped / 100 }).catch(() => {});
+    }
+  }
+
+  async function pushStreamOptions(patch: {
+    chroma444?: boolean;
+    virtualDisplay?: boolean;
+    privacyScreen?: boolean;
+    showHud?: boolean;
+    audioMuted?: boolean;
+    mouseMode?: MouseMode;
+    keymapMode?: KeymapMode;
+    hideLocalCursor?: boolean;
+  }) {
+    const prev = {
+      chroma444,
+      virtualDisplay,
+      privacyScreen,
+      showHud,
+      muted,
+      mouseMode,
+      keymapMode,
+      hideLocalCursor,
+    };
+    const nextChroma = patch.chroma444 ?? chroma444;
+    const nextV = patch.virtualDisplay ?? virtualDisplay;
+    const nextP = patch.privacyScreen ?? privacyScreen;
+    const nextHud = patch.showHud ?? showHud;
+    const nextMuted = patch.audioMuted ?? muted;
+    const nextM = patch.mouseMode ?? mouseMode;
+    const nextK = patch.keymapMode ?? keymapMode;
+    const nextHideCursor = patch.hideLocalCursor ?? hideLocalCursor;
+
+    if (patch.audioMuted !== undefined) markPending("audio", 1000);
+    if (
+      patch.privacyScreen !== undefined ||
+      patch.virtualDisplay !== undefined ||
+      patch.chroma444 !== undefined
+    ) {
+      markPending("display", 1000);
+    }
+    if (patch.hideLocalCursor !== undefined) {
+      markPending("cursor", 1000);
+      try {
+        localStorage.setItem("fastdesk_hide_local_cursor", String(nextHideCursor));
+      } catch {}
+    }
+
+    setChroma444(nextChroma);
+    setVirtualDisplay(nextV);
+    setPrivacyScreen(nextP);
+    setShowHud(nextHud);
+    setMuted(nextMuted);
+    setMouseMode(nextM);
+    setKeymapMode(nextK);
+    setHideLocalCursor(nextHideCursor);
+    try {
+      await invoke("update_stream_options", {
+        keymapMode: nextK,
+        mouseMode: nextM,
+        privacyScreen: nextP,
+        virtualDisplay: nextV,
+        chroma444: nextChroma,
+        showHud: nextHud,
+        audioMuted: nextMuted,
+        hideLocalCursor: nextHideCursor,
+      });
+    } catch (e) {
+      if (patch.audioMuted !== undefined) clearPending("audio");
+      if (
+        patch.privacyScreen !== undefined ||
+        patch.virtualDisplay !== undefined ||
+        patch.chroma444 !== undefined
+      ) {
+        clearPending("display");
+      }
+      if (patch.hideLocalCursor !== undefined) {
+        clearPending("cursor");
+        try {
+          localStorage.setItem(
+            "fastdesk_hide_local_cursor",
+            String(prev.hideLocalCursor)
+          );
+        } catch {}
+      }
+      setChroma444(prev.chroma444);
+      setVirtualDisplay(prev.virtualDisplay);
+      setPrivacyScreen(prev.privacyScreen);
+      setShowHud(prev.showHud);
+      setMuted(prev.muted);
+      setMouseMode(prev.mouseMode);
+      setKeymapMode(prev.keymapMode);
+      setHideLocalCursor(prev.hideLocalCursor);
+      flashNotice(`设置失败: ${String(e)}`);
+    }
+  }
+
+  async function pushWindowOptions(patch: {
+    scaleMode?: ScaleMode;
+    alwaysOnTop?: boolean;
+    miniMode?: boolean;
+    readOnly?: boolean;
+    fsPinTopbar?: boolean;
+    hostMuted?: boolean;
+    autoLock?: boolean;
+  }) {
+    const prev = { scaleMode, alwaysOnTop, miniMode, readOnly, fsPinTopbar, hostMuted, autoLock };
+    const nextScale = patch.scaleMode ?? scaleMode;
+    const nextTop = patch.alwaysOnTop ?? alwaysOnTop;
+    const nextMini = patch.miniMode ?? miniMode;
+    const nextRO = patch.readOnly ?? readOnly;
+    const nextPin = patch.fsPinTopbar ?? fsPinTopbar;
+    const nextHM = patch.hostMuted ?? hostMuted;
+    const nextAL = patch.autoLock ?? autoLock;
+    if (patch.hostMuted !== undefined) {
+      markPending("hostAudio", 1000);
+    }
+    if (
+      patch.scaleMode !== undefined ||
+      patch.alwaysOnTop !== undefined ||
+      patch.miniMode !== undefined ||
+      patch.readOnly !== undefined ||
+      patch.fsPinTopbar !== undefined ||
+      patch.autoLock !== undefined
+    ) {
+      markPending("window", 1000);
+    }
+    setScaleMode(nextScale);
+    setAlwaysOnTop(nextTop);
+    setMiniMode(nextMini);
+    setReadOnly(nextRO);
+    setFsPinTopbar(nextPin);
+    setHostMuted(nextHM);
+    setAutoLock(nextAL);
+    try {
+      await invoke("update_window_options", {
+        scaleMode: nextScale,
+        alwaysOnTop: nextTop,
+        miniMode: nextMini,
+        readOnly: nextRO,
+        fsPinTopbar: nextPin,
+        hostMuted: patch.hostMuted !== undefined ? nextHM : null,
+        autoLockOnDisconnect: patch.autoLock !== undefined ? nextAL : null,
+      });
+    } catch (e) {
+      clearPending("window");
+      clearPending("hostAudio");
+      setScaleMode(prev.scaleMode);
+      setAlwaysOnTop(prev.alwaysOnTop);
+      setMiniMode(prev.miniMode);
+      setReadOnly(prev.readOnly);
+      setFsPinTopbar(prev.fsPinTopbar);
+      setHostMuted(prev.hostMuted);
+      setAutoLock(prev.autoLock);
+      flashNotice(`操作失败: ${String(e)}`);
+    }
+  }
+
+  async function applyStreamReconfigure(patch: {
+    res?: string;
+    fpsVal?: number;
+    bitrateVal?: number;
+    chroma?: boolean;
+    virt?: boolean;
+    displayModeVal?: DisplayMode;
+    fecGroupSizeVal?: number;
+    preferredCodecVal?: string;
+    chromaProfileVal?: string;
+    colorFullRangeVal?: boolean;
+    vfrEnabledVal?: boolean;
+  }) {
+    if (reconfiguring) return;
+    const prev = {
+      resKey,
+      fps,
+      bitrateKbps,
+      chroma444,
+      virtualDisplay,
+      privacyScreen,
+      displayMode,
+      screenLabel,
+      fecGroupSize,
+      preferredCodec,
+      chromaProfile,
+      colorFullRange,
+      vfrEnabled,
+    };
+    const targetRes = patch.res ?? resKey;
+    const targetFps = patch.fpsVal ?? fps;
+    const targetBitrate = patch.bitrateVal ?? bitrateKbps;
+    const targetChroma = patch.chroma ?? chroma444;
+    const targetMode: DisplayMode =
+      patch.displayModeVal ??
+      (patch.virt !== undefined
+        ? patch.virt
+          ? displayMode === "virtual_extended"
+            ? "virtual_extended"
+            : "super_screen"
+          : "physical_privacy"
+        : displayMode);
+    const targetVirt = usesVirtualDisplay(targetMode);
+    const targetPriv = hidesPhysicalDisplays(targetMode);
+    const targetFec = patch.fecGroupSizeVal ?? fecGroupSize;
+    const targetCodec = patch.preferredCodecVal ?? preferredCodec;
+    const targetChromaProfile = patch.chromaProfileVal ?? chromaProfile;
+    const targetFullRange = patch.colorFullRangeVal ?? colorFullRange;
+    const targetVfr = patch.vfrEnabledVal ?? vfrEnabled;
+    const isProPatch =
+      patch.fecGroupSizeVal !== undefined ||
+      patch.preferredCodecVal !== undefined ||
+      patch.chromaProfileVal !== undefined ||
+      patch.colorFullRangeVal !== undefined ||
+      patch.vfrEnabledVal !== undefined;
+
+    markPending("display", 4000);
+    if (isProPatch) markPending("proCodec", 3000);
+    setResKey(targetRes);
+    setFps(targetFps);
+    setBitrateKbps(targetBitrate);
+    setChroma444(targetChroma);
+    setDisplayMode(targetMode);
+    setVirtualDisplay(targetVirt);
+    setPrivacyScreen(targetPriv);
+    setScreenLabel(displayModeLabel(targetMode));
+    setFecGroupSize(targetFec);
+    setPreferredCodec(targetCodec);
+    setChromaProfile(targetChromaProfile);
+    setColorFullRange(targetFullRange);
+    setVfrEnabled(targetVfr);
+    setReconfiguring(true);
+
+    let w = 0;
+    let h = 0;
+    if (targetRes !== "match") {
+      const parts = targetRes.split("x").map(Number);
+      w = parts[0] || 2560;
+      h = parts[1] || 1600;
+    }
+
+    try {
+      const invokePayload: Record<string, unknown> = {
+        width: w,
+        height: h,
+        fps: targetFps,
+        bitrateKbps: targetBitrate,
+        chroma444: targetChroma,
+        virtualDisplay: targetVirt,
+        displayMode: targetMode,
+      };
+      if (patch.fecGroupSizeVal !== undefined) {
+        invokePayload.fecGroupSize = patch.fecGroupSizeVal;
+      }
+      if (patch.preferredCodecVal !== undefined) {
+        invokePayload.preferredCodec = patch.preferredCodecVal;
+      }
+      if (patch.chromaProfileVal !== undefined) {
+        invokePayload.chromaProfile = patch.chromaProfileVal;
+      }
+      if (patch.colorFullRangeVal !== undefined) {
+        invokePayload.colorFullRange = patch.colorFullRangeVal;
+      }
+      if (patch.vfrEnabledVal !== undefined) {
+        invokePayload.vfrEnabled = patch.vfrEnabledVal;
+      }
+
+      const result = await invoke<{
+        width?: number;
+        height?: number;
+        fps?: number;
+        display_mode?: DisplayMode;
+        dpi_percent?: number | null;
+        fec_group_size?: number;
+        preferred_codec?: string;
+        chroma_profile?: string;
+        color_full_range?: boolean;
+        vfr_enabled?: boolean;
+        requires_reconnect?: boolean;
+      }>("reconfigure_stream", invokePayload);
+      const appliedMode = result?.display_mode ?? targetMode;
+      markPending("display", 1000);
+      if (isProPatch) markPending("proCodec", 1000);
+      setDisplayMode(appliedMode);
+      setVirtualDisplay(usesVirtualDisplay(appliedMode));
+      setPrivacyScreen(hidesPhysicalDisplays(appliedMode));
+      setScreenLabel(displayModeLabel(appliedMode));
+      if (typeof result?.fec_group_size === "number") {
+        setFecGroupSize(result.fec_group_size);
+      }
+      if (typeof result?.preferred_codec === "string" && result.preferred_codec) {
+        setPreferredCodec(result.preferred_codec);
+      }
+      if (typeof result?.chroma_profile === "string" && result.chroma_profile) {
+        setChromaProfile(result.chroma_profile);
+      }
+      if (typeof result?.color_full_range === "boolean") {
+        setColorFullRange(result.color_full_range);
+      }
+      if (typeof result?.vfr_enabled === "boolean") {
+        setVfrEnabled(result.vfr_enabled);
+      }
+      if (typeof result?.dpi_percent === "number" && result.dpi_percent >= 100) {
+        setDpiPct(result.dpi_percent);
+      } else if (isWindowsHost && !isProPatch) {
+        refreshRemoteDpi();
+      }
+      if (result?.requires_reconnect === true) {
+        flashNotice("已保存，重连后生效");
+      } else if (patch.fecGroupSizeVal !== undefined) {
+        const fecLbl =
+          targetFec === 0
+            ? "关闭"
+            : targetFec === 8
+            ? "轻度"
+            : targetFec === 2
+            ? "强"
+            : "均衡";
+        flashNotice(`抗丢包 FEC：${fecLbl}`);
+      } else if (patch.vfrEnabledVal !== undefined) {
+        flashNotice(targetVfr ? "已开启静止降帧 (VFR)" : "已关闭静止降帧 (VFR)");
+      } else if (
+        patch.preferredCodecVal !== undefined ||
+        patch.chromaProfileVal !== undefined ||
+        patch.colorFullRangeVal !== undefined
+      ) {
+        flashNotice("编解码偏好已更新");
+      } else if (patch.displayModeVal) {
+        if (appliedMode === "physical_privacy" && prev.displayMode === "physical") {
+          flashNotice("已开启远端物理屏防窥黑幕");
+        } else if (appliedMode === "physical" && prev.displayMode === "physical_privacy") {
+          flashNotice("已关闭远端防窥黑幕（物理屏亮屏）");
+        } else if (appliedMode === "physical_privacy") {
+          flashNotice("已切换至 物理屏（防窥黑幕已开启）");
+        } else {
+          flashNotice(`已切换至 ${displayModeLabel(appliedMode)}`);
+        }
+      } else {
+        flashNotice(
+          `已切换 ${targetRes === "match" ? "匹配本机" : targetRes} · ${targetFps}Hz`
+        );
+      }
+    } catch (e) {
+      clearPending("display");
+      if (isProPatch) clearPending("proCodec");
+      setResKey(prev.resKey);
+      setFps(prev.fps);
+      setBitrateKbps(prev.bitrateKbps);
+      setChroma444(prev.chroma444);
+      setDisplayMode(prev.displayMode);
+      setVirtualDisplay(prev.virtualDisplay);
+      setPrivacyScreen(prev.privacyScreen);
+      setScreenLabel(prev.screenLabel);
+      setFecGroupSize(prev.fecGroupSize);
+      setPreferredCodec(prev.preferredCodec);
+      setChromaProfile(prev.chromaProfile);
+      setColorFullRange(prev.colorFullRange);
+      setVfrEnabled(prev.vfrEnabled);
+      flashNotice(`切换失败: ${String(e)}`);
+    } finally {
+      setReconfiguring(false);
+    }
+  }
+
+  async function handleSwitchDisplay(displayId: string, _label?: string) {
+    if (switchingDisplayId || reconfiguring) return;
+    markPending("activeDisplay", 1200);
+    setOptimisticDisplayId(displayId);
+    setSwitchingDisplayId(displayId);
+    try {
+      await invoke("switch_remote_display", { displayId });
+    } catch (e) {
+      clearPending("activeDisplay");
+      setOptimisticDisplayId(null);
+      flashNotice(`切换显示器失败: ${String(e)}`);
+    } finally {
+      setSwitchingDisplayId(null);
+    }
+  }
+
+  async function handleToggleAuxWindow(displayId: string, label?: string) {
+    if (openingAuxId) return;
+    const alreadyOpen = (tel?.open_aux_display_ids ?? []).includes(displayId);
+    setOpeningAuxId(displayId);
+    try {
+      if (alreadyOpen) {
+        await invoke("close_aux_display_window", { displayId });
+        flashNotice(`已关闭独立窗口 · ${label || displayId}`);
+      } else {
+        await invoke("open_aux_display_window", { displayId });
+        flashNotice(`已在新窗口同步打开 · ${label || displayId}`);
+      }
+    } catch (e) {
+      flashNotice(`独立窗口操作失败: ${String(e)}`);
+    } finally {
+      setOpeningAuxId(null);
+    }
+  }
+
+  async function handleSetDisplayEnabled(
+    displayId: string,
+    enabled: boolean,
+    label?: string
+  ) {
+    if (togglingDisplayId || reconfiguring) return;
+    setTogglingDisplayId(displayId);
+    markPending("display", 3500);
+    try {
+      await invoke("set_remote_display_enabled", { displayId, enabled });
+      markPending("display", 800);
+      flashNotice(
+        enabled
+          ? `已开启显示器 · ${label || displayId}`
+          : `已关闭显示器 · ${label || displayId}`
+      );
+    } catch (e) {
+      clearPending("display");
+      flashNotice(`${enabled ? "开启" : "关闭"}失败: ${String(e)}`);
+    } finally {
+      setTogglingDisplayId(null);
+    }
+  }
+
+  async function applyRemoteDpi(percent: number) {
+    const prev = dpiPct;
+    setDpiPct(percent);
+    try {
+      const res = await invoke<{ ok: boolean; percent: number }>(
+        "set_remote_display_scale",
+        { percent }
+      );
+      if (res?.percent) setDpiPct(res.percent);
+      flashNotice(`远端缩放已设为 ${percent}%`);
+    } catch (e) {
+      setDpiPct(prev);
+      flashNotice(`缩放修改失败: ${String(e)}`);
+    }
+  }
+
+  async function disconnect() {
+    menuSeqRef.current += 1;
+    if (menuCloseTimerRef.current) {
+      window.clearTimeout(menuCloseTimerRef.current);
+      menuCloseTimerRef.current = null;
+    }
+    menuOpenRef.current = false;
+    setMenuOpen(false);
+    setMenuClosing(false);
+    setSubmenu(null);
+    await invoke("close_stream_window");
+  }
+
+  function onDragStart(e: React.MouseEvent) {
+    if (e.button !== 0 || tel?.is_fullscreen) return;
+    dragOrigin.current = { x: e.screenX, y: e.screenY };
+    let ended = false;
+    invoke("set_topbar_dragging", { dragging: true }).catch(() => {});
+    const onMove = (ev: MouseEvent) => {
+      if (!dragOrigin.current || ended) return;
+      const dx = ev.screenX - dragOrigin.current.x;
+      const dy = ev.screenY - dragOrigin.current.y;
+      if (dx !== 0 || dy !== 0) {
+        dragOrigin.current = { x: ev.screenX, y: ev.screenY };
+        invoke("move_stream_window", { dx, dy }).catch(() => {});
+      }
+    };
+    const onEnd = () => {
+      if (ended) return;
+      ended = true;
+      dragOrigin.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onEnd);
+      window.removeEventListener("blur", onEnd);
+      invoke("set_topbar_dragging", { dragging: false }).catch(() => {});
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onEnd);
+    window.addEventListener("blur", onEnd);
+  }
+
+  const isFs = isFsInstant ?? Boolean(tel?.is_fullscreen);
+  const isWindowsHost = !tel?.host_os || tel.host_os === "windows";
+  const canVirtualDisplay = tel?.supports_virtual_display ?? isWindowsHost;
+  const canPrivacyScreen = tel?.supports_privacy_screen ?? isWindowsHost;
+  const isCoreEngine = tel?.stream_engine !== "apollo";
+  const allRemoteDisplays = tel?.displays ?? [];
+  const remoteDisplays = allRemoteDisplays.filter((d) => d.enabled !== false);
+  const inactiveDisplays = allRemoteDisplays.filter((d) => d.enabled === false);
+  const activeDisplayId =
+    isPending("activeDisplay") && optimisticDisplayId
+      ? optimisticDisplayId
+      : tel?.active_display_id || "";
+  const openAuxSet = new Set(tel?.open_aux_display_ids ?? []);
+  const showMultiMonitorTabs = isCoreEngine && remoteDisplays.length > 1;
+  const showDisplayManager =
+    isCoreEngine &&
+    (remoteDisplays.length > 1 ||
+      (isWindowsHost && displayMode !== "super_screen" && inactiveDisplays.length > 0));
+  const isSuperMode = canVirtualDisplay && displayMode === "super_screen";
+  const isPhysicalMode =
+    canVirtualDisplay &&
+    (displayMode === "physical" || displayMode === "physical_privacy");
+  const isVirtualExtMode = canVirtualDisplay && displayMode === "virtual_extended";
+  const shieldLit =
+    isSuperMode ||
+    (isPhysicalMode && displayMode === "physical_privacy") ||
+    (!canVirtualDisplay && privacyScreen);
+  const activeResDisplay =
+    tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
+  const isRelayLink = tel?.link_mode === "relay" || activeRouteKind === "p2p_relay";
+  const topbarRouteBadge = (() => {
+    const rk = tel?.active_route_kind || activeRouteKind;
+    const lm = tel?.link_mode || "";
+    if (rk === "lan_direct") {
+      return "局域网";
+    }
+    if (rk === "p2p_direct") {
+      if (lm === "relay") return "加密中继";
+      if (lm === "lan") return "局域网";
+      return "P2P 直连";
+    }
+    if (rk === "tailscale") {
+      if (lm === "relay") return "Tailscale 中继";
+      return "Tailscale";
+    }
+    if (rk === "p2p_relay" || lm === "relay") {
+      return "加密中继";
+    }
+    if (tel?.active_route_label && tel.active_route_label.trim().length > 0) {
+      return tel.active_route_label.trim();
+    }
+    return lm === "lan" ? "局域网" : "P2P 直连";
+  })();
+  const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms}ms` : "--ms";
+  const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
+  const proCodecTag = (() => {
+    const chromaRaw = (tel?.chroma || "").toUpperCase();
+    const codecPart =
+      preferredCodec === "av1"
+        ? "AV1"
+        : preferredCodec === "h264"
+        ? "H.264"
+        : preferredCodec === "hevc"
+        ? "HEVC"
+        : chromaRaw.includes("AV1")
+        ? "AV1"
+        : chromaRaw.includes("264") || chromaRaw.includes("AVC")
+        ? "H.264"
+        : "HEVC";
+    const depthPart =
+      codecPart === "H.264"
+        ? "8b"
+        : chromaProfile.endsWith("_10")
+        ? "10b"
+        : chromaProfile.endsWith("_8")
+        ? "8b"
+        : chromaRaw.includes("10")
+        ? "10b"
+        : "8b";
+    return `${codecPart} ${depthPart}`;
+  })();
+
+  // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
+  if (!tel || !tel.active) {
+    return null;
+  }
+
+  const fsCapsuleVisible = fsBarVisible || menuOpen || Boolean(betterRouteOffer);
+
+  const topbarElement = (
+    <div
+      ref={topbarRef}
+      className={`stream-topbar ${
+        isFs
+          ? `fs-capsule ${fsCapsuleVisible ? "fs-shown" : "fs-hidden"}`
+          : ""
+      }`}
+      onMouseEnter={
+        isFs
+          ? undefined
+          : () => invoke("set_topbar_hover", { hovered: true }).catch(() => {})
+      }
+      onMouseLeave={
+        isFs
+          ? undefined
+          : () => invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+      }
+    >
+      <div className="topbar-left">
+        <span className="topbar-host">{tel?.host_name || "LAPTOP"}</span>
+        {!isCoreEngine && (
+          <span
+            className="topbar-link-pill fd-mono"
+            title="Apollo 兼容内核"
+          >
+            Apollo
+          </span>
+        )}
+
+          <div className="topbar-vdiv" />
+
+          <button
+            className={`topbar-display-pill ${
+              menuOpen && submenu === "screen" ? "active" : ""
+            }`}
+            title={
+              isWindowsHost
+                ? "调整远端分辨率、缩放百分比与输出屏"
+                : "调整远端显示分辨率"
+            }
+            onClick={() =>
+              menuOpen && submenu === "screen"
+                ? setControlCenter(false)
+                : setControlCenter(true, "screen")
+            }
+          >
+            <Monitor size={12.5} strokeWidth={1.75} />
+            <span className="fd-mono topbar-pill-text">
+              {canVirtualDisplay && (
+                <span className="topbar-pill-extra">{screenLabel} · </span>
+              )}
+              {activeResDisplay}
+              {isWindowsHost && (
+                <span className="topbar-pill-extra"> · {dpiPct}%</span>
+              )}
+            </span>
+          </button>
+
+          {showMultiMonitorTabs && (() => {
+            const shownDisplays = remoteDisplays.slice(0, 4);
+            const openAuxDisplay =
+              remoteDisplays.find((d) => openAuxSet.has(d.id)) ?? null;
+            const otherDisplay =
+              remoteDisplays.find((d) => d.id !== activeDisplayId) ?? null;
+            const popTarget = openAuxDisplay ?? otherDisplay;
+            const hasAuxOpen = openAuxSet.size > 0;
+            const popTargetIdx = popTarget
+              ? remoteDisplays.findIndex((d) => d.id === popTarget.id)
+              : -1;
+            const popTargetLabel = popTarget
+              ? popTarget.name || `显示器 ${popTargetIdx + 1}`
+              : "另一屏幕";
+            return (
+              <div className="topbar-mon-strip">
+                <LiquidTabs
+                  size="xs"
+                  className="topbar-mon-lg-tabs"
+                  ariaLabel="远端显示器切换"
+                  activeId={activeDisplayId}
+                  items={shownDisplays.map((disp, idx) => {
+                    const shortLbl = disp.is_virtual ? "虚拟" : `屏${idx + 1}`;
+                    const fullLbl = disp.name || `显示器 ${idx + 1}`;
+                    const shortcutHint = isMacClient
+                      ? `⌃⌘${idx + 1}`
+                      : `Ctrl+Alt+${idx + 1}`;
+                    return {
+                      id: disp.id,
+                      label: shortLbl,
+                      title: `${fullLbl} (${disp.width}×${disp.height}) · 切换快捷键 ${shortcutHint}`,
+                      disabled: Boolean(switchingDisplayId) || reconfiguring,
+                    };
+                  })}
+                  onSelect={(id) => {
+                    if (id === activeDisplayId) return;
+                    const idx = shownDisplays.findIndex((d) => d.id === id);
+                    const disp = shownDisplays[idx];
+                    handleSwitchDisplay(id, disp?.name || `显示器 ${idx + 1}`);
+                  }}
+                />
+                {popTarget && (
+                  <button
+                    type="button"
+                    className={`topbar-mon-pop-fixed ${hasAuxOpen ? "open" : ""}`}
+                    disabled={Boolean(openingAuxId)}
+                    title={
+                      hasAuxOpen
+                        ? `关闭 ${popTargetLabel} 的独立同步窗口`
+                        : `在新窗口同时打开 ${popTargetLabel}（双窗口看多屏）`
+                    }
+                    onClick={() => handleToggleAuxWindow(popTarget.id, popTargetLabel)}
+                  >
+                    <AppWindow size={11.5} strokeWidth={1.85} />
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
+          {readOnly && (
+            <button
+              className="topbar-link-pill readonly"
+              style={{ border: "none", cursor: "pointer" }}
+              title="点击关闭只读模式"
+              onClick={() => pushWindowOptions({ readOnly: false })}
+            >
+              只读
+            </button>
+          )}
+        </div>
+
+        <div className="topbar-drag-fill" onMouseDown={onDragStart}>
+          {notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
+            <span className="topbar-shortcut-flash">
+              {switchingRoute
+                ? "正在后台预热并切换链路..."
+                : reconfiguring
+                ? "正在重协商画面..."
+                : notice || tel?.last_shortcut}
+            </span>
+          ) : (
+            <button
+              className={`topbar-status-mid topbar-route-trigger ${
+                isRelayLink ? "relay" : ""
+              } ${menuOpen && submenu === "network" ? "active" : ""}`}
+              title="点击查看全部链路延迟并实时切换"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() =>
+                menuOpen && submenu === "network"
+                  ? setControlCenter(false)
+                  : setControlCenter(true, "network")
+              }
+            >
+              <SignalBarsIcon relay={isRelayLink} />
+              <span className="topbar-route-label">{topbarRouteBadge}</span>
+              <span className="topbar-rtt-slot fd-mono">{topbarRttText}</span>
+              <span className="topbar-time-slot fd-mono">
+                {formatDuration(tel?.elapsed_secs ?? 0)}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="topbar-right">
+          {canPrivacyScreen && (
+            <button
+              className={`topbar-icon-btn ${shieldLit ? "active" : ""} ${
+                isSuperMode ? "shield-steady" : ""
+              } ${shieldLockedPulse ? "shield-pulse" : ""}`}
+              title={
+                isSuperMode
+                  ? "超级屏已自带远端物理屏防窥熄灭"
+                  : isPhysicalMode
+                  ? displayMode === "physical_privacy"
+                    ? "物理屏防窥黑幕已开启（点击恢复远端屏幕亮屏）"
+                    : "点击开启远端物理屏防窥黑幕"
+                  : isVirtualExtMode
+                  ? "虚拟扩展屏下物理屏保持亮屏（点击切换至超级屏并开启防窥）"
+                  : privacyScreen
+                  ? "防窥隐私屏已开启"
+                  : "开启防窥隐私屏"
+              }
+              onClick={() => {
+                if (isSuperMode) {
+                  setShieldLockedPulse(true);
+                  window.setTimeout(() => setShieldLockedPulse(false), 260);
+                  return;
+                }
+                if (isPhysicalMode) {
+                  applyStreamReconfigure({
+                    displayModeVal:
+                      displayMode === "physical_privacy"
+                        ? "physical"
+                        : "physical_privacy",
+                  });
+                  return;
+                }
+                if (isVirtualExtMode) {
+                  applyStreamReconfigure({ displayModeVal: "super_screen" });
+                  return;
+                }
+                pushStreamOptions({ privacyScreen: !privacyScreen });
+              }}
+            >
+              <Shield size={14} strokeWidth={1.75} />
+            </button>
+          )}
+
+          <button
+            className={`topbar-icon-btn ${muted ? "active" : ""}`}
+            title={muted ? "取消本地声音静音" : "静音远端输出声音"}
+            onClick={() => pushStreamOptions({ audioMuted: !muted })}
+          >
+            {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
+          </button>
+
+          {(tel?.mini_mode || miniMode) ? (
+            <button
+              className="topbar-icon-btn active"
+              title="退出小窗模式，恢复标准窗口"
+              onClick={() => pushWindowOptions({ miniMode: false })}
+            >
+              <Maximize2 size={14} />
+            </button>
+          ) : (
+            <button
+              className="topbar-icon-btn"
+              title={
+                isFs
+                  ? `退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+                  : `进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+              }
+              onClick={() => invoke("toggle_fullscreen")}
+            >
+              {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
+
+          <button
+            className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
+            onClick={() => setControlCenter(!menuOpen)}
+          >
+            <SlidersHorizontal size={13} />
+            <span className="topbar-cc-label">控制中心</span>
+          </button>
+
+          {isFs && (
+            <button
+              className="topbar-icon-btn"
+              title="退出远控"
+              onClick={disconnect}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+  );
+
+  return (
+    <div className="stream-overlay-root">
+      {/* Unified 38px Window Toolbar / Centered Floating Fullscreen Capsule */}
+      {isFs ? (
+        <div
+          className={`fs-capsule-hitwrap ${
+            fsCapsuleVisible ? "fs-shown" : "fs-hidden"
+          }`}
+          onMouseEnter={() =>
+            invoke("set_topbar_hover", { hovered: true }).catch(() => {})
+          }
+          onMouseLeave={() =>
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+          }
+        >
+          {topbarElement}
+        </div>
+      ) : (
+        topbarElement
+      )}
+
+      {/* Better-Route Recovery Upgrade Banner (shown when faster LAN/P2P/Direct becomes available) */}
+      {!menuOpen && betterRouteOffer && (
+        <div
+          className="route-upgrade-wrap"
+          onMouseEnter={() =>
+            invoke("set_topbar_hover", { hovered: true }).catch(() => {})
+          }
+          onMouseLeave={() =>
+            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+          }
+        >
+          <div className="route-upgrade-banner">
+            <div className="route-upgrade-info">
+              <span className="route-upgrade-dot" />
+              <div className="route-upgrade-copy">
+                <span className="route-upgrade-title">
+                  发现更优链路：
+                  <strong>
+                    {betterRouteOffer.route_label}
+                    {betterRouteOffer.rtt_ms != null
+                      ? ` · ${betterRouteOffer.rtt_ms}ms`
+                      : ""}
+                  </strong>
+                </span>
+                <span className="route-upgrade-sub fd-mono">
+                  当前 {betterRouteOffer.current_label}
+                  {betterRouteOffer.current_rtt_ms != null
+                    ? ` ${betterRouteOffer.current_rtt_ms}ms`
+                    : ""}
+                </span>
+              </div>
+            </div>
+            <div className="route-upgrade-actions">
+              <button
+                className="route-upgrade-btn primary"
+                disabled={Boolean(switchingRoute)}
+                onClick={() =>
+                  handleSwitchRoute(
+                    betterRouteOffer.route_kind,
+                    betterRouteOffer.route_label
+                  )
+                }
+              >
+                <Zap size={11.5} />
+                <span>立即切换</span>
+              </button>
+              <button
+                className="route-upgrade-btn"
+                disabled={Boolean(switchingRoute)}
+                title="开启自动切换并立即升级到该链路"
+                onClick={() => handleToggleAutoSwitch(true, betterRouteOffer)}
+              >
+                <span>自动切换</span>
+              </button>
+              <button
+                className="route-upgrade-close"
+                title="本次会话暂不提示该链路"
+                onClick={dismissBetterRouteOffer}
+              >
+                <X size={12.5} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Control Center Dropdown Popover */}
+      {menuOpen && (
+        <div
+          className={`cc-backdrop ${menuClosing ? "closing" : ""}`}
+          onClick={() => setControlCenter(false)}
+        >
+          <div
+            className={`cc-menu-wrap ${isFs ? "fs-wrap" : ""} ${
+              menuClosing ? "closing" : ""
+            }`}
+            style={
+              isFs && fsMenuRight != null ? { right: `${fsMenuRight}px` } : undefined
+            }
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Smart Right-First / Left-Fallback Cascading Submenu */}
+            {submenu === "network" && (
+              <div
+                className={`cc-submenu cc-submenu-wide side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="network"
+              >
+                <div className="cc-section-head-row">
+                  <span className="cc-section-label" style={{ padding: 0 }}>
+                    网络链路
+                  </span>
+                  <button
+                    className="cc-inline-refresh"
+                    disabled={probingRoutes}
+                    onClick={() => refreshSessionRoutes(true)}
+                  >
+                    <RefreshCw
+                      size={11}
+                      className={probingRoutes ? "fd-spin" : ""}
+                    />
+                    <span>{probingRoutes ? "测速中" : "测速"}</span>
+                  </button>
+                </div>
+
+                {sessionRoutes.length === 0 ? (
+                  <div className="cc-route-empty">正在检测可用链路...</div>
+                ) : (
+                  sessionRoutes.map((r) => {
+                    const isCurrent = activeRouteKind === r.kind;
+                    const isBusy = switchingRoute === r.kind;
+                    return (
+                      <button
+                        key={r.id}
+                        className={`cc-route-item ${isCurrent ? "active" : ""} ${
+                          !r.available ? "disabled" : ""
+                        }`}
+                        disabled={!r.available || isCurrent || Boolean(switchingRoute)}
+                        onClick={async () => {
+                          betterOfferRef.current = null;
+                          setBetterRouteOffer(null);
+                          await setControlCenter(false);
+                          handleSwitchRoute(r.kind, r.label);
+                        }}
+                      >
+                        <div className="cc-route-item-left">
+                          <span
+                            className={`fd-route-dot ${
+                              !r.available
+                                ? "off"
+                                : r.link_mode === "relay"
+                                ? "relay"
+                                : "direct"
+                            }`}
+                          />
+                          <div className="cc-route-copy">
+                            <span className="cc-route-name">{r.label}</span>
+                            <span className="cc-route-detail">{r.detail}</span>
+                          </div>
+                        </div>
+                        <div className="cc-route-right">
+                          <span className="fd-mono cc-route-rtt">
+                            {isBusy
+                              ? "切换中"
+                              : !r.available
+                              ? "不可用"
+                              : r.rtt_ms != null
+                              ? `${r.rtt_ms}ms`
+                              : "可用"}
+                          </span>
+                          {isCurrent && <Check size={13.5} />}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+
+                <div className="cc-divider" />
+                <button
+                  className="cc-item"
+                  onClick={() => handleToggleAutoSwitch(!autoSwitchBetter)}
+                >
+                  <span>更优链路自动切换</span>
+                  {autoSwitchBetter && <Check size={13.5} />}
+                </button>
+              </div>
+            )}
+
+            {submenu === "screen" && (
+              <div
+                className={`cc-submenu cc-submenu-wide side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="screen"
+              >
+                {showDisplayManager && (
+                  <>
+                    <div className="cc-section-head-row">
+                      <span className="cc-section-label" style={{ padding: 0 }}>
+                        显示器（{remoteDisplays.length} 屏）
+                      </span>
+                      {canVirtualDisplay &&
+                        displayMode !== "super_screen" &&
+                        remoteDisplays.length > 1 && (
+                          <button
+                            type="button"
+                            className="cc-inline-refresh"
+                            disabled={reconfiguring || Boolean(togglingDisplayId)}
+                            title="关闭多屏并切回单个超级屏"
+                            onClick={() => {
+                              applyStreamReconfigure({
+                                displayModeVal: "super_screen",
+                              });
+                              setControlCenter(false);
+                            }}
+                          >
+                            <span>单超级屏</span>
+                          </button>
+                        )}
+                    </div>
+                    {remoteDisplays.map((disp, idx) => {
+                      const isAct = disp.id === activeDisplayId;
+                      const isAuxOpen = openAuxSet.has(disp.id);
+                      const dispTitle = disp.name || `显示器 ${idx + 1}`;
+                      const canDisable = isWindowsHost && remoteDisplays.length > 1;
+                      const isToggling = togglingDisplayId === disp.id;
+                      return (
+                        <div
+                          key={disp.id}
+                          className={`cc-disp-row ${isAct ? "active" : ""}`}
+                        >
+                          <button
+                            className="cc-disp-main"
+                            disabled={
+                              Boolean(switchingDisplayId) ||
+                              Boolean(togglingDisplayId) ||
+                              reconfiguring
+                            }
+                            onClick={() => {
+                              if (!isAct) {
+                                handleSwitchDisplay(disp.id, dispTitle);
+                                setControlCenter(false);
+                              }
+                            }}
+                          >
+                            <div className="cc-route-copy">
+                              <span className="cc-route-name">
+                                {disp.is_virtual ? "虚拟" : `屏 ${idx + 1}`} ·{" "}
+                                {dispTitle}
+                                {disp.is_primary ? " (主)" : ""}
+                              </span>
+                              <span className="cc-route-detail fd-mono">
+                                {disp.width}×{disp.height}
+                                {disp.fps ? ` @${disp.fps}Hz` : ""}
+                                {isAct ? " · 当前" : ""}
+                              </span>
+                            </div>
+                            {isAct && <Check size={13} />}
+                          </button>
+                          <div className="cc-disp-actions">
+                            {remoteDisplays.length > 1 && (
+                              <button
+                                type="button"
+                                className={`cc-disp-pop-btn ${isAuxOpen ? "open" : ""}`}
+                                disabled={
+                                  Boolean(openingAuxId) || Boolean(togglingDisplayId)
+                                }
+                                title={
+                                  isAuxOpen
+                                    ? "关闭该屏的独立窗口"
+                                    : "在新窗口同时打开此屏幕"
+                                }
+                                onClick={() => {
+                                  handleToggleAuxWindow(disp.id, dispTitle);
+                                  setControlCenter(false);
+                                }}
+                              >
+                                <AppWindow size={11.5} />
+                                {!canDisable && (
+                                  <span>{isAuxOpen ? "关窗" : "分窗"}</span>
+                                )}
+                              </button>
+                            )}
+                            {canDisable && (
+                              <button
+                                type="button"
+                                className="cc-disp-pop-btn danger"
+                                disabled={Boolean(togglingDisplayId) || reconfiguring}
+                                title={`关闭显示器「${dispTitle}」`}
+                                onClick={() =>
+                                  handleSetDisplayEnabled(disp.id, false, dispTitle)
+                                }
+                              >
+                                <Power size={11} />
+                                <span>{isToggling ? "..." : "关闭"}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {isWindowsHost &&
+                      displayMode !== "super_screen" &&
+                      inactiveDisplays.length > 0 && (
+                        <>
+                          <div className="cc-disp-subhead">
+                            已关闭（{inactiveDisplays.length}）
+                          </div>
+                          {inactiveDisplays.map((disp, idx) => {
+                            const dispTitle = disp.name || `显示器 ${idx + 1}`;
+                            const isToggling = togglingDisplayId === disp.id;
+                            return (
+                              <div
+                                key={disp.id}
+                                className="cc-disp-row inactive"
+                              >
+                                <div className="cc-disp-main static">
+                                  <div className="cc-route-copy">
+                                    <span className="cc-route-name">
+                                      {dispTitle}
+                                    </span>
+                                    <span className="cc-route-detail">
+                                      {disp.is_virtual ? "外部虚拟屏 · 已关闭" : "已关闭"}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="cc-disp-actions">
+                                  <button
+                                    type="button"
+                                    className="cc-disp-pop-btn enable"
+                                    disabled={
+                                      Boolean(togglingDisplayId) || reconfiguring
+                                    }
+                                    title={`重新开启显示器「${dispTitle}」`}
+                                    onClick={() =>
+                                      handleSetDisplayEnabled(disp.id, true, dispTitle)
+                                    }
+                                  >
+                                    <Power size={11} />
+                                    <span>{isToggling ? "..." : "开启"}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    <div className="cc-divider" />
+                  </>
+                )}
+
+                {canVirtualDisplay && (
+                  <>
+                    <div className="cc-section-label">显示模式</div>
+                    <button
+                      className={`cc-route-item ${
+                        displayMode === "super_screen" ? "active" : ""
+                      }`}
+                      disabled={reconfiguring}
+                      onClick={() => {
+                        if (displayMode !== "super_screen") {
+                          applyStreamReconfigure({ displayModeVal: "super_screen" });
+                        }
+                        setControlCenter(false);
+                      }}
+                    >
+                      <div className="cc-route-copy">
+                        <span className="cc-route-name">超级屏</span>
+                        <span className="cc-route-detail">
+                          独享虚拟屏 · 远端物理屏熄灭防窥
+                        </span>
+                      </div>
+                      {displayMode === "super_screen" && <Check size={13.5} />}
+                    </button>
+
+                    <button
+                      className={`cc-route-item ${isPhysicalMode ? "active" : ""}`}
+                      disabled={reconfiguring}
+                      onClick={() => {
+                        if (!isPhysicalMode) {
+                          applyStreamReconfigure({
+                            displayModeVal: "physical_privacy",
+                          });
+                        }
+                        setControlCenter(false);
+                      }}
+                    >
+                      <div className="cc-route-copy">
+                        <span className="cc-route-name">物理屏</span>
+                        <span className="cc-route-detail">
+                          同步物理显示器 · 顶栏盾牌可开关防窥
+                        </span>
+                      </div>
+                      {isPhysicalMode && <Check size={13.5} />}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="cc-more-toggle"
+                      onClick={() => setMoreModesOpen((v) => !v)}
+                    >
+                      <span>更多模式</span>
+                      <ChevronDown
+                        size={12.5}
+                        className={`cc-more-chev ${moreModesOpen ? "open" : ""}`}
+                      />
+                    </button>
+                    <div className={`cc-collapse ${moreModesOpen ? "" : "closed"}`}>
+                      <div className="cc-collapse-inner">
+                        <button
+                          className={`cc-route-item ${
+                            displayMode === "virtual_extended" ? "active" : ""
+                          }`}
+                          disabled={reconfiguring}
+                          onClick={() => {
+                            if (displayMode !== "virtual_extended") {
+                              applyStreamReconfigure({
+                                displayModeVal: "virtual_extended",
+                              });
+                            }
+                            setControlCenter(false);
+                          }}
+                        >
+                          <div className="cc-route-copy">
+                            <span className="cc-route-name">虚拟扩展屏</span>
+                            <span className="cc-route-detail">
+                              物理屏亮屏 · 新增独立虚拟屏
+                            </span>
+                          </div>
+                          {displayMode === "virtual_extended" && <Check size={13.5} />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="cc-divider" />
+                  </>
+                )}
+
+                <div className="cc-section-label">远端分辨率</div>
+                <button
+                  className={`cc-item ${resKey === "match" ? "active" : ""}`}
+                  disabled={reconfiguring}
+                  onClick={() => {
+                    applyStreamReconfigure({ res: "match" });
+                    setControlCenter(false);
+                  }}
+                >
+                  <span>
+                    匹配本机{" "}
+                    <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                      {screenPx[0]}×{screenPx[1]}
+                    </span>
+                  </span>
+                  {resKey === "match" && <Check size={13.5} />}
+                </button>
+                <div className="cc-res-grid">
+                  {[
+                    ["3840x2160", "4K", "3840×2160"],
+                    ["2560x1600", "16:10", "2560×1600"],
+                    ["2560x1440", "2K", "2560×1440"],
+                    ["1920x1080", "1080P", "1920×1080"],
+                  ].map(([val, shortLbl, dims]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`cc-res-tile ${resKey === val ? "active" : ""}`}
+                      disabled={reconfiguring}
+                      onClick={() => {
+                        applyStreamReconfigure({ res: val });
+                        setControlCenter(false);
+                      }}
+                    >
+                      <span className="cc-res-title">{shortLbl}</span>
+                      <span className="cc-res-dims fd-mono">{dims}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {isWindowsHost && (
+                  <>
+                    <div className="cc-divider" />
+                    <div className="cc-section-label">系统缩放 (DPI)</div>
+                    <div className="cc-lg-wrap">
+                      <LiquidTabs
+                        size="xs"
+                        fullWidth
+                        className="cc-lg-tabs fd-mono"
+                        ariaLabel="Windows DPI 缩放"
+                        activeId={String(dpiPct)}
+                        items={scalePills.map((pct) => ({
+                          id: String(pct),
+                          label: `${pct}%`,
+                        }))}
+                        onSelect={(id) => applyRemoteDpi(Number(id))}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {submenu === "quality" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="quality"
+              >
+                <div className="cc-section-label">色彩采样</div>
+                <button
+                  className="cc-item"
+                  onClick={() => applyStreamReconfigure({ chroma: true })}
+                >
+                  <span>4:4:4 原生色度 (10-bit)</span>
+                  {chroma444 && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() => applyStreamReconfigure({ chroma: false })}
+                >
+                  <span>4:2:0 标准色度</span>
+                  {!chroma444 && <Check size={13.5} />}
+                </button>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">刷新率</div>
+                <div className="cc-lg-wrap">
+                  <LiquidTabs
+                    size="sm"
+                    fullWidth
+                    className="cc-lg-tabs fd-mono"
+                    ariaLabel="刷新率"
+                    activeId={String(fps)}
+                    items={[120, 60, 30].map((hz) => ({
+                      id: String(hz),
+                      label: `${hz} Hz`,
+                      disabled: reconfiguring,
+                    }))}
+                    onSelect={(id) => applyStreamReconfigure({ fpsVal: Number(id) })}
+                  />
+                </div>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">码率上限</div>
+                <div className="cc-lg-wrap">
+                  <LiquidTabs
+                    size="xs"
+                    fullWidth
+                    className="cc-lg-tabs fd-mono"
+                    ariaLabel="码率上限"
+                    activeId={String(bitrateKbps)}
+                    items={[
+                      { id: "0", label: "自动", disabled: reconfiguring },
+                      { id: "40000", label: "40M", disabled: reconfiguring },
+                      { id: "80000", label: "80M", disabled: reconfiguring },
+                      { id: "160000", label: "160M", disabled: reconfiguring },
+                      { id: "200000", label: "200M", disabled: reconfiguring },
+                    ]}
+                    onSelect={(id) =>
+                      applyStreamReconfigure({ bitrateVal: Number(id) })
+                    }
+                  />
+                </div>
+
+                <div className="cc-divider" />
+                <button
+                  type="button"
+                  className="cc-more-toggle cc-pro-toggle"
+                  aria-expanded={proCodecOpen}
+                  onClick={() => {
+                    const next = !proCodecOpen;
+                    setProCodecOpen(next);
+                    if (next) {
+                      setSubmenuTop((t) => Math.min(t, 24));
+                    }
+                  }}
+                >
+                  <span>专业编解码</span>
+                  <span className="cc-pro-toggle-right">
+                    <span className="cc-pro-tag fd-mono">{proCodecTag}</span>
+                    <ChevronDown
+                      size={12.5}
+                      className={`cc-more-chev ${proCodecOpen ? "open" : ""}`}
+                    />
+                  </span>
+                </button>
+
+                <div className={`cc-collapse ${proCodecOpen ? "" : "closed"}`}>
+                  <div className="cc-collapse-inner">
+                    <div className="cc-pro-panel">
+                      <div className="cc-pro-block">
+                        <span className="cc-pro-label">抗丢包 FEC</span>
+                        <LiquidTabs
+                          size="xs"
+                          fullWidth
+                          className="cc-lg-tabs"
+                          ariaLabel="抗丢包 FEC"
+                          activeId={String(fecGroupSize)}
+                          items={[
+                            { id: "0", label: "关闭", disabled: reconfiguring },
+                            { id: "8", label: "轻度", disabled: reconfiguring },
+                            { id: "4", label: "均衡", disabled: reconfiguring },
+                            { id: "2", label: "强", disabled: reconfiguring },
+                          ]}
+                          onSelect={(id) =>
+                            applyStreamReconfigure({ fecGroupSizeVal: Number(id) })
+                          }
+                        />
+                      </div>
+
+                      <div className="cc-pro-row">
+                        <span className="cc-pro-label">静止降帧 (VFR)</span>
+                        <button
+                          type="button"
+                          className={`fd-switch cc-mini-switch ${
+                            vfrEnabled ? "on" : ""
+                          }`}
+                          disabled={reconfiguring}
+                          onClick={() =>
+                            applyStreamReconfigure({ vfrEnabledVal: !vfrEnabled })
+                          }
+                        />
+                      </div>
+
+                      <div className="cc-pro-block">
+                        <span className="cc-pro-label">视频编码</span>
+                        <LiquidTabs
+                          size="xs"
+                          fullWidth
+                          className="cc-lg-tabs"
+                          ariaLabel="视频编码"
+                          activeId={preferredCodec}
+                          items={[
+                            { id: "auto", label: "自动", disabled: reconfiguring },
+                            { id: "hevc", label: "HEVC", disabled: reconfiguring },
+                            { id: "h264", label: "H.264", disabled: reconfiguring },
+                            { id: "av1", label: "AV1", disabled: reconfiguring },
+                          ]}
+                          onSelect={(id) =>
+                            applyStreamReconfigure({ preferredCodecVal: id })
+                          }
+                        />
+                      </div>
+
+                      <div className="cc-pro-row">
+                        <span className="cc-pro-label">色度位深</span>
+                        <select
+                          className="cc-pro-select fd-mono"
+                          value={chromaProfile}
+                          disabled={reconfiguring}
+                          onChange={(e) =>
+                            applyStreamReconfigure({
+                              chromaProfileVal: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="auto">自动</option>
+                          <option value="444_10">4:4:4 10b</option>
+                          <option value="444_8">4:4:4 8b</option>
+                          <option value="420_10">4:2:0 10b</option>
+                          <option value="420_8">4:2:0 8b</option>
+                        </select>
+                      </div>
+
+                      <div className="cc-pro-row">
+                        <span className="cc-pro-label">色彩范围</span>
+                        <LiquidTabs
+                          size="xs"
+                          className="cc-lg-tabs"
+                          ariaLabel="色彩范围"
+                          activeId={colorFullRange ? "full" : "limited"}
+                          items={[
+                            { id: "full", label: "全范围", disabled: reconfiguring },
+                            { id: "limited", label: "标准", disabled: reconfiguring },
+                          ]}
+                          onSelect={(id) =>
+                            applyStreamReconfigure({
+                              colorFullRangeVal: id === "full",
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {submenu === "window" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="window"
+              >
+                <div className="cc-section-label">画面比例</div>
+                <div className="cc-lg-wrap">
+                  <LiquidTabs
+                    size="sm"
+                    fullWidth
+                    className="cc-lg-tabs"
+                    ariaLabel="画面比例"
+                    activeId={scaleMode}
+                    items={[
+                      { id: "fit", label: "适应", title: "等比完整适应窗口" },
+                      { id: "actual", label: "原比例", title: "1:1 原始像素不缩放" },
+                      { id: "fill", label: "铺满", title: "铺满窗口裁剪黑边" },
+                    ]}
+                    onSelect={(id) =>
+                      pushWindowOptions({ scaleMode: id as ScaleMode })
+                    }
+                  />
+                </div>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">窗口行为</div>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushWindowOptions({ fsPinTopbar: !fsPinTopbar })
+                  }
+                >
+                  <span>全屏触顶显示顶栏</span>
+                  {!fsPinTopbar && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushWindowOptions({ alwaysOnTop: !alwaysOnTop })
+                  }
+                >
+                  <span>窗口置顶</span>
+                  {alwaysOnTop && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() => pushWindowOptions({ miniMode: !miniMode })}
+                >
+                  <span>小窗模式</span>
+                  {miniMode && <Check size={13.5} />}
+                </button>
+                {isMacClient && (
+                  <>
+                    <button
+                      className="cc-item"
+                      onClick={toggleShowHud}
+                    >
+                      <span>性能浮窗 (HUD)</span>
+                      {showHud && <Check size={13.5} />}
+                    </button>
+                    <div className={`cc-slider-row ${showHud ? "" : "dimmed"}`}>
+                      <div className="cc-slider-head">
+                        <span>浮窗透明度</span>
+                        <span className="cc-slider-val">{hudOpacity}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        className="cc-range"
+                        min={20}
+                        max={100}
+                        step={5}
+                        value={hudOpacity}
+                        onChange={(e) => handleHudOpacityChange(Number(e.target.value))}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {submenu === "audio" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="audio"
+              >
+                <button
+                  className="cc-item"
+                  onClick={() => pushStreamOptions({ audioMuted: !muted })}
+                >
+                  <span>本地静音</span>
+                  {muted && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() => pushWindowOptions({ hostMuted: !hostMuted })}
+                >
+                  <span>远端静音</span>
+                  {hostMuted && <Check size={13.5} />}
+                </button>
+              </div>
+            )}
+
+            {submenu === "security" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="security"
+              >
+                {canPrivacyScreen && (
+                  <button
+                    className={`cc-item ${isSuperMode ? "steady" : ""}`}
+                    title={
+                      isSuperMode
+                        ? "超级屏已自带远端物理屏防窥熄灭"
+                        : isPhysicalMode
+                        ? "开关远端物理屏防窥黑幕"
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (isSuperMode) {
+                        return;
+                      }
+                      if (isPhysicalMode) {
+                        applyStreamReconfigure({
+                          displayModeVal:
+                            displayMode === "physical_privacy"
+                              ? "physical"
+                              : "physical_privacy",
+                        });
+                        return;
+                      }
+                      if (isVirtualExtMode) {
+                        applyStreamReconfigure({ displayModeVal: "super_screen" });
+                        return;
+                      }
+                      pushStreamOptions({ privacyScreen: !privacyScreen });
+                    }}
+                  >
+                    <span>
+                      {isSuperMode
+                        ? "防窥黑屏（超级屏常开）"
+                        : isPhysicalMode
+                        ? "物理屏防窥黑幕"
+                        : isVirtualExtMode
+                        ? "防窥黑屏（切换超级屏）"
+                        : "远端屏幕防窥"}
+                    </span>
+                    {shieldLit && <Check size={13.5} />}
+                  </button>
+                )}
+                <button
+                  className="cc-item"
+                  onClick={() => pushWindowOptions({ autoLock: !autoLock })}
+                >
+                  <span>断开自动锁屏</span>
+                  {autoLock && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() => pushWindowOptions({ readOnly: !readOnly })}
+                >
+                  <span>只读模式</span>
+                  {readOnly && <Check size={13.5} />}
+                </button>
+              </div>
+            )}
+
+            {submenu === "peripheral" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="peripheral"
+              >
+                <div className="cc-section-label">鼠标模式</div>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushStreamOptions({ mouseMode: "free_absolute" })
+                  }
+                >
+                  <span>自由绝对鼠标</span>
+                  {mouseMode === "free_absolute" && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushStreamOptions({ mouseMode: "locked_relative" })
+                  }
+                >
+                  <span>相对锁定（3D 视角）</span>
+                  {mouseMode === "locked_relative" && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushStreamOptions({ hideLocalCursor: !hideLocalCursor })
+                  }
+                >
+                  <span>隐藏本机指针</span>
+                  {hideLocalCursor && <Check size={13.5} />}
+                </button>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">快捷键映射</div>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushStreamOptions({ keymapMode: "office_smart" })
+                  }
+                >
+                  <span>办公智能 (Cmd↔Ctrl)</span>
+                  {keymapMode === "office_smart" && <Check size={13.5} />}
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={() =>
+                    pushStreamOptions({ keymapMode: "passthrough" })
+                  }
+                >
+                  <span>物理键位直通</span>
+                  {keymapMode === "passthrough" && <Check size={13.5} />}
+                </button>
+              </div>
+            )}
+
+            {submenu === "tools" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="tools"
+              >
+                {isWindowsHost && (
+                  <button
+                    className="cc-item"
+                    onClick={async () => {
+                      setControlCenter(false);
+                      try {
+                        const msg = await invoke<string>("unlock_remote_desktop", {});
+                        flashNotice(`免密解锁成功：${msg}`);
+                      } catch (e) {
+                        flashNotice(`解锁失败：${String(e)}`);
+                      }
+                    }}
+                  >
+                    <span className="cc-item-left">
+                      <KeyRound size={13.5} />
+                      <span>免密解锁</span>
+                    </span>
+                  </button>
+                )}
+                {isWindowsHost && (
+                  <button
+                    className="cc-item"
+                    onClick={async () => {
+                      await invoke("send_special_combo", { combo: "cad" });
+                      setControlCenter(false);
+                      flashNotice("已发送 Ctrl+Alt+Del");
+                    }}
+                  >
+                    <span className="cc-item-left">
+                      <Shield size={13.5} />
+                      <span>发送 Ctrl+Alt+Del</span>
+                    </span>
+                  </button>
+                )}
+                <button
+                  className="cc-item"
+                  onClick={async () => {
+                    await invoke("send_special_combo", { combo: "taskmgr" });
+                    setControlCenter(false);
+                    flashNotice(
+                      isWindowsHost ? "已打开任务管理器" : "已打开活动监视器"
+                    );
+                  }}
+                >
+                  <span className="cc-item-left">
+                    <SlidersHorizontal size={13.5} />
+                    <span>{isWindowsHost ? "任务管理器" : "活动监视器"}</span>
+                  </span>
+                </button>
+                {isWindowsHost && (
+                  <button
+                    className="cc-item"
+                    onClick={async () => {
+                      await invoke("send_special_combo", { combo: "show_desktop" });
+                      setControlCenter(false);
+                    }}
+                  >
+                    <span className="cc-item-left">
+                      <Monitor size={13.5} />
+                      <span>返回桌面 (Win+D)</span>
+                    </span>
+                  </button>
+                )}
+                <div className="cc-divider" />
+                <button
+                  className="cc-item"
+                  onClick={async () => {
+                    setControlCenter(false);
+                    try {
+                      const path = await invoke<string>("capture_remote_screenshot");
+                      flashNotice(`已截屏并复制：${path.split(/[/\\]/).pop()}`);
+                    } catch (e) {
+                      flashNotice(`截屏失败: ${String(e)}`);
+                    }
+                  }}
+                >
+                  <span className="cc-item-left">
+                    <Camera size={13.5} />
+                    <span>截屏到桌面</span>
+                  </span>
+                </button>
+                <button
+                  className="cc-item"
+                  onClick={async () => {
+                    await invoke("send_special_combo", { combo: "lock" });
+                    setControlCenter(false);
+                    flashNotice("已锁定远端系统");
+                  }}
+                >
+                  <span className="cc-item-left">
+                    <Lock size={13.5} />
+                    <span>锁定远端</span>
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Main Frosted Glass Control Center Menu */}
+            <div className={`cc-menu ${menuClosing ? "closing" : ""}`} ref={menuRef}>
+              <button
+                className={`cc-item ${submenu === "network" ? "active" : ""}`}
+                onMouseEnter={(e) =>
+                  scheduleSubmenuAt("network", e.currentTarget, () => {
+                    if (sessionRoutes.length === 0) refreshSessionRoutes(false);
+                  })
+                }
+                onClick={(e) => {
+                  openSubmenuAt("network", e.currentTarget);
+                  refreshSessionRoutes(true);
+                }}
+              >
+                <span className="cc-item-left">
+                  <Network size={14.5} strokeWidth={1.7} />
+                  <span>网络链路</span>
+                </span>
+                <span className="cc-item-right">
+                  <span className={`cc-mini-tag ${isRelayLink ? "relay" : ""}`}>
+                    {topbarRouteBadge}
+                  </span>
+                  <ChevronRight size={14} color="var(--text-3)" />
+                </span>
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "screen" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("screen", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("screen", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Monitor size={14.5} strokeWidth={1.7} />
+                  <span>
+                    {canVirtualDisplay
+                      ? "显示与分辨率"
+                      : isWindowsHost
+                      ? `分辨率与缩放 (${dpiPct}%)`
+                      : "分辨率与显示"}
+                  </span>
+                </span>
+                <span className="cc-item-right">
+                  {canVirtualDisplay && (
+                    <span className="cc-mini-tag">{screenLabel}</span>
+                  )}
+                  <ChevronRight size={14} color="var(--text-3)" />
+                </span>
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "quality" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("quality", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("quality", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Image size={14.5} strokeWidth={1.7} />
+                  <span>画质与编码</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "window" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("window", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("window", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <AppWindow size={14.5} strokeWidth={1.7} />
+                  <span>窗口与比例</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <div className="cc-divider" />
+
+              <button
+                className={`cc-item ${submenu === "audio" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("audio", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("audio", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Volume2 size={14.5} strokeWidth={1.7} />
+                  <span>声音控制</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "security" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("security", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("security", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Shield size={14.5} strokeWidth={1.7} />
+                  <span>安全与防窥</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "peripheral" ? "active" : ""}`}
+                onMouseEnter={(e) =>
+                  scheduleSubmenuAt("peripheral", e.currentTarget)
+                }
+                onClick={(e) => openSubmenuAt("peripheral", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Gamepad2 size={14.5} strokeWidth={1.7} />
+                  <span>键鼠与外设</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "tools" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("tools", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("tools", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Wrench size={14.5} strokeWidth={1.7} />
+                  <span>快捷工具</span>
+                </span>
+                <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <div className="cc-divider" />
+
+              <button
+                className="cc-item"
+                onMouseEnter={() => scheduleSubmenuAt(null, null)}
+                onClick={async () => {
+                  await setControlCenter(false, null, true);
+                  await invoke("toggle_fullscreen");
+                }}
+              >
+                <span className="cc-item-left">
+                  {isFs ? (
+                    <Minimize2 size={14.5} strokeWidth={1.7} />
+                  ) : (
+                    <Maximize2 size={14.5} strokeWidth={1.7} />
+                  )}
+                  <span>{isFs ? "退出全屏" : "进入全屏"}</span>
+                </span>
+                <span className="cc-hint">{isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}</span>
+              </button>
+
+              <div className="cc-divider" />
+
+              <button
+                className="cc-item danger"
+                onMouseEnter={() => scheduleSubmenuAt(null, null)}
+                onClick={disconnect}
+              >
+                <span className="cc-item-left">
+                  <LogOut size={14.5} strokeWidth={1.8} />
+                  <span>退出远控</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

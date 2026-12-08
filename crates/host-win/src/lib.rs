@@ -1,0 +1,1699 @@
+#[cfg(target_os = "windows")]
+use fastdesk_core_proto::control::DesktopState;
+use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
+use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
+use fastdesk_core_proto::wire::VideoCodec;
+#[cfg(target_os = "windows")]
+use fastdesk_core_proto::wire::{
+    VideoFrameMeta, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444, VIDEO_FLAG_FULL_RANGE,
+    VIDEO_FLAG_KEYFRAME,
+};
+use fastdesk_host_proto::control::HostInputEvent;
+use fastdesk_host_proto::rtsp::NegotiatedStreamParams;
+use fastdesk_host_proto::video_rtp::MediaRtpSender;
+use fastdesk_host_proto::{
+    HostMediaBackend, NativeHostHandle, SCM_H264, SCM_HEVC, SCM_HEVC_MAIN10, SCM_HEVC_REXT10_444,
+    SCM_HEVC_REXT8_444,
+};
+#[cfg(target_os = "windows")]
+use fastdesk_proto::DisplayMode;
+use fastdesk_proto::{OsKind, RemoteDisplayInfo};
+use std::ffi::c_void;
+#[cfg(target_os = "windows")]
+use std::ffi::{c_char, CString};
+use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::Mutex;
+
+pub const DEFAULT_WIN_HOST_PORT: u16 = fastdesk_host_proto::DEFAULT_NATIVE_HOST_PORT;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FdWinDisplayInfo {
+    id: [c_char; 64],
+    name: [c_char; 128],
+    width: i32,
+    height: i32,
+    fps: i32,
+    left: i32,
+    top: i32,
+    is_primary: i32,
+    is_virtual: i32,
+    is_enabled: i32,
+}
+
+#[cfg(target_os = "windows")]
+impl Default for FdWinDisplayInfo {
+    fn default() -> Self {
+        Self {
+            id: [0; 64],
+            name: [0; 128],
+            width: 0,
+            height: 0,
+            fps: 60,
+            left: 0,
+            top: 0,
+            is_primary: 0,
+            is_virtual: 0,
+            is_enabled: 1,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+extern "C" {
+    fn fd_host_win_capture_start(
+        width: i32,
+        height: i32,
+        fps: i32,
+        bitrate_kbps: i32,
+        codec_mode: i32,
+        video_cb: extern "C" fn(*mut c_void, *const u8, usize, bool, u32, u16),
+        audio_cb: extern "C" fn(*mut c_void, *const u8, usize),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn fd_host_win_capture_start_ex(
+        width: i32,
+        height: i32,
+        fps: i32,
+        bitrate_kbps: i32,
+        codec_mode: i32,
+        target_device_utf8: *const c_char,
+        video_cb: extern "C" fn(*mut c_void, *const u8, usize, bool, u32, u16),
+        audio_cb: Option<extern "C" fn(*mut c_void, *const u8, usize)>,
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn fd_host_win_capture_reconfigure_display(
+        handle: *mut c_void,
+        width: i32,
+        height: i32,
+        fps: i32,
+        target_device_utf8: *const c_char,
+    );
+    fn fd_host_win_capture_force_idr(handle: *mut c_void);
+    fn fd_host_win_capture_set_bitrate(handle: *mut c_void, bitrate_kbps: i32);
+    fn fd_host_win_capture_desktop_state(handle: *mut c_void) -> i32;
+    fn fd_host_win_primary_display_size(out_w: *mut i32, out_h: *mut i32);
+    fn fd_host_win_capture_stop(handle: *mut c_void);
+    fn fd_host_win_probe_codecs() -> u32;
+
+    fn fd_host_win_vdd_is_available() -> i32;
+    fn fd_host_win_vdd_recover_if_needed();
+    fn fd_host_win_vdd_teardown();
+    fn fd_host_win_set_privacy_curtain(enabled: i32);
+    fn fd_host_win_vdd_apply_mode(
+        mode: i32,
+        width: i32,
+        height: i32,
+        fps: i32,
+        dpi_percent: i32,
+        out_device_utf8: *mut c_char,
+        out_device_cap: i32,
+        out_rect_left: *mut i32,
+        out_rect_top: *mut i32,
+        out_width: *mut i32,
+        out_height: *mut i32,
+        out_fps: *mut i32,
+        out_dpi: *mut i32,
+    ) -> i32;
+    fn fd_host_win_query_display_rect(
+        device_utf8: *const c_char,
+        out_left: *mut i32,
+        out_top: *mut i32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+        out_fps: *mut i32,
+    ) -> i32;
+    fn fd_host_win_list_displays(out_arr: *mut FdWinDisplayInfo, max_count: i32) -> i32;
+    fn fd_host_win_set_display_enabled(id_utf8: *const c_char, enabled: i32) -> i32;
+    fn fd_host_win_vdd_active_mode() -> i32;
+
+    fn fd_host_win_set_input_monitor_rect(left: i32, top: i32, width: i32, height: i32);
+    fn fd_host_win_mouse_move_abs_in_rect(
+        x: i16,
+        y: i16,
+        ref_w: i16,
+        ref_h: i16,
+        ml: i32,
+        mt: i32,
+        mw: i32,
+        mh: i32,
+    );
+    fn fd_host_win_mouse_move_abs(x: i16, y: i16, ref_w: i16, ref_h: i16);
+    fn fd_host_win_mouse_move_rel(dx: i16, dy: i16);
+    fn fd_host_win_mouse_button(ml_button: u8, down: bool);
+    fn fd_host_win_scroll(vertical: i16, horizontal: i16);
+    fn fd_host_win_key(vk: u16, down: bool, ml_mods: u8);
+    fn fd_host_win_reset_input();
+    fn fd_host_win_lock_workstation();
+    fn fd_host_win_unlock_desktop(utf16_pass: *const u16, len: usize) -> bool;
+    fn fd_host_win_is_session_locked() -> i32;
+    fn fd_host_win_wake_display();
+    fn fd_win_run_service() -> bool;
+    fn fd_win_active_console_username(out_buf: *mut u8, out_cap: usize) -> bool;
+    fn fd_win_assign_kill_on_close(process_handle: *mut c_void) -> bool;
+}
+
+pub fn unlock_windows_desktop(password: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let utf16: Vec<u16> = password.encode_utf16().collect();
+        if utf16.is_empty() {
+            return Err("解锁密码为空".into());
+        }
+        let ok = unsafe { fd_host_win_unlock_desktop(utf16.as_ptr(), utf16.len()) };
+        if ok {
+            Ok(())
+        } else {
+            Err("未能自动解锁 Windows 锁屏，请检查保存的密码/PIN 是否正确".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = password;
+        Err("仅 Windows 主机支持锁屏一键解锁".into())
+    }
+}
+
+pub fn assign_kill_on_close(process_handle: *mut c_void) -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        fd_win_assign_kill_on_close(process_handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = process_handle;
+        false
+    }
+}
+
+pub fn run_windows_service() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        fd_win_run_service()
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+pub fn active_console_username() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let mut buf = [0u8; 256];
+        if fd_win_active_console_username(buf.as_mut_ptr(), buf.len()) {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
+#[cfg(target_os = "windows")]
+struct CaptureHandle {
+    raw: *mut c_void,
+    _media_keepalive: Arc<MediaRtpSender>,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for CaptureHandle {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for CaptureHandle {}
+
+#[cfg(target_os = "windows")]
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { fd_host_win_capture_stop(self.raw) };
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_encoded_video_frame(
+    ctx: *mut c_void,
+    data: *const u8,
+    len: usize,
+    is_idr: bool,
+    pts_90khz: u32,
+    encode_tenths_ms: u16,
+) {
+    if ctx.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    sender.send_video_frame(slice, is_idr, pts_90khz, encode_tenths_ms);
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_encoded_audio_frame(ctx: *mut c_void, data: *const u8, len: usize) {
+    if ctx.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    sender.send_audio_opus_frame(slice);
+}
+
+struct WinMediaBackend {
+    codec_mask: u32,
+    #[cfg(target_os = "windows")]
+    capture_slot: Mutex<Option<CaptureHandle>>,
+}
+
+impl WinMediaBackend {
+    fn new() -> Self {
+        #[cfg(target_os = "windows")]
+        let probed = unsafe { fd_host_win_probe_codecs() };
+        #[cfg(not(target_os = "windows"))]
+        let probed = 0u32;
+
+        let valid_mask = SCM_H264
+            | SCM_HEVC
+            | SCM_HEVC_MAIN10
+            | SCM_HEVC_REXT8_444
+            | SCM_HEVC_REXT10_444;
+        let codec_mask = SCM_H264 | (probed & valid_mask);
+        Self {
+            codec_mask,
+            #[cfg(target_os = "windows")]
+            capture_slot: Mutex::new(None),
+        }
+    }
+}
+
+impl HostMediaBackend for WinMediaBackend {
+    fn codec_mask(&self) -> u32 {
+        self.codec_mask
+    }
+
+    fn start_stream(&self, params: NegotiatedStreamParams, media_tx: Arc<MediaRtpSender>) {
+        #[cfg(target_os = "windows")]
+        {
+            let mut g = self.capture_slot.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = g.take();
+            let ctx_ptr = Arc::as_ptr(&media_tx) as *mut c_void;
+            let raw = unsafe {
+                fd_host_win_capture_start(
+                    params.width as i32,
+                    params.height as i32,
+                    params.fps as i32,
+                    params.bitrate_kbps as i32,
+                    params.codec_mode,
+                    on_encoded_video_frame,
+                    on_encoded_audio_frame,
+                    ctx_ptr,
+                )
+            };
+            if !raw.is_null() {
+                *g = Some(CaptureHandle {
+                    raw,
+                    _media_keepalive: media_tx,
+                });
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (params, media_tx);
+        }
+    }
+
+    fn force_idr(&self) {
+        #[cfg(target_os = "windows")]
+        if let Ok(g) = self.capture_slot.lock() {
+            if let Some(ref h) = *g {
+                unsafe { fd_host_win_capture_force_idr(h.raw) };
+            }
+        }
+    }
+
+    fn stop_stream(&self) {
+        #[cfg(target_os = "windows")]
+        if let Ok(mut g) = self.capture_slot.lock() {
+            let _ = g.take();
+        }
+    }
+
+    fn inject_input(&self, event: HostInputEvent) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            match event {
+                HostInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
+                    fd_host_win_mouse_move_abs(x, y, ref_w, ref_h);
+                }
+                HostInputEvent::MouseMoveRel { dx, dy } => {
+                    fd_host_win_mouse_move_rel(dx, dy);
+                }
+                HostInputEvent::MouseButton { ml_button, down } => {
+                    fd_host_win_mouse_button(ml_button, down);
+                }
+                HostInputEvent::Scroll { vertical, horizontal } => {
+                    fd_host_win_scroll(vertical, horizontal);
+                }
+                HostInputEvent::Key { vk, down, ml_mods } => {
+                    fd_host_win_key(vk, down, ml_mods);
+                }
+                HostInputEvent::Reset => {
+                    fd_host_win_reset_input();
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = event;
+    }
+}
+
+pub struct WinHostHandle(NativeHostHandle);
+
+impl WinHostHandle {
+    pub fn start(hostname: String, base_port: u16) -> Result<Self, String> {
+        let backend = Arc::new(WinMediaBackend::new());
+        Ok(Self(NativeHostHandle::start(hostname, base_port, backend)?))
+    }
+
+    pub fn approve_pin(&self, pin: &str) {
+        self.0.approve_pin(pin);
+    }
+
+    pub fn media_port(&self) -> u16 {
+        self.0.media_port()
+    }
+
+    pub fn codec_mask(&self) -> u32 {
+        self.0.codec_mask()
+    }
+}
+
+// ================= FastDesk Core v1 Native Backend (Single-QUIC, Live NVENC Bitrate) =================
+
+#[cfg(target_os = "windows")]
+struct CoreWinCallbackCtx {
+    sink: CoreFrameSink,
+    codec: VideoCodec,
+    base_flags: u8,
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_video_frame(
+    ctx: *mut c_void,
+    data: *const u8,
+    len: usize,
+    is_idr: bool,
+    pts_90khz: u32,
+    _encode_tenths_ms: u16,
+) {
+    if ctx.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let cb = unsafe { &*(ctx as *const CoreWinCallbackCtx) };
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    let flags = cb.base_flags | if is_idr { VIDEO_FLAG_KEYFRAME } else { 0 };
+    let ts_us = ((pts_90khz as u64) * 1_000_000 / 90_000) as u32;
+    let _ = cb.sink.send_video_frame(
+        VideoFrameMeta {
+            frame_id: 0,
+            codec: cb.codec,
+            flags,
+            capture_ts_us: ts_us,
+        },
+        slice,
+    );
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_audio_frame(ctx: *mut c_void, data: *const u8, len: usize) {
+    if ctx.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let cb = unsafe { &*(ctx as *const CoreWinCallbackCtx) };
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    let _ = cb
+        .sink
+        .send_audio_packet(48_000, 0, bytes::Bytes::copy_from_slice(slice));
+}
+
+#[cfg(target_os = "windows")]
+fn c_char_buf_to_string(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn list_win_displays() -> Vec<RemoteDisplayInfo> {
+    let mut arr = [FdWinDisplayInfo::default(); 16];
+    let n = unsafe { fd_host_win_list_displays(arr.as_mut_ptr(), arr.len() as i32) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for item in arr.iter().take(n as usize) {
+        let id = c_char_buf_to_string(&item.id);
+        let name = c_char_buf_to_string(&item.name);
+        let enabled = item.is_enabled != 0;
+        if id.is_empty() || (enabled && (item.width < 320 || item.height < 240)) {
+            continue;
+        }
+        out.push(RemoteDisplayInfo {
+            id,
+            name,
+            width: if enabled { item.width as u32 } else { 0 },
+            height: if enabled { item.height as u32 } else { 0 },
+            fps: if enabled { item.fps.clamp(30, 240) as u32 } else { 0 },
+            left: item.left,
+            top: item.top,
+            is_primary: enabled && item.is_primary != 0,
+            is_virtual: item.is_virtual != 0,
+            enabled,
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn query_win_display_rect(device_id: &str) -> Option<(i32, i32, i32, i32, i32)> {
+    let c_dev = CString::new(device_id).ok()?;
+    let mut l = 0i32;
+    let mut t = 0i32;
+    let mut w = 0i32;
+    let mut h = 0i32;
+    let mut fps = 60i32;
+    let ok = unsafe {
+        fd_host_win_query_display_rect(c_dev.as_ptr(), &mut l, &mut t, &mut w, &mut h, &mut fps)
+    };
+    if ok != 0 && w >= 320 && h >= 240 {
+        Some((l, t, w, h, fps))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct AppliedWinDisplay {
+    mode: DisplayMode,
+    device_name: String,
+    rect: (i32, i32, i32, i32),
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: Option<u32>,
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_display_mode(
+    requested_mode: DisplayMode,
+    req_w: u32,
+    req_h: u32,
+    req_fps: u32,
+    dpi_percent: Option<u32>,
+) -> AppliedWinDisplay {
+    let mode_int = match requested_mode {
+        DisplayMode::Physical | DisplayMode::PhysicalPrivacy => 0,
+        DisplayMode::SuperScreen => 1,
+        DisplayMode::VirtualExtended => 2,
+    };
+    let mut dev_buf = [0u8; 128];
+    let mut rl = 0i32;
+    let mut rt = 0i32;
+    let mut rw = req_w.max(640) as i32;
+    let mut rh = req_h.max(480) as i32;
+    let mut rfps = req_fps.clamp(30, 240) as i32;
+    let mut rdpi = dpi_percent.unwrap_or(0) as i32;
+
+    let ok = unsafe {
+        fd_host_win_vdd_apply_mode(
+            mode_int,
+            rw,
+            rh,
+            rfps,
+            rdpi,
+            dev_buf.as_mut_ptr() as *mut c_char,
+            dev_buf.len() as i32,
+            &mut rl,
+            &mut rt,
+            &mut rw,
+            &mut rh,
+            &mut rfps,
+            &mut rdpi,
+        )
+    };
+    if ok != 0 {
+        let end = dev_buf.iter().position(|&b| b == 0).unwrap_or(dev_buf.len());
+        let dev_name = String::from_utf8_lossy(&dev_buf[..end]).trim().to_string();
+        unsafe {
+            fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
+            fd_host_win_set_privacy_curtain(if requested_mode == DisplayMode::PhysicalPrivacy {
+                1
+            } else {
+                0
+            });
+        }
+        // Always encode physical monitors at their exact native rw x rh (never independently clamp
+        // width/height to a different aspect ratio).
+        let eff_w = (rw.max(640) as u32) & !1;
+        let eff_h = (rh.max(480) as u32) & !1;
+        return AppliedWinDisplay {
+            mode: requested_mode,
+            device_name: dev_name,
+            rect: (rl, rt, rw, rh),
+            width: eff_w,
+            height: eff_h,
+            fps: (rfps.clamp(30, 240)) as u32,
+            dpi_percent: if rdpi >= 100 { Some(rdpi as u32) } else { dpi_percent },
+        };
+    }
+
+    // Graceful fallback to primary physical display if SudoVDA is unavailable.
+    // PhysicalPrivacy curtain uses WDA_EXCLUDEFROMCAPTURE and works independently of SudoVDA.
+    let fallback_mode = if requested_mode == DisplayMode::PhysicalPrivacy {
+        DisplayMode::PhysicalPrivacy
+    } else {
+        DisplayMode::Physical
+    };
+    unsafe {
+        fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
+        fd_host_win_set_privacy_curtain(if fallback_mode == DisplayMode::PhysicalPrivacy {
+            1
+        } else {
+            0
+        });
+    }
+    let mut pw = 0i32;
+    let mut ph = 0i32;
+    unsafe { fd_host_win_primary_display_size(&mut pw, &mut ph) };
+    let (eff_w, eff_h) = if pw >= 640 && ph >= 480 {
+        ((pw as u32) & !1, (ph as u32) & !1)
+    } else {
+        (req_w.max(640) & !1, req_h.max(480) & !1)
+    };
+    AppliedWinDisplay {
+        mode: fallback_mode,
+        device_name: String::new(),
+        rect: (0, 0, pw.max(eff_w as i32), ph.max(eff_h as i32)),
+        width: eff_w,
+        height: eff_h,
+        fps: req_fps.clamp(30, 240),
+        dpi_percent,
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WinCoreEncoderSession {
+    raw: Mutex<*mut c_void>,
+    _ctx_keepalive: Arc<CoreWinCallbackCtx>,
+    cur_mode: Mutex<DisplayMode>,
+    cur_fps: Mutex<u32>,
+    cur_dpi: Mutex<Option<u32>>,
+    active_display_id: Mutex<String>,
+    input_rect: Mutex<(i32, i32, i32, i32)>,
+    deferred_display: Mutex<Option<(DisplayMode, u32, u32, u32, Option<u32>)>>,
+    secondary_display: bool,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for WinCoreEncoderSession {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WinCoreEncoderSession {}
+
+#[cfg(target_os = "windows")]
+impl CoreEncoderSession for WinCoreEncoderSession {
+    fn set_bitrate(&self, bitrate_kbps: u32) -> Result<(), String> {
+        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.is_null() {
+            unsafe { fd_host_win_capture_set_bitrate(*g, bitrate_kbps as i32) };
+            Ok(())
+        } else {
+            Err("capture session stopped".into())
+        }
+    }
+
+    fn force_idr(&self) {
+        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.is_null() {
+            unsafe { fd_host_win_capture_force_idr(*g) };
+        }
+    }
+
+    fn active_display_id(&self) -> String {
+        self.active_display_id
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn handle_input(&self, ev: CoreInputEvent) -> bool {
+        if let CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } = ev {
+            let (ml, mt, mw, mh) = self
+                .input_rect
+                .lock()
+                .map(|g| *g)
+                .unwrap_or((0, 0, 0, 0));
+            unsafe {
+                fd_host_win_mouse_move_abs_in_rect(
+                    x,
+                    y,
+                    ref_w as i16,
+                    ref_h as i16,
+                    ml,
+                    mt,
+                    mw,
+                    mh,
+                );
+            }
+            return true;
+        }
+        false
+    }
+
+    fn set_display(
+        &self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        display_mode: DisplayMode,
+        dpi_percent: Option<u32>,
+        target_display_id: Option<String>,
+    ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+        // Explicit user/deferred display change clears any pending lock-screen deferral
+        if let Ok(mut dg) = self.deferred_display.lock() {
+            *dg = None;
+        }
+        let cur_mode = self
+            .cur_mode
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DisplayMode::Physical);
+        let prev_fps = self.cur_fps.lock().map(|g| *g).unwrap_or(60);
+        let prev_dpi = self.cur_dpi.lock().map(|g| *g).unwrap_or(None);
+        let prev_active_id = self.active_display_id();
+        let prev_rect = self.input_rect.lock().map(|g| *g).unwrap_or((0, 0, 0, 0));
+
+        // Fast-path monitor Tab switch: if user selected a specific active display ID without
+        // requesting a conflicting topology change (e.g. switching between physical monitors,
+        // or switching between physical & virtual screens while in VirtualExtended), switch
+        // capture target + input rect in-place (<300ms) without recreating VDD!
+        let explicit_tid = target_display_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        // Instant (<5ms, zero frame drop) Physical <-> PhysicalPrivacy curtain toggle on the same display!
+        let same_target = match explicit_tid {
+            None => true,
+            Some(tid) => tid.eq_ignore_ascii_case(prev_active_id.trim()),
+        };
+        let same_fps = fps == 0 || fps.clamp(30, 240) == prev_fps;
+        let same_dpi = dpi_percent.is_none() || dpi_percent == prev_dpi;
+        if !self.secondary_display
+            && matches!(cur_mode, DisplayMode::Physical | DisplayMode::PhysicalPrivacy)
+            && matches!(
+                display_mode,
+                DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+            )
+            && same_target
+            && same_fps
+            && same_dpi
+            && prev_rect.2 >= 640
+            && prev_rect.3 >= 480
+        {
+            unsafe {
+                fd_host_win_set_privacy_curtain(if display_mode == DisplayMode::PhysicalPrivacy {
+                    1
+                } else {
+                    0
+                });
+            }
+            if let Ok(mut mg) = self.cur_mode.lock() {
+                *mg = display_mode;
+            }
+            let nat_w = (prev_rect.2 as u32) & !1;
+            let nat_h = (prev_rect.3 as u32) & !1;
+            return Ok((
+                nat_w,
+                nat_h,
+                prev_fps,
+                display_mode,
+                prev_dpi,
+                prev_active_id,
+                list_win_displays(),
+            ));
+        }
+
+        let (eff_w, eff_h, eff_fps, eff_mode, eff_dpi, active_dev, rect) =
+            if let Some(tid) = explicit_tid {
+                // If leaving SuperScreen for a physical monitor ID, first restore physical displays
+                if cur_mode == DisplayMode::SuperScreen
+                    && matches!(
+                        display_mode,
+                        DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+                    )
+                {
+                    let _ = apply_windows_display_mode(
+                        display_mode,
+                        width,
+                        height,
+                        fps,
+                        dpi_percent,
+                    );
+                }
+                if let Some((rl, rt, rw, rh, _rfps)) = query_win_display_rect(tid) {
+                    // Always encode the target monitor at its exact native resolution (no aspect squish)
+                    let nat_w = (rw.max(640) as u32) & !1;
+                    let nat_h = (rh.max(480) as u32) & !1;
+                    let keep_mode = if self.secondary_display {
+                        cur_mode
+                    } else if cur_mode == DisplayMode::VirtualExtended
+                        && display_mode == DisplayMode::VirtualExtended
+                    {
+                        DisplayMode::VirtualExtended
+                    } else {
+                        display_mode
+                    };
+                    if !self.secondary_display {
+                        unsafe {
+                            fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
+                            fd_host_win_set_privacy_curtain(
+                                if keep_mode == DisplayMode::PhysicalPrivacy {
+                                    1
+                                } else {
+                                    0
+                                },
+                            );
+                        }
+                    }
+                    (
+                        nat_w,
+                        nat_h,
+                        fps.clamp(30, 240),
+                        keep_mode,
+                        dpi_percent,
+                        tid.to_string(),
+                        (rl, rt, rw, rh),
+                    )
+                } else {
+                    let applied = apply_windows_display_mode(display_mode, width, height, fps, dpi_percent);
+                    (
+                        applied.width,
+                        applied.height,
+                        applied.fps,
+                        applied.mode,
+                        applied.dpi_percent,
+                        applied.device_name,
+                        applied.rect,
+                    )
+                }
+            } else {
+                let applied = apply_windows_display_mode(display_mode, width, height, fps, dpi_percent);
+                (
+                    applied.width,
+                    applied.height,
+                    applied.fps,
+                    applied.mode,
+                    applied.dpi_percent,
+                    applied.device_name,
+                    applied.rect,
+                )
+            };
+
+        // Note: apply_windows_display_mode() and the explicit_tid branch above already synchronized
+        // fd_host_win_set_privacy_curtain(...) once — avoid redundant second curtain calls here.
+        if let Ok(mut mg) = self.cur_mode.lock() {
+            *mg = eff_mode;
+        }
+        if let Ok(mut fg) = self.cur_fps.lock() {
+            *fg = eff_fps;
+        }
+        if let Ok(mut dg) = self.cur_dpi.lock() {
+            *dg = eff_dpi;
+        }
+        if let Ok(mut rg) = self.input_rect.lock() {
+            *rg = rect;
+        }
+        let displays = list_win_displays();
+        let resolved_id = if !active_dev.is_empty() {
+            active_dev.clone()
+        } else {
+            displays
+                .iter()
+                .find(|d| d.enabled && d.is_primary)
+                .or_else(|| displays.iter().find(|d| d.enabled))
+                .map(|d| d.id.clone())
+                .unwrap_or_default()
+        };
+        if let Ok(mut dg) = self.active_display_id.lock() {
+            *dg = resolved_id.clone();
+        }
+
+        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_null() {
+            return Err("capture session stopped".into());
+        }
+        let target_dev_str = if !active_dev.is_empty() {
+            active_dev.as_str()
+        } else {
+            resolved_id.as_str()
+        };
+        let c_dev = if target_dev_str.is_empty() {
+            None
+        } else {
+            CString::new(target_dev_str).ok()
+        };
+        let dev_ptr = c_dev
+            .as_ref()
+            .map(|c| c.as_ptr())
+            .unwrap_or(std::ptr::null());
+        unsafe {
+            fd_host_win_capture_reconfigure_display(
+                *g,
+                eff_w as i32,
+                eff_h as i32,
+                eff_fps as i32,
+                dev_ptr,
+            );
+        }
+        Ok((
+            eff_w,
+            eff_h,
+            eff_fps,
+            eff_mode,
+            eff_dpi,
+            resolved_id,
+            displays,
+        ))
+    }
+
+    fn set_display_enabled(
+        &self,
+        display_id: &str,
+        enabled: bool,
+    ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+        if self.secondary_display {
+            return Err("辅助分窗会话不支持开关显示器".into());
+        }
+        let target = display_id.trim();
+        if target.is_empty() {
+            return Err("显示器 ID 不能为空".into());
+        }
+        let c_id = CString::new(target).map_err(|_| "显示器 ID 包含非法字符".to_string())?;
+        let ok = unsafe { fd_host_win_set_display_enabled(c_id.as_ptr(), if enabled { 1 } else { 0 }) };
+        if ok == 0 {
+            return Err(if enabled {
+                format!("开启显示器 {target} 失败")
+            } else {
+                "无法关闭该显示器（至少需保留一个活跃屏幕）".into()
+            });
+        }
+
+        let displays = list_win_displays();
+        let prev_mode = self
+            .cur_mode
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DisplayMode::Physical);
+        let vdd_mode = unsafe { fd_host_win_vdd_active_mode() };
+        let eff_mode = match vdd_mode {
+            1 => DisplayMode::SuperScreen,
+            2 => DisplayMode::VirtualExtended,
+            _ => {
+                if prev_mode == DisplayMode::PhysicalPrivacy {
+                    DisplayMode::PhysicalPrivacy
+                } else {
+                    DisplayMode::Physical
+                }
+            }
+        };
+        if let Ok(mut mg) = self.cur_mode.lock() {
+            *mg = eff_mode;
+        }
+        unsafe {
+            fd_host_win_set_privacy_curtain(if eff_mode == DisplayMode::PhysicalPrivacy {
+                1
+            } else {
+                0
+            });
+        }
+
+        let prev_active_id = self.active_display_id();
+        let prev_fps = self.cur_fps.lock().map(|g| *g).unwrap_or(120);
+        let prev_dpi = self.cur_dpi.lock().map(|g| *g).unwrap_or(None);
+
+        let still_active = displays
+            .iter()
+            .find(|d| d.enabled && d.id.eq_ignore_ascii_case(prev_active_id.trim()));
+        let chosen = still_active
+            .or_else(|| displays.iter().find(|d| d.enabled && d.is_primary))
+            .or_else(|| displays.iter().find(|d| d.enabled));
+
+        let resolved_id = chosen.map(|d| d.id.clone()).unwrap_or_default();
+        let (rl, rt, rw, rh, _rfps) = if !resolved_id.is_empty() {
+            query_win_display_rect(&resolved_id).unwrap_or_else(|| {
+                chosen
+                    .map(|d| (d.left, d.top, d.width as i32, d.height as i32, d.fps as i32))
+                    .unwrap_or((0, 0, 1920, 1080, prev_fps as i32))
+            })
+        } else {
+            let mut pw = 1920;
+            let mut ph = 1080;
+            unsafe { fd_host_win_primary_display_size(&mut pw, &mut ph) };
+            (0, 0, pw.max(640), ph.max(480), prev_fps as i32)
+        };
+        let eff_w = (rw.max(640) as u32) & !1;
+        let eff_h = (rh.max(480) as u32) & !1;
+        let eff_fps = prev_fps.clamp(30, 240);
+
+        if let Ok(mut rg) = self.input_rect.lock() {
+            *rg = (rl, rt, rw, rh);
+        }
+        unsafe {
+            fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
+        }
+        let target_changed = !resolved_id.eq_ignore_ascii_case(prev_active_id.trim());
+        if let Ok(mut dg) = self.active_display_id.lock() {
+            *dg = resolved_id.clone();
+        }
+
+        // Reconfigure capture whenever the active target changed or Windows reset DXGI outputs
+        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.is_null() {
+            if target_changed {
+                let c_dev = CString::new(resolved_id.as_str()).ok();
+                let dev_ptr = c_dev
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(std::ptr::null());
+                unsafe {
+                    fd_host_win_capture_reconfigure_display(
+                        *g,
+                        eff_w as i32,
+                        eff_h as i32,
+                        eff_fps as i32,
+                        dev_ptr,
+                    );
+                }
+            } else {
+                unsafe { fd_host_win_capture_force_idr(*g) };
+            }
+        }
+
+        Ok((
+            eff_w,
+            eff_h,
+            eff_fps,
+            eff_mode,
+            prev_dpi,
+            resolved_id,
+            displays,
+        ))
+    }
+
+    fn set_privacy_screen(&self, enabled: bool) -> Result<(), String> {
+        if !self.secondary_display {
+            let cur = self
+                .cur_mode
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(DisplayMode::Physical);
+            if matches!(cur, DisplayMode::Physical | DisplayMode::PhysicalPrivacy) {
+                unsafe {
+                    fd_host_win_set_privacy_curtain(if enabled { 1 } else { 0 });
+                }
+                if let Ok(mut mg) = self.cur_mode.lock() {
+                    *mg = if enabled {
+                        DisplayMode::PhysicalPrivacy
+                    } else {
+                        DisplayMode::Physical
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn desktop_state(&self) -> DesktopState {
+        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_null() {
+            return DesktopState::Normal;
+        }
+        match unsafe { fd_host_win_capture_desktop_state(*g) } {
+            1 => DesktopState::LockScreen,
+            2 => DesktopState::UacSecureDesktop,
+            3 => DesktopState::Reattaching,
+            _ => DesktopState::Normal,
+        }
+    }
+
+    fn maybe_promote_deferred_display(
+        &self,
+    ) -> Option<Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String>> {
+        if self.secondary_display {
+            return None;
+        }
+        if unsafe { fd_host_win_is_session_locked() != 0 } {
+            return None;
+        }
+        let pending = self.deferred_display.lock().ok().and_then(|mut g| g.take())?;
+        let (mode, w, h, fps, dpi) = pending;
+        eprintln!(
+            "[FastDesk WinCore] Windows unlocked — promoting deferred display mode {:?} ({}x{}@{})",
+            mode, w, h, fps
+        );
+        Some(self.set_display(w, h, fps, mode, dpi, None))
+    }
+
+    fn stop(&self) {
+        let ptr = {
+            let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+            let p = *g;
+            *g = std::ptr::null_mut();
+            p
+        };
+        if !ptr.is_null() {
+            unsafe { fd_host_win_capture_stop(ptr) };
+        }
+        // Only the primary session owns virtual display & privacy curtain lifecycle; closing an
+        // auxiliary monitor window MUST NEVER disturb VDD or primary display topology!
+        if !self.secondary_display {
+            unsafe {
+                fd_host_win_set_privacy_curtain(0);
+                fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
+                fd_host_win_vdd_teardown();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinCoreEncoderSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Native Windows DXGI + NVENC/MF + SudoVDA Super Screen + WASAPI + SendInput backend plugged directly into `fastdesk-core-proto`.
+pub struct WinCoreBackend {
+    hostname: String,
+    codec_mask: u32,
+    vdd_available: bool,
+}
+
+impl WinCoreBackend {
+    pub fn new(hostname: String) -> Self {
+        #[cfg(target_os = "windows")]
+        let (probed, vdd_available) = unsafe {
+            fd_host_win_vdd_recover_if_needed();
+            (
+                fd_host_win_probe_codecs(),
+                fd_host_win_vdd_is_available() != 0,
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (probed, vdd_available) = (0u32, false);
+
+        let valid_mask = SCM_H264
+            | SCM_HEVC
+            | SCM_HEVC_MAIN10
+            | SCM_HEVC_REXT8_444
+            | SCM_HEVC_REXT10_444;
+        let codec_mask = SCM_H264 | (probed & valid_mask);
+        Self {
+            hostname,
+            codec_mask,
+            vdd_available,
+        }
+    }
+}
+
+impl CoreMediaBackend for WinCoreBackend {
+    fn host_name(&self) -> String {
+        self.hostname.clone()
+    }
+
+    fn host_os(&self) -> OsKind {
+        OsKind::Windows
+    }
+
+    fn capabilities(&self) -> HostCapabilities {
+        let mut codecs = Vec::new();
+        if (self.codec_mask & (SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444)) != 0 {
+            codecs.push(VideoCodec::Hevc);
+        }
+        codecs.push(VideoCodec::H264);
+        HostCapabilities {
+            codecs,
+            supports_444: (self.codec_mask & (SCM_HEVC_REXT10_444 | SCM_HEVC_REXT8_444)) != 0,
+            supports_10bit: (self.codec_mask & (SCM_HEVC_MAIN10 | SCM_HEVC_REXT10_444)) != 0,
+            supports_virtual_display: self.vdd_available,
+            supports_privacy_screen: true,
+            supports_dynamic_bitrate: true,
+            supports_vfr: false,
+        }
+    }
+
+    fn list_displays(&self) -> Vec<RemoteDisplayInfo> {
+        #[cfg(target_os = "windows")]
+        {
+            list_win_displays()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Vec::new()
+        }
+    }
+
+    fn start_session(
+        &self,
+        spec: StreamSpec,
+        sink: CoreFrameSink,
+    ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let has_hevc = (self.codec_mask
+                & (SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444))
+                != 0;
+            let use_hevc = spec.codec != VideoCodec::H264 && has_hevc;
+            let has_10_444 = (self.codec_mask & SCM_HEVC_REXT10_444) != 0;
+            let has_8_444 = (self.codec_mask & SCM_HEVC_REXT8_444) != 0;
+            let has_main10 = (self.codec_mask & SCM_HEVC_MAIN10) != 0;
+
+            let (codec_mode, use_444, use_10bit) = if !use_hevc {
+                (0, false, false)
+            } else if spec.chroma444 && spec.ten_bit && has_10_444 {
+                (3, true, true)
+            } else if spec.chroma444 && has_10_444 {
+                (3, true, true)
+            } else if spec.chroma444 && has_8_444 {
+                (4, true, false)
+            } else if spec.ten_bit && has_main10 {
+                (2, false, true)
+            } else {
+                (1, false, false)
+            };
+
+            let codec = if use_hevc {
+                VideoCodec::Hevc
+            } else {
+                VideoCodec::H264
+            };
+            let mut base_flags = 0u8;
+            if use_444 {
+                base_flags |= VIDEO_FLAG_CHROMA_444;
+            }
+            if use_10bit {
+                base_flags |= VIDEO_FLAG_BIT_DEPTH_10;
+            }
+            if spec.color_full_range {
+                base_flags |= VIDEO_FLAG_FULL_RANGE;
+            }
+
+            // Secondary auxiliary monitor window: capture the requested display directly WITHOUT
+            // altering VDD topology or duplicating audio!
+            if spec.secondary_display {
+                let displays = list_win_displays();
+                let target_id = spec
+                    .target_display_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        displays
+                            .iter()
+                            .find(|d| d.enabled && !d.is_primary)
+                            .or_else(|| displays.iter().find(|d| d.enabled))
+                            .map(|d| d.id.clone())
+                    })
+                    .ok_or_else(|| "未找到可用于辅助窗口的活跃显示器".to_string())?;
+                let (rl, rt, rw, rh, _rfps) = query_win_display_rect(&target_id)
+                    .ok_or_else(|| format!("目标显示器 {target_id} 当前不可用"))?;
+                // Always preserve the secondary monitor's exact native aspect ratio
+                let eff_w = (rw.max(640) as u32) & !1;
+                let eff_h = (rh.max(480) as u32) & !1;
+                let eff_fps = spec.fps.clamp(30, 120);
+                let c_dev = CString::new(target_id.as_str()).ok();
+                let dev_ptr = c_dev
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(std::ptr::null());
+
+                let ctx = Arc::new(CoreWinCallbackCtx {
+                    sink,
+                    codec,
+                    base_flags,
+                });
+                let raw = unsafe {
+                    fd_host_win_capture_start_ex(
+                        eff_w as i32,
+                        eff_h as i32,
+                        eff_fps as i32,
+                        spec.bitrate_kbps.clamp(4_000, 60_000) as i32,
+                        codec_mode,
+                        dev_ptr,
+                        on_core_video_frame,
+                        None, // No duplicate audio on secondary monitor window!
+                        Arc::as_ptr(&ctx) as *mut c_void,
+                    )
+                };
+                if raw.is_null() {
+                    return Err(format!("启动辅助屏幕 ({target_id}) 硬件采集编码器失败"));
+                }
+                let mut negotiated = spec;
+                negotiated.width = eff_w;
+                negotiated.height = eff_h;
+                negotiated.fps = eff_fps;
+                negotiated.codec = codec;
+                negotiated.chroma444 = use_444;
+                negotiated.ten_bit = use_10bit;
+                negotiated.target_display_id = Some(target_id.clone());
+                return Ok((
+                    negotiated,
+                    Box::new(WinCoreEncoderSession {
+                        raw: Mutex::new(raw),
+                        _ctx_keepalive: ctx,
+                        cur_mode: Mutex::new(DisplayMode::Physical),
+                        cur_fps: Mutex::new(eff_fps),
+                        cur_dpi: Mutex::new(None),
+                        active_display_id: Mutex::new(target_id),
+                        input_rect: Mutex::new((rl, rt, rw, rh)),
+                        deferred_display: Mutex::new(None),
+                        secondary_display: true,
+                    }),
+                ));
+            }
+
+            // Primary session: wake Modern Standby display first, and if Windows is currently
+            // locked (Winlogon / LockApp), defer SuperScreen / VirtualExtended / PrivacyCurtain
+            // topology changes until AFTER unlock! Changing SetDisplayConfig while locked causes
+            // ERROR_BAD_CONFIGURATION (rc=1610) or freezes Windows 11 LogonUI during unlock.
+            unsafe { fd_host_win_wake_display() };
+            let locked_on_start = unsafe { fd_host_win_is_session_locked() != 0 };
+            let (init_mode, deferred_display) = if locked_on_start
+                && spec.display_mode != DisplayMode::Physical
+            {
+                eprintln!(
+                    "[FastDesk WinCore] Windows is locked on connect — starting on Physical lock screen and deferring {:?} until unlock",
+                    spec.display_mode
+                );
+                (
+                    DisplayMode::Physical,
+                    Some((
+                        spec.display_mode,
+                        spec.width,
+                        spec.height,
+                        spec.fps,
+                        spec.dpi_percent,
+                    )),
+                )
+            } else {
+                (spec.display_mode, None)
+            };
+            let mut applied = apply_windows_display_mode(
+                init_mode,
+                spec.width,
+                spec.height,
+                spec.fps,
+                if deferred_display.is_some() {
+                    None
+                } else {
+                    spec.dpi_percent
+                },
+            );
+            // Honor explicit target_display_id on initial Physical / PhysicalPrivacy connect if specified
+            if matches!(
+                applied.mode,
+                DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+            ) {
+                if let Some(ref tid) = spec.target_display_id {
+                    if !tid.trim().is_empty() {
+                        if let Some((rl, rt, rw, rh, _)) = query_win_display_rect(tid.trim()) {
+                            applied.device_name = tid.trim().to_string();
+                            applied.rect = (rl, rt, rw, rh);
+                            applied.width = (rw.max(640) as u32) & !1;
+                            applied.height = (rh.max(480) as u32) & !1;
+                            unsafe { fd_host_win_set_input_monitor_rect(rl, rt, rw, rh) };
+                        }
+                    }
+                }
+            }
+            let displays_now = list_win_displays();
+            let resolved_active_id = if !applied.device_name.is_empty() {
+                applied.device_name.clone()
+            } else {
+                displays_now
+                    .iter()
+                    .find(|d| d.enabled && d.is_primary)
+                    .or_else(|| displays_now.iter().find(|d| d.enabled))
+                    .map(|d| d.id.clone())
+                    .unwrap_or_default()
+            };
+
+            let c_dev = if applied.device_name.is_empty() {
+                None
+            } else {
+                CString::new(applied.device_name.as_str()).ok()
+            };
+            let dev_ptr = c_dev
+                .as_ref()
+                .map(|c| c.as_ptr())
+                .unwrap_or(std::ptr::null());
+
+            let ctx = Arc::new(CoreWinCallbackCtx {
+                sink,
+                codec,
+                base_flags,
+            });
+            let raw = unsafe {
+                fd_host_win_capture_start_ex(
+                    applied.width as i32,
+                    applied.height as i32,
+                    applied.fps as i32,
+                    spec.bitrate_kbps as i32,
+                    codec_mode,
+                    dev_ptr,
+                    on_core_video_frame,
+                    Some(on_core_audio_frame),
+                    Arc::as_ptr(&ctx) as *mut c_void,
+                )
+            };
+            if raw.is_null() {
+                unsafe {
+                    fd_host_win_set_privacy_curtain(0);
+                    fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
+                    fd_host_win_vdd_teardown();
+                }
+                return Err("启动 Windows 硬件采集编码器失败".into());
+            }
+
+            let mut negotiated = spec;
+            negotiated.width = applied.width;
+            negotiated.height = applied.height;
+            negotiated.fps = applied.fps;
+            negotiated.codec = codec;
+            negotiated.chroma444 = use_444;
+            negotiated.ten_bit = use_10bit;
+            negotiated.display_mode = applied.mode;
+            negotiated.virtual_display = applied.mode.uses_virtual_display();
+            negotiated.privacy_screen = applied.mode.hides_physical_displays();
+            negotiated.dpi_percent = applied.dpi_percent;
+            negotiated.target_display_id = if resolved_active_id.is_empty() {
+                None
+            } else {
+                Some(resolved_active_id.clone())
+            };
+            Ok((
+                negotiated,
+                Box::new(WinCoreEncoderSession {
+                    raw: Mutex::new(raw),
+                    _ctx_keepalive: ctx,
+                    cur_mode: Mutex::new(applied.mode),
+                    cur_fps: Mutex::new(applied.fps),
+                    cur_dpi: Mutex::new(applied.dpi_percent),
+                    active_display_id: Mutex::new(resolved_active_id),
+                    input_rect: Mutex::new(applied.rect),
+                    deferred_display: Mutex::new(deferred_display),
+                    secondary_display: false,
+                }),
+            ))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (spec, sink);
+            Err("WinCoreBackend is only available on Windows".into())
+        }
+    }
+
+    fn handle_input(&self, event: CoreInputEvent) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            match event {
+                CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
+                    fd_host_win_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
+                }
+                CoreInputEvent::MouseMoveRel { dx, dy } => {
+                    fd_host_win_mouse_move_rel(dx, dy);
+                }
+                CoreInputEvent::MouseButton { button, down } => {
+                    fd_host_win_mouse_button(button, down);
+                }
+                CoreInputEvent::MouseScroll {
+                    vertical,
+                    horizontal,
+                } => {
+                    fd_host_win_scroll(vertical, horizontal);
+                }
+                CoreInputEvent::Key { vk, down, mods, .. } => {
+                    fd_host_win_key(vk, down, mods);
+                }
+                CoreInputEvent::SpecialCombo { combo_id } => match combo_id {
+                    3 => fd_host_win_lock_workstation(),
+                    0 | 1 | 2 => {
+                        std::thread::spawn(move || {
+                            match combo_id {
+                                0 => {
+                                    fd_host_win_key(0xA2, true, 0x02);
+                                    fd_host_win_key(0xA4, true, 0x06);
+                                    fd_host_win_key(0x2E, true, 0x06);
+                                    std::thread::sleep(std::time::Duration::from_millis(25));
+                                    fd_host_win_key(0x2E, false, 0x06);
+                                    fd_host_win_key(0xA4, false, 0x02);
+                                    fd_host_win_key(0xA2, false, 0);
+                                }
+                                1 => {
+                                    fd_host_win_key(0xA2, true, 0x02);
+                                    fd_host_win_key(0xA0, true, 0x03);
+                                    fd_host_win_key(0x1B, true, 0x03);
+                                    std::thread::sleep(std::time::Duration::from_millis(25));
+                                    fd_host_win_key(0x1B, false, 0x03);
+                                    fd_host_win_key(0xA0, false, 0x02);
+                                    fd_host_win_key(0xA2, false, 0);
+                                }
+                                2 => {
+                                    fd_host_win_key(0x5B, true, 0x08);
+                                    fd_host_win_key(0x44, true, 0x08);
+                                    std::thread::sleep(std::time::Duration::from_millis(25));
+                                    fd_host_win_key(0x44, false, 0x08);
+                                    fd_host_win_key(0x5B, false, 0);
+                                }
+                                _ => {}
+                            }
+                        });
+                    }
+                    _ => fd_host_win_reset_input(),
+                },
+                CoreInputEvent::ResetInput => {
+                    fd_host_win_reset_input();
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = event;
+    }
+
+    fn lock_host_screen(&self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            fd_host_win_lock_workstation();
+        }
+    }
+
+    fn unlock_host_desktop(&self, password: &str) -> Result<(), String> {
+        unlock_windows_desktop(password)
+    }
+}
+
+/// Probe hardware video encoder codec bitmask on Windows (honors `FASTDESK_FORCE_MF_ENCODER`
+/// and `FASTDESK_MF_ENCODER_VENDOR` for automated Intel/AMD/SW validation).
+#[cfg(target_os = "windows")]
+pub fn probe_win_codecs_mask() -> u32 {
+    unsafe { fd_host_win_probe_codecs() }
+}
+
+/// Toggle the Windows `WDA_EXCLUDEFROMCAPTURE` blackout privacy curtain directly (for live tests).
+#[cfg(target_os = "windows")]
+pub fn set_win_privacy_curtain(enabled: bool) {
+    unsafe {
+        fd_host_win_set_privacy_curtain(if enabled { 1 } else { 0 });
+    }
+}
+
+/// Capture live desktop frames through the native Windows DXGI + NVENC/MF encoder pipeline and
+/// return `(annexb_bytes, is_idr)` frames for cross-crate hardware encoder/decoder verification.
+#[cfg(target_os = "windows")]
+pub fn test_capture_encoded_frames(
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    codec_mode: i32,
+    duration_ms: u64,
+    reconfig_bitrate_kbps: Option<u32>,
+) -> Result<Vec<(Vec<u8>, bool)>, String> {
+    struct Collector {
+        frames: Mutex<Vec<(Vec<u8>, bool)>>,
+    }
+    extern "C" fn on_vid(
+        ctx: *mut c_void,
+        data: *const u8,
+        len: usize,
+        is_idr: bool,
+        _pts: u32,
+        _enc_tenths: u16,
+    ) {
+        if ctx.is_null() || data.is_null() || len == 0 {
+            return;
+        }
+        let col = unsafe { &*(ctx as *const Collector) };
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        if let Ok(mut g) = col.frames.lock() {
+            if g.len() < 120 {
+                g.push((slice.to_vec(), is_idr));
+            }
+        }
+    }
+    extern "C" fn on_aud(_ctx: *mut c_void, _data: *const u8, _len: usize) {}
+
+    let col = Box::new(Collector {
+        frames: Mutex::new(Vec::new()),
+    });
+    let ctx_ptr = (&*col as *const Collector) as *mut c_void;
+    let h = unsafe {
+        fd_host_win_capture_start(
+            width as i32,
+            height as i32,
+            fps as i32,
+            bitrate_kbps as i32,
+            codec_mode,
+            on_vid,
+            on_aud,
+            ctx_ptr,
+        )
+    };
+    if h.is_null() {
+        return Err("fd_host_win_capture_start returned null".into());
+    }
+    let half = (duration_ms / 2).max(150);
+    std::thread::sleep(std::time::Duration::from_millis(half));
+    if let Some(new_br) = reconfig_bitrate_kbps {
+        unsafe { fd_host_win_capture_set_bitrate(h, new_br as i32) };
+    }
+    std::thread::sleep(std::time::Duration::from_millis(half));
+    unsafe { fd_host_win_capture_stop(h) };
+
+    let frames = col
+        .frames
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Ok(frames)
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static IDR_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn test_video_cb(
+        _ctx: *mut c_void,
+        data: *const u8,
+        len: usize,
+        is_idr: bool,
+        _pts: u32,
+        _enc_tenths: u16,
+    ) {
+        if !data.is_null() && len > 16 {
+            FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+            if is_idr {
+                IDR_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    extern "C" fn test_audio_cb(_ctx: *mut c_void, _data: *const u8, _len: usize) {}
+
+    #[test]
+    fn windows_native_capture_and_hw_encode_produces_real_idr_frames() {
+        let mask = unsafe { fd_host_win_probe_codecs() };
+        println!("windows host hardware codec mask: 0x{mask:x}");
+        let mode = if (mask & SCM_HEVC_REXT10_444) != 0 {
+            3
+        } else if (mask & SCM_HEVC_MAIN10) != 0 {
+            2
+        } else if (mask & SCM_HEVC) != 0 {
+            1
+        } else {
+            0
+        };
+        println!("testing windows native capture+encode with codec_mode={mode}");
+        FRAME_COUNT.store(0, Ordering::Relaxed);
+        IDR_COUNT.store(0, Ordering::Relaxed);
+
+        let h = unsafe {
+            fd_host_win_capture_start(
+                1920,
+                1080,
+                60,
+                40_000,
+                mode,
+                test_video_cb,
+                test_audio_cb,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!h.is_null(), "fd_host_win_capture_start returned null");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        unsafe { fd_host_win_capture_set_bitrate(h, 80_000) };
+        let ds = unsafe { fd_host_win_capture_desktop_state(h) };
+        println!("live desktop_state={ds}");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        unsafe { fd_host_win_capture_stop(h) };
+
+        let frames = FRAME_COUNT.load(Ordering::Relaxed);
+        let idrs = IDR_COUNT.load(Ordering::Relaxed);
+        println!("captured+encoded frames={frames}, idrs={idrs}");
+        assert!(frames >= 1, "expected >=1 encoded frame from DXGI/GDI + MF encoder");
+        assert!(idrs >= 1, "expected >=1 IDR keyframe");
+    }
+
+    #[test]
+    #[ignore = "live Windows host test: Intel iGPU MF capture+encode + ICodecAPI bitrate reconfig + PhysicalPrivacy curtain"]
+    fn verify_win_intel_igpu_mf_encode_and_privacy_curtain() {
+        std::env::set_var("FASTDESK_FORCE_MF_ENCODER", "1");
+        std::env::set_var("FASTDESK_MF_ENCODER_VENDOR", "intel");
+        let mask = probe_win_codecs_mask();
+        println!("[HOST_WIN_INTEL] probed codec_mask=0x{mask:x}");
+        assert_ne!(mask & SCM_H264, 0);
+        assert_eq!(
+            mask & SCM_HEVC_REXT10_444,
+            0,
+            "NVENC 4:4:4 must be skipped under FASTDESK_FORCE_MF_ENCODER=1"
+        );
+        let mode = if (mask & SCM_HEVC) != 0 { 1 } else { 0 };
+
+        set_win_privacy_curtain(true);
+        let frames =
+            test_capture_encoded_frames(1280, 720, 30, 12_000, mode, 1800, Some(24_000))
+                .expect("Intel MF capture+encode failed");
+        set_win_privacy_curtain(false);
+
+        std::env::remove_var("FASTDESK_FORCE_MF_ENCODER");
+        std::env::remove_var("FASTDESK_MF_ENCODER_VENDOR");
+
+        let idrs = frames.iter().filter(|(_, idr)| *idr).count();
+        println!(
+            "[HOST_WIN_INTEL] mode={mode} frames={} idrs={idrs}",
+            frames.len()
+        );
+        assert!(frames.len() >= 2, "expected >=2 Intel MF encoded frames");
+        assert!(idrs >= 1, "expected >=1 IDR keyframe from Intel MF encoder");
+    }
+}

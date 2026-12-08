@@ -1,0 +1,706 @@
+use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
+use fastdesk_moonlight_client::{generate_pin, pair_with_host_auto};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn load_trust_token() -> Option<String> {
+    let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    let path = base.join("FastDesk").join("trust_token.txt");
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn load_trust_token_or_placeholder() -> String {
+    // When running via zero-knowledge P2P tunnel, the host sidecar process injects its own
+    // local X-FastDesk-Token after validating Stream #0 Workspace HMAC.
+    load_trust_token().unwrap_or_else(|| "workspace-tunneled".to_string())
+}
+
+fn format_host_port(ip: &str, port: u16) -> String {
+    let clean = ip.trim().trim_matches(&['[', ']'][..]);
+    if clean.contains(':') {
+        format!("[{clean}]:{port}")
+    } else {
+        format!("{clean}:{port}")
+    }
+}
+
+fn sidecar_url(ip: &str, port: u16, path: &str) -> String {
+    format!("http://{}{path}", format_host_port(ip, port))
+}
+
+fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        // Disable keep-alive pooling: P2P Sidecar tunnel forces Connection: close per HTTP request,
+        // so pooling idle loopback sockets risks reusing half-closed TCP connections.
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
+pub async fn fetch_sidecar_health(ip: &str, sidecar_port: u16) -> Option<Value> {
+    let client = build_http(2).ok()?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/health");
+    let resp = client.get(&url).send().await.ok()?;
+    let val = resp.json::<Value>().await.ok()?;
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+pub async fn is_sidecar_online(ip: &str, sidecar_port: u16) -> bool {
+    fetch_sidecar_health(ip, sidecar_port).await.is_some()
+}
+
+/// Pause or resume the local loopback FastDesk Sidecar's host streaming engine & P2P acceptor
+/// (loopback-only + authenticated with local `trust_token`, requires no UAC on Windows).
+pub async fn set_local_host_active(token: &str, active: bool, persist_pause: bool) -> bool {
+    if token.trim().is_empty() {
+        return false;
+    }
+    let Ok(client) = build_http(3) else {
+        return false;
+    };
+    let path = if active {
+        "/v1/host/resume"
+    } else {
+        "/v1/host/stop"
+    };
+    let url = sidecar_url("127.0.0.1", 27995, path);
+    let mut req = client.post(&url).header("X-FastDesk-Token", token.trim());
+    if !active {
+        req = req.json(&json!({ "persist": persist_pause }));
+    }
+    match req.send().await {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
+    let Ok(client) = build_http(2) else {
+        return false;
+    };
+    let url = sidecar_url(ip, sidecar_port, "/v1/health");
+    let Ok(resp) = client.get(&url).send().await else {
+        return false;
+    };
+    let Ok(val) = resp.json::<Value>().await else {
+        return false;
+    };
+    val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        && (val.get("host_managed").and_then(|v| v.as_bool()) == Some(true)
+            || val.get("apollo_managed").and_then(|v| v.as_bool()) == Some(true)
+            || val.get("media_engine").and_then(|v| v.as_str()) == Some("fastdesk-host"))
+}
+
+/// Zero-browser silent pairing via FastDesk Sidecar (:27995) + FastDesk Native Host (:37989).
+#[allow(dead_code)]
+pub async fn auto_pair_via_sidecar(
+    ip: &str,
+    media_port: u16,
+    sidecar_port: u16,
+    device_name: &str,
+    https_port_override: Option<u16>,
+) -> Result<(), String> {
+    auto_pair_via_sidecar_split(ip, media_port, ip, sidecar_port, device_name, https_port_override)
+        .await
+}
+
+/// Same as `auto_pair_via_sidecar`, allowing the Moonlight media handshake (`media_ip:media_port`,
+/// e.g. bare LAN/Tailscale IP) and the authenticated Sidecar PIN approval (`sidecar_ip:sidecar_port`,
+/// e.g. zero-knowledge P2P tunnel to a loopback-only Mac sidecar) to traverse separate routes.
+pub async fn auto_pair_via_sidecar_split(
+    media_ip: &str,
+    media_port: u16,
+    sidecar_ip: &str,
+    sidecar_port: u16,
+    device_name: &str,
+    https_port_override: Option<u16>,
+) -> Result<(), String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(15)?;
+
+    let pin = generate_pin();
+    let ip_owned = media_ip.to_string();
+    let pin_owned = pin.clone();
+
+    // Thread A: start standard Moonlight Gen7 pairing handshake (blocks at getservercert waiting for PIN).
+    // Uses pair_with_host_auto so silent Sidecar pairing NEVER overwrites an existing pinned TLS cert.
+    let pair_handle = tauri::async_runtime::spawn_blocking(move || {
+        pair_with_host_auto(&ip_owned, media_port, &pin_owned, https_port_override)
+    });
+
+    // Brief yield + retry loop so even a cold-start RSA-2048 keygen completes /pair?phrase=getservercert
+    // before Sidecar submits the 4-digit PIN to localhost FastDesk Native Host.
+    let pair_url = sidecar_url(sidecar_ip, sidecar_port, "/v1/auto-pair");
+    let mut last_err = String::new();
+    let mut submitted = false;
+    for attempt in 0..8 {
+        tokio::time::sleep(Duration::from_millis(if attempt == 0 { 450 } else { 350 })).await;
+        let resp = client
+            .post(&pair_url)
+            .bearer_auth(&token)
+            .json(&json!({
+                "pin": pin,
+                "device_name": device_name,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("自动安全配对请求失败: {e}"))?;
+
+        if resp.status().is_success() {
+            submitted = true;
+            break;
+        }
+        let body = resp.text().await.unwrap_or_default();
+        last_err = body.clone();
+        // Retry if host hasn't registered the pending pairing session yet (status=false)
+        if !body.contains("status=false") {
+            return Err(format!("自动安全配对失败: {body}"));
+        }
+    }
+    if !submitted {
+        return Err(format!("自动安全配对超时或失败: {last_err}"));
+    }
+
+    // Await cryptographic pairing completion (steps 1-5)
+    pair_handle
+        .await
+        .map_err(|e| format!("pairing task panic: {e}"))??;
+
+    // Confirm full permissions via Sidecar -> FastDesk Native Host API.
+    // Leave always_virtual=false so per-session app/query controls virtual vs physical display cleanly.
+    let perm_url = sidecar_url(sidecar_ip, sidecar_port, "/v1/grant-full-perm");
+    let perm_resp = client
+        .post(&perm_url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "device_name": device_name,
+            "always_virtual": false,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("自动授予远控权限失败: {e}"))?;
+
+    if !perm_resp.status().is_success() {
+        let body = perm_resp.text().await.unwrap_or_default();
+        return Err(format!("授予权限失败: {body}"));
+    }
+
+    Ok(())
+}
+
+pub async fn ensure_client_dynamic_display(ip: &str, sidecar_port: u16, device_name: &str) {
+    let token = load_trust_token_or_placeholder();
+    let Ok(client) = build_http(3) else {
+        return;
+    };
+    let url = sidecar_url(ip, sidecar_port, "/v1/grant-full-perm");
+    let _ = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "device_name": device_name,
+            "always_virtual": false,
+        }))
+        .send()
+        .await;
+}
+
+pub async fn set_remote_privacy(ip: &str, sidecar_port: u16, enabled: bool) {
+    let token = load_trust_token_or_placeholder();
+    let Ok(client) = build_http(3) else {
+        return;
+    };
+    let url = sidecar_url(ip, sidecar_port, "/v1/privacy");
+    let _ = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "enabled": enabled }))
+        .send()
+        .await;
+}
+
+#[derive(Clone, Serialize)]
+pub struct ClipHistoryEntry {
+    pub id: String,
+    pub direction: String,
+    pub kind: String,
+    pub preview: String,
+    pub sha256: String,
+    pub timestamp: String,
+    #[serde(skip)]
+    pub full_payload: Option<ClipboardPayload>,
+}
+
+fn record_clip_history(
+    history: &Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    direction: &str,
+    payload: &ClipboardPayload,
+) {
+    let preview = match payload.kind.as_str() {
+        "text" => {
+            let txt = payload.text.as_deref().unwrap_or("").trim();
+            let mut s: String = txt.chars().take(110).collect();
+            if txt.chars().count() > 110 {
+                s.push('…');
+            }
+            s.replace('\n', " ")
+        }
+        "image" => {
+            let kb = payload.png_base64.as_ref().map(|b| (b.len() * 3) / 4 / 1024).unwrap_or(0);
+            format!("[截图 / 图片 · ~{kb} KB]")
+        }
+        _ => "[剪贴板内容]".into(),
+    };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Ok(mut g) = history.lock() {
+        if g.first().map(|e| e.sha256.as_str()) == Some(payload.sha256.as_str()) {
+            return;
+        }
+        let short_sha: String = payload.sha256.chars().take(8).collect();
+        g.insert(
+            0,
+            ClipHistoryEntry {
+                id: format!("{ts_ms}-{short_sha}"),
+                direction: direction.into(),
+                kind: payload.kind.clone(),
+                preview,
+                sha256: payload.sha256.clone(),
+                timestamp: ts_ms.to_string(),
+                full_payload: Some(payload.clone()),
+            },
+        );
+        g.truncate(12);
+    }
+}
+
+#[derive(Deserialize)]
+struct ClipGetResp {
+    changed: bool,
+    payload: Option<ClipboardPayload>,
+}
+
+pub async fn push_clipboard_payload(
+    ip: &str,
+    sidecar_port: u16,
+    payload: &ClipboardPayload,
+) -> Result<(), String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(8)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/clipboard");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("同步剪贴板失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("远端后台服务返回 {}", resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn fetch_preview(
+    ip: &str,
+    sidecar_port: u16,
+    refresh: bool,
+    max_width: u32,
+) -> Result<Value, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(10)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/preview");
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[
+            ("refresh", if refresh { "true" } else { "false" }),
+            ("max_width", &max_width.to_string()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("获取画面预览失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析预览数据失败: {e}"))?;
+    if !ok {
+        let msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("获取远程桌面预览失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn send_system_action(
+    ip: &str,
+    sidecar_port: u16,
+    action: &str,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(5)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/system-action");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "action": action, "enabled": enabled }))
+        .send()
+        .await
+        .map_err(|e| format!("执行远端操作失败: {e}"))?;
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("远端操作失败: {body}"));
+    }
+    Ok(())
+}
+
+pub async fn unlock_remote_desktop(
+    ip: &str,
+    sidecar_port: u16,
+    password: &str,
+) -> Result<String, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(8)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/system/unlock");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("发送免密解锁请求失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .unwrap_or_else(|_| json!({}));
+    if !ok {
+        let msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("远端锁屏解锁失败");
+        return Err(msg.to_string());
+    }
+    Ok(val
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("已解锁")
+        .to_string())
+}
+
+pub async fn get_display_scale(ip: &str, sidecar_port: u16) -> Result<Value, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(5)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/display-scale");
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("读取远端缩放失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析远端缩放失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("读取缩放失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn set_display_scale(ip: &str, sidecar_port: u16, percent: u32) -> Result<Value, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(5)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/display-scale");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "percent": percent }))
+        .send()
+        .await
+        .map_err(|e| format!("修改远端缩放失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析远端缩放响应失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("设置缩放失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn list_remote_files(
+    ip: &str,
+    sidecar_port: u16,
+    path: Option<String>,
+) -> Result<Value, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(8)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/list");
+    let mut req = client.get(&url).bearer_auth(&token);
+    if let Some(p) = path.as_deref().filter(|s| !s.trim().is_empty()) {
+        req = req.query(&[("path", p)]);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("读取远端目录失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析目录失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("列目录失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn upload_remote_file(
+    ip: &str,
+    sidecar_port: u16,
+    remote_dir: &str,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(120)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/upload");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .query(&[("dir", remote_dir), ("name", filename)])
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| format!("上传文件失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析上传响应失败: {e}"))?;
+    if !ok {
+        let msg = val.get("error").and_then(|v| v.as_str()).unwrap_or("上传失败");
+        return Err(msg.to_string());
+    }
+    Ok(val)
+}
+
+pub async fn download_remote_file(
+    ip: &str,
+    sidecar_port: u16,
+    remote_path: &str,
+    local_save_path: &Path,
+) -> Result<u64, String> {
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(120)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/files/download");
+    let mut resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[("path", remote_path)])
+        .send()
+        .await
+        .map_err(|e| format!("下载文件失败: {e}"))?;
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("下载失败: {body}"));
+    }
+    use tokio::io::AsyncWriteExt;
+    let tmp_path = {
+        let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut os = local_save_path.as_os_str().to_os_string();
+        os.push(format!(".fdpart.{}.{}", std::process::id(), seq));
+        std::path::PathBuf::from(os)
+    };
+    let mut file = tokio::fs::File::create(&tmp_path)
+        .await
+        .map_err(|e| format!("创建本地文件失败: {e}"))?;
+    let mut total: u64 = 0;
+    let stream_res: Result<(), String> = async {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取下载数据流失败: {e}"))?
+        {
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("写入本地文件失败: {e}"))?;
+            total += chunk.len() as u64;
+        }
+        file.flush()
+            .await
+            .map_err(|e| format!("刷新本地文件失败: {e}"))?;
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if let Err(e) = stream_res {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+    if let Err(e) = tokio::fs::rename(&tmp_path, local_save_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(format!("保存本地文件失败: {e}"));
+    }
+    Ok(total)
+}
+
+/// Spawn bidirectional text + image (PNG) clipboard sync while stream session is active.
+pub fn spawn_clipboard_sync(
+    ip: String,
+    sidecar_port: u16,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+) {
+    let token = load_trust_token_or_placeholder();
+    let Ok(client) = build_http(4) else {
+        return;
+    };
+
+    tauri::async_runtime::spawn(async move {
+        let mut last_local_sha = tauri::async_runtime::spawn_blocking(read_clipboard)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.sha256)
+            .unwrap_or_default();
+        let mut last_remote_sha = String::new();
+
+        while !stop.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if paused.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            // 1. Push local Mac clipboard changes -> Windows Sidecar
+            if let Ok(Some(local)) = tauri::async_runtime::spawn_blocking(read_clipboard).await {
+                if local.sha256 != last_local_sha && local.sha256 != last_remote_sha {
+                    let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
+                    if let Ok(resp) = client
+                        .post(&url)
+                        .bearer_auth(&token)
+                        .json(&local)
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            last_local_sha = local.sha256.clone();
+                            last_remote_sha = local.sha256.clone();
+                            record_clip_history(&history, "local->remote", &local);
+                        }
+                    }
+                }
+            }
+
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if paused.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            // 2. Pull remote Windows clipboard changes -> Mac clipboard
+            let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
+            let mut req = client.get(&url).bearer_auth(&token);
+            if !last_remote_sha.is_empty() {
+                req = req.query(&[("since_sha", last_remote_sha.as_str())]);
+            }
+            if let Ok(resp) = req.send().await {
+                if let Ok(data) = resp.json::<ClipGetResp>().await {
+                    if data.changed {
+                        if let Some(payload) = data.payload {
+                            if payload.sha256 != last_local_sha && payload.sha256 != last_remote_sha {
+                                let sha = payload.sha256.clone();
+                                let hist_copy = payload.clone();
+                                let ok = tauri::async_runtime::spawn_blocking(move || {
+                                    write_clipboard(&payload)
+                                })
+                                .await
+                                .map(|r| r.is_ok())
+                                .unwrap_or(false);
+                                if ok {
+                                    last_local_sha = sha.clone();
+                                    last_remote_sha = sha;
+                                    record_clip_history(&history, "remote->local", &hist_copy);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use fastdesk_moonlight_client::{fetch_app_list, fetch_server_info};
+
+    #[test]
+    #[ignore]
+    fn verify_live_autopair_host() {
+        tauri::async_runtime::block_on(async {
+            let ip = std::env::var("FASTDESK_TEST_HOST_IP")
+                .expect("Set FASTDESK_TEST_HOST_IP to run live host autopair test");
+            let media_port = 37989u16;
+            let sidecar_port = 27995u16;
+
+            assert!(
+                is_sidecar_managed(&ip, sidecar_port).await,
+                "Sidecar on target host should be managed and healthy"
+            );
+
+            let before = fetch_server_info(&ip, media_port).expect("fetch_server_info before");
+            println!("Before: paired={} https_port={}", before.paired, before.https_port);
+
+            if !before.paired {
+                auto_pair_via_sidecar(&ip, media_port, sidecar_port, "FastDesk-Mac", None)
+                    .await
+                    .expect("auto_pair_via_sidecar failed");
+                println!("Zero-browser auto-pair + full-perm grant SUCCEEDED!");
+            }
+
+            let after = fetch_server_info(&ip, media_port).expect("fetch_server_info after");
+            assert!(after.paired, "Host must report paired=true after auto-pair");
+            let apps = fetch_app_list(&ip, after.https_port).expect("fetch_app_list after");
+            println!("After: paired={} apps={:?}", after.paired, apps);
+            assert!(
+                apps.iter().any(|a| a.title.eq_ignore_ascii_case("Desktop")),
+                "Desktop app must be listed and accessible"
+            );
+        });
+    }
+}

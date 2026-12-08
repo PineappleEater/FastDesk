@@ -1,0 +1,30 @@
+[package]
+name = "fastdesk-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fastdesk-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+fastdesk-clipboard = { path = "../clipboard" }
+fastdesk-core-proto = { path = "../core-proto" }
+fastdesk-p2p = { path = "../p2p" }
+fastdesk-proto = { path = "../proto" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fastdesk-host-mac = { path = "../host-mac" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+fastdesk-host-win = { path = "../host-win" }

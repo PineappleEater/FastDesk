@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.FastDeskMobile" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

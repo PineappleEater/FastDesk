@@ -1,0 +1,40 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Rust / Cargo
+/target
+**/target
+Cargo.lock
+
+# Node / Tauri / Wrangler
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.wrangler/
+**/.wrangler/
+apps/desktop/src-tauri/gen/
+
+# Probes / build outputs
+probes/**/build/
+probes/**/out/
+*.h265
+*.hevc
+*.bin
+*.o
+*.dSYM/
+
+# Third-party source checkouts (fetched via scripts/setup-deps.sh)
+third_party/
+
+# Release & installer outputs
+dist-release/
+
+# Secrets / local config
+*.pem
+*.key
+*.crt
+.env
+.env.local
+__pycache__/

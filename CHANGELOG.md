@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to FastDesk are documented in this file.
+
+## [0.2.10] - 2026-12-08
+
+### Added
+- **Per-Display On/Off Toggle in Control Center**: Added full-stack `SetDisplayEnabled` protocol, Windows `QueryDisplayConfig` enable/disable (including safe last-display guard and inactive monitor enumeration), and Control Center per-monitor switches.
+- **Single-Pass Packed 24-bit RGB Cross-GPU Pipeline**: Added `GpuRgb24Packer` (capture GPU HDR/SDR + scaling + 24-bit RGB packing) and `GpuRgb24Unpacker` (3-slot `D3D11_USAGE_STAGING` DMA + GPU unpack), reducing cross-adapter RAM & PCIe transfer by 25% with zero color loss.
+
+### Changed
+- **5× Faster Windows 11 Passwordless Unlock (`~0.7s`)**: Tuned lock-screen wake/credential injection pacing and shielded remote user input during automatic unlock.
+- **Zero-Waste Paced Uploads on Hybrid Laptops**: `async_nvenc` now claims and uploads only the freshest mailbox frame right at the encode pacing deadline, lifting 2560×1600 10-bit 4:4:4 Physical-screen throughput from ~39 FPS to 111+ FPS even on PCIe Gen1 x8 links.
+
+### Fixed
+- **Privacy Curtain Deadlock on `SuperScreen ↔ PhysicalPrivacy` Switching**: Serialized `fd_host_win_set_privacy_curtain` and removed redundant re-entrant calls that could deadlock the QUIC control loop and orphan capture sessions.
+- **Single 120Hz Super Screen Invariant & `same_gpu` Busy-Spin**: Added `rc=1610` settle/retry + `active_paths=1` verification, filtered third-party virtual displays from topology backups, fixed `Winlogon → Default` capture freezes, and eliminated `AcquireNextFrame(0)` busy-spinning in `same_gpu` mode.
+
+## [0.2.9] - 2026-12-08
+
+### Added
+- **FastDesk Core as Default Single-QUIC 120Hz Engine**: Native Windows (`DXGI → NVENC / MediaFoundation`, including NVIDIA & Intel Core Ultra iGPU hardware encoders) and macOS (`ScreenCaptureKit → VideoToolbox`) host capture & encoding over a single authenticated `iroh` QUIC connection (`fastdesk/core/1`), with Apollo/Moonlight retained as an optional one-click fallback.
+- **Cross-Platform True 10-bit 4:4:4 Full-Range (`Y410` & Metal)**: Added zero-copy `DXGI_FORMAT_Y410` (`D3D11` HEVC 10-bit 4:4:4) hardware decode & HLSL BT.709 full-range presentation on Windows (verified on both NVIDIA RTX and Intel iGPU) alongside macOS `VideoToolbox` + Metal 10-bit 4:4:4, with automatic `LocalDecoderCaps` capability probing and graceful fallback.
+- **Super Screen + Physical Mode & Topbar Privacy Shield**: Simplified primary display modes to **Super Screen** (auto-matches client resolution/120Hz + blanks physical monitors) and **Physical** (with `<5 ms` toggleable `WDA_EXCLUDEFROMCAPTURE` blackout curtain via the topbar shield button), plus collapsible **Virtual Extended** and **Mixed** modes.
+- **Multi-Monitor Topbar Tabs & Simultaneous Dual-Window Viewing**: Active display enumeration on Windows (`QueryDisplayConfig`) and macOS (`CGGetActiveDisplayList`), `<10 ms` zero-disconnect topbar `LiquidTabs` switching (`⌃⌘1..9` / `Ctrl+Alt+1..9`), and independent native auxiliary stream windows (`MacAuxStreamHandle` / `WinAuxStreamHandle`) with per-monitor mixed-DPI cursor alignment and zero audio duplication.
+- **Pro Encoding Rules**: Added collapsible optional encoding overrides (`HEVC / H.264 / AV1`, `10-bit / 8-bit 4:4:4 / 4:2:0`, `Full / Limited` color range, `FEC` protection levels, and `VFR` static frame-rate throttling) with live zero-restart reconfiguration in both Settings and Control Center.
+- **Apple Liquid Glass Redesign & Zero-Flicker Fullscreen Capsule**: Branded sidebar, natural-aspect hero preview with hover optical blur, native `NSVisualEffectView` Liquid Glass HUD, animated `LiquidTabs`, zero-flicker full-width fullscreen overlay, smart right-first Control Center submenus with hover-intent delay, hidden local cursor inside active video canvas, and first-click topbar activation.
+- **Interleaved XOR-FEC, Jitter-Aware ABR & Encrypted Lock-Screen Unlock**: Recovers consecutive Wi-Fi burst packet drops without IDR stalls, adapts bitrate smoothly across direct/relay jitter, and supports locally encrypted Windows lock-screen unlock over Session 0 service.
+- **Windows CI Matrix**: Added `rust-windows` workspace build & test job to `.github/workflows/ci.yml`.
+
+## [0.2.6] - 2026-12-07
+
+### Added
+- Native mobile live video streaming & real-time ENet input pipeline in `apps/mobile/rust-core` (zero-OpenSSL `moonlight-common-c` C bridge + pure-Rust `PlatformCrypto` shim + pure-Rust `rustls` mTLS Apollo/Sunshine pairing & launcher), wired end-to-end into iOS (`AVSampleBufferDisplayLayer`) and Android (`MediaCodec`) with live HUD telemetry and automated iOS/Android CI compilation checks.
+- Physical NIC VPN bypass (`crates/transport/src/net_bypass.rs`), 4 MiB QUIC datagram buffers & non-blocking P2P datagram path, 160/200 Mbps direct presets, and compact monospace telemetry HUD with adjustable opacity.
+- Redesigned studio workstation desktop demo on `fastdesk.pages.dev`, refreshed light/dark GitHub visual assets, and full open-source privacy hardening across docs, benchmarks, and UI.
+
+### Fixed
+- Eliminated WKWebView `backdrop-filter`/scale button stutter, stuck focus states, and clipped quick cards in desktop UI.
+
+## [0.2.5] - 2026-12-07
+
+### Added
+- Multi-route discovery per device (`LAN`, `FastDesk P2P`, `Tailscale`, `Encrypted Relay`) with pre-connect route selection, live in-session hot-switching, and automatic better-route upgrade prompts.
+- TOFU TLS certificate pinning (`moonlight_pinned_certs.json`) for direct LAN/Tailscale hosts, exclusive loopback stream-bridge locking, and serverless QR peer pairing on iOS & Android.
+- Architecture decision record & upgrade roadmap ([docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)).
+
+### Fixed
+- Prevented client `TunnelBridge` from shadowing local `127.0.0.1` sidecar/media ports during bidirectional sessions.
+- Resolved Windows→macOS white screen (`media_ready` pre-flight check), native window close residue, accurate relay/idle Tailscale link classification, and deterministic Windows synchronous MFT + staging-texture fallback decoding.
+
+## [0.2.4] - 2026-12-07
+
+### Changed
+- Replaced the header-level device scan strip with zero-shift in-card latency probing (`probe_device_rtt`), eliminating layout movement when refreshing link metrics.
+- Refined desktop, Control Center, and mobile UI copy to concise, platform-native wording.
+- Hardened mobile workspace key generation to match desktop's 125-bit Base32 format (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).
+- Scrubbed personal fixtures, standardized GPL-3.0 metadata across all Cargo workspace crates, and updated architecture and benchmark documentation.
+
+## [0.2.3] - 2026-12-06
+
+### Added
+- Apple-styled full-canvas frosted topology overlay and morphing bottom progress dock during session connection.
+- Native 120–160 ms window open, close, borderless fullscreen, and Mini Mode (`520×340`) transitions on macOS and Windows.
+
+## [0.2.2] - 2026-12-06
+
+### Added
+- Multi-stage connection telemetry events (`fastdesk-connect-stage`) with real per-step millisecond timings.
+
+## [0.2.1] - 2026-12-06
+
+### Added
+- In-app self-updater (`SHA-256` verification, CDN manifest + GitHub Releases fallback, atomic in-place replace and relaunch).
+- Windowless Windows `Sidecar` background service (`windows_subsystem = "windows"` + `CREATE_NO_WINDOW`) eliminating console popups.
+- Responsive Mini Mode (`520×340`) topbar layout with automatic HUD hide and one-click restore.
+- Optimized incremental desktop release build pipeline (`scripts/fast-release.sh`, parallel codegen units, `rust-lld`).
+
+## [0.2.0] - 2026-12-05
+
+### Added
+- Cross-platform `iroh` QUIC direct-first P2P transport, encrypted LAN `mDNS` discovery, and optional self-hosted blind relay (`fastdesk-server`).
+- Native iOS / iPadOS (SwiftUI + `AVSampleBufferDisplayLayer`) and Android (Jetpack Compose + `MediaCodec`) clients backed by a shared Rust FFI core.
+- Windows `Win32` + Media Foundation `D3D11VA` + WASAPI desktop client and Inno Setup installer (`FastDesk-Setup-x64.exe`).
+- Bidirectional text/image clipboard sync, file browser transfer, remote Windows DPI control, and SSH port forwarding.
