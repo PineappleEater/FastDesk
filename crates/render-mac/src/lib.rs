@@ -44,6 +44,8 @@ struct FastDeskMacStats {
     host_proc_ms: f64,
     rx_assemble_ms: f64,
     loss_pct: f64,
+    frame_time_p99_ms: f64,
+    fps_1pct_low: f64,
     status_text: [c_char; 128],
     codec_label: [c_char; 64],
 }
@@ -73,6 +75,8 @@ impl Default for FastDeskMacStats {
             host_proc_ms: 0.0,
             rx_assemble_ms: 0.0,
             loss_pct: 0.0,
+            frame_time_p99_ms: 0.0,
+            fps_1pct_low: 0.0,
             status_text: [0; 128],
             codec_label: [0; 64],
         }
@@ -177,6 +181,16 @@ extern "C" {
     ) -> i32;
     fn fd_core_submit_audio(opus_data: *const u8, len: usize);
     fn fd_core_set_rtt(rtt_ms: u32);
+    #[cfg(test)]
+    fn fd_mac_test_vt_metal_pipeline(
+        width: i32,
+        height: i32,
+        is_10bit: bool,
+        is_444: bool,
+        out_r: *mut f64,
+        out_g: *mut f64,
+        out_b: *mut f64,
+    ) -> bool;
     fn fd_mac_probe_decoder_caps() -> u32;
     fn fd_mac_aux_open(
         title: *const c_char,
@@ -1093,6 +1107,8 @@ impl MacStreamHandle {
             host_name: g.host_name.clone(),
             measured_fps: (stats.measured_fps * 10.0).round() / 10.0,
             frame_time_ms: (stats.frame_time_ms * 100.0).round() / 100.0,
+            frame_time_p99_ms: (stats.frame_time_p99_ms * 100.0).round() / 100.0,
+            fps_1pct_low: (stats.fps_1pct_low * 10.0).round() / 10.0,
             bitrate_mbps: (stats.bitrate_mbps * 10.0).round() / 10.0,
             width: stats.width,
             height: stats.height,
@@ -3321,5 +3337,34 @@ mod live_decode_tests {
             node.endpoint.close().await;
             tokio::time::sleep(Duration::from_millis(800)).await;
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vt_metal_pipeline_renders_8bit_420_and_10bit_444_accurately() {
+        let mut r = 0.0f64;
+        let mut g = 0.0f64;
+        let mut b = 0.0f64;
+        let ok_420 = unsafe {
+            fd_mac_test_vt_metal_pipeline(256, 256, false, false, &mut r, &mut g, &mut b)
+        };
+        assert!(ok_420, "HEVC 8-bit 4:2:0 VT->Metal render failed");
+        assert!(
+            b > r + 100.0 && g > r + 60.0 && b > 170.0,
+            "8-bit 4:2:0 color mismatch: R={r} G={g} B={b} (expected ~40,160,220)"
+        );
+
+        let caps = probe_local_decoder_caps();
+        if caps.hevc_444 && caps.hevc_10bit {
+            let (mut r10, mut g10, mut b10) = (0.0f64, 0.0f64, 0.0f64);
+            let ok_444 = unsafe {
+                fd_mac_test_vt_metal_pipeline(256, 256, true, true, &mut r10, &mut g10, &mut b10)
+            };
+            assert!(ok_444, "HEVC 10-bit 4:4:4 VT->Metal render failed");
+            assert!(
+                b10 > r10 + 100.0 && g10 > r10 + 60.0 && b10 > 170.0,
+                "10-bit 4:4:4 color mismatch: R={r10} G={g10} B={b10} (expected ~40,160,220)"
+            );
+        }
     }
 }

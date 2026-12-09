@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Shield,
   Monitor,
+  MonitorSpeaker,
   X,
   Volume2,
   VolumeX,
@@ -52,12 +53,21 @@ type SubmenuKey =
   | "peripheral"
   | "tools";
 
+type TopbarTipState = {
+  label: string;
+  sub?: string;
+  left?: number;
+  right?: number;
+  top: number;
+  centered?: boolean;
+};
+
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
-  network: 332,
+  network: 388,
   screen: 452,
   quality: 336,
   window: 312,
-  audio: 108,
+  audio: 148,
   security: 148,
   peripheral: 248,
   tools: 244,
@@ -168,6 +178,7 @@ export default function OrbView() {
 
   const [muted, setMuted] = useState(false);
   const [hostMuted, setHostMuted] = useState(false);
+  const [hoveredTip, setHoveredTip] = useState<TopbarTipState | null>(null);
   const [privacyScreen, setPrivacyScreen] = useState(true);
   const [autoLock, setAutoLock] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
@@ -201,6 +212,7 @@ export default function OrbView() {
   const menuOpenRef = useRef(false);
   const menuCloseTimerRef = useRef<number | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const tipHideTimerRef = useRef<number | null>(null);
   const menuSeqRef = useRef(0);
   const betterOfferRef = useRef<BetterRouteEvent | null>(null);
   const dismissedOffers = useRef<Set<string>>(new Set());
@@ -234,7 +246,69 @@ export default function OrbView() {
     }
   }, [displayMode]);
 
-  async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean) {
+  function showTopbarTip(el: HTMLElement | null, label: string, sub?: string) {
+    if (tipHideTimerRef.current) {
+      window.clearTimeout(tipHideTimerRef.current);
+      tipHideTimerRef.current = null;
+    }
+    if (!el || menuOpenRef.current) {
+      setHoveredTip(null);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1200;
+    const top = Math.round(r.bottom + 4);
+    if (r.right > vw - 220) {
+      setHoveredTip({
+        label,
+        sub,
+        right: Math.max(8, Math.round(vw - r.right)),
+        top,
+        centered: false,
+      });
+    } else if (r.left < 160) {
+      setHoveredTip({
+        label,
+        sub,
+        left: Math.max(8, Math.round(r.left)),
+        top,
+        centered: false,
+      });
+    } else {
+      setHoveredTip({
+        label,
+        sub,
+        left: Math.max(12, Math.round(r.left + r.width / 2)),
+        top,
+        centered: true,
+      });
+    }
+  }
+
+  function hideTopbarTip(immediate = false) {
+    if (tipHideTimerRef.current) {
+      window.clearTimeout(tipHideTimerRef.current);
+      tipHideTimerRef.current = null;
+    }
+    if (immediate) {
+      setHoveredTip(null);
+      return;
+    }
+    tipHideTimerRef.current = window.setTimeout(() => {
+      tipHideTimerRef.current = null;
+      setHoveredTip(null);
+    }, 60);
+  }
+
+  useEffect(() => {
+    if (menuOpen) {
+      if (hoveredTip) setHoveredTip(null);
+      return;
+    }
+    syncOverlayBounds(false, Boolean(betterOfferRef.current), Boolean(hoveredTip));
+  }, [hoveredTip, menuOpen, betterRouteOffer]);
+
+  async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean, hasTip = false) {
     if (isMenuOpen) {
       await invoke("set_orb_expanded", {
         expanded: true,
@@ -246,6 +320,12 @@ export default function OrbView() {
         expanded: true,
         width: 0,
         height: 136,
+      }).catch(() => {});
+    } else if (hasTip) {
+      await invoke("set_orb_expanded", {
+        expanded: true,
+        width: 0,
+        height: 84,
       }).catch(() => {});
     } else {
       await invoke("set_orb_expanded", {
@@ -810,6 +890,7 @@ export default function OrbView() {
       menuCloseTimerRef.current = null;
     }
     if (open) {
+      hideTopbarTip(true);
       const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
       if (fsNow && topbarRef.current) {
         const barRect = topbarRef.current.getBoundingClientRect();
@@ -1556,16 +1637,27 @@ export default function OrbView() {
             className={`topbar-display-pill ${
               menuOpen && submenu === "screen" ? "active" : ""
             }`}
-            title={
+            aria-label={
               isWindowsHost
                 ? tr("调整远端分辨率、缩放百分比与输出屏", "Adjust resolution, DPI scaling & display mode")
                 : tr("调整远端显示分辨率", "Adjust remote display resolution")
             }
-            onClick={() =>
+            onMouseEnter={(e) =>
+              showTopbarTip(
+                e.currentTarget,
+                tr("显示与分辨率设置", "Display & Resolution"),
+                isWindowsHost
+                  ? tr("点击切换分辨率、DPI 缩放与物理/虚拟输出屏", "Switch resolution, DPI scaling & display mode")
+                  : tr("点击调整远端显示分辨率与输出模式", "Adjust remote resolution & display mode")
+              )
+            }
+            onMouseLeave={() => hideTopbarTip()}
+            onClick={() => {
+              hideTopbarTip(true);
               menuOpen && submenu === "screen"
                 ? setControlCenter(false)
-                : setControlCenter(true, "screen")
-            }
+                : setControlCenter(true, "screen");
+            }}
           >
             <Monitor size={12.5} strokeWidth={1.75} />
             <span className="fd-mono topbar-pill-text">
@@ -1673,13 +1765,22 @@ export default function OrbView() {
               className={`topbar-status-mid topbar-route-trigger ${
                 isRelayLink ? "relay" : ""
               } ${menuOpen && submenu === "network" ? "active" : ""}`}
-              title={tr("点击查看全部链路延迟并实时切换", "View all route latencies and switch live")}
+              aria-label={tr("点击查看全部链路延迟并实时切换", "View all route latencies and switch live")}
+              onMouseEnter={(e) =>
+                showTopbarTip(
+                  e.currentTarget,
+                  tr("网络链路与流畅度诊断", "Route & Smoothness Diagnostics"),
+                  tr("点击查看 P2P/中继延迟、1% 低帧率并实时切换", "View P2P/relay latency, 1% low FPS & switch live")
+                )
+              }
+              onMouseLeave={() => hideTopbarTip()}
               onMouseDown={(e) => e.stopPropagation()}
-              onClick={() =>
+              onClick={() => {
+                hideTopbarTip(true);
                 menuOpen && submenu === "network"
                   ? setControlCenter(false)
-                  : setControlCenter(true, "network")
-              }
+                  : setControlCenter(true, "network");
+              }}
             >
               <SignalBarsIcon relay={isRelayLink} />
               <span className="topbar-route-label">{topbarRouteBadge}</span>
@@ -1692,83 +1793,174 @@ export default function OrbView() {
         </div>
 
         <div className="topbar-right">
-          {canPrivacyScreen && (
-            <button
-              className={`topbar-icon-btn ${shieldLit ? "active" : ""} ${
-                isSuperMode ? "shield-steady" : ""
-              } ${shieldLockedPulse ? "shield-pulse" : ""}`}
-              title={
-                isSuperMode
-                  ? tr("超级屏已自带远端物理屏防窥熄灭", "Super Screen dims host physical monitors automatically")
-                  : isPhysicalMode
-                  ? displayMode === "physical_privacy"
-                    ? tr("物理屏防窥黑幕已开启（点击恢复远端屏幕亮屏）", "Privacy blackout active (click to wake host screens)")
-                    : tr("点击开启远端物理屏防窥黑幕", "Enable host privacy blackout")
-                  : isVirtualExtMode
-                  ? tr("虚拟扩展屏下物理屏保持亮屏（点击切换至超级屏并开启防窥）", "Physical monitors lit in Extended mode (click for Super Screen privacy)")
-                  : privacyScreen
-                  ? tr("防窥隐私屏已开启", "Privacy screen active")
-                  : tr("开启防窥隐私屏", "Enable privacy screen")
-              }
-              onClick={() => {
-                if (isSuperMode) {
-                  setShieldLockedPulse(true);
-                  window.setTimeout(() => setShieldLockedPulse(false), 260);
-                  return;
-                }
-                if (isPhysicalMode) {
-                  applyStreamReconfigure({
-                    displayModeVal:
-                      displayMode === "physical_privacy"
-                        ? "physical"
-                        : "physical_privacy",
-                  });
-                  return;
-                }
-                if (isVirtualExtMode) {
-                  applyStreamReconfigure({ displayModeVal: "super_screen" });
-                  return;
-                }
-                pushStreamOptions({ privacyScreen: !privacyScreen });
-              }}
-            >
-              <Shield size={14} strokeWidth={1.75} />
-            </button>
-          )}
+          {canPrivacyScreen && (() => {
+            const shieldTitle = isSuperMode
+              ? tr("远端物理屏防窥已自动开启", "Host physical privacy dim active")
+              : isPhysicalMode
+              ? displayMode === "physical_privacy"
+                ? tr("远端防窥黑幕已开启", "Host privacy blackout active")
+                : tr("远端物理屏防窥黑幕", "Host privacy blackout")
+              : isVirtualExtMode
+              ? tr("扩展屏下物理屏保持亮屏", "Physical monitors lit in Extended mode")
+              : privacyScreen
+              ? tr("防窥隐私屏已开启", "Privacy screen active")
+              : tr("开启防窥隐私屏", "Enable privacy screen");
+            const shieldSub = isSuperMode
+              ? tr("超级屏模式下自动熄灭被控端物理显示器", "Super Screen dims host monitors automatically")
+              : isPhysicalMode
+              ? displayMode === "physical_privacy"
+                ? tr("点击恢复被控端物理显示器亮屏", "Click to wake host physical monitors")
+                : tr("点击开启远端物理屏防窥黑幕", "Click to black out host physical screens")
+              : isVirtualExtMode
+              ? tr("点击切换至超级屏并开启防窥", "Click to switch to Super Screen privacy")
+              : tr("切换远端隐私防窥保护", "Toggle remote privacy protection");
+            return (
+              <button
+                data-testid="topbar-shield-btn"
+                className={`topbar-icon-btn ${shieldLit ? "active" : ""} ${
+                  isSuperMode ? "shield-steady" : ""
+                } ${shieldLockedPulse ? "shield-pulse" : ""}`}
+                aria-label={shieldTitle}
+                onMouseEnter={(e) => showTopbarTip(e.currentTarget, shieldTitle, shieldSub)}
+                onMouseLeave={() => hideTopbarTip()}
+                onClick={() => {
+                  hideTopbarTip(true);
+                  if (isSuperMode) {
+                    setShieldLockedPulse(true);
+                    window.setTimeout(() => setShieldLockedPulse(false), 260);
+                    return;
+                  }
+                  if (isPhysicalMode) {
+                    applyStreamReconfigure({
+                      displayModeVal:
+                        displayMode === "physical_privacy"
+                          ? "physical"
+                          : "physical_privacy",
+                    });
+                    return;
+                  }
+                  if (isVirtualExtMode) {
+                    applyStreamReconfigure({ displayModeVal: "super_screen" });
+                    return;
+                  }
+                  pushStreamOptions({ privacyScreen: !privacyScreen });
+                }}
+              >
+                <Shield size={14} strokeWidth={1.75} />
+              </button>
+            );
+          })()}
 
           <button
+            data-testid="topbar-host-mute-btn"
+            className={`topbar-icon-btn topbar-host-mute-btn ${hostMuted ? "active" : ""}`}
+            aria-label={
+              hostMuted
+                ? tr("远端物理扬声器已静音", "Remote host speakers muted")
+                : tr("静音远端物理扬声器", "Mute remote host speakers")
+            }
+            onMouseEnter={(e) =>
+              showTopbarTip(
+                e.currentTarget,
+                hostMuted
+                  ? tr("远端物理扬声器已静音", "Remote host speakers muted")
+                  : tr("静音远端物理扬声器", "Mute remote host speakers"),
+                hostMuted
+                  ? tr("点击恢复被控端外放声音（断开也会自动恢复）", "Click to unmute host speakers (auto-restored on disconnect)")
+                  : tr("让被控电脑本地不再外放，不影响本机收听", "Silence the host's speakers without muting your device")
+              )
+            }
+            onMouseLeave={() => hideTopbarTip()}
+            onClick={() => {
+              hideTopbarTip(true);
+              pushWindowOptions({ hostMuted: !hostMuted });
+            }}
+          >
+            <MonitorSpeaker size={14} strokeWidth={1.75} />
+          </button>
+
+          <button
+            data-testid="topbar-local-mute-btn"
             className={`topbar-icon-btn ${muted ? "active" : ""}`}
-            title={muted ? tr("取消本地声音静音", "Unmute local audio") : tr("静音远端输出声音", "Mute local audio")}
-            onClick={() => pushStreamOptions({ audioMuted: !muted })}
+            aria-label={
+              muted
+                ? tr("本机播放已静音", "Local playback muted")
+                : tr("静音本机播放", "Mute local playback")
+            }
+            onMouseEnter={(e) =>
+              showTopbarTip(
+                e.currentTarget,
+                muted
+                  ? tr("本机播放已静音", "Local playback muted")
+                  : tr("静音本机播放", "Mute local playback"),
+                muted
+                  ? tr("点击恢复当前设备接收远端声音", "Click to hear remote audio on this device")
+                  : tr("仅静音当前设备，不影响远端物理扬声器", "Silence playback on this device only")
+              )
+            }
+            onMouseLeave={() => hideTopbarTip()}
+            onClick={() => {
+              hideTopbarTip(true);
+              pushStreamOptions({ audioMuted: !muted });
+            }}
           >
             {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
           </button>
 
           {(tel?.mini_mode || miniMode) ? (
             <button
+              data-testid="topbar-mini-exit-btn"
               className="topbar-icon-btn active"
-              title={tr("退出小窗模式，恢复标准窗口", "Exit mini mode")}
-              onClick={() => pushWindowOptions({ miniMode: false })}
+              aria-label={tr("退出小窗模式，恢复标准窗口", "Exit mini mode")}
+              onMouseEnter={(e) =>
+                showTopbarTip(
+                  e.currentTarget,
+                  tr("退出小窗模式", "Exit Mini Mode"),
+                  tr("恢复为标准远控窗口大小", "Restore standard remote window size")
+                )
+              }
+              onMouseLeave={() => hideTopbarTip()}
+              onClick={() => {
+                hideTopbarTip(true);
+                pushWindowOptions({ miniMode: false });
+              }}
             >
               <Maximize2 size={14} />
             </button>
           ) : (
             <button
+              data-testid="topbar-fullscreen-btn"
               className="topbar-icon-btn"
-              title={
+              aria-label={
                 isFs
                   ? tr(`退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`, `Exit Fullscreen (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`)
                   : tr(`进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`, `Enter Fullscreen (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`)
               }
-              onClick={() => invoke("toggle_fullscreen")}
+              onMouseEnter={(e) =>
+                showTopbarTip(
+                  e.currentTarget,
+                  isFs ? tr("退出全屏", "Exit Fullscreen") : tr("进入全屏", "Enter Fullscreen"),
+                  tr(`快捷键 ${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}`, `Shortcut ${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}`)
+                )
+              }
+              onMouseLeave={() => hideTopbarTip()}
+              onClick={() => {
+                hideTopbarTip(true);
+                invoke("toggle_fullscreen");
+              }}
             >
               {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
           )}
 
           <button
+            data-testid="topbar-cc-btn"
             className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
-            onClick={() => setControlCenter(!menuOpen)}
+            onMouseEnter={() => hideTopbarTip(true)}
+            onClick={() => {
+              hideTopbarTip(true);
+              setControlCenter(!menuOpen);
+            }}
           >
             <SlidersHorizontal size={13} />
             <span className="topbar-cc-label">{tr("控制中心", "Controls")}</span>
@@ -1776,9 +1968,21 @@ export default function OrbView() {
 
           {isFs && (
             <button
+              data-testid="topbar-disconnect-btn"
               className="topbar-icon-btn"
-              title={tr("退出远控", "Disconnect")}
-              onClick={disconnect}
+              aria-label={tr("退出远控", "Disconnect")}
+              onMouseEnter={(e) =>
+                showTopbarTip(
+                  e.currentTarget,
+                  tr("退出远控", "Disconnect"),
+                  tr("断开会话并恢复远端声音与显示状态", "End session and restore host audio & display")
+                )
+              }
+              onMouseLeave={() => hideTopbarTip()}
+              onClick={() => {
+                hideTopbarTip(true);
+                disconnect();
+              }}
             >
               <X size={14} />
             </button>
@@ -1806,6 +2010,23 @@ export default function OrbView() {
         </div>
       ) : (
         topbarElement
+      )}
+
+      {!menuOpen && hoveredTip && (
+        <div
+          className={`topbar-hover-tip ${hoveredTip.centered ? "centered" : ""}`}
+          style={{
+            top: `${hoveredTip.top}px`,
+            left: hoveredTip.left !== undefined ? `${hoveredTip.left}px` : undefined,
+            right: hoveredTip.right !== undefined ? `${hoveredTip.right}px` : undefined,
+          }}
+          role="tooltip"
+        >
+          <span className="topbar-hover-tip-title">{hoveredTip.label}</span>
+          {hoveredTip.sub && (
+            <span className="topbar-hover-tip-sub">{hoveredTip.sub}</span>
+          )}
+        </div>
       )}
 
       {/* Better-Route Recovery Upgrade Banner (shown when faster LAN/P2P/Direct becomes available) */}
@@ -1976,6 +2197,41 @@ export default function OrbView() {
                   <span>{tr("更优链路自动切换", "Auto Switch Better Route")}</span>
                   {autoSwitchBetter && <Check size={13.5} />}
                 </button>
+                {tel &&
+                  ((tel.fps_1pct_low ?? 0) > 0 ||
+                    (tel.frame_time_p99_ms ?? 0) > 0 ||
+                    (tel.nack_recovered ?? 0) > 0 ||
+                    (tel.idr_count ?? 0) > 0) && (
+                    <>
+                      <div className="cc-divider" />
+                      <div className="cc-smooth-stats" data-testid="cc-smooth-stats">
+                        <span className="cc-smooth-chip">
+                          <em>{tr("1% 低帧", "1% Low")}</em>
+                          <strong className="fd-mono">
+                            {(tel.fps_1pct_low ?? 0) > 0
+                              ? `${tel.fps_1pct_low!.toFixed(0)} fps`
+                              : "—"}
+                          </strong>
+                        </span>
+                        <span className="cc-smooth-chip">
+                          <em>{tr("P99 帧时", "P99 Frame")}</em>
+                          <strong className="fd-mono">
+                            {(tel.frame_time_p99_ms ?? 0) > 0
+                              ? `${tel.frame_time_p99_ms!.toFixed(1)} ms`
+                              : "—"}
+                          </strong>
+                        </span>
+                        <span className="cc-smooth-chip">
+                          <em>{tr("NACK 补包", "NACK Fixed")}</em>
+                          <strong className="fd-mono">{tel.nack_recovered ?? 0}</strong>
+                        </span>
+                        <span className="cc-smooth-chip">
+                          <em>{tr("关键帧", "IDR")}</em>
+                          <strong className="fd-mono">{tel.idr_count ?? 0}</strong>
+                        </span>
+                      </div>
+                    </>
+                  )}
               </div>
             )}
 
@@ -2601,17 +2857,29 @@ export default function OrbView() {
                 key="audio"
               >
                 <button
-                  className="cc-item"
+                  className="cc-item cc-item-multi"
+                  data-testid="cc-audio-local-item"
                   onClick={() => pushStreamOptions({ audioMuted: !muted })}
                 >
-                  <span>{tr("本地静音", "Mute Local Audio")}</span>
+                  <div className="cc-item-stack">
+                    <span>{tr("本机播放静音", "Mute Local Playback")}</span>
+                    <span className="cc-item-sub">
+                      {tr("仅静音当前设备声音", "Silence audio on this device")}
+                    </span>
+                  </div>
                   {muted && <Check size={13.5} />}
                 </button>
                 <button
-                  className="cc-item"
+                  className="cc-item cc-item-multi"
+                  data-testid="cc-audio-host-item"
                   onClick={() => pushWindowOptions({ hostMuted: !hostMuted })}
                 >
-                  <span>{tr("远端静音", "Mute Host Audio")}</span>
+                  <div className="cc-item-stack">
+                    <span>{tr("远端物理扬声器静音", "Mute Remote Speakers")}</span>
+                    <span className="cc-item-sub">
+                      {tr("静音被控端外放，断开自动恢复", "Silence host speakers; restored on disconnect")}
+                    </span>
+                  </div>
                   {hostMuted && <Check size={13.5} />}
                 </button>
               </div>

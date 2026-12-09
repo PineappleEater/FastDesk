@@ -286,9 +286,9 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_AverageBitRate, bpsNum);
     CFRelease(bpsNum);
 
-    // Peak cap at 1.5x average bitrate over 1 second to prevent UDP burst drops
-    int64_t peakBytesPerSec = (avgBps / 8LL) * 3LL / 2LL;
-    double limitSecs = 1.0;
+    // Smooth CBR-like peak cap at 1.35x over 250ms to prevent UDP micro-burst drops
+    int64_t peakBytesPerSec = (avgBps / 8LL) * 135LL / 100LL;
+    double limitSecs = 0.25;
     NSArray *limits = @[@(peakBytesPerSec), @(limitSecs)];
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
 

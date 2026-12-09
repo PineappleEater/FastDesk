@@ -1,6 +1,6 @@
 use crate::state::compute_video_rect;
 use windows::core::{Interface, GUID};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
     D3D_FEATURE_LEVEL_11_1,
@@ -32,9 +32,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory2,
-    IDXGISwapChain1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGISwapChain1, IDXGISwapChain2, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
+use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample,
     IMFTransform, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
@@ -426,6 +429,21 @@ pub fn probe_hevc_444_decoder_available() -> bool {
     }
 }
 
+struct WaitableHandle(HANDLE);
+
+impl Drop for WaitableHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+unsafe impl Send for WaitableHandle {}
+unsafe impl Sync for WaitableHandle {}
+
 pub struct D3d11MfDecoder {
     hwnd: HWND,
     device: ID3D11Device,
@@ -433,6 +451,8 @@ pub struct D3d11MfDecoder {
     video_dev: ID3D11VideoDevice,
     video_ctx: ID3D11VideoContext,
     swapchain: Option<IDXGISwapChain1>,
+    frame_latency_waitable: Option<WaitableHandle>,
+    waitable_flag: bool,
     offscreen_rt: Option<ID3D11Texture2D>,
     #[cfg_attr(not(test), allow(dead_code))]
     offscreen_readback: Option<ID3D11Texture2D>,
@@ -513,19 +533,53 @@ impl D3d11MfDecoder {
 
             let bw = width.max(64);
             let bh = height.max(64);
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
+            let waitable_desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: bw,
                 Height: bh,
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
+                BufferCount: 3,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
                 ..Default::default()
             };
-            let swapchain = factory
-                .CreateSwapChainForHwnd(&device, hwnd, &desc, None, None)
-                .map_err(|e| format!("CreateSwapChainForHwnd: {e}"))?;
+            let (swapchain, waitable_flag) = match factory
+                .CreateSwapChainForHwnd(&device, hwnd, &waitable_desc, None, None)
+            {
+                Ok(sc) => (sc, true),
+                Err(_) => {
+                    let fallback_desc = DXGI_SWAP_CHAIN_DESC1 {
+                        Width: bw,
+                        Height: bh,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                        BufferCount: 2,
+                        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                        ..Default::default()
+                    };
+                    let sc = factory
+                        .CreateSwapChainForHwnd(&device, hwnd, &fallback_desc, None, None)
+                        .map_err(|e| format!("CreateSwapChainForHwnd: {e}"))?;
+                    (sc, false)
+                }
+            };
+            let frame_latency_waitable = if waitable_flag {
+                if let Ok(sc2) = swapchain.cast::<IDXGISwapChain2>() {
+                    let _ = sc2.SetMaximumFrameLatency(1);
+                    let h = sc2.GetFrameLatencyWaitableObject();
+                    if !h.is_invalid() {
+                        Some(WaitableHandle(h))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
             let mut reset_token = 0u32;
             let mut dxgi_mgr = None;
@@ -551,6 +605,8 @@ impl D3d11MfDecoder {
                 video_dev,
                 video_ctx,
                 swapchain: Some(swapchain),
+                frame_latency_waitable,
+                waitable_flag,
                 offscreen_rt: None,
                 offscreen_readback: None,
                 mft: None,
@@ -689,6 +745,8 @@ impl D3d11MfDecoder {
                 video_dev,
                 video_ctx,
                 swapchain: None,
+                frame_latency_waitable: None,
+                waitable_flag: false,
                 offscreen_rt: Some(off_rt),
                 offscreen_readback: Some(off_rb),
                 mft: None,
@@ -1146,8 +1204,14 @@ impl D3d11MfDecoder {
                 unsafe {
                     self.ctx.ClearState();
                     self.ctx.Flush();
+                    let buf_cnt = if self.waitable_flag { 3 } else { 2 };
+                    let sc_flags = if self.waitable_flag {
+                        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+                    } else {
+                        DXGI_SWAP_CHAIN_FLAG(0)
+                    };
                     if sc
-                        .ResizeBuffers(2, tw, th, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())
+                        .ResizeBuffers(buf_cnt, tw, th, DXGI_FORMAT_B8G8R8A8_UNORM, sc_flags)
                         .is_ok()
                     {
                         self.backbuf_w = tw;
@@ -1516,6 +1580,10 @@ impl D3d11MfDecoder {
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
             if blt_ok {
                 if let Some(ref sc) = self.swapchain {
+                    if let Some(ref wait_h) = self.frame_latency_waitable {
+                        let _ = WaitForSingleObjectEx(wait_h.0, 16, false);
+                        return sc.Present(1, Default::default()).is_ok();
+                    }
                     return sc.Present(0, Default::default()).is_ok();
                 }
                 return true;

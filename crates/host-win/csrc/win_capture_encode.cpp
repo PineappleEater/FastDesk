@@ -1788,15 +1788,15 @@ struct NvencEncoder {
         uint64_t max_bps = (uint64_t)bitrate_kbps_in * 1000ULL;
         if (max_bps < 2000000ULL) max_bps = 2000000ULL;
         if (max_bps > 250000000ULL) max_bps = 250000000ULL;
-        uint64_t avg_bps = (max_bps * 2ULL) / 3ULL;
-        // Bound VBV buffer so keyframes stay crisp yet fast-transmitting
-        uint64_t vbv_bits = (max_bps / (uint64_t)fps) * 3ULL;
-        if (vbv_bits < 600000ULL) vbv_bits = 600000ULL;
-        if (vbv_bits > 4000000ULL) vbv_bits = 4000000ULL;
+        uint64_t avg_bps = max_bps;
+        // Tight single-frame VBV buffer prevents burst spikes & micro-stalls on P2P/relay UDP
+        uint64_t vbv_bits = ((max_bps / (uint64_t)(fps > 0 ? fps : 60)) * 3ULL) / 2ULL;
+        if (vbv_bits < 400000ULL) vbv_bits = 400000ULL;
+        if (vbv_bits > 2400000ULL) vbv_bits = 2400000ULL;
 
-        enc_cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+        enc_cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         enc_cfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
-        enc_cfg.rcParams.lowDelayKeyFrameScale = 1;
+        enc_cfg.rcParams.lowDelayKeyFrameScale = 2;
         enc_cfg.rcParams.enableAQ = 0;
         enc_cfg.rcParams.enableTemporalAQ = 0;
         enc_cfg.rcParams.maxBitRate = (uint32_t)max_bps;
@@ -1964,11 +1964,11 @@ struct NvencEncoder {
         if (new_bitrate_kbps < 1000) new_bitrate_kbps = 1000;
         if (new_bitrate_kbps > 250000) new_bitrate_kbps = 250000;
         uint64_t max_bps = (uint64_t)new_bitrate_kbps * 1000ULL;
-        uint64_t avg_bps = (max_bps * 2ULL) / 3ULL;
+        uint64_t avg_bps = max_bps;
         int eff_fps = (cur_fps >= 15 && cur_fps <= 240) ? cur_fps : 60;
-        uint64_t vbv_bits = (max_bps / (uint64_t)eff_fps) * 3ULL;
-        if (vbv_bits < 600000ULL) vbv_bits = 600000ULL;
-        if (vbv_bits > 4000000ULL) vbv_bits = 4000000ULL;
+        uint64_t vbv_bits = ((max_bps / (uint64_t)eff_fps) * 3ULL) / 2ULL;
+        if (vbv_bits < 400000ULL) vbv_bits = 400000ULL;
+        if (vbv_bits > 2400000ULL) vbv_bits = 2400000ULL;
 
         saved_enc_cfg.rcParams.maxBitRate = (uint32_t)max_bps;
         saved_enc_cfg.rcParams.averageBitRate = (uint32_t)avg_bps;
@@ -3252,6 +3252,8 @@ struct WinCaptureSession {
         uint64_t start_us = now_us();
         uint64_t last_emit_us = 0;
         uint64_t last_pix_emit_us = 0;
+        uint64_t next_emit_deadline_us = 0;
+        uint64_t next_pix_deadline_us = 0;
         uint64_t last_desk_check_us = start_us;
         uint64_t last_dupl_retry_us = start_us;
         uint64_t dupl_lost_since_us = dupl ? 0 : start_us;
@@ -3260,15 +3262,33 @@ struct WinCaptureSession {
         bool pending_dirty = false;
         const int64_t dur_100ns = 10000000LL / (int64_t)fps;
         const uint64_t frame_period_us = 1000000ULL / (uint64_t)(fps > 0 ? fps : 60);
-        // When capturing a higher-Hz physical panel (e.g. 240Hz -> 120fps, !same_gpu), 76% pacing
-        // coalesces 1 vblank (4.16ms) and emits every 2nd vblank (8.33ms = locked 120 FPS).
-        // When capturing a matched-Hz virtual display (e.g. Super Screen 120Hz -> 120fps, same_gpu),
-        // use 68% (5.66ms) for pixel frames (tracked against last_pix_emit_us so vblanks never drop)
-        // and 76% (6.33ms) for cursor-only updates so rapid cursor sweeps never double FPS to 184!
-        const uint64_t min_emit_interval_us = (frame_period_us * 76ULL) / 100ULL;
+        // Phase-locked cadence with 18% early vblank tolerance keeps average intervals locked
+        // to 1000/fps ms without drifting forward or double-emitting on micro-jitter.
+        const uint64_t early_tol_us = (frame_period_us * 18ULL) / 100ULL;
+        const uint64_t min_emit_interval_us = (frame_period_us * 82ULL) / 100ULL;
         const uint64_t min_pix_emit_interval_us = nvenc.same_gpu
-            ? ((frame_period_us * 68ULL) / 100ULL)
+            ? ((frame_period_us * 78ULL) / 100ULL)
             : min_emit_interval_us;
+        auto phase_next_due_us = [&](uint64_t deadline_v, uint64_t last_v, uint64_t min_gap_v) -> uint64_t {
+            if (last_v == 0) return 0;
+            uint64_t by_gap = last_v + min_gap_v;
+            uint64_t by_grid = (deadline_v > early_tol_us) ? (deadline_v - early_tol_us) : 0;
+            return by_gap > by_grid ? by_gap : by_grid;
+        };
+        auto phase_is_due = [&](uint64_t now_v, uint64_t deadline_v, uint64_t last_v, uint64_t min_gap_v) -> bool {
+            uint64_t due_v = phase_next_due_us(deadline_v, last_v, min_gap_v);
+            return due_v == 0 || now_v >= due_v;
+        };
+        auto advance_phase_deadline = [&](uint64_t &deadline_us, uint64_t emit_us) {
+            if (deadline_us == 0 || emit_us > deadline_us + frame_period_us * 2ULL) {
+                deadline_us = emit_us + frame_period_us;
+            } else {
+                deadline_us += frame_period_us;
+                if (deadline_us + frame_period_us < emit_us) {
+                    deadline_us = emit_us + frame_period_us;
+                }
+            }
+        };
         const uint32_t frame_wait_ms = (fps >= 90) ? 1u : 4u;
 
         // Lightweight rolling perf counters (written every 2s to C:\ProgramData\FastDesk\core_perf.log)
@@ -3469,6 +3489,7 @@ struct WinCaptureSession {
                 uint64_t last_pix_seq = 0;
                 uint64_t last_cur_seq = 0;
                 uint64_t enc_last_emit_us = 0;
+                uint64_t enc_next_deadline_us = 0;
                 int64_t enc_frame_seq = 0;
                 bool enc_has_frame = false;
                 bool enc_cur_dirty = false;
@@ -3573,8 +3594,9 @@ struct WinCaptureSession {
                         bool stale_now = enc_has_frame && (enc_last_emit_us == 0 || n_now > enc_last_emit_us + 350000ULL);
                         bool warmup_now = enc_has_frame && (enc_frame_seq <= 1) && (n_now < start_us + 1200000ULL) && (n_now > enc_last_emit_us + 350000ULL);
                         bool any_dirty = has_new_pix || (enc_has_frame && (has_new_cur || enc_cur_dirty));
+                        uint64_t enc_due_us = phase_next_due_us(enc_next_deadline_us, enc_last_emit_us, min_emit_interval_us);
                         bool pacing_wait = any_dirty && !want_idr_now && !stale_now && !warmup_now &&
-                            enc_last_emit_us > 0 && (n_now < enc_last_emit_us + min_emit_interval_us);
+                            enc_due_us > 0 && (n_now < enc_due_us);
 
                         if (!mailbox.stop && !any_dirty && !want_idr_now && !stale_now && !warmup_now) {
                             if (q_count > 0) {
@@ -3587,9 +3609,9 @@ struct WinCaptureSession {
                                 mailbox.cv.wait_for(lk, std::chrono::milliseconds(2));
                             }
                         } else if (!mailbox.stop && pacing_wait) {
-                            // Zero-waste pacing wait: NEVER upload intermediate frames to PCIe before
-                            // the emit deadline — when the deadline arrives we upload ONLY the freshest frame!
-                            uint64_t rem_us = (enc_last_emit_us + min_emit_interval_us) - n_now;
+                            // Zero-waste phase-locked pacing wait: NEVER upload intermediate frames before
+                            // the grid deadline — when due arrives we upload ONLY the freshest frame!
+                            uint64_t rem_us = enc_due_us - n_now;
                             if (q_count > 0) {
                                 lk.unlock();
                                 if (nvenc.is_slot_ready(slot_q[q_head], 1)) {
@@ -3630,7 +3652,7 @@ struct WinCaptureSession {
                     bool stale = enc_has_frame && (enc_last_emit_us == 0 || now > enc_last_emit_us + 350000ULL);
                     bool warmup = enc_has_frame && (enc_frame_seq <= 1) && (now < start_us + 1200000ULL) && (now > enc_last_emit_us + 350000ULL);
                     bool dirty_now = has_new_pix || (enc_has_frame && (has_new_cur || enc_cur_dirty));
-                    bool paced = dirty_now && (enc_last_emit_us == 0 || (now - enc_last_emit_us) >= min_emit_interval_us);
+                    bool paced = dirty_now && phase_is_due(now, enc_next_deadline_us, enc_last_emit_us, min_emit_interval_us);
 
                     if (can_have_frame && (paced || want_idr || stale || warmup)) {
                         // Harvest oldest in-flight slot BEFORE claiming the freshest mailbox frame so
@@ -3712,6 +3734,7 @@ struct WinCaptureSession {
                                 q_count++;
                                 next_slot = (cur_s + 1) % NvencEncoder::kNumSlots;
                                 enc_last_emit_us = te0;
+                                advance_phase_deadline(enc_next_deadline_us, te0);
                                 enc_frame_seq++;
                                 if (!nvenc.async_mode) {
                                     emit_oldest_slot();
@@ -3971,7 +3994,8 @@ struct WinCaptureSession {
                 // waiting for the next 120Hz pacing slot!).
                 uint64_t sg_ref_us = pending_has_pix ? last_pix_emit_us : last_emit_us;
                 uint64_t sg_min_us = pending_has_pix ? min_pix_emit_interval_us : min_emit_interval_us;
-                bool sg_due_now = pending_dirty && (sg_ref_us == 0 || (loop_now - sg_ref_us) >= sg_min_us);
+                uint64_t sg_dl_us = pending_has_pix ? next_pix_deadline_us : next_emit_deadline_us;
+                bool sg_due_now = pending_dirty && phase_is_due(loop_now, sg_dl_us, sg_ref_us, sg_min_us);
                 UINT acq_wait = (sg_due_now || (!async_nvenc && use_nvenc && sg_q_count > 0)) ? 0u : frame_wait_ms;
                 uint64_t t_acq0 = now_us();
                 HRESULT hr = dupl->AcquireNextFrame(acq_wait, &finfo, &res);
@@ -4305,8 +4329,8 @@ struct WinCaptureSession {
             }
             bool paced_ready = pending_dirty && (
                 pending_has_pix
-                    ? (last_pix_emit_us == 0 || (now - last_pix_emit_us) >= min_pix_emit_interval_us)
-                    : (last_emit_us == 0 || (now - last_emit_us) >= min_emit_interval_us)
+                    ? phase_is_due(now, next_pix_deadline_us, last_pix_emit_us, min_pix_emit_interval_us)
+                    : phase_is_due(now, next_emit_deadline_us, last_emit_us, min_emit_interval_us)
             );
 
             if (has_frame && (paced_ready || want_idr || stale || warmup_idr)) {
@@ -4326,7 +4350,11 @@ struct WinCaptureSession {
                         sg_q_count++;
                         sg_next_slot = (cur_s + 1) % NvencEncoder::kNumSlots;
                         last_emit_us = t0;
-                        if (was_pix || last_pix_emit_us == 0) last_pix_emit_us = t0;
+                        advance_phase_deadline(next_emit_deadline_us, t0);
+                        if (was_pix || last_pix_emit_us == 0) {
+                            last_pix_emit_us = t0;
+                            advance_phase_deadline(next_pix_deadline_us, t0);
+                        }
                         frame_seq++;
                         if (!nvenc.async_mode) {
                             sg_emit_oldest();
@@ -4354,6 +4382,11 @@ struct WinCaptureSession {
                         if (enc_tenths > 5000) enc_tenths = 5000;
                         uint32_t pts90 = (uint32_t)(((t1 - start_us) * 90ULL) / 1000ULL);
                         last_emit_us = t0;
+                        advance_phase_deadline(next_emit_deadline_us, t0);
+                        if (was_pix || last_pix_emit_us == 0) {
+                            last_pix_emit_us = t0;
+                            advance_phase_deadline(next_pix_deadline_us, t0);
+                        }
                         frame_seq++;
                         if (video_cb) {
                             video_cb(ctx, annexb.data(), annexb.size(), is_idr, pts90, enc_tenths);

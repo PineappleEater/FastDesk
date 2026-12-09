@@ -1,5 +1,5 @@
 use bytes::{BufMut, Bytes, BytesMut};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
@@ -23,6 +23,7 @@ pub struct CoreClipboardPacket {
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
 pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
+pub const DGRAM_KIND_VIDEO_NACK: u8 = 0x04;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
@@ -210,12 +211,34 @@ pub fn encode_audio_datagram(pkt: &AudioPacket) -> Bytes {
     buf.freeze()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoNackPacket {
+    pub frame_id: u32,
+    pub missing_shards: Vec<u16>,
+}
+
+/// Encode a lightweight receiver-to-host per-shard NACK request (`DGRAM_KIND_VIDEO_NACK`).
+/// Caps shard indices per packet at 48 so a single tiny UDP datagram fits cleanly in 102 bytes.
+pub fn encode_video_nack_datagram(pkt: &VideoNackPacket) -> Bytes {
+    let count = pkt.missing_shards.len().min(48);
+    let mut buf = BytesMut::with_capacity(8 + count * 2);
+    buf.put_u8(MAGIC_MEDIA_DGRAM);
+    buf.put_u8(DGRAM_KIND_VIDEO_NACK);
+    buf.put_u32(pkt.frame_id);
+    buf.put_u16(count as u16);
+    for &idx in pkt.missing_shards.iter().take(count) {
+        buf.put_u16(idx);
+    }
+    buf.freeze()
+}
+
 pub enum ParsedMediaDatagram {
     VideoShard {
         header: VideoShardHeader,
         payload: Bytes,
     },
     Audio(AudioPacket),
+    VideoNack(VideoNackPacket),
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
@@ -265,6 +288,25 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
                 sample_rate,
                 capture_ts_us,
                 opus_payload: raw.slice(AUDIO_DGRAM_HEADER_LEN..),
+            }))
+        }
+        DGRAM_KIND_VIDEO_NACK => {
+            if raw.len() < 8 {
+                return None;
+            }
+            let frame_id = u32::from_be_bytes(raw[2..6].try_into().ok()?);
+            let count = u16::from_be_bytes(raw[6..8].try_into().ok()?) as usize;
+            if count == 0 || count > 48 || raw.len() != 8 + count * 2 {
+                return None;
+            }
+            let mut missing_shards = Vec::with_capacity(count);
+            for i in 0..count {
+                let off = 8 + i * 2;
+                missing_shards.push(u16::from_be_bytes([raw[off], raw[off + 1]]));
+            }
+            Some(ParsedMediaDatagram::VideoNack(VideoNackPacket {
+                frame_id,
+                missing_shards,
             }))
         }
         _ => None,
@@ -416,6 +458,9 @@ struct InFlightFrame {
     parity: Vec<Option<Bytes>>,
     first_seen: Instant,
     used_fec: bool,
+    nacked_shards: HashSet<u16>,
+    last_nack_sent: Option<Instant>,
+    used_nack: bool,
 }
 
 impl InFlightFrame {
@@ -492,12 +537,13 @@ pub struct ReassembleEvent {
     pub frames: Vec<VideoFrame>,
     pub dropped_frames: u32,
     pub request_idr: bool,
+    pub nacks: Vec<VideoNackPacket>,
 }
 
 /// Jitter-tolerant video frame reassembler with instant balanced XOR-FEC recovery,
-/// short-window in-order reorder buffer (so a tiny 2-shard frame N+1 never murders a
-/// healthy 22-shard or uni-stream frame N still 1ms in flight!), strict post-loss
-/// keyframe gating, and real packet-loss accounting for ABR.
+/// per-shard UDP NACK fast retransmission, short-window in-order reorder buffer
+/// (so a tiny 2-shard frame N+1 never murders a healthy 22-shard frame N still in flight!),
+/// strict post-loss keyframe gating, and real packet-loss accounting for ABR.
 pub struct VideoReassembler {
     in_flight: BTreeMap<u32, InFlightFrame>,
     ready: BTreeMap<u32, (VideoFrame, Instant)>,
@@ -509,6 +555,10 @@ pub struct VideoReassembler {
     max_frame_age: Duration,
     max_reorder_wait: Duration,
     max_in_flight: usize,
+    nack_delay: Duration,
+    nack_retry_interval: Duration,
+    nack_recovered_total: u64,
+    idr_requested_total: u64,
 }
 
 impl Default for VideoReassembler {
@@ -528,9 +578,74 @@ impl VideoReassembler {
             interval_emitted: 0,
             interval_dropped: 0,
             max_frame_age,
-            max_reorder_wait: Duration::from_millis(24),
+            max_reorder_wait: Duration::from_millis(36),
             max_in_flight: max_in_flight.max(6),
+            nack_delay: Duration::from_millis(3),
+            nack_retry_interval: Duration::from_millis(10),
+            nack_recovered_total: 0,
+            idr_requested_total: 0,
         }
+    }
+
+    pub fn smoothness_stats(&self) -> (u64, u64) {
+        (self.nack_recovered_total, self.idr_requested_total)
+    }
+
+    fn collect_pending_nacks(&mut self, ev: &mut ReassembleEvent) {
+        let now = Instant::now();
+        let max_seen_id = self
+            .in_flight
+            .keys()
+            .copied()
+            .chain(self.ready.keys().copied())
+            .max();
+        for (&frame_id, f) in self.in_flight.iter_mut() {
+            let missing_cnt = f.data_shards.saturating_sub(f.received_data);
+            if missing_cnt == 0 || missing_cnt > 16 {
+                continue;
+            }
+            let age = now.saturating_duration_since(f.first_seen);
+            let has_newer = max_seen_id
+                .map(|m| m > frame_id && m.wrapping_sub(frame_id) < 10_000)
+                .unwrap_or(false);
+            let ready_by_age = age >= self.nack_delay || (has_newer && age >= Duration::from_millis(1));
+            if !ready_by_age {
+                continue;
+            }
+            if let Some(prev) = f.last_nack_sent {
+                if now.saturating_duration_since(prev) < self.nack_retry_interval {
+                    continue;
+                }
+            }
+            let mut missing_shards = Vec::with_capacity(missing_cnt);
+            for (idx, slot) in f.data.iter().enumerate() {
+                if slot.is_none() {
+                    let s_idx = idx as u16;
+                    f.nacked_shards.insert(s_idx);
+                    missing_shards.push(s_idx);
+                }
+            }
+            if !missing_shards.is_empty() {
+                f.last_nack_sent = Some(now);
+                ev.nacks.push(VideoNackPacket {
+                    frame_id,
+                    missing_shards,
+                });
+            }
+        }
+    }
+
+    /// Periodic poll used by the media receiver loop to emit targeted NACKs for stalled
+    /// frames even when no subsequent datagram has arrived yet, and expire stale frames.
+    pub fn poll_nacks(&mut self) -> ReassembleEvent {
+        let mut ev = ReassembleEvent::default();
+        self.gc_expired(&mut ev);
+        self.check_reorder_timeout(&mut ev);
+        self.collect_pending_nacks(&mut ev);
+        if ev.request_idr {
+            self.idr_requested_total += 1;
+        }
+        ev
     }
 
     pub fn mark_awaiting_keyframe(&mut self) {
@@ -690,6 +805,9 @@ impl VideoReassembler {
                 parity: vec![None; ps],
                 first_seen: Instant::now(),
                 used_fec: false,
+                nacked_shards: HashSet::new(),
+                last_nack_sent: None,
+                used_nack: false,
             }
         });
 
@@ -697,6 +815,9 @@ impl VideoReassembler {
         match header.kind {
             DGRAM_KIND_VIDEO_DATA if idx < entry.data_shards => {
                 if entry.data[idx].is_none() {
+                    if entry.nacked_shards.contains(&(idx as u16)) {
+                        entry.used_nack = true;
+                    }
                     entry.data[idx] = Some(payload);
                     entry.received_data += 1;
                 }
@@ -713,12 +834,19 @@ impl VideoReassembler {
 
         if entry.received_data == entry.data_shards {
             let completed = self.in_flight.remove(&header.frame_id).unwrap();
+            if completed.used_nack {
+                self.nack_recovered_total += 1;
+            }
             self.on_frame_completed(completed.assemble(), &mut ev);
         } else {
             self.gc_expired(&mut ev);
             self.check_reorder_timeout(&mut ev);
+            self.collect_pending_nacks(&mut ev);
         }
 
+        if ev.request_idr {
+            self.idr_requested_total += 1;
+        }
         ev
     }
 
@@ -728,6 +856,9 @@ impl VideoReassembler {
         let mut ev = ReassembleEvent::default();
         self.in_flight.remove(&frame.meta.frame_id);
         self.on_frame_completed(frame, &mut ev);
+        if ev.request_idr {
+            self.idr_requested_total += 1;
+        }
         ev
     }
 
@@ -1046,5 +1177,77 @@ mod tests {
         let frame = recovered.expect("interleaved FEC must recover 15 consecutive dropped packets!");
         assert!(frame.recovered_via_fec);
         assert_eq!(frame.payload.as_ref(), payload.as_slice());
+    }
+
+    #[test]
+    fn nack_datagram_roundtrip_and_bounds() {
+        let pkt = VideoNackPacket {
+            frame_id: 98_765,
+            missing_shards: vec![0, 3, 7, 19],
+        };
+        let raw = encode_video_nack_datagram(&pkt);
+        match parse_media_datagram(raw).unwrap() {
+            ParsedMediaDatagram::VideoNack(dec) => assert_eq!(dec, pkt),
+            _ => panic!("expected VideoNack"),
+        }
+
+        let empty_raw = encode_video_nack_datagram(&VideoNackPacket {
+            frame_id: 1,
+            missing_shards: vec![],
+        });
+        assert!(parse_media_datagram(empty_raw).is_none());
+    }
+
+    #[test]
+    fn reassembler_emits_nack_and_recovers_without_idr_on_multi_shard_loss() {
+        let payload: Vec<u8> = (0..11_500u32).map(|i| ((i * 17 + 5) & 0xFF) as u8).collect();
+        let meta = VideoFrameMeta {
+            frame_id: 100,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 123_456,
+        };
+        // No FEC parity (fec_group=0): losing 2 shards can ONLY be healed by NACK!
+        let dgrams = packetize_video_frame(meta, &payload, 1000, 0);
+        assert_eq!(dgrams.len(), 12);
+
+        let mut reasm = VideoReassembler::default();
+        for (idx, pkt) in dgrams.iter().enumerate() {
+            if idx == 3 || idx == 7 {
+                continue;
+            }
+            if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
+                parse_media_datagram(pkt.clone())
+            {
+                let ev = reasm.push_shard(header, p);
+                assert!(ev.frames.is_empty());
+                assert!(!ev.request_idr);
+            }
+        }
+
+        // After nack_delay (3ms), poll_nacks emits targeted NACK for [3, 7] without IDR!
+        std::thread::sleep(Duration::from_millis(5));
+        let poll_ev = reasm.poll_nacks();
+        assert!(!poll_ev.request_idr);
+        assert_eq!(poll_ev.nacks.len(), 1);
+        assert_eq!(poll_ev.nacks[0].frame_id, 100);
+        assert_eq!(poll_ev.nacks[0].missing_shards, vec![3, 7]);
+
+        // Retransmit shard 3, then shard 7 -> recovers complete byte-exact frame cleanly!
+        for &missing_idx in &poll_ev.nacks[0].missing_shards {
+            if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
+                parse_media_datagram(dgrams[missing_idx as usize].clone())
+            {
+                let ev = reasm.push_shard(header, p);
+                if missing_idx == 7 {
+                    assert_eq!(ev.frames.len(), 1);
+                    assert!(!ev.request_idr);
+                    assert_eq!(ev.frames[0].payload.as_ref(), payload.as_slice());
+                }
+            }
+        }
+        let (nack_rec, idr_req) = reasm.smoothness_stats();
+        assert_eq!(nack_rec, 1);
+        assert_eq!(idr_req, 0);
     }
 }

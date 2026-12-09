@@ -66,6 +66,8 @@ typedef struct {
     double host_proc_ms;
     double rx_assemble_ms;
     double loss_pct;
+    double frame_time_p99_ms;
+    double fps_1pct_low;
     char status_text[128];
     char codec_label[64];
 } FastDeskMacStats;
@@ -92,6 +94,10 @@ typedef struct {
 - (AVSampleBufferDisplayLayer *)videoDisplayLayer;
 - (AVSampleBufferDisplayLayer *)recreateVideoDisplayLayer;
 - (void)setLiveVideoActive:(BOOL)active width:(uint32_t)w height:(uint32_t)h;
+@optional
+- (BOOL)enqueueDecodedPixelBuffer:(CVPixelBufferRef)pb frameId:(uint32_t)frameId ptsUs:(uint64_t)ptsUs;
+- (void)resetMetalVideoQueue;
+- (void)getMetalPacingStats:(double *)outFps frameMs:(double *)outFrameMs p99Ms:(double *)outP99Ms low1Fps:(double *)outLow1Fps;
 @end
 
 // Implemented in moonlight_engine.m
@@ -126,3 +132,7 @@ int fd_core_submit_video(const uint8_t *data, size_t len, bool is_idr, uint32_t 
 void fd_core_submit_audio(const uint8_t *opus_data, size_t len);
 void fd_core_set_rtt(uint32_t rtt_ms);
 void fd_core_set_status(const char *msg);
+void fd_ml_get_smoothness_stats(double *p99_ms, double *low1_fps);
+
+// Self-contained Apple Silicon GPU test helper (used by cargo test in render-mac)
+bool fd_mac_test_vt_metal_pipeline(int width, int height, bool is_10bit, bool is_444, double *out_r, double *out_g, double *out_b);

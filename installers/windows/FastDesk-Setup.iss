@@ -1,6 +1,6 @@
 #define AppName "FastDesk"
 #ifndef AppVersion
-#define AppVersion "0.3.6"
+#define AppVersion "0.3.7"
 #endif
 #define AppPublisher "FastDesk"
 #define AppExeName "fastdesk-desktop.exe"

@@ -9,8 +9,8 @@ options:
 settings:
   base:
     PRODUCT_NAME: FastDeskMobile
-    MARKETING_VERSION: "0.3.6"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "0.3.7"
+    CURRENT_PROJECT_VERSION: "18"
     SWIFT_VERSION: "5.9"
     SWIFT_OBJC_BRIDGING_HEADER: FastDeskMobile/Bridging-Header.h
     HEADER_SEARCH_PATHS:

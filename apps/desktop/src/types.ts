@@ -114,6 +114,7 @@ export interface WorkspaceConfig {
   use_apollo_fallback?: boolean;
   default_display_mode?: DisplayMode;
   auto_unlock_on_connect?: boolean;
+  mute_host_on_connect?: boolean;
   peer_unlock_secrets?: Record<string, string>;
   peer_route_prefs?: Record<string, RouteKind>;
   peer_aliases?: Record<string, string>;
@@ -175,6 +176,10 @@ export interface StreamConfig {
   color_full_range?: boolean;
   fec_group_size?: number;
   vfr_enabled?: boolean;
+  frame_time_p99_ms?: number;
+  fps_1pct_low?: number;
+  nack_recovered?: number;
+  idr_count?: number;
   accent_color?: string;
   surface_color?: string;
   language?: AppLang | string;
@@ -244,6 +249,10 @@ export interface StreamTelemetry {
   color_full_range?: boolean;
   fec_group_size?: number;
   vfr_enabled?: boolean;
+  frame_time_p99_ms?: number;
+  fps_1pct_low?: number;
+  nack_recovered?: number;
+  idr_count?: number;
   accent_color?: string;
   surface_color?: string;
   language?: AppLang | string;

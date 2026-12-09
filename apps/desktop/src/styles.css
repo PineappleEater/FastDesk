@@ -2678,6 +2678,7 @@ select {
 }
 
 .topbar-icon-btn {
+  position: relative;
   width: 26px;
   height: 26px;
   border-radius: 6px;
@@ -2688,6 +2689,17 @@ select {
   place-items: center;
   cursor: pointer;
   transition: background-color 100ms ease-out, color 100ms ease-out, transform 120ms var(--ease-spring);
+}
+
+.topbar-host-mute-btn.active::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 1.7px;
+  border-radius: 999px;
+  background: currentColor;
+  transform: rotate(-45deg);
+  pointer-events: none;
 }
 
 .topbar-icon-btn:hover {
@@ -4954,6 +4966,96 @@ select {
   padding-top: 6px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.topbar-hover-tip {
+  position: fixed;
+  z-index: 950;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(296px, calc(100vw - 16px));
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 0.5px solid var(--glass-border);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.18), inset 0 0.5px 0 var(--glass-inner-hi);
+}
+
+.topbar-hover-tip.centered {
+  transform: translateX(-50%);
+}
+
+.topbar-hover-tip-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.topbar-hover-tip-sub {
+  font-size: 10.5px;
+  color: var(--text-2);
+  line-height: 1.25;
+}
+
+.cc-item.cc-item-multi {
+  height: auto;
+  min-height: 40px;
+  padding: 6px 10px;
+  align-items: center;
+}
+
+.cc-item-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cc-item-stack > span:first-child {
+  font-size: 12.5px;
+  color: var(--text-1);
+  line-height: 1.2;
+}
+
+.cc-item-sub {
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.25;
+}
+
+.cc-smooth-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px 6px 6px;
+}
+
+.cc-smooth-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--liquid-pill-bg);
+  border: 0.5px solid var(--border);
+  font-size: 11px;
+}
+
+.cc-smooth-chip em {
+  font-style: normal;
+  color: var(--text-3);
+}
+
+.cc-smooth-chip strong {
+  color: var(--text-1);
+  font-weight: 600;
 }
 
 .cc-bitrate-grid {

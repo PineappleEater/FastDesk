@@ -1226,6 +1226,91 @@ async fn resolve_sidecar_endpoint(
     Ok((eff_ip, eff_sport))
 }
 
+async fn resolve_active_session_sidecar(state: &AppState) -> Result<(String, u16), String> {
+    let active = state.meta.lock().ok().and_then(|g| {
+        g.as_ref().map(|m| {
+            (
+                m.session_id,
+                m.sidecar_ip.clone(),
+                m.sidecar_port,
+                m.peer_name.clone(),
+                m.raw_target.clone(),
+                m.remote_sidecar_port,
+                m.remote_media_port,
+            )
+        })
+    });
+    let Some((session_id, sc_ip, sc_port, peer_name, raw_target, rem_sp, rem_mp)) = active else {
+        return Err("当前没有活跃远控会话".into());
+    };
+    if !sc_ip.trim().is_empty() && sc_port > 0 {
+        return Ok((sc_ip, sc_port));
+    }
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(state, &peer_name, &raw_target, rem_sp, rem_mp).await?;
+    if !eff_ip.trim().is_empty() && eff_sport > 0 {
+        if let Ok(mut g) = state.meta.lock() {
+            if let Some(m) = g.as_mut().filter(|m| m.session_id == session_id) {
+                m.sidecar_ip = eff_ip.clone();
+                m.sidecar_port = eff_sport;
+            }
+        }
+    }
+    Ok((eff_ip, eff_sport))
+}
+
+fn spawn_mute_host_on_connect(app: AppHandle, session_id: u64) {
+    let enabled = {
+        let st = app.state::<AppState>();
+        st.workspace_cfg
+            .lock()
+            .map(|c| c.mute_host_on_connect)
+            .unwrap_or(true)
+    };
+    if !enabled {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        let Ok(Ok((ip, sport))) =
+            tokio::time::timeout(Duration::from_millis(1200), resolve_active_session_sidecar(&st))
+                .await
+        else {
+            return;
+        };
+        if ip.trim().is_empty() || sport == 0 {
+            return;
+        }
+        let still_same = st
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.session_id == session_id))
+            .unwrap_or(false);
+        if !still_same {
+            return;
+        }
+        let res = tokio::time::timeout(
+            Duration::from_millis(600),
+            sidecar_client::send_system_action(&ip, sport, "mute_host", Some(true)),
+        )
+        .await;
+        if let Ok(Ok(())) = res {
+            let still_active = st
+                .meta
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|m| m.session_id == session_id))
+                .unwrap_or(false);
+            if still_active {
+                if let Ok(mut g) = st.host_muted.lock() {
+                    *g = true;
+                }
+            }
+        }
+    });
+}
+
 /// Resolve a managed Sidecar endpoint for zero-browser auto-pairing.
 /// Checks the current route's `(eff_ip, eff_sport)` first; if unreachable (e.g. direct LAN/Tailscale
 /// against a macOS or Windows host whose Sidecar binds `127.0.0.1:27995` only), transparently falls
@@ -6261,6 +6346,7 @@ async fn open_stream_window(
                                             core: Some(Arc::clone(&active_core)),
                                         });
                                     }
+                                    spawn_mute_host_on_connect(app.clone(), seq);
 
                                     if let Some(vf) = first_keyframe.take() {
                                         let _ = core_feeder.submit_video(
@@ -7396,6 +7482,7 @@ async fn open_stream_window(
                 }
             });
             spawn_route_monitor(app.clone(), seq, monitor_stop);
+            spawn_mute_host_on_connect(app.clone(), seq);
         }
 
         steps[3].state = "active".into();
@@ -8715,12 +8802,8 @@ async fn update_window_options(
     if let Some(hm) = host_muted {
         let cur = state.host_muted.lock().map(|g| *g).unwrap_or(false);
         if cur != hm {
-            let target = state
-                .meta
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|m| (m.sidecar_ip.clone(), m.sidecar_port)));
-            if let Some((ip, sport)) = target {
+            let (ip, sport) = resolve_active_session_sidecar(&state).await?;
+            if !ip.trim().is_empty() && sport > 0 {
                 sidecar_client::send_system_action(&ip, sport, "mute_host", Some(hm)).await?;
             }
             if let Ok(mut g) = state.host_muted.lock() {
@@ -9646,6 +9729,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         active_full_range,
         active_fec,
         active_vfr,
+        nack_recovered,
+        idr_count,
     ) = state
         .meta
         .lock()
@@ -9654,7 +9739,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
             g.as_ref().map(|m| {
                 let is_win = m.current_config.host_os == OsKind::Windows;
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr) =
+                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) =
                     if let Some(ref c) = m.core {
                         let caps = &c.client.server_hello.capabilities;
                         let dlist = c.displays.lock().map(|v| v.clone()).unwrap_or_default();
@@ -9671,6 +9756,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                                 m.current_config.color_full_range,
                                 m.current_config.vfr_enabled,
                             ));
+                        let (n_rec, i_cnt) = c.client.smoothness_stats();
                         (
                             caps.supports_virtual_display,
                             caps.supports_privacy_screen,
@@ -9679,6 +9765,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                             aid,
                             sfr,
                             svfr,
+                            n_rec,
+                            i_cnt,
                         )
                     } else {
                         (
@@ -9689,10 +9777,12 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                             String::new(),
                             m.current_config.color_full_range,
                             m.current_config.vfr_enabled,
+                            0u64,
+                            0u64,
                         )
                     };
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr) = (
+                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) = (
                     is_win,
                     is_win,
                     "apollo".to_string(),
@@ -9700,6 +9790,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                     String::new(),
                     m.current_config.color_full_range,
                     m.current_config.vfr_enabled,
+                    0u64,
+                    0u64,
                 );
                 (
                     Some(m.current_config.host_os),
@@ -9715,6 +9807,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                     spec_full_range,
                     m.current_config.fec_group_size,
                     spec_vfr,
+                    nack_rec,
+                    idr_cnt,
                 )
             })
         })
@@ -9732,6 +9826,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
             ws_full_range,
             ws_fec,
             ws_vfr,
+            0,
+            0,
         ));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let open_aux_display_ids: Vec<String> = state
@@ -9763,6 +9859,8 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                 tel.color_full_range = active_full_range;
                 tel.fec_group_size = active_fec;
                 tel.vfr_enabled = active_vfr;
+                tel.nack_recovered = nack_recovered;
+                tel.idr_count = idr_count;
                 if let Some(h) = hide_local_cursor_override {
                     tel.hide_local_cursor = h;
                 }

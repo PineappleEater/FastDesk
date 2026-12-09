@@ -119,6 +119,8 @@ impl WinStreamHandle {
             target_bitrate_kbps,
             measured_fps: 0.0,
             frame_time_ms: 0.0,
+            frame_time_p99_ms: 0.0,
+            fps_1pct_low: 0.0,
             bitrate_mbps: 0.0,
             video_w: vw,
             video_h: vh,

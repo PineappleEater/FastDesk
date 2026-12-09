@@ -158,8 +158,8 @@ impl AdaptiveBitrateController {
         } else {
             self.consec_congested = 0;
             self.clean_ticks = self.clean_ticks.saturating_add(1);
-            // Ramp up smoothly with >=4s cooldown and >=12% deadband (prevents 1Hz NVENC flush storms!)
-            if self.current_kbps < cap && self.ticks_since_bitrate_change >= 4 && self.clean_ticks >= 3 {
+            // Ramp up smoothly with >=6s cooldown and >=15% deadband (prevents encoder flush spikes!)
+            if self.current_kbps < cap && self.ticks_since_bitrate_change >= 6 && self.clean_ticks >= 3 {
                 let candidate = if cap.saturating_sub(self.current_kbps) <= (cap / 6) {
                     cap
                 } else {
@@ -167,7 +167,7 @@ impl AdaptiveBitrateController {
                 };
                 let delta_pct = ((candidate.saturating_sub(self.current_kbps) as u64) * 100)
                     / (self.current_kbps.max(1) as u64);
-                if candidate == cap || delta_pct >= 12 {
+                if candidate == cap || delta_pct >= 15 {
                     self.current_kbps = candidate;
                     self.ticks_since_bitrate_change = 0;
                 }
@@ -219,9 +219,9 @@ mod tests {
         });
         assert!(!blip.changed, "single RTT blip should not thrash NVENC bitrate");
 
-        // After 4 clean ticks, ramps cleanly up toward 80 Mbps cap
+        // After cooldown (>=6 ticks), ramps cleanly up toward 80 Mbps cap
         let mut last = blip;
-        for _ in 0..5 {
+        for _ in 0..7 {
             last = abr.on_sample(NetworkSample {
                 rtt_ms: 2,
                 loss_ppm: 0,

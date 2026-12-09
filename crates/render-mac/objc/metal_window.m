@@ -273,7 +273,68 @@ static NSString *const kFastDeskMSL = @""
 "        bg += float3(0.85, 0.88, 0.94) * (ring * 0.65);\n"
 "    }\n"
 "    return float4(bg, 1.0);\n"
+"}\n"
+"struct VideoUniforms {\n"
+"    float4 dstRect;\n"
+"    int colorMatrix;\n"
+"    int fullRange;\n"
+"    int is10Bit;\n"
+"    int pad0;\n"
+"};\n"
+"constant constexpr sampler kVidSampler(filter::linear, mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
+"fragment float4 fs_video_biplanar(VOut in [[stage_in]],\n"
+"                                  constant VideoUniforms &vu [[buffer(0)]],\n"
+"                                  texture2d<float> texY [[texture(0)]],\n"
+"                                  texture2d<float> texUV [[texture(1)]]) {\n"
+"    if (in.uv.x < vu.dstRect.x || in.uv.x > vu.dstRect.z || in.uv.y < vu.dstRect.y || in.uv.y > vu.dstRect.w) {\n"
+"        return float4(0.043, 0.051, 0.067, 1.0);\n"
+"    }\n"
+"    float2 vidUv = float2(\n"
+"        (in.uv.x - vu.dstRect.x) / max(1e-5, vu.dstRect.z - vu.dstRect.x),\n"
+"        (in.uv.y - vu.dstRect.y) / max(1e-5, vu.dstRect.w - vu.dstRect.y)\n"
+"    );\n"
+"    float y = texY.sample(kVidSampler, vidUv).r;\n"
+"    float2 uv = texUV.sample(kVidSampler, vidUv).rg;\n"
+"    float mid = (vu.is10Bit != 0) ? (512.0 / 1023.0) : (128.0 / 255.0);\n"
+"    float cb = uv.x - mid;\n"
+"    float cr = uv.y - mid;\n"
+"    if (vu.fullRange == 0) {\n"
+"        y = (y - (16.0 / 255.0)) * (255.0 / 219.0);\n"
+"        cb *= (255.0 / 224.0);\n"
+"        cr *= (255.0 / 224.0);\n"
+"    }\n"
+"    float r, g, b;\n"
+"    if (vu.colorMatrix == 1) {\n"
+"        r = y + 1.402000 * cr;\n"
+"        g = y - 0.344136 * cb - 0.714136 * cr;\n"
+"        b = y + 1.772000 * cb;\n"
+"    } else {\n"
+"        r = y + 1.574800 * cr;\n"
+"        g = y - 0.187324 * cb - 0.468124 * cr;\n"
+"        b = y + 1.855600 * cb;\n"
+"    }\n"
+"    return float4(saturate(float3(r, g, b)), 1.0);\n"
+"}\n"
+"fragment float4 fs_video_bgra(VOut in [[stage_in]],\n"
+"                              constant VideoUniforms &vu [[buffer(0)]],\n"
+"                              texture2d<float> texRgb [[texture(0)]]) {\n"
+"    if (in.uv.x < vu.dstRect.x || in.uv.x > vu.dstRect.z || in.uv.y < vu.dstRect.y || in.uv.y > vu.dstRect.w) {\n"
+"        return float4(0.043, 0.051, 0.067, 1.0);\n"
+"    }\n"
+"    float2 vidUv = float2(\n"
+"        (in.uv.x - vu.dstRect.x) / max(1e-5, vu.dstRect.z - vu.dstRect.x),\n"
+"        (in.uv.y - vu.dstRect.y) / max(1e-5, vu.dstRect.w - vu.dstRect.y)\n"
+"    );\n"
+"    return float4(texRgb.sample(kVidSampler, vidUv).rgb, 1.0);\n"
 "}\n";
+
+typedef struct {
+    float dstRect[4];
+    int32_t colorMatrix;
+    int32_t fullRange;
+    int32_t is10Bit;
+    int32_t pad0;
+} VideoUniforms;
 
 typedef struct {
     float time;
@@ -321,11 +382,32 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
+    id<MTLRenderPipelineState> _vidBiplanarPipeline;
+    id<MTLRenderPipelineState> _vidBgraPipeline;
+    CVMetalTextureCacheRef _texCache;
     CAMetalLayer *_metalLayer;
     FastDeskPassThroughView *_videoView;
     AVSampleBufferDisplayLayer *_videoLayer;
     CVDisplayLinkRef _displayLink;
     _Atomic bool _dlAlive;
+    os_unfair_lock _vidLock;
+    CVPixelBufferRef _vidRing[4];
+    int _vidHead;
+    int _vidCount;
+    CVPixelBufferRef _currentPB;
+    int _consecQ2;
+    _Atomic bool _metalVideoActive;
+    _Atomic bool _forceRedraw;
+    uint64_t _lastPresentNs;
+    double _presentDts[120];
+    int _presentDtCount;
+    int _presentDtWrite;
+    uint64_t _metalWinTick;
+    int _metalWinFrames;
+    _Atomic double _metalFps;
+    _Atomic double _metalFrameMs;
+    _Atomic double _frameTimeP99Ms;
+    _Atomic double _fps1PctLow;
     uint64_t _startTick;
     uint64_t _lastFrameTick;
     uint64_t _fpsWindowTick;
@@ -370,6 +452,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     NSTimer *_hudTimer;
 }
 - (void)renderFrame;
+- (void)renderVideoVSync;
 - (void)stopDisplayLink;
 - (void)applyVideoScaleLayout;
 - (void)setHudVisible:(BOOL)visible targetAlpha:(CGFloat)alpha animated:(BOOL)animated;
@@ -386,6 +469,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     os_unfair_lock _statsLock;
     CGFloat _overlayHeight;
     BOOL _menuExpanded;
+    BOOL _tooltipExpanded;
     _Atomic bool _isFullScreen;
     _Atomic bool _fsPinTopBar;
     BOOL _fsTopBarVisible;
@@ -464,11 +548,141 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     @autoreleasepool {
         FastDeskMetalView *view = (__bridge FastDeskMetalView *)ctx;
         if (!view || !atomic_load(&view->_dlAlive)) return kCVReturnSuccess;
-        if (!atomic_load(&view->_liveVideo)) {
+        if (atomic_load(&view->_liveVideo) && atomic_load(&view->_metalVideoActive)) {
+            [view renderVideoVSync];
+        } else if (!atomic_load(&view->_liveVideo)) {
             [view renderFrame];
         }
     }
     return kCVReturnSuccess;
+}
+
+typedef struct {
+    bool supported;
+    bool biplanar;
+    MTLPixelFormat plane0Fmt;
+    MTLPixelFormat plane1Fmt;
+    int32_t fullRange;
+    int32_t is10Bit;
+} FdPixelFmtDesc;
+
+static FdPixelFmtDesc fd_describe_pixel_format(OSType pfmt) {
+    FdPixelFmtDesc d = { false, false, MTLPixelFormatInvalid, MTLPixelFormatInvalid, 1, 0 };
+    switch (pfmt) {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+        case kCVPixelFormatType_444YpCbCr8BiPlanarFullRange:
+            d.supported = true; d.biplanar = true;
+            d.plane0Fmt = MTLPixelFormatR8Unorm; d.plane1Fmt = MTLPixelFormatRG8Unorm;
+            d.fullRange = 1; d.is10Bit = 0; break;
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange:
+            d.supported = true; d.biplanar = true;
+            d.plane0Fmt = MTLPixelFormatR8Unorm; d.plane1Fmt = MTLPixelFormatRG8Unorm;
+            d.fullRange = 0; d.is10Bit = 0; break;
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+        case kCVPixelFormatType_444YpCbCr10BiPlanarFullRange:
+            d.supported = true; d.biplanar = true;
+            d.plane0Fmt = MTLPixelFormatR16Unorm; d.plane1Fmt = MTLPixelFormatRG16Unorm;
+            d.fullRange = 1; d.is10Bit = 1; break;
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
+            d.supported = true; d.biplanar = true;
+            d.plane0Fmt = MTLPixelFormatR16Unorm; d.plane1Fmt = MTLPixelFormatRG16Unorm;
+            d.fullRange = 0; d.is10Bit = 1; break;
+        case kCVPixelFormatType_32BGRA:
+            d.supported = true; d.biplanar = false;
+            d.plane0Fmt = MTLPixelFormatBGRA8Unorm; d.is10Bit = 0; break;
+        case kCVPixelFormatType_ARGB2101010LEPacked:
+            d.supported = true; d.biplanar = false;
+            d.plane0Fmt = MTLPixelFormatBGR10A2Unorm; d.is10Bit = 1; break;
+        default: break;
+    }
+    return d;
+}
+
+static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
+                                              CVMetalTextureCacheRef texCache,
+                                              id<MTLRenderPipelineState> biplanarPso,
+                                              id<MTLRenderPipelineState> bgraPso,
+                                              CVPixelBufferRef pb,
+                                              id<MTLTexture> targetTex,
+                                              VideoUniforms uniforms,
+                                              id<CAMetalDrawable> optionalDrawable) {
+    if (!queue || !texCache || !pb || !targetTex) return false;
+    FdPixelFmtDesc fdesc = fd_describe_pixel_format(CVPixelBufferGetPixelFormatType(pb));
+    if (!fdesc.supported) return false;
+    uniforms.fullRange = fdesc.fullRange;
+    uniforms.is10Bit = fdesc.is10Bit;
+    CFTypeRef matAttr = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
+    uniforms.colorMatrix = (matAttr && CFEqual(matAttr, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) ? 1 : 0;
+    if (matAttr) CFRelease(matAttr);
+
+    CVMetalTextureRef cvTex0 = NULL;
+    CVMetalTextureRef cvTex1 = NULL;
+    size_t w0 = CVPixelBufferGetWidthOfPlane(pb, 0);
+    size_t h0 = CVPixelBufferGetHeightOfPlane(pb, 0);
+    if (w0 == 0 || h0 == 0) {
+        w0 = CVPixelBufferGetWidth(pb);
+        h0 = CVPixelBufferGetHeight(pb);
+    }
+    if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, texCache, pb, NULL,
+                                                  fdesc.plane0Fmt, w0, h0, 0, &cvTex0) != kCVReturnSuccess || !cvTex0) {
+        return false;
+    }
+    id<MTLTexture> tex0 = CVMetalTextureGetTexture(cvTex0);
+    id<MTLTexture> tex1 = nil;
+    if (fdesc.biplanar) {
+        size_t w1 = CVPixelBufferGetWidthOfPlane(pb, 1);
+        size_t h1 = CVPixelBufferGetHeightOfPlane(pb, 1);
+        if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, texCache, pb, NULL,
+                                                      fdesc.plane1Fmt, w1, h1, 1, &cvTex1) != kCVReturnSuccess || !cvTex1) {
+            CFRelease(cvTex0);
+            return false;
+        }
+        tex1 = CVMetalTextureGetTexture(cvTex1);
+        if (!biplanarPso || !tex0 || !tex1) {
+            CFRelease(cvTex0);
+            CFRelease(cvTex1);
+            return false;
+        }
+    } else if (!bgraPso || !tex0) {
+        CFRelease(cvTex0);
+        return false;
+    }
+
+    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+    rpd.colorAttachments[0].texture = targetTex;
+    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+    if (fdesc.biplanar) {
+        [enc setRenderPipelineState:biplanarPso];
+        [enc setFragmentTexture:tex0 atIndex:0];
+        [enc setFragmentTexture:tex1 atIndex:1];
+    } else {
+        [enc setRenderPipelineState:bgraPso];
+        [enc setFragmentTexture:tex0 atIndex:0];
+    }
+    [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+
+    CVPixelBufferRetain(pb);
+    [cb addCompletedHandler:^(__unused id<MTLCommandBuffer> buf) {
+        if (cvTex0) CFRelease(cvTex0);
+        if (cvTex1) CFRelease(cvTex1);
+        CVPixelBufferRelease(pb);
+    }];
+    if (optionalDrawable) {
+        [cb presentDrawable:optionalDrawable];
+    }
+    [cb commit];
+    if (!optionalDrawable) {
+        [cb waitUntilCompleted];
+    }
+    return true;
 }
 
 @implementation FastDeskMetalView
@@ -542,6 +756,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         _videoLayer.frame = b;
     }
     [CATransaction commit];
+    atomic_store(&_forceRedraw, true);
     [self updateLocalCursorVisibility];
 }
 
@@ -550,10 +765,11 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         atomic_store(&self->_liveVideo, active ? true : false);
         atomic_store(&self->_videoW, w);
         atomic_store(&self->_videoH, h);
+        BOOL metalActive = atomic_load(&self->_metalVideoActive);
         BOOL wasHidden = self->_videoView.hidden;
-        self->_videoView.hidden = !active;
+        self->_videoView.hidden = (!active || metalActive);
         [self applyVideoScaleLayout];
-        if (active && wasHidden && self->_videoView.layer) {
+        if (!metalActive && active && wasHidden && self->_videoView.layer) {
             CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
             fade.fromValue = @(0.0);
             fade.toValue = @(1.0);
@@ -562,6 +778,70 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             [self->_videoView.layer addAnimation:fade forKey:@"fdFirstFrameFade"];
         }
     });
+}
+
+- (void)resetMetalVideoQueue {
+    os_unfair_lock_lock(&_vidLock);
+    while (_vidCount > 0) {
+        CVPixelBufferRef pb = _vidRing[_vidHead];
+        _vidRing[_vidHead] = NULL;
+        _vidHead = (_vidHead + 1) % 4;
+        _vidCount--;
+        if (pb) CVPixelBufferRelease(pb);
+    }
+    if (_currentPB) {
+        CVPixelBufferRelease(_currentPB);
+        _currentPB = NULL;
+    }
+    _consecQ2 = 0;
+    _lastPresentNs = 0;
+    _presentDtCount = 0;
+    _presentDtWrite = 0;
+    _metalWinFrames = 0;
+    _metalWinTick = mach_absolute_time();
+    os_unfair_lock_unlock(&_vidLock);
+    atomic_store(&_metalVideoActive, false);
+    atomic_store(&_forceRedraw, false);
+    atomic_store(&_metalFps, 0.0);
+    atomic_store(&_metalFrameMs, 0.0);
+    atomic_store(&_frameTimeP99Ms, 0.0);
+    atomic_store(&_fps1PctLow, 0.0);
+}
+
+- (BOOL)enqueueDecodedPixelBuffer:(CVPixelBufferRef)pb frameId:(uint32_t)frameId ptsUs:(uint64_t)ptsUs {
+    (void)frameId; (void)ptsUs;
+    if (!pb || !_texCache || !_vidBiplanarPipeline || !_vidBgraPipeline) return NO;
+    FdPixelFmtDesc fd = fd_describe_pixel_format(CVPixelBufferGetPixelFormatType(pb));
+    if (!fd.supported) return NO;
+
+    CVPixelBufferRetain(pb);
+    os_unfair_lock_lock(&_vidLock);
+    if (_vidCount >= 3) {
+        CVPixelBufferRef oldest = _vidRing[_vidHead];
+        _vidRing[_vidHead] = NULL;
+        _vidHead = (_vidHead + 1) % 4;
+        _vidCount--;
+        if (oldest) CVPixelBufferRelease(oldest);
+    }
+    int tail = (_vidHead + _vidCount) % 4;
+    _vidRing[tail] = pb;
+    _vidCount++;
+    os_unfair_lock_unlock(&_vidLock);
+
+    bool prevMetal = atomic_exchange(&_metalVideoActive, true);
+    if (!prevMetal) {
+        fd_run_on_main(^{
+            if (self->_videoView) self->_videoView.hidden = YES;
+        });
+    }
+    return YES;
+}
+
+- (void)getMetalPacingStats:(double *)outFps frameMs:(double *)outFrameMs p99Ms:(double *)outP99Ms low1Fps:(double *)outLow1Fps {
+    if (outFps) *outFps = atomic_load(&_metalFps);
+    if (outFrameMs) *outFrameMs = atomic_load(&_metalFrameMs);
+    if (outP99Ms) *outP99Ms = atomic_load(&_frameTimeP99Ms);
+    if (outLow1Fps) *outLow1Fps = atomic_load(&_fps1PctLow);
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -573,6 +853,8 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         _startTick = mach_absolute_time();
         _lastFrameTick = _startTick;
         _fpsWindowTick = _startTick;
+        _metalWinTick = _startTick;
+        _vidLock = OS_UNFAIR_LOCK_INIT;
         atomic_store(&_chroma444, true);
         atomic_store(&_showHud, true);
         atomic_store(&_hideLocalCursor, fd_mac_get_hide_local_cursor_global());
@@ -611,7 +893,20 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             desc.fragmentFunction = [lib newFunctionWithName:@"fs_main"];
             desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             _pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&err];
+
+            MTLRenderPipelineDescriptor *bDesc = [[MTLRenderPipelineDescriptor alloc] init];
+            bDesc.vertexFunction = [lib newFunctionWithName:@"vs_main"];
+            bDesc.fragmentFunction = [lib newFunctionWithName:@"fs_video_biplanar"];
+            bDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            _vidBiplanarPipeline = [_device newRenderPipelineStateWithDescriptor:bDesc error:&err];
+
+            MTLRenderPipelineDescriptor *rDesc = [[MTLRenderPipelineDescriptor alloc] init];
+            rDesc.vertexFunction = [lib newFunctionWithName:@"vs_main"];
+            rDesc.fragmentFunction = [lib newFunctionWithName:@"fs_video_bgra"];
+            rDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            _vidBgraPipeline = [_device newRenderPipelineStateWithDescriptor:rDesc error:&err];
         }
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, _device, NULL, &_texCache);
 
         // Bottom-right native hardware Liquid Glass telemetry HUD (NSVisualEffectView, adjustable opacity, click-through)
         _hudBox = [[FastDeskHudBox alloc] initWithFrame:NSMakeRect(frame.size.width - 212, 64, 200, 120)];
@@ -713,13 +1008,28 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
             NSColor *colText  = [NSColor colorWithWhite:0.90 alpha:0.88];
 
             if (mlConn && vw > 0) {
+                double p99Ms = 0, low1Fps = 0;
+                if (atomic_load(&s->_metalVideoActive)) {
+                    double mFps = atomic_load(&s->_metalFps);
+                    double mFrm = atomic_load(&s->_metalFrameMs);
+                    if (mFps > 0.5) mlFps = mFps;
+                    if (mFrm > 0.2) mlFrm = mFrm;
+                    p99Ms = atomic_load(&s->_frameTimeP99Ms);
+                    low1Fps = atomic_load(&s->_fps1PctLow);
+                } else {
+                    fd_ml_get_smoothness_stats(&p99Ms, &low1Fps);
+                }
                 uint32_t dispRtt = (mlRtt > 0) ? mlRtt : fallbackRtt;
                 s->_hudDot.layer.backgroundColor = (lossPct >= 2.0 || dispRtt >= 80)
                     ? colRed.CGColor
                     : ((isRelay || dispRtt >= 25 || lossPct >= 0.5) ? colAmber.CGColor : colGreen.CGColor);
 
                 s->_hudLineProto.stringValue = routeStr;
-                s->_hudLineFps.stringValue = [NSString stringWithFormat:@"%.0f fps · %.1f ms frm.", mlFps, mlFrm];
+                if (p99Ms > 0.5 && low1Fps > 0.5) {
+                    s->_hudLineFps.stringValue = [NSString stringWithFormat:@"%.0f fps · 1%%L %.0f · P99 %.1fms", mlFps, low1Fps, p99Ms];
+                } else {
+                    s->_hudLineFps.stringValue = [NSString stringWithFormat:@"%.0f fps · %.1f ms frm.", mlFps, mlFrm];
+                }
                 s->_hudLineBw.stringValue = (capKbps > 0)
                     ? [NSString stringWithFormat:@"%.1f/%.0f Mbps · %.1f%%", mlMbps, (double)capKbps / 1000.0, lossPct]
                     : [NSString stringWithFormat:@"%.1f Mbps · %.1f%%", mlMbps, lossPct];
@@ -948,6 +1258,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     ml.drawableSize = sz;
     atomic_store(&_drawableW, (uint32_t)sz.width);
     atomic_store(&_drawableH, (uint32_t)sz.height);
+    atomic_store(&_forceRedraw, true);
     if (_videoView && _videoLayer) {
         [self applyVideoScaleLayout];
     }
@@ -1260,6 +1571,141 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     [cb commit];
 }
 
+static int fd_cmp_dbl_asc(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+- (void)renderVideoVSync {
+    if (!_texCache || !atomic_load(&_dlAlive)) return;
+
+    CVPixelBufferRef pbToRender = NULL;
+    bool newPresentedFrame = false;
+    bool wantRedraw = atomic_exchange(&_forceRedraw, false);
+
+    os_unfair_lock_lock(&_vidLock);
+    if (_vidCount == 0) {
+        if (wantRedraw && _currentPB) {
+            pbToRender = CVPixelBufferRetain(_currentPB);
+        }
+    } else if (_vidCount == 1) {
+        pbToRender = _vidRing[_vidHead];
+        _vidRing[_vidHead] = NULL;
+        _vidHead = (_vidHead + 1) % 4;
+        _vidCount = 0;
+        _consecQ2 = 0;
+        if (_currentPB) CVPixelBufferRelease(_currentPB);
+        _currentPB = CVPixelBufferRetain(pbToRender);
+        newPresentedFrame = true;
+    } else if (_vidCount == 2) {
+        _consecQ2++;
+        if (_consecQ2 >= 4) {
+            CVPixelBufferRef drop = _vidRing[_vidHead];
+            _vidRing[_vidHead] = NULL;
+            _vidHead = (_vidHead + 1) % 4;
+            _vidCount--;
+            if (drop) CVPixelBufferRelease(drop);
+            _consecQ2 = 0;
+        }
+        pbToRender = _vidRing[_vidHead];
+        _vidRing[_vidHead] = NULL;
+        _vidHead = (_vidHead + 1) % 4;
+        _vidCount--;
+        if (_currentPB) CVPixelBufferRelease(_currentPB);
+        _currentPB = CVPixelBufferRetain(pbToRender);
+        newPresentedFrame = true;
+    } else {
+        while (_vidCount > 1) {
+            CVPixelBufferRef drop = _vidRing[_vidHead];
+            _vidRing[_vidHead] = NULL;
+            _vidHead = (_vidHead + 1) % 4;
+            _vidCount--;
+            if (drop) CVPixelBufferRelease(drop);
+        }
+        pbToRender = _vidRing[_vidHead];
+        _vidRing[_vidHead] = NULL;
+        _vidHead = (_vidHead + 1) % 4;
+        _vidCount = 0;
+        _consecQ2 = 0;
+        if (_currentPB) CVPixelBufferRelease(_currentPB);
+        _currentPB = CVPixelBufferRetain(pbToRender);
+        newPresentedFrame = true;
+    }
+    os_unfair_lock_unlock(&_vidLock);
+
+    if (!pbToRender) return;
+
+    CAMetalLayer *ml = _metalLayer;
+    id<CAMetalDrawable> drawable = ml ? [ml nextDrawable] : nil;
+    if (!drawable) {
+        CVPixelBufferRelease(pbToRender);
+        return;
+    }
+
+    NSRect b = self.bounds;
+    NSRect vr = [self videoContentRect];
+    CGFloat bw = MAX(1.0, b.size.width);
+    CGFloat bh = MAX(1.0, b.size.height);
+    float lNorm = (float)(vr.origin.x / bw);
+    float rNorm = (float)((vr.origin.x + vr.size.width) / bw);
+    float tNorm = (float)((bh - (vr.origin.y + vr.size.height)) / bh);
+    float bNorm = (float)((bh - vr.origin.y) / bh);
+
+    VideoUniforms vu = {
+        .dstRect = { lNorm, tNorm, rNorm, bNorm },
+        .colorMatrix = 0,
+        .fullRange = 1,
+        .is10Bit = 0,
+        .pad0 = 0,
+    };
+
+    CVMetalTextureCacheFlush(_texCache, 0);
+    bool encoded = fd_encode_pixel_buffer_to_texture(
+        _queue, _texCache, _vidBiplanarPipeline, _vidBgraPipeline,
+        pbToRender, drawable.texture, vu, drawable);
+    CVPixelBufferRelease(pbToRender);
+
+    if (encoded && newPresentedFrame) {
+        uint64_t nowTick = mach_absolute_time();
+        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (_lastPresentNs > 0 && nowNs > _lastPresentNs) {
+            double dtMs = (double)(nowNs - _lastPresentNs) / 1e6;
+            if (dtMs >= 0.5 && dtMs <= 120.0) {
+                double prevFrm = atomic_load(&_metalFrameMs);
+                atomic_store(&_metalFrameMs, prevFrm > 0.1 ? (prevFrm * 0.85 + dtMs * 0.15) : dtMs);
+                _presentDts[_presentDtWrite] = dtMs;
+                _presentDtWrite = (_presentDtWrite + 1) % 120;
+                if (_presentDtCount < 120) _presentDtCount++;
+            }
+        }
+        _lastPresentNs = nowNs;
+        _metalWinFrames++;
+        double winMs = fd_ticks_to_ms(nowTick - _metalWinTick);
+        if (winMs >= 250.0) {
+            double instFps = _metalWinFrames * 1000.0 / winMs;
+            double prevFps = atomic_load(&_metalFps);
+            atomic_store(&_metalFps, prevFps > 0.5 ? (prevFps * 0.45 + instFps * 0.55) : instFps);
+            _metalWinFrames = 0;
+            _metalWinTick = nowTick;
+
+            if (_presentDtCount >= 5) {
+                double sorted[120];
+                memcpy(sorted, _presentDts, (size_t)_presentDtCount * sizeof(double));
+                qsort(sorted, (size_t)_presentDtCount, sizeof(double), fd_cmp_dbl_asc);
+                int idx99 = (int)((_presentDtCount - 1) * 0.99);
+                if (idx99 < 0) idx99 = 0;
+                if (idx99 >= _presentDtCount) idx99 = _presentDtCount - 1;
+                double p99 = sorted[idx99];
+                atomic_store(&_frameTimeP99Ms, p99);
+                if (p99 > 0.2) {
+                    atomic_store(&_fps1PctLow, 1000.0 / p99);
+                }
+            }
+        }
+    }
+}
+
 - (void)stopDisplayLink {
     atomic_store(&_dlAlive, false);
     if (_hudTimer) { [_hudTimer invalidate]; _hudTimer = nil; }
@@ -1268,10 +1714,77 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
         CVDisplayLinkRelease(_displayLink);
         _displayLink = NULL;
     }
+    [self resetMetalVideoQueue];
+    if (_texCache) {
+        CVMetalTextureCacheFlush(_texCache, 0);
+        CFRelease(_texCache);
+        _texCache = NULL;
+    }
 }
 
 - (void)dealloc { [self stopDisplayLink]; }
 @end
+
+bool fd_metal_render_pixel_buffer_offscreen(CVPixelBufferRef pb, int outW, int outH,
+                                            double *outR, double *outG, double *outB) {
+    if (!pb || outW <= 0 || outH <= 0) return false;
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) return false;
+    id<MTLCommandQueue> queue = [dev newCommandQueue];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:kFastDeskMSL options:nil error:&err];
+    if (!lib) return false;
+
+    MTLRenderPipelineDescriptor *bDesc = [[MTLRenderPipelineDescriptor alloc] init];
+    bDesc.vertexFunction = [lib newFunctionWithName:@"vs_main"];
+    bDesc.fragmentFunction = [lib newFunctionWithName:@"fs_video_biplanar"];
+    bDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    id<MTLRenderPipelineState> biPso = [dev newRenderPipelineStateWithDescriptor:bDesc error:&err];
+
+    MTLRenderPipelineDescriptor *rDesc = [[MTLRenderPipelineDescriptor alloc] init];
+    rDesc.vertexFunction = [lib newFunctionWithName:@"vs_main"];
+    rDesc.fragmentFunction = [lib newFunctionWithName:@"fs_video_bgra"];
+    rDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    id<MTLRenderPipelineState> bgraPso = [dev newRenderPipelineStateWithDescriptor:rDesc error:&err];
+
+    CVMetalTextureCacheRef cache = NULL;
+    if (CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, dev, NULL, &cache) != kCVReturnSuccess || !cache) {
+        return false;
+    }
+
+    MTLTextureDescriptor *tDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:(NSUInteger)outW
+                                                                                    height:(NSUInteger)outH
+                                                                                 mipmapped:NO];
+    tDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    tDesc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> targetTex = [dev newTextureWithDescriptor:tDesc];
+    if (!targetTex) {
+        CFRelease(cache);
+        return false;
+    }
+
+    VideoUniforms vu = {
+        .dstRect = { 0.0f, 0.0f, 1.0f, 1.0f },
+        .colorMatrix = 0,
+        .fullRange = 1,
+        .is10Bit = 0,
+        .pad0 = 0,
+    };
+    bool ok = fd_encode_pixel_buffer_to_texture(queue, cache, biPso, bgraPso, pb, targetTex, vu, nil);
+    if (ok) {
+        int cx = outW / 2;
+        int cy = outH / 2;
+        uint8_t px[4] = {0};
+        [targetTex getBytes:px bytesPerRow:(NSUInteger)(outW * 4) fromRegion:MTLRegionMake2D((NSUInteger)cx, (NSUInteger)cy, 1, 1) mipmapLevel:0];
+        if (outB) *outB = (double)px[0];
+        if (outG) *outG = (double)px[1];
+        if (outR) *outR = (double)px[2];
+    }
+    CVMetalTextureCacheFlush(cache, 0);
+    CFRelease(cache);
+    return ok;
+}
 
 static BOOL fd_is_dark_resolved(NSWindow *win, int mode) {
     if (mode == 2) return YES;
@@ -1498,7 +2011,8 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         }
         CGFloat fsTop = round(screenFrame.origin.y + screenFrame.size.height - notchTop);
         CGFloat availH = MAX(120.0, screenFrame.size.height - notchTop);
-        CGFloat h = _menuExpanded ? MIN(MAX(kTopBarHeight, _overlayHeight), availH) : 74.0;
+        BOOL expandH = _menuExpanded || _tooltipExpanded;
+        CGFloat h = expandH ? MIN(MAX(kTopBarHeight, _overlayHeight), availH) : 74.0;
         CGFloat roundedH = round(h);
         // Keep fullscreen orb width fixed at screenFrame.size.width (x = screenFrame.origin.x)
         // in both collapsed and expanded states so opening/closing Control Center produces
@@ -1507,7 +2021,8 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     } else {
         NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
         CGFloat maxScrH = scr ? MAX(480.0, scr.visibleFrame.size.height - 24.0) : 720.0;
-        CGFloat h = _menuExpanded ? MIN(MAX(kTopBarHeight, _overlayHeight), maxScrH) : kTopBarHeight;
+        BOOL expandH = _menuExpanded || _tooltipExpanded;
+        CGFloat h = expandH ? MIN(MAX(kTopBarHeight, _overlayHeight), maxScrH) : kTopBarHeight;
         CGFloat x = screenFrame.origin.x + 74.0;
         CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
         CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
@@ -2312,6 +2827,16 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
+        if (expanded && height <= 96.0) {
+            ctrl->_tooltipExpanded = YES;
+            ctrl->_overlayHeight = (height > kTopBarHeight ? height : 84.0);
+            [ctrl cancelFsHideTimer];
+            ctrl->_fsTopBarVisible = YES;
+            [ctrl layoutViews];
+            return;
+        }
+        BOOL wasMenuExpanded = ctrl->_menuExpanded;
+        ctrl->_tooltipExpanded = NO;
         ctrl->_menuExpanded = expanded ? YES : NO;
         ctrl->_overlayHeight = expanded ? (height > kTopBarHeight ? height : 620.0) : kTopBarHeight;
         if (expanded) {
@@ -2325,7 +2850,7 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
         if (expanded && !ctrl->_backgroundProbeMode && ctrl->_orbWindow && ctrl->_orbWindow.isVisible) {
             fd_ensure_orb_accepts_first_mouse(ctrl->_orbWindow);
             [ctrl->_orbWindow makeKeyWindow];
-        } else if (!expanded && ctrl->_streamWindow && ctrl->_metalView && !ctrl->_backgroundProbeMode) {
+        } else if (!expanded && wasMenuExpanded && ctrl->_streamWindow && ctrl->_metalView && !ctrl->_backgroundProbeMode) {
             [ctrl->_streamWindow makeKeyWindow];
             [ctrl->_streamWindow makeFirstResponder:ctrl->_metalView];
             if (ctrl->_isFullScreen) {
@@ -2671,9 +3196,17 @@ void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
                                &mlRtt, &mlRttVar, &hostMs, &rxMs, &lossPct,
                                out->status_text, sizeof(out->status_text),
                                out->codec_label, sizeof(out->codec_label));
+        double mFps = 0, mFrm = 0, p99Ms = 0, low1Fps = 0;
+        if (atomic_load(&mv->_metalVideoActive)) {
+            [mv getMetalPacingStats:&mFps frameMs:&mFrm p99Ms:&p99Ms low1Fps:&low1Fps];
+        } else {
+            fd_ml_get_smoothness_stats(&p99Ms, &low1Fps);
+        }
         out->stream_connected = mlConn;
-        out->measured_fps = mlConn ? mlFps : atomic_load(&mv->_measuredFps);
-        out->frame_time_ms = mlConn ? mlFrm : atomic_load(&mv->_frameTimeMs);
+        out->measured_fps = mlConn ? (mFps > 0.5 ? mFps : mlFps) : atomic_load(&mv->_measuredFps);
+        out->frame_time_ms = mlConn ? (mFrm > 0.2 ? mFrm : mlFrm) : atomic_load(&mv->_frameTimeMs);
+        out->frame_time_p99_ms = p99Ms;
+        out->fps_1pct_low = low1Fps;
         out->bitrate_mbps = mlMbps;
         out->width = (mlConn && vw > 0) ? vw : atomic_load(&mv->_drawableW);
         out->height = (mlConn && vh > 0) ? vh : atomic_load(&mv->_drawableH);

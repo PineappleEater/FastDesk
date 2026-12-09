@@ -8,7 +8,7 @@ use fastdesk_core_proto::control::CoreInputEvent;
 use fastdesk_input_map::Modifiers;
 use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::OsKind;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{c_void, CString};
 use std::os::raw::{c_char, c_int, c_short, c_uchar};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -488,7 +488,64 @@ pub fn send_special_combo(combo_id: i32) {
 struct VideoStatAccum {
     frame_cnt: u64,
     win_start: Instant,
+    last_frame_at: Option<Instant>,
+    frame_deltas_ms: VecDeque<f64>,
     bytes_acc: u64,
+}
+
+impl VideoStatAccum {
+    fn new() -> Self {
+        Self {
+            frame_cnt: 0,
+            win_start: Instant::now(),
+            last_frame_at: None,
+            frame_deltas_ms: VecDeque::with_capacity(128),
+            bytes_acc: 0,
+        }
+    }
+
+    fn record_frame(&mut self, bytes: usize, shared: &Mutex<WinSharedState>, live_rtt: Option<u32>) {
+        let now = Instant::now();
+        if let Some(prev) = self.last_frame_at {
+            let delta_ms = now.duration_since(prev).as_secs_f64() * 1000.0;
+            if (0.5..=120.0).contains(&delta_ms) {
+                if self.frame_deltas_ms.len() >= 120 {
+                    self.frame_deltas_ms.pop_front();
+                }
+                self.frame_deltas_ms.push_back(delta_ms);
+            }
+        }
+        self.last_frame_at = Some(now);
+        self.frame_cnt += 1;
+        self.bytes_acc += bytes as u64;
+        let dt = now.duration_since(self.win_start).as_secs_f64();
+        if dt >= 0.5 {
+            let (p99_ms, low1_fps) = if self.frame_deltas_ms.len() >= 8 {
+                let mut sorted: Vec<f64> = self.frame_deltas_ms.iter().copied().collect();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let idx = ((sorted.len() as f64) * 0.99)
+                    .floor()
+                    .clamp(0.0, (sorted.len() - 1) as f64) as usize;
+                let p99 = sorted[idx];
+                (p99, if p99 > 0.0 { 1000.0 / p99 } else { 0.0 })
+            } else {
+                (0.0, 0.0)
+            };
+            if let Ok(mut g) = shared.lock() {
+                g.measured_fps = (self.frame_cnt as f64) / dt;
+                g.frame_time_ms = (dt * 1000.0) / (self.frame_cnt.max(1) as f64);
+                g.frame_time_p99_ms = p99_ms;
+                g.fps_1pct_low = low1_fps;
+                g.bitrate_mbps = (self.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
+                if live_rtt.is_some() {
+                    g.live_net_rtt_ms = live_rtt;
+                }
+            }
+            self.frame_cnt = 0;
+            self.bytes_acc = 0;
+            self.win_start = now;
+        }
+    }
 }
 
 struct StreamPipelineCtx {
@@ -562,32 +619,20 @@ extern "C" fn cb_video(
         }
     }
     if let Ok(mut acc) = st.stats.lock() {
-        acc.frame_cnt += 1;
-        acc.bytes_acc += len as u64;
-        let dt = acc.win_start.elapsed().as_secs_f64();
-        if dt >= 0.5 {
+        let live_rtt = if acc.win_start.elapsed().as_secs_f64() >= 0.5
+            && ML_CONNECTED.load(Ordering::Relaxed)
+        {
             let mut rtt_val = 0u32;
             let mut rtt_var = 0u32;
-            let live_rtt = if ML_CONNECTED.load(Ordering::Relaxed)
-                && unsafe { fd_win_ml_get_rtt(&mut rtt_val, &mut rtt_var) }
-                && rtt_val > 0
-            {
+            if unsafe { fd_win_ml_get_rtt(&mut rtt_val, &mut rtt_var) } && rtt_val > 0 {
                 Some(rtt_val)
             } else {
                 None
-            };
-            if let Ok(mut g) = st.shared.lock() {
-                g.measured_fps = (acc.frame_cnt as f64) / dt;
-                g.frame_time_ms = (dt * 1000.0) / (acc.frame_cnt.max(1) as f64);
-                g.bitrate_mbps = (acc.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
-                if live_rtt.is_some() {
-                    g.live_net_rtt_ms = live_rtt;
-                }
             }
-            acc.frame_cnt = 0;
-            acc.bytes_acc = 0;
-            acc.win_start = Instant::now();
-        }
+        } else {
+            None
+        };
+        acc.record_frame(len, &st.shared, live_rtt);
     }
     if err { -1 } else { 0 }
 }
@@ -710,19 +755,7 @@ impl WinCoreMediaFeeder {
             }
         }
         if let Ok(mut acc) = self.core_stats.lock() {
-            acc.frame_cnt += 1;
-            acc.bytes_acc += annexb.len() as u64;
-            let dt = acc.win_start.elapsed().as_secs_f64();
-            if dt >= 0.5 {
-                if let Ok(mut g) = self.shared.lock() {
-                    g.measured_fps = (acc.frame_cnt as f64) / dt;
-                    g.frame_time_ms = (dt * 1000.0) / (acc.frame_cnt.max(1) as f64);
-                    g.bitrate_mbps = (acc.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
-                }
-                acc.frame_cnt = 0;
-                acc.bytes_acc = 0;
-                acc.win_start = Instant::now();
-            }
+            acc.record_frame(annexb.len(), &self.shared, None);
         }
         need_idr
     }
@@ -897,11 +930,7 @@ impl NativeWinHost {
             shared: Arc::clone(&shared),
             decoder,
             audio,
-            core_stats: Arc::new(Mutex::new(VideoStatAccum {
-                frame_cnt: 0,
-                win_start: Instant::now(),
-                bytes_acc: 0,
-            })),
+            core_stats: Arc::new(Mutex::new(VideoStatAccum::new())),
             session_gen,
         };
         if let Some(l) = launch {
@@ -922,24 +951,24 @@ impl NativeWinHost {
     }
 
     pub fn resize_orb(&self, expanded: bool, _w: f64, h: f64) {
-        let was_expanded = self
+        let was_full_menu = self
             .shared
             .lock()
             .map(|mut g| {
-                let prev = g.orb_expanded;
+                let prev_full = g.orb_expanded && g.orb_height > 96;
                 g.orb_expanded = expanded;
                 g.orb_height = if expanded {
                     (h as i32).max(TOPBAR_LOGICAL_HEIGHT)
                 } else {
                     TOPBAR_LOGICAL_HEIGHT
                 };
-                prev
+                prev_full
             })
             .unwrap_or(false);
         unsafe {
             if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {
                 let _ = PostMessageW(Some(self.hwnd()), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
-                if was_expanded && !expanded {
+                if was_full_menu && (!expanded || (h as i32) <= 96) {
                     let _ = PostMessageW(Some(self.hwnd()), WM_FD_FOCUS_STREAM, WPARAM(0), LPARAM(0));
                 }
             }
@@ -1155,19 +1184,7 @@ impl NativeWinHost {
             }
         }
         if let Ok(mut acc) = self.core_stats.lock() {
-            acc.frame_cnt += 1;
-            acc.bytes_acc += annexb.len() as u64;
-            let dt = acc.win_start.elapsed().as_secs_f64();
-            if dt >= 0.5 {
-                if let Ok(mut g) = self.shared.lock() {
-                    g.measured_fps = (acc.frame_cnt as f64) / dt;
-                    g.frame_time_ms = (dt * 1000.0) / (acc.frame_cnt.max(1) as f64);
-                    g.bitrate_mbps = (acc.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
-                }
-                acc.frame_cnt = 0;
-                acc.bytes_acc = 0;
-                acc.win_start = Instant::now();
-            }
+            acc.record_frame(annexb.len(), &self.shared, None);
         }
         need_idr
     }
@@ -1310,11 +1327,7 @@ fn start_moonlight_session(
             decoder,
             audio,
             audio_muted,
-            stats: Mutex::new(VideoStatAccum {
-                frame_cnt: 0,
-                win_start: Instant::now(),
-                bytes_acc: 0,
-            }),
+            stats: Mutex::new(VideoStatAccum::new()),
         }));
         let cbs = FastDeskWinMlCallbacks {
             ctx: pipe as *mut c_void,

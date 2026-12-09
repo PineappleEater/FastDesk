@@ -8,17 +8,18 @@ use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDedu
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
     encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
-    packetize_video_frame, parse_media_datagram, read_clipboard_stream_after_magic, AudioPacket,
-    CoreClipboardPacket, ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler,
-    DEFAULT_MAX_VIDEO_SHARD_PAYLOAD, MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM,
-    MAGIC_UNI_VIDEO, VIDEO_DGRAM_HEADER_LEN,
+    encode_video_nack_datagram, packetize_video_frame, parse_media_datagram,
+    read_clipboard_stream_after_magic, AudioPacket, CoreClipboardPacket, ParsedMediaDatagram,
+    VideoFrame, VideoFrameMeta, VideoReassembler, DEFAULT_MAX_VIDEO_SHARD_PAYLOAD,
+    DGRAM_KIND_VIDEO_DATA, MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
+    VIDEO_DGRAM_HEADER_LEN,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
 use fastdesk_p2p::crypto::{compute_tunnel_hmac, verify_tunnel_hmac};
 use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -195,6 +196,8 @@ struct CoreFrameSinkInner {
     frame_seq: AtomicU32,
     audio_seq: AtomicU32,
     fec_group_size: AtomicU8,
+    target_fps: AtomicU32,
+    retransmit_ring: Mutex<VecDeque<(u32, Vec<Bytes>)>>,
     awaiting_clean_idr: AtomicBool,
     idr_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     tx_queue: mpsc::Sender<(VideoFrameMeta, Bytes)>,
@@ -222,6 +225,8 @@ impl CoreFrameSink {
             frame_seq: AtomicU32::new(1),
             audio_seq: AtomicU32::new(1),
             fec_group_size: AtomicU8::new(fec_group_size),
+            target_fps: AtomicU32::new(120),
+            retransmit_ring: Mutex::new(VecDeque::with_capacity(24)),
             awaiting_clean_idr: AtomicBool::new(false),
             idr_cb: Mutex::new(None),
             tx_queue,
@@ -287,18 +292,38 @@ impl CoreFrameSink {
                     let eff_fec = fec_g;
                     let dgrams = packetize_video_frame(meta, &payload, shard_cap, eff_fec);
                     let total = dgrams.len();
-                    // Bounded 2-half micro-pacing for large frames (>36 shards): cuts instantaneous
-                    // Wi-Fi TX ring burst in half while capping total sleep at <=1ms (never eating
-                    // the 8.33ms 120Hz frame budget!).
-                    let split_at = if total > 36 { total / 2 } else { 0 };
+                    let data_cnt = dgrams
+                        .iter()
+                        .take_while(|pkt| pkt.get(1).copied() == Some(DGRAM_KIND_VIDEO_DATA))
+                        .count();
+                    if data_cnt > 0 {
+                        if let Ok(mut ring) = st.retransmit_ring.lock() {
+                            if ring.len() >= 24 {
+                                ring.pop_front();
+                            }
+                            ring.push_back((meta.frame_id, dgrams[..data_cnt].to_vec()));
+                        }
+                    }
+                    // Smooth sub-ms micro-pacing spread across <=40% of the active frame period
+                    // so Wi-Fi TX rings never suffer sudden multi-packet burst drops, while breaking
+                    // immediately if a fresher frame already waits in tx_queue.
+                    let fps_val = st.target_fps.load(Ordering::Relaxed).max(30);
+                    let budget_us = (((1_000_000u64 / fps_val as u64) * 40) / 100).clamp(1200, 4800);
+                    let frame_start = Instant::now();
+                    let batch = if total > 8 { (total / 4).clamp(4, 12) } else { total };
                     let mut all_sent = true;
                     for (i, pkt) in dgrams.into_iter().enumerate() {
                         if conn.send_datagram(pkt).is_err() {
                             all_sent = false;
                             break;
                         }
-                        if split_at > 0 && (i + 1) == split_at {
-                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        if total > 8 && (i + 1) % batch == 0 && (i + 1) < total && rx_queue.is_empty() {
+                            let target_elapsed_us = (budget_us * (i as u64 + 1)) / (total as u64);
+                            let now_elapsed = frame_start.elapsed().as_micros() as u64;
+                            if target_elapsed_us > now_elapsed {
+                                let wait_us = (target_elapsed_us - now_elapsed).min(1200);
+                                tokio::time::sleep(Duration::from_micros(wait_us)).await;
+                            }
                         }
                     }
                     if all_sent {
@@ -405,6 +430,47 @@ impl CoreFrameSink {
 
     pub fn set_fec_group_size(&self, group_size: u8) {
         self.inner.fec_group_size.store(group_size, Ordering::Relaxed);
+    }
+
+    pub fn set_target_fps(&self, fps: u32) {
+        self.inner
+            .target_fps
+            .store(fps.clamp(15, 240), Ordering::Relaxed);
+    }
+
+    /// Immediately resend specific cached data shards on NACK receipt without generating a heavy IDR.
+    pub fn retransmit_shards(&self, frame_id: u32, shard_indices: &[u16]) -> usize {
+        let pkts: Vec<Bytes> = {
+            let Ok(ring) = self.inner.retransmit_ring.lock() else {
+                return 0;
+            };
+            let Some((_, shards)) = ring.iter().rev().find(|(fid, _)| *fid == frame_id) else {
+                return 0;
+            };
+            shard_indices
+                .iter()
+                .take(24)
+                .filter_map(|&idx| shards.get(idx as usize).cloned())
+                .collect()
+        };
+        if pkts.is_empty() {
+            return 0;
+        }
+        let conn = self
+            .inner
+            .conn
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut sent = 0usize;
+        for pkt in pkts {
+            if conn.send_datagram(pkt).is_ok() {
+                sent += 1;
+            } else {
+                break;
+            }
+        }
+        sent
     }
 
     pub fn next_frame_id(&self) -> u32 {
@@ -927,6 +993,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         };
 
         // 3. Send ServerHello on the newly established connection
+        sink.set_target_fps(negotiated.fps);
         let displays = self.backend.list_displays();
         let active_display_id = encoder.active_display_id();
         let deferred_display_pending = if is_secondary {
@@ -1097,6 +1164,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         });
 
+        // 4b. Spawn fast NACK datagram responder for selective shard recovery
+        let conn_nack = conn.clone();
+        let sink_nack = sink.clone();
+        let nack_task = tokio::spawn(async move {
+            while let Ok(raw) = conn_nack.read_datagram().await {
+                if let Some(ParsedMediaDatagram::VideoNack(nack)) = parse_media_datagram(raw) {
+                    let _ = sink_nack.retransmit_shards(nack.frame_id, &nack.missing_shards);
+                }
+            }
+        });
+
         // 5. Pump Stream 0 live control messages
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
@@ -1145,6 +1223,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .unwrap_or_else(|e| Err(format!("set_display join error: {e}")));
                     match sd_res {
                         Ok((nw, nh, nfps, nmode, ndpi, active_id, displays)) => {
+                            sink.set_target_fps(nfps);
                             {
                                 let mut ag = self.active.lock().await;
                                 if let Some(sess) = ag.as_mut().filter(|s| s.session_id == session_id) {
@@ -1194,6 +1273,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .unwrap_or_else(|e| Err(format!("set_display_enabled join error: {e}")));
                     match se_res {
                         Ok((nw, nh, nfps, nmode, ndpi, active_id, displays)) => {
+                            sink.set_target_fps(nfps);
                             {
                                 let mut ag = self.active.lock().await;
                                 if let Some(sess) = ag.as_mut().filter(|s| s.session_id == session_id) {
@@ -1460,6 +1540,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 
         input_task.abort();
         input_ack_task.abort();
+        nack_task.abort();
 
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
@@ -1894,36 +1975,62 @@ impl CoreClientSession {
                 }
             };
         let t_dg = tokio::spawn(async move {
-            while let Ok(raw) = conn_dg.read_datagram().await {
-                match parse_media_datagram(raw) {
-                    Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
-                        let need_idr_reason: Option<&'static str> = {
-                            // CRITICAL: hold reassembler lock across v_tx.try_send so datagram and
-                            // uni-stream frames enter video_tx in strict monotonic frame_id order!
-                            let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
-                            let ev = g.push_shard(header, payload);
-                            let mut reason = if ev.request_idr {
-                                Some("unrecoverable_loss")
-                            } else {
-                                None
-                            };
-                            for frame in ev.frames {
-                                if v_tx.try_send(frame).is_err() {
-                                    g.mark_awaiting_keyframe();
-                                    reason = Some("client_queue_full");
-                                    break;
+            let mut nack_tick = tokio::time::interval(Duration::from_millis(4));
+            nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    dg_res = conn_dg.read_datagram() => {
+                        let Ok(raw) = dg_res else {
+                            break;
+                        };
+                        match parse_media_datagram(raw) {
+                            Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
+                                let (nacks, need_idr_reason) = {
+                                    // CRITICAL: hold reassembler lock across v_tx.try_send so datagram and
+                                    // uni-stream frames enter video_tx in strict monotonic frame_id order!
+                                    let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
+                                    let ev = g.push_shard(header, payload);
+                                    let mut reason = if ev.request_idr {
+                                        Some("unrecoverable_loss")
+                                    } else {
+                                        None
+                                    };
+                                    for frame in ev.frames {
+                                        if v_tx.try_send(frame).is_err() {
+                                            g.mark_awaiting_keyframe();
+                                            reason = Some("client_queue_full");
+                                            break;
+                                        }
+                                    }
+                                    (ev.nacks, reason)
+                                };
+                                for nack in nacks {
+                                    let _ = conn_dg.send_datagram(encode_video_nack_datagram(&nack));
+                                }
+                                if let Some(reason) = need_idr_reason {
+                                    trigger_idr_nonblocking(reason, &ctrl_send_idr, &last_idr_dg);
                                 }
                             }
-                            reason
-                        };
-                        if let Some(reason) = need_idr_reason {
-                            trigger_idr_nonblocking(reason, &ctrl_send_idr, &last_idr_dg);
+                            Some(ParsedMediaDatagram::Audio(pkt)) => {
+                                let _ = a_tx.try_send(pkt);
+                            }
+                            Some(ParsedMediaDatagram::VideoNack(_)) | None => {}
                         }
                     }
-                    Some(ParsedMediaDatagram::Audio(pkt)) => {
-                        let _ = a_tx.try_send(pkt);
+                    _ = nack_tick.tick() => {
+                        let (nacks, need_idr) = {
+                            let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
+                            let ev = g.poll_nacks();
+                            (ev.nacks, ev.request_idr)
+                        };
+                        for nack in nacks {
+                            let _ = conn_dg.send_datagram(encode_video_nack_datagram(&nack));
+                        }
+                        if need_idr {
+                            trigger_idr_nonblocking("reassembler_timeout", &ctrl_send_idr, &last_idr_dg);
+                        }
                     }
-                    None => {}
                 }
             }
         });
@@ -2238,6 +2345,14 @@ impl CoreClientSession {
             .lock()
             .map(|mut g| g.take_loss_ppm())
             .unwrap_or(0)
+    }
+
+    /// Cumulative `(nack_recovered_frames, idr_requests_sent)` for live smoothness telemetry.
+    pub fn smoothness_stats(&self) -> (u64, u64) {
+        self.reassembler
+            .lock()
+            .map(|g| g.smoothness_stats())
+            .unwrap_or((0, 0))
     }
 
     /// Notify that the local hardware decoder needs a fresh keyframe (rate-limited to avoid IDR storms).
@@ -3310,6 +3425,92 @@ mod tests {
             .await
             .expect("stream write succeeds even if host write rejects");
         assert!(!acked, "must return false when host does not emit ClipboardAck");
+
+        client.close(false).await;
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn nack_retransmit_cache_resends_requested_shards_over_quic() {
+        let keys = derive_workspace_keys("nack-test-passphrase").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let host_id = *host_ep.id().as_bytes();
+        let client_id = *client_ep.id().as_bytes();
+        let starts = Arc::new(AtomicU32::new(0));
+        let bitrate = Arc::new(AtomicU32::new(0));
+        let idr_count = Arc::new(AtomicU32::new(0));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let last_sink = Arc::new(Mutex::new(None));
+        let backend = Arc::new(MockBackend {
+            starts: Arc::clone(&starts),
+            bitrate: Arc::clone(&bitrate),
+            idr_count: Arc::clone(&idr_count),
+            inputs: Arc::clone(&inputs),
+            last_sink: Arc::clone(&last_sink),
+        });
+        let srv = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let srv_accept = Arc::clone(&srv);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id).await });
+                }
+            }
+        });
+
+        let mut spec = StreamSpec::default();
+        spec.fps = 120;
+        spec.fec_group_size = 0;
+        let conn = client_ep
+            .connect(host_ep.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let (client, mut streams) = CoreClientSession::attach(
+            conn,
+            client_id,
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            spec,
+        )
+        .await
+        .expect("attach");
+
+        // Trigger & drain initial IDR so last_sink is guaranteed populated and video_rx is live
+        client.request_idr_throttled("nack_test_init").await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+            .await
+            .expect("initial IDR");
+        let sink = last_sink.lock().unwrap().clone().expect("active sink");
+
+        // Send a multi-shard frame, then selectively retransmit cached shards without IDR
+        let payload = vec![0xABu8; 4500];
+        let meta = VideoFrameMeta {
+            frame_id: 909,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 12_345,
+        };
+        sink.send_video_frame(meta, &payload).unwrap();
+        let rx1 = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rx1.payload.len(), 4500);
+
+        let resent = sink.retransmit_shards(909, &[0, 2]);
+        assert_eq!(resent, 2);
 
         client.close(false).await;
         accept_task.abort();

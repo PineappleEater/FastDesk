@@ -256,6 +256,9 @@ pub struct WorkspaceConfig {
     pub default_display_mode: DisplayMode,
     #[serde(default)]
     pub auto_unlock_on_connect: bool,
+    /// Automatically mute remote host physical speakers when connecting (and restore on disconnect).
+    #[serde(default = "default_true")]
+    pub mute_host_on_connect: bool,
     #[serde(default)]
     pub peer_unlock_secrets: HashMap<String, String>,
     #[serde(default)]
@@ -308,6 +311,7 @@ impl Default for WorkspaceConfig {
             use_apollo_fallback: false,
             default_display_mode: DisplayMode::SuperScreen,
             auto_unlock_on_connect: true,
+            mute_host_on_connect: true,
             peer_unlock_secrets: HashMap::new(),
             peer_route_prefs: HashMap::new(),
             peer_aliases: HashMap::new(),
@@ -518,6 +522,18 @@ pub struct StreamTelemetry {
     pub fec_group_size: u8,
     #[serde(default)]
     pub vfr_enabled: bool,
+    /// 99th percentile rendered/decoded frame interval (ms).
+    #[serde(default)]
+    pub frame_time_p99_ms: f64,
+    /// 1% Low FPS computed from the slowest 1% frame intervals.
+    #[serde(default)]
+    pub fps_1pct_low: f64,
+    /// Total frames recovered cleanly via per-shard UDP NACK without waiting for an IDR.
+    #[serde(default)]
+    pub nack_recovered: u64,
+    /// Total IDR keyframes requested/decoded due to unrecoverable loss or startup.
+    #[serde(default)]
+    pub idr_count: u64,
 }
 
 impl Default for StreamTelemetry {
@@ -573,6 +589,10 @@ impl Default for StreamTelemetry {
             color_full_range: true,
             fec_group_size: default_fec_group_size(),
             vfr_enabled: false,
+            frame_time_p99_ms: 0.0,
+            fps_1pct_low: 0.0,
+            nack_recovered: 0,
+            idr_count: 0,
         }
     }
 }
@@ -645,6 +665,7 @@ mod tests {
         assert_eq!(ws.accent_color, "blue");
         assert_eq!(ws.surface_color, "default");
         assert_eq!(ws.language, "zh-CN");
+        assert!(ws.mute_host_on_connect);
 
         let ws_alias: WorkspaceConfig = serde_json::from_str(
             r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,

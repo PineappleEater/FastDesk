@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.7] - 2026-12-10
+
+### Added
+- **Default Remote Host Speaker Mute (`mute_host_on_connect`) & Instant Topbar Tooltips**:
+  - Added `mute_host_on_connect` (`WorkspaceConfig`, default `true`) with Settings → Input toggle (`连接时默认静音远端`), lazy sidecar resolution for FastDesk Core & Moonlight sessions, non-blocking speaker mute on connect, and automatic speaker restore on disconnect.
+  - Added dedicated Stream Topbar remote physical speaker mute button (`MonitorSpeaker`), instant non-focus-stealing custom hover tooltips across topbar controls, clearer Audio Control Center distinction between local playback mute and remote speaker mute, and live smoothness diagnostics (`1% Low`, `P99 Frame`, `NACK Fixed`, `IDR`) in Network Route.
+- **End-to-End Smoothness & Frame-Pacing Overhaul**:
+  - **Transport (`core-proto`)**: Per-shard UDP NACK fast retransmission (`DGRAM_KIND_VIDEO_NACK = 0x04`) with 24-frame retransmit ring, uniform sub-ms UDP pacing, and smoothed ABR hysteresis (`6` ticks / `15%`).
+  - **macOS (`render-mac` / `host-mac`)**: Hardware `VTDecompressionSession` zero-copy `CVMetalTextureCache` -> `CAMetalLayer` pipeline driven by `CVDisplayLink` with adaptive 1-frame jitter pacer and `1.35x / 0.25s` `DataRateLimits`.
+  - **Windows (`host-win` / `render-win`)**: NVENC CBR with tight single-frame VBV, phase-locked capture cadence, and waitable `DXGI_SWAP_EFFECT_FLIP_DISCARD` (`SetMaximumFrameLatency(1)`) D3D11 presentation with 120-sample `1% Low` / `P99` telemetry.
+
 ## [0.3.6] - 2026-12-10
 
 ### Added

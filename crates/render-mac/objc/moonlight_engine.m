@@ -59,6 +59,36 @@ static NSMutableArray<NSData *> *g_vps_list = nil;
 static NSMutableArray<NSData *> *g_sps_list = nil;
 static NSMutableArray<NSData *> *g_pps_list = nil;
 
+extern bool fd_metal_render_pixel_buffer_offscreen(CVPixelBufferRef pb, int outW, int outH,
+                                                   double *outR, double *outG, double *outB);
+
+typedef struct {
+    uint64_t setupGen;
+    uint32_t frameId;
+    uint64_t ptsUs;
+    bool isIDR;
+} FdLiveVtFrameCtx;
+
+static pthread_mutex_t g_live_vt_lock = PTHREAD_MUTEX_INITIALIZER;
+static VTDecompressionSessionRef g_live_vt_session = NULL;
+static CMVideoFormatDescriptionRef g_live_vt_fmt = NULL;
+static _Atomic bool g_live_vt_failed = false;
+static _Atomic bool g_live_vt_need_idr = false;
+static _Atomic uint32_t g_live_vt_consec_err = 0;
+
+static pthread_mutex_t g_fb_stats_lock = PTHREAD_MUTEX_INITIALIZER;
+static double g_fb_dts[120];
+static int g_fb_dt_count = 0;
+static int g_fb_dt_write = 0;
+static _Atomic double g_fb_p99_ms = 0.0;
+static _Atomic double g_fb_low1_fps = 0.0;
+
+static int fd_engine_cmp_dbl(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
 // Audio state (Opus -> CoreAudio AudioQueue)
 #define AUDIO_NUM_BUFFERS 12
 static OpusMSDecoder *g_opus = NULL;
@@ -138,6 +168,136 @@ static void extract_nals(const uint8_t *data, size_t len, void (^onNal)(const ui
 
 // ================= VIDEO DECODER CALLBACKS =================
 
+static void fd_destroy_live_vt_session(void) {
+    VTDecompressionSessionRef sess = NULL;
+    CMVideoFormatDescriptionRef fmt = NULL;
+    pthread_mutex_lock(&g_live_vt_lock);
+    sess = g_live_vt_session;
+    fmt = g_live_vt_fmt;
+    g_live_vt_session = NULL;
+    g_live_vt_fmt = NULL;
+    pthread_mutex_unlock(&g_live_vt_lock);
+    if (sess) {
+        VTDecompressionSessionWaitForAsynchronousFrames(sess);
+        VTDecompressionSessionInvalidate(sess);
+        CFRelease(sess);
+    }
+    if (fmt) CFRelease(fmt);
+}
+
+static void fd_live_vt_cb(void *decompressionOutputRefCon,
+                          void *sourceFrameRefCon,
+                          OSStatus status,
+                          VTDecodeInfoFlags infoFlags,
+                          CVImageBufferRef imageBuffer,
+                          CMTime pts,
+                          CMTime duration) {
+    (void)decompressionOutputRefCon; (void)infoFlags; (void)pts; (void)duration;
+    FdLiveVtFrameCtx *fctx = (FdLiveVtFrameCtx *)sourceFrameRefCon;
+    if (!fctx) return;
+    uint64_t setupGen = fctx->setupGen;
+    uint32_t frameId = fctx->frameId;
+    uint64_t ptsUs = fctx->ptsUs;
+    bool isIDR = fctx->isIDR;
+    free(fctx);
+
+    if (atomic_load(&g_session_gen) != setupGen || !atomic_load(&g_running)) {
+        return;
+    }
+    if (status != noErr || !imageBuffer) {
+        uint32_t errs = atomic_fetch_add(&g_live_vt_consec_err, 1) + 1;
+        if (isIDR || errs >= 3) {
+            atomic_store(&g_live_vt_need_idr, true);
+        }
+        return;
+    }
+    atomic_store(&g_live_vt_consec_err, 0);
+
+    id<FastDeskVideoTarget> v = g_view;
+    if (!v || ![v respondsToSelector:@selector(enqueueDecodedPixelBuffer:frameId:ptsUs:)]) {
+        return;
+    }
+    BOOL accepted = [v enqueueDecodedPixelBuffer:imageBuffer frameId:frameId ptsUs:ptsUs];
+    if (!accepted) {
+        atomic_store(&g_live_vt_failed, true);
+        atomic_store(&g_live_vt_need_idr, true);
+        return;
+    }
+    if (isIDR && !atomic_exchange(&g_first_idr_shown, true)) {
+        [v setLiveVideoActive:YES width:atomic_load(&g_vid_w) height:atomic_load(&g_vid_h)];
+    }
+}
+
+static OSType fd_preferred_cv_pixfmt(int videoFormat) {
+    if (videoFormat == VIDEO_FORMAT_H265_REXT10_444) {
+        return kCVPixelFormatType_444YpCbCr10BiPlanarFullRange;
+    }
+    if (videoFormat == VIDEO_FORMAT_H265_REXT8_444 || videoFormat == VIDEO_FORMAT_H264_HIGH8_444) {
+        return kCVPixelFormatType_444YpCbCr8BiPlanarFullRange;
+    }
+    if (videoFormat == VIDEO_FORMAT_H265_MAIN10) {
+        return kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    }
+    return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+}
+
+static VTDecompressionSessionRef fd_ensure_live_vt_session(CMVideoFormatDescriptionRef fmt) {
+    if (!fmt) return NULL;
+    pthread_mutex_lock(&g_live_vt_lock);
+    if (g_live_vt_session && g_live_vt_fmt && CFEqual(g_live_vt_fmt, fmt)) {
+        VTDecompressionSessionRef ret = (VTDecompressionSessionRef)CFRetain(g_live_vt_session);
+        pthread_mutex_unlock(&g_live_vt_lock);
+        return ret;
+    }
+    VTDecompressionSessionRef oldSess = g_live_vt_session;
+    CMVideoFormatDescriptionRef oldFmt = g_live_vt_fmt;
+    g_live_vt_session = NULL;
+    g_live_vt_fmt = NULL;
+    pthread_mutex_unlock(&g_live_vt_lock);
+
+    if (oldSess) {
+        VTDecompressionSessionWaitForAsynchronousFrames(oldSess);
+        VTDecompressionSessionInvalidate(oldSess);
+        CFRelease(oldSess);
+    }
+    if (oldFmt) CFRelease(oldFmt);
+
+    OSType candidates[2] = { fd_preferred_cv_pixfmt(g_video_format), kCVPixelFormatType_32BGRA };
+    VTDecompressionSessionRef created = NULL;
+    NSDictionary *decSpec = @{ (id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES };
+    VTDecompressionOutputCallbackRecord rec = { fd_live_vt_cb, NULL };
+    for (int i = 0; i < 2; i++) {
+        NSDictionary *destAttrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(candidates[i]),
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        };
+        OSStatus st = VTDecompressionSessionCreate(
+            kCFAllocatorDefault, fmt, (__bridge CFDictionaryRef)decSpec,
+            (__bridge CFDictionaryRef)destAttrs, &rec, &created);
+        if (st == noErr && created) {
+            VTSessionSetProperty(created, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+            break;
+        }
+        if (created) { CFRelease(created); created = NULL; }
+    }
+    if (!created) return NULL;
+
+    pthread_mutex_lock(&g_live_vt_lock);
+    if (!g_live_vt_session) {
+        g_live_vt_session = created;
+        g_live_vt_fmt = (CMVideoFormatDescriptionRef)CFRetain(fmt);
+        VTDecompressionSessionRef ret = (VTDecompressionSessionRef)CFRetain(g_live_vt_session);
+        pthread_mutex_unlock(&g_live_vt_lock);
+        return ret;
+    }
+    VTDecompressionSessionRef ret = (VTDecompressionSessionRef)CFRetain(g_live_vt_session);
+    pthread_mutex_unlock(&g_live_vt_lock);
+    VTDecompressionSessionInvalidate(created);
+    CFRelease(created);
+    return ret;
+}
+
 static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, void *context, int drFlags) {
     (void)redrawRate; (void)context; (void)drFlags;
     g_video_format = videoFormat;
@@ -145,11 +305,21 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     atomic_store(&g_vid_h, (uint32_t)height);
     set_codec_label(videoFormat);
 
+    fd_destroy_live_vt_session();
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
     uint64_t setupGen = atomic_load(&g_session_gen);
     atomic_store(&g_active_setup_gen, setupGen);
     atomic_store(&g_first_idr_shown, false);
     atomic_store(&g_layer_recreating, false);
+    atomic_store(&g_live_vt_failed, false);
+    atomic_store(&g_live_vt_need_idr, false);
+    atomic_store(&g_live_vt_consec_err, 0);
+    pthread_mutex_lock(&g_fb_stats_lock);
+    g_fb_dt_count = 0;
+    g_fb_dt_write = 0;
+    pthread_mutex_unlock(&g_fb_stats_lock);
+    atomic_store(&g_fb_p99_ms, 0.0);
+    atomic_store(&g_fb_low1_fps, 0.0);
     g_vps_list = [NSMutableArray array];
     g_sps_list = [NSMutableArray array];
     g_pps_list = [NSMutableArray array];
@@ -187,10 +357,13 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
 }
 
 static void ml_dr_cleanup(void) {
+    fd_destroy_live_vt_session();
     if (g_fmt_desc) { CFRelease(g_fmt_desc); g_fmt_desc = NULL; }
     uint64_t mySetupGen = atomic_load(&g_active_setup_gen);
     atomic_store(&g_first_idr_shown, false);
     atomic_store(&g_layer_recreating, false);
+    atomic_store(&g_live_vt_failed, false);
+    atomic_store(&g_live_vt_need_idr, false);
     g_vps_list = nil;
     g_sps_list = nil;
     g_pps_list = nil;
@@ -206,6 +379,9 @@ static void ml_dr_cleanup(void) {
             bool should_flush = (atomic_load(&g_session_gen) == mySetupGen) && !atomic_load(&g_first_idr_shown);
             if (should_flush) {
                 [[v videoDisplayLayer] flushAndRemoveImage];
+                if ([v respondsToSelector:@selector(resetMetalVideoQueue)]) {
+                    [v resetMetalVideoQueue];
+                }
             }
             os_unfair_lock_unlock(&g_layer_lock);
             if (should_flush) {
@@ -466,46 +642,80 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
             CFDictionarySetValue(dict, kCMSampleAttachmentKey_DoNotDisplay, kCFBooleanFalse);
         }
 
-        // Enqueue directly into Apple Silicon AVSampleBufferDisplayLayer (zero-copy hardware decode!).
-        // On a transient 1ms back-pressure blip (not Failed), yield briefly up to 2ms before flushing
-        // so micro-bursts after Wi-Fi jitter never trigger unnecessary 80ms flush+IDR drops!
-        os_unfair_lock_lock(&g_layer_lock);
-        if (layer.status != AVQueuedSampleBufferRenderingStatusFailed && ![layer isReadyForMoreMediaData]) {
-            for (int waitIter = 0; waitIter < 4 && ![layer isReadyForMoreMediaData]; waitIter++) {
-                os_unfair_lock_unlock(&g_layer_lock);
-                usleep(500);
-                os_unfair_lock_lock(&g_layer_lock);
+        BOOL decodedByVtMetal = NO;
+        BOOL tryVtMetal = !getenv("FASTDESK_DISABLE_VT_METAL") && !atomic_load(&g_live_vt_failed) &&
+                          [v respondsToSelector:@selector(enqueueDecodedPixelBuffer:frameId:ptsUs:)] &&
+                          [v respondsToSelector:@selector(resetMetalVideoQueue)];
+        if (tryVtMetal) {
+            VTDecompressionSessionRef vtSess = fd_ensure_live_vt_session(g_fmt_desc);
+            if (vtSess) {
+                FdLiveVtFrameCtx *fctx = (FdLiveVtFrameCtx *)malloc(sizeof(FdLiveVtFrameCtx));
+                if (fctx) {
+                    fctx->setupGen = atomic_load(&g_session_gen);
+                    fctx->frameId = (uint32_t)du->frameNumber;
+                    fctx->ptsUs = (uint64_t)du->presentationTimeUs;
+                    fctx->isIDR = isIDR ? true : false;
+                    VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_1xRealTimePlayback;
+                    VTDecodeInfoFlags outFlags = 0;
+                    OSStatus dst = VTDecompressionSessionDecodeFrame(vtSess, sbuf, flags, fctx, &outFlags);
+                    if (dst == noErr) {
+                        decodedByVtMetal = YES;
+                    } else {
+                        free(fctx);
+                        atomic_store(&g_live_vt_failed, true);
+                        fprintf(stderr, "[FastDesk] VTDecompressionSessionDecodeFrame failed (%d), falling back to AVSBDL\n", (int)dst);
+                    }
+                }
+                CFRelease(vtSess);
             }
         }
-        if (layer.status == AVQueuedSampleBufferRenderingStatusFailed || ![layer isReadyForMoreMediaData]) {
-            [layer flush];
-            if (!isIDR) {
-                os_unfair_lock_unlock(&g_layer_lock);
-                CFRelease(sbuf);
-                return DR_NEED_IDR;
-            }
-        }
-        [layer enqueueSampleBuffer:sbuf];
-        bool idr_became_live = false;
-        if (isIDR && layer.status != AVQueuedSampleBufferRenderingStatusFailed) {
-            if (!atomic_load(&g_first_idr_shown)) {
-                atomic_store(&g_first_idr_shown, true);
-                idr_became_live = true;
-            }
-        }
-        os_unfair_lock_unlock(&g_layer_lock);
-        CFRelease(sbuf);
 
-        if (isIDR) {
-            fprintf(stderr, "[FastDesk] IDR #%d enqueued: %zu bytes (%d NALs), layer.status=%ld err=%s\n",
-                    du->frameNumber, dataLen, nalCount, (long)layer.status,
-                    layer.error ? layer.error.localizedDescription.UTF8String : "none");
-            if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-                return DR_NEED_IDR;
+        if (!decodedByVtMetal) {
+            // Fallback path: enqueue directly into AVSampleBufferDisplayLayer
+            os_unfair_lock_lock(&g_layer_lock);
+            if (layer.status != AVQueuedSampleBufferRenderingStatusFailed && ![layer isReadyForMoreMediaData]) {
+                for (int waitIter = 0; waitIter < 4 && ![layer isReadyForMoreMediaData]; waitIter++) {
+                    os_unfair_lock_unlock(&g_layer_lock);
+                    usleep(500);
+                    os_unfair_lock_lock(&g_layer_lock);
+                }
             }
-            if (idr_became_live) {
-                [v setLiveVideoActive:YES width:atomic_load(&g_vid_w) height:atomic_load(&g_vid_h)];
+            if (layer.status == AVQueuedSampleBufferRenderingStatusFailed || ![layer isReadyForMoreMediaData]) {
+                [layer flush];
+                if (!isIDR) {
+                    os_unfair_lock_unlock(&g_layer_lock);
+                    CFRelease(sbuf);
+                    return DR_NEED_IDR;
+                }
             }
+            [layer enqueueSampleBuffer:sbuf];
+            bool idr_became_live = false;
+            if (isIDR && layer.status != AVQueuedSampleBufferRenderingStatusFailed) {
+                if (!atomic_load(&g_first_idr_shown)) {
+                    atomic_store(&g_first_idr_shown, true);
+                    idr_became_live = true;
+                }
+            }
+            os_unfair_lock_unlock(&g_layer_lock);
+            if (isIDR) {
+                fprintf(stderr, "[FastDesk] IDR #%d enqueued: %zu bytes (%d NALs), layer.status=%ld err=%s\n",
+                        du->frameNumber, dataLen, nalCount, (long)layer.status,
+                        layer.error ? layer.error.localizedDescription.UTF8String : "none");
+                if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+                    CFRelease(sbuf);
+                    return DR_NEED_IDR;
+                }
+                if (idr_became_live) {
+                    [v setLiveVideoActive:YES width:atomic_load(&g_vid_w) height:atomic_load(&g_vid_h)];
+                }
+            }
+        } else if (isIDR) {
+            fprintf(stderr, "[FastDesk] IDR #%d -> VT+Metal VSync (%zu bytes, %d NALs)\n",
+                    du->frameNumber, dataLen, nalCount);
+        }
+        CFRelease(sbuf);
+        if (atomic_exchange(&g_live_vt_need_idr, false)) {
+            return DR_NEED_IDR;
         }
 
         // Update real decoded FPS, frame interval ms, bitrate Mbps, host encode latency,
@@ -516,6 +726,25 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
         if (dt > 0.2 && dt < 250.0) {
             double prev = atomic_load(&g_dec_frame_ms);
             atomic_store(&g_dec_frame_ms, prev > 0.0 ? (prev * 0.85 + dt * 0.15) : dt);
+            if (dt <= 120.0) {
+                pthread_mutex_lock(&g_fb_stats_lock);
+                g_fb_dts[g_fb_dt_write] = dt;
+                g_fb_dt_write = (g_fb_dt_write + 1) % 120;
+                if (g_fb_dt_count < 120) g_fb_dt_count++;
+                int cnt = g_fb_dt_count;
+                if (cnt >= 5) {
+                    double sorted[120];
+                    memcpy(sorted, g_fb_dts, (size_t)cnt * sizeof(double));
+                    qsort(sorted, (size_t)cnt, sizeof(double), fd_engine_cmp_dbl);
+                    int idx99 = (int)((cnt - 1) * 0.99);
+                    if (idx99 < 0) idx99 = 0;
+                    if (idx99 >= cnt) idx99 = cnt - 1;
+                    double p99 = sorted[idx99];
+                    atomic_store(&g_fb_p99_ms, p99);
+                    if (p99 > 0.2) atomic_store(&g_fb_low1_fps, 1000.0 / p99);
+                }
+                pthread_mutex_unlock(&g_fb_stats_lock);
+            }
         }
         if (du->frameHostProcessingLatency > 0) {
             double hms = (double)du->frameHostProcessingLatency / 10.0;
@@ -1204,6 +1433,145 @@ void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, doub
     if (status_buf && status_sz > 0) snprintf(status_buf, status_sz, "%s", g_status_text);
     if (codec_buf && codec_sz > 0) snprintf(codec_buf, codec_sz, "%s", g_codec_label);
     pthread_mutex_unlock(&g_ml_lock);
+}
+
+void fd_ml_get_smoothness_stats(double *p99_ms, double *low1_fps) {
+    if (p99_ms) *p99_ms = atomic_load(&g_fb_p99_ms);
+    if (low1_fps) *low1_fps = atomic_load(&g_fb_low1_fps);
+}
+
+typedef struct {
+    CMSampleBufferRef encodedSb;
+} FdTestEncOut;
+
+static void fd_test_vt_enc_cb(void *outputCallbackRefCon,
+                               void *sourceFrameRefCon,
+                               OSStatus status,
+                               VTEncodeInfoFlags infoFlags,
+                               CMSampleBufferRef sampleBuffer) {
+    (void)sourceFrameRefCon; (void)infoFlags;
+    FdTestEncOut *out = (FdTestEncOut *)outputCallbackRefCon;
+    if (status == noErr && sampleBuffer && CMSampleBufferGetDataBuffer(sampleBuffer)) {
+        out->encodedSb = (CMSampleBufferRef)CFRetain(sampleBuffer);
+    }
+}
+
+typedef struct {
+    CVPixelBufferRef decodedPb;
+} FdTestDecOut;
+
+static void fd_test_vt_dec_cb(void *decompressionOutputRefCon,
+                               void *sourceFrameRefCon,
+                               OSStatus status,
+                               VTDecodeInfoFlags infoFlags,
+                               CVImageBufferRef imageBuffer,
+                               CMTime pts,
+                               CMTime duration) {
+    (void)sourceFrameRefCon; (void)infoFlags; (void)pts; (void)duration;
+    FdTestDecOut *out = (FdTestDecOut *)decompressionOutputRefCon;
+    if (status == noErr && imageBuffer) {
+        out->decodedPb = CVPixelBufferRetain(imageBuffer);
+    }
+}
+
+bool fd_mac_test_vt_metal_pipeline(int width, int height, bool is_10bit, bool is_444,
+                                   double *out_r, double *out_g, double *out_b) {
+    if (width <= 0 || height <= 0) return false;
+    CVPixelBufferRef srcPb = NULL;
+    NSDictionary *srcAttrs = @{
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    };
+    if (CVPixelBufferCreate(kCFAllocatorDefault, (size_t)width, (size_t)height,
+                            kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)srcAttrs, &srcPb) != kCVReturnSuccess || !srcPb) {
+        return false;
+    }
+    CVPixelBufferLockBaseAddress(srcPb, 0);
+    uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(srcPb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(srcPb);
+    for (int y = 0; y < height; y++) {
+        uint8_t *row = base + (size_t)y * bpr;
+        for (int x = 0; x < width; x++) {
+            row[x * 4 + 0] = 220; // B
+            row[x * 4 + 1] = 160; // G
+            row[x * 4 + 2] = 40;  // R
+            row[x * 4 + 3] = 255; // A
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(srcPb, 0);
+
+    FdTestEncOut encOut = { NULL };
+    VTCompressionSessionRef encSess = NULL;
+    NSDictionary *encSpec = @{ (id)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES };
+    OSStatus est = VTCompressionSessionCreate(kCFAllocatorDefault, width, height, kCMVideoCodecType_HEVC,
+                                              (__bridge CFDictionaryRef)encSpec, NULL, kCFAllocatorDefault,
+                                              fd_test_vt_enc_cb, &encOut, &encSess);
+    if (est != noErr || !encSess) {
+        CVPixelBufferRelease(srcPb);
+        return false;
+    }
+    VTSessionSetProperty(encSess, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(encSess, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+    VTSessionSetProperty(encSess, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2);
+    VTSessionSetProperty(encSess, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+    if (is_10bit && is_444) {
+        VTSessionSetProperty(encSess, kVTCompressionPropertyKey_ProfileLevel, CFSTR("HEVC_Main44410_AutoLevel"));
+    } else if (is_10bit) {
+        VTSessionSetProperty(encSess, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main10_AutoLevel);
+    } else {
+        VTSessionSetProperty(encSess, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel);
+    }
+    VTCompressionSessionEncodeFrame(encSess, srcPb, CMTimeMake(0, 60), kCMTimeInvalid,
+                                    (__bridge CFDictionaryRef)@{ (id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES }, NULL, NULL);
+    VTCompressionSessionCompleteFrames(encSess, kCMTimeInvalid);
+    VTCompressionSessionInvalidate(encSess);
+    CFRelease(encSess);
+    CVPixelBufferRelease(srcPb);
+
+    if (!encOut.encodedSb) return false;
+    CMFormatDescriptionRef encFmt = CMSampleBufferGetFormatDescription(encOut.encodedSb);
+    if (!encFmt) {
+        CFRelease(encOut.encodedSb);
+        return false;
+    }
+
+    int vfmt = is_10bit
+        ? (is_444 ? VIDEO_FORMAT_H265_REXT10_444 : VIDEO_FORMAT_H265_MAIN10)
+        : (is_444 ? VIDEO_FORMAT_H265_REXT8_444 : VIDEO_FORMAT_H265);
+    OSType pixFmt = fd_preferred_cv_pixfmt(vfmt);
+
+    FdTestDecOut decOut = { NULL };
+    VTDecompressionSessionRef decSess = NULL;
+    NSDictionary *decSpec = @{ (id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES };
+    VTDecompressionOutputCallbackRecord drec = { fd_test_vt_dec_cb, &decOut };
+    for (int i = 0; i < 2; i++) {
+        OSType req = (i == 0) ? pixFmt : kCVPixelFormatType_32BGRA;
+        NSDictionary *destAttrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(req),
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        };
+        if (VTDecompressionSessionCreate(kCFAllocatorDefault, (CMVideoFormatDescriptionRef)encFmt,
+                                         (__bridge CFDictionaryRef)decSpec,
+                                         (__bridge CFDictionaryRef)destAttrs, &drec, &decSess) == noErr && decSess) {
+            break;
+        }
+        if (decSess) { CFRelease(decSess); decSess = NULL; }
+    }
+    bool ok = false;
+    if (decSess) {
+        VTDecodeInfoFlags outFlags = 0;
+        OSStatus dst = VTDecompressionSessionDecodeFrame(decSess, encOut.encodedSb,
+                                                         kVTDecodeFrame_EnableAsynchronousDecompression, NULL, &outFlags);
+        VTDecompressionSessionWaitForAsynchronousFrames(decSess);
+        if (dst == noErr && decOut.decodedPb) {
+            ok = fd_metal_render_pixel_buffer_offscreen(decOut.decodedPb, width, height, out_r, out_g, out_b);
+            CVPixelBufferRelease(decOut.decodedPb);
+        }
+        VTDecompressionSessionInvalidate(decSess);
+        CFRelease(decSess);
+    }
+    CFRelease(encOut.encodedSb);
+    return ok;
 }
 
 // ================= HEADLESS LIVE DECODE PROBE (FOR AUTOMATED VERIFICATION) =================
