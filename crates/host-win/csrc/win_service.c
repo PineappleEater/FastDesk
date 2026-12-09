@@ -3,9 +3,13 @@
 #endif
 #include <windows.h>
 #include <wtsapi32.h>
+#include <sddl.h>
+#include <tlhelp32.h>
+#include <userenv.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static SERVICE_STATUS_HANDLE g_svc_status_handle = NULL;
@@ -68,7 +72,7 @@ static bool fd_win_assign_kill_on_close_impl(HANDLE process_handle) {
         if (!created) return false;
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
         memset(&jeli, 0, sizeof(jeli));
-        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         if (!SetInformationJobObject(created, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
             CloseHandle(created);
             return false;
@@ -257,4 +261,175 @@ bool fd_win_active_console_username(char *out_buf, size_t out_cap) {
 
 bool fd_win_assign_kill_on_close(void *process_handle) {
     return fd_win_assign_kill_on_close_impl((HANDLE)process_handle);
+}
+
+bool fd_win_is_running_as_system(void) {
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok) || !tok) {
+        return false;
+    }
+    DWORD needed = 0;
+    GetTokenInformation(tok, TokenUser, NULL, 0, &needed);
+    if (needed == 0) {
+        CloseHandle(tok);
+        return false;
+    }
+    BYTE *buf = (BYTE *)malloc((size_t)needed);
+    if (!buf) {
+        CloseHandle(tok);
+        return false;
+    }
+    bool is_sys = false;
+    if (GetTokenInformation(tok, TokenUser, buf, needed, &needed)) {
+        TOKEN_USER *tu = (TOKEN_USER *)buf;
+        if (tu->User.Sid && IsWellKnownSid(tu->User.Sid, WinLocalSystemSid)) {
+            is_sys = true;
+        }
+    }
+    free(buf);
+    CloseHandle(tok);
+    return is_sys;
+}
+
+bool fd_win_create_private_dir(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    // Protected ACL: LocalSystem (SY) and Builtin Administrators (BA) full control only.
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)",
+            SDDL_REVISION_1,
+            &sd,
+            NULL) || !sd) {
+        return false;
+    }
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    BOOL ok = CreateDirectoryW(path, &sa);
+    LocalFree(sd);
+    return ok != FALSE;
+}
+
+bool fd_win_spawn_detached_helper(const wchar_t *exe_path, const wchar_t *cmdline, const wchar_t *work_dir) {
+    if (!exe_path || !exe_path[0] || !cmdline) return false;
+    wchar_t *cmd_buf = _wcsdup(cmdline);
+    if (!cmd_buf) return false;
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+
+    BOOL ok = CreateProcessW(
+        exe_path,
+        cmd_buf,
+        NULL,
+        NULL,
+        FALSE,
+        CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | DETACHED_PROCESS,
+        NULL,
+        (work_dir && work_dir[0]) ? work_dir : NULL,
+        &si,
+        &pi
+    );
+    free(cmd_buf);
+    if (!ok) {
+        return false;
+    }
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    return true;
+}
+
+uint32_t fd_win_kill_other_processes_by_name(const wchar_t *exe_name) {
+    if (!exe_name || !exe_name[0]) return 0;
+    DWORD self_pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+
+    uint32_t killed = 0;
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != self_pid && _wcsicmp(pe.szExeFile, exe_name) == 0) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                if (hp) {
+                    if (TerminateProcess(hp, 0)) {
+                        WaitForSingleObject(hp, 2000);
+                        killed++;
+                    }
+                    CloseHandle(hp);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return killed;
+}
+
+bool fd_win_launch_as_console_user(const wchar_t *exe_path, const wchar_t *cmdline, const wchar_t *work_dir) {
+    if (!exe_path || !exe_path[0] || !cmdline) return false;
+    DWORD sid = WTSGetActiveConsoleSessionId();
+    if (sid == 0xFFFFFFFFu) return false;
+
+    HANDLE h_user = NULL;
+    if (!WTSQueryUserToken(sid, &h_user) || !h_user) {
+        return false;
+    }
+    HANDLE h_primary = NULL;
+    BOOL dup_ok = DuplicateTokenEx(h_user, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenPrimary, &h_primary);
+    CloseHandle(h_user);
+    if (!dup_ok || !h_primary) {
+        return false;
+    }
+
+    LPVOID env = NULL;
+    BOOL has_env = CreateEnvironmentBlock(&env, h_primary, FALSE);
+    wchar_t *cmd_buf = _wcsdup(cmdline);
+    if (!cmd_buf) {
+        if (has_env && env) DestroyEnvironmentBlock(env);
+        CloseHandle(h_primary);
+        return false;
+    }
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.lpDesktop = L"winsta0\\default";
+
+    DWORD flags = has_env && env ? CREATE_UNICODE_ENVIRONMENT : 0;
+    BOOL ok = CreateProcessAsUserW(
+        h_primary,
+        exe_path,
+        cmd_buf,
+        NULL,
+        NULL,
+        FALSE,
+        flags,
+        has_env ? env : NULL,
+        (work_dir && work_dir[0]) ? work_dir : NULL,
+        &si,
+        &pi
+    );
+    free(cmd_buf);
+    if (has_env && env) DestroyEnvironmentBlock(env);
+    CloseHandle(h_primary);
+    if (!ok) {
+        return false;
+    }
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool fd_win_schedule_delete_on_reboot(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    return MoveFileExW(path, NULL, MOVEFILE_DELAY_UNTIL_REBOOT) != FALSE;
 }

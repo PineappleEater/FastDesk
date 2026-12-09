@@ -10,6 +10,7 @@ use axum::{
     Json, Router,
 };
 
+mod self_update;
 mod terminal;
 use base64::Engine;
 use fastdesk_clipboard::{
@@ -100,6 +101,7 @@ struct SharedState {
     preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
     transfer_sem: tokio::sync::Semaphore,
     terminals: terminal::TerminalManager,
+    self_update: Arc<self_update::SelfUpdateManager>,
     #[cfg(target_os = "macos")]
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
     #[cfg(target_os = "windows")]
@@ -693,7 +695,45 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
         "accessibility_granted": accessibility_granted,
         "supports_virtual_display": st.engine_managed,
         "supports_privacy_screen": st.engine_managed,
+        "supports_silent_update": self_update::supports_silent_update(),
     }))
+}
+
+fn check_local_direct_only(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !peer.ip().is_loopback() || headers.contains_key("x-fastdesk-tunneled") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "self-update control is restricted to local desktop processes" })),
+        ));
+    }
+    Ok(())
+}
+
+async fn post_system_self_update(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<self_update::SelfUpdateRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers)?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    match self_update::start_windows_self_update(Arc::clone(&st.self_update), req) {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err((code, msg)) => Err((code, Json(json!({ "error": msg })))),
+    }
+}
+
+async fn get_system_self_update_status(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Result<Json<self_update::SelfUpdateStatus>, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers)?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    Ok(Json(st.self_update.snapshot()))
 }
 
 #[derive(Deserialize, Default)]
@@ -3295,6 +3335,8 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
         .route("/v1/system-action", post(system_action))
         .route("/v1/system/unlock", post(system_unlock))
+        .route("/v1/system/self-update", post(post_system_self_update))
+        .route("/v1/system/self-update/status", get(get_system_self_update_status))
         .route("/v1/input/text", post(input_text))
         .route("/v1/wol", post(send_wol))
         .route(
@@ -3318,13 +3360,19 @@ fn build_router(state: Arc<SharedState>) -> Router {
 
 fn main() {
     #[cfg(target_os = "windows")]
-    if std::env::args().any(|a| a == "--service") {
-        let ok = fastdesk_host_win::run_windows_service();
-        if !ok {
-            eprintln!("FastDeskService: StartServiceCtrlDispatcher failed (must be started by Windows SCM)");
-            std::process::exit(1);
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--service") {
+            let ok = fastdesk_host_win::run_windows_service();
+            if !ok {
+                eprintln!("FastDeskService: StartServiceCtrlDispatcher failed (must be started by Windows SCM)");
+                std::process::exit(1);
+            }
+            return;
         }
-        return;
+        if args.iter().any(|a| a == "--apply-staged-update") {
+            std::process::exit(self_update::run_apply_staged_update_cli(&args));
+        }
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -3336,7 +3384,10 @@ fn main() {
 
 async fn async_main() {
     #[cfg(target_os = "windows")]
-    win_native::enable_per_monitor_dpi_awareness();
+    {
+        win_native::enable_per_monitor_dpi_awareness();
+        self_update::schedule_stale_update_cleanup();
+    }
 
     let path = config_path();
     let raw = fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -3490,6 +3541,7 @@ async fn async_main() {
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
         terminals: terminal::TerminalManager::new(),
+        self_update: Arc::new(self_update::SelfUpdateManager::new()),
         #[cfg(target_os = "macos")]
         mac_host,
         #[cfg(target_os = "windows")]
@@ -3822,6 +3874,7 @@ mod tests {
             preview_cache: tokio::sync::Mutex::new(None),
             transfer_sem: tokio::sync::Semaphore::new(2),
             terminals: terminal::TerminalManager::new(),
+            self_update: Arc::new(self_update::SelfUpdateManager::new()),
             #[cfg(target_os = "macos")]
             mac_host: None,
             #[cfg(target_os = "windows")]
@@ -4200,5 +4253,67 @@ mod tests {
             assert!(validate_confined_dir(Path::new("/etc")).is_err());
             assert!(validate_confined_file(Path::new("/etc/passwd")).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn self_update_endpoints_reject_tunneled_and_unauth_requests() {
+        let token = "test-trust-token-0123456789abcdef";
+        let state = test_shared_state(token);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        // Missing auth -> 401
+        let unauth = client
+            .get(format!("{base}/v1/system/self-update/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Tunneled request even with valid token -> 403 FORBIDDEN
+        let tunneled_get = client
+            .get(format!("{base}/v1/system/self-update/status"))
+            .header("X-FastDesk-Token", token)
+            .header("X-FastDesk-Tunneled", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tunneled_get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let tunneled_post = client
+            .post(format!("{base}/v1/system/self-update"))
+            .header("X-FastDesk-Token", token)
+            .header("X-FastDesk-Tunneled", "1")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tunneled_post.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Local authenticated status succeeds and reports idle state
+        let ok_status: Value = client
+            .get(format!("{base}/v1/system/self-update/status"))
+            .header("X-FastDesk-Token", token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ok_status["phase"], "idle");
+        assert_eq!(ok_status["running"], false);
+
+        server_task.abort();
     }
 }

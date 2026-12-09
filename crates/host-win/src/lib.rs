@@ -153,6 +153,20 @@ extern "C" {
     fn fd_win_run_service() -> bool;
     fn fd_win_active_console_username(out_buf: *mut u8, out_cap: usize) -> bool;
     fn fd_win_assign_kill_on_close(process_handle: *mut c_void) -> bool;
+    fn fd_win_is_running_as_system() -> bool;
+    fn fd_win_create_private_dir(path: *const u16) -> bool;
+    fn fd_win_spawn_detached_helper(
+        exe_path: *const u16,
+        cmdline: *const u16,
+        work_dir: *const u16,
+    ) -> bool;
+    fn fd_win_kill_other_processes_by_name(exe_name: *const u16) -> u32;
+    fn fd_win_launch_as_console_user(
+        exe_path: *const u16,
+        cmdline: *const u16,
+        work_dir: *const u16,
+    ) -> bool;
+    fn fd_win_schedule_delete_on_reboot(path: *const u16) -> bool;
 }
 
 pub fn unlock_windows_desktop(password: &str) -> Result<(), String> {
@@ -212,6 +226,156 @@ pub fn active_console_username() -> Option<String> {
     }
     #[cfg(not(target_os = "windows"))]
     None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat('\\').take(slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                if slashes > 0 {
+                    out.extend(std::iter::repeat('\\').take(slashes));
+                    slashes = 0;
+                }
+                out.push(ch);
+            }
+        }
+    }
+    if slashes > 0 {
+        out.extend(std::iter::repeat('\\').take(slashes * 2));
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_win_command_line(exe: &std::path::Path, args: &[String]) -> String {
+    let mut cmd = quote_win_arg(&exe.to_string_lossy());
+    for a in args {
+        cmd.push(' ');
+        cmd.push_str(&quote_win_arg(a));
+    }
+    cmd
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_nul(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn is_running_as_system() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        fd_win_is_running_as_system()
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+pub fn create_private_system_dir(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let w = to_wide_nul(path.as_os_str());
+        let ok = unsafe { fd_win_create_private_dir(w.as_ptr()) };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("create_private_system_dir failed for {}", path.display()))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err("create_private_system_dir is only available on Windows".into())
+    }
+}
+
+pub fn spawn_detached_helper(
+    exe: &std::path::Path,
+    args: &[String],
+    work_dir: &std::path::Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let cmdline = build_win_command_line(exe, args);
+        let exe_w = to_wide_nul(exe.as_os_str());
+        let cmd_w = to_wide_nul(std::ffi::OsStr::new(&cmdline));
+        let dir_w = to_wide_nul(work_dir.as_os_str());
+        let ok = unsafe { fd_win_spawn_detached_helper(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr()) };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("spawn_detached_helper failed: {}", std::io::Error::last_os_error()))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (exe, args, work_dir);
+        Err("spawn_detached_helper is only available on Windows".into())
+    }
+}
+
+pub fn kill_other_processes_by_name(exe_name: &str) -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        let w = to_wide_nul(std::ffi::OsStr::new(exe_name));
+        unsafe { fd_win_kill_other_processes_by_name(w.as_ptr()) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = exe_name;
+        0
+    }
+}
+
+pub fn launch_as_active_console_user(
+    exe: &std::path::Path,
+    args: &[String],
+    work_dir: &std::path::Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let cmdline = build_win_command_line(exe, args);
+        let exe_w = to_wide_nul(exe.as_os_str());
+        let cmd_w = to_wide_nul(std::ffi::OsStr::new(&cmdline));
+        let dir_w = to_wide_nul(work_dir.as_os_str());
+        let ok = unsafe { fd_win_launch_as_console_user(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr()) };
+        if ok {
+            Ok(())
+        } else {
+            Err("launch_as_active_console_user failed".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (exe, args, work_dir);
+        Err("launch_as_active_console_user is only available on Windows".into())
+    }
+}
+
+pub fn schedule_delete_on_reboot(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let w = to_wide_nul(path.as_os_str());
+        unsafe { fd_win_schedule_delete_on_reboot(w.as_ptr()) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1755,6 +1919,22 @@ mod aspect_tests {
         assert_eq!(fit_aspect_even(3840, 2160, 3840, 2400), (3840, 2160));
         assert_eq!(fit_aspect_even(2160, 3840, 2560, 1600), (900, 1600));
         assert_eq!(fit_aspect_even(1920, 1080, 2560, 1600), (1920, 1080));
+    }
+
+    #[test]
+    fn build_win_command_line_quotes_paths_with_spaces() {
+        let cmd = crate::build_win_command_line(
+            std::path::Path::new(r"C:\Program Files\FastDesk\fastdesk-sidecar.exe"),
+            &[
+                "--apply-staged-update".into(),
+                "--target".into(),
+                r"C:\Users\Alex\AppData\Local\Programs\FastDesk".into(),
+            ],
+        );
+        assert_eq!(
+            cmd,
+            r#""C:\Program Files\FastDesk\fastdesk-sidecar.exe" --apply-staged-update --target C:\Users\Alex\AppData\Local\Programs\FastDesk"#
+        );
     }
 }
 

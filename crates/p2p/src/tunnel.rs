@@ -1380,6 +1380,7 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     rebuilt.push_str("X-FastDesk-Token: ");
     rebuilt.push_str(trust_token);
     rebuilt.push_str("\r\n");
+    rebuilt.push_str("X-FastDesk-Tunneled: 1\r\n");
     if is_ws_upgrade {
         rebuilt.push_str("Connection: Upgrade\r\n");
     } else {
@@ -1390,6 +1391,7 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("authorization:")
             || lower.starts_with("x-fastdesk-token:")
+            || lower.starts_with("x-fastdesk-tunneled:")
             || lower.starts_with("connection:")
         {
             continue;
@@ -2940,11 +2942,13 @@ mod tests {
 
     #[test]
     fn http_header_injection_replaces_existing_token_and_preserves_body() {
-        let raw = b"POST /v1/clipboard HTTP/1.1\r\nHost: 127.0.0.1:27995\r\nAuthorization: Bearer evil-spoof\r\nX-FastDesk-Token: spoof\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello";
+        let raw = b"POST /v1/clipboard HTTP/1.1\r\nHost: 127.0.0.1:27995\r\nAuthorization: Bearer evil-spoof\r\nX-FastDesk-Token: spoof\r\nX-FastDesk-Tunneled: 0\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello";
         let out = inject_sidecar_auth_headers(raw, "REAL-LOCAL-SECRET");
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Authorization: Bearer REAL-LOCAL-SECRET\r\n"));
         assert!(text.contains("X-FastDesk-Token: REAL-LOCAL-SECRET\r\n"));
+        assert!(text.contains("X-FastDesk-Tunneled: 1\r\n"));
+        assert!(!text.contains("X-FastDesk-Tunneled: 0"));
         assert!(!text.contains("spoof"));
         assert!(!text.contains("evil-spoof"));
         assert!(text.contains("Connection: close\r\n"));

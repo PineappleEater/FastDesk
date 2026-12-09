@@ -2,6 +2,13 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.3] - 2026-12-10
+
+### Added
+- **Zero-UAC Windows Background Service Self-Updater**:
+  - `FastDeskService` (`fastdesk-sidecar.exe --session-host`) now handles in-app Windows updates directly under `LocalSystem` without UAC prompts: resolves only pinned official `PineappleEater/FastDesk` GitHub Release URLs, validates `SHA256SUMS.txt` + `latest.json` digests, extracts `FastDesk-Windows-x64.zip` in pure Rust inside a `SYSTEM`-and-`Administrators`-only ACL staging folder, spawns an isolated detached helper (`CREATE_BREAKAWAY_FROM_JOB` with `schtasks` fallback), stops & replaces `fastdesk-sidecar.exe` / `fastdesk-desktop.exe` / `engine/`, restarts `FastDeskService`, and relaunches `fastdesk-desktop.exe` under the active console user's session token.
+  - Hardened `/v1/system/self-update` and `/v1/system/self-update/status` strictly to authenticated loopback direct callers (`ConnectInfo` loopback check + `X-FastDesk-Tunneled: 1` rejection in both P2P tunnel forwarding and Sidecar).
+
 ## [0.3.2] - 2026-12-09
 
 ### Fixed

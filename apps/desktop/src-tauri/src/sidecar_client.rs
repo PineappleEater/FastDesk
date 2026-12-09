@@ -92,6 +92,70 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub async fn local_sidecar_supports_silent_update() -> bool {
+    let Some(val) = fetch_sidecar_health("127.0.0.1", 27995).await else {
+        return false;
+    };
+    val.get("supports_silent_update")
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub async fn trigger_local_silent_update(
+    token: &str,
+    tag: Option<&str>,
+    old_gui_pid: u32,
+    relaunch_gui: bool,
+) -> Result<(), String> {
+    if token.trim().is_empty() {
+        return Err("missing local sidecar token".into());
+    }
+    let client = build_http(10)?;
+    let url = sidecar_url("127.0.0.1", 27995, "/v1/system/self-update");
+    let resp = client
+        .post(&url)
+        .header("X-FastDesk-Token", token.trim())
+        .json(&json!({
+            "tag": tag,
+            "old_gui_pid": old_gui_pid,
+            "relaunch_gui": relaunch_gui,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("无法连接系统后台服务发起静默更新: {e}"))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("后台服务拒绝静默更新 ({code}): {body}"));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub async fn fetch_local_silent_update_status(token: &str) -> Result<Value, String> {
+    if token.trim().is_empty() {
+        return Err("missing local sidecar token".into());
+    }
+    let client = build_http(3)?;
+    let url = sidecar_url("127.0.0.1", 27995, "/v1/system/self-update/status");
+    let resp = client
+        .get(&url)
+        .header("X-FastDesk-Token", token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("读取后台更新状态失败: {e}"))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("读取后台更新状态返回 {code}: {body}"));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("解析后台更新状态失败: {e}"))
+}
+
 pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
     let Ok(client) = build_http(2) else {
         return false;

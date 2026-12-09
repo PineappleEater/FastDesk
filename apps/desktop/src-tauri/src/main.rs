@@ -9688,6 +9688,121 @@ async fn install_app_update(
             return Err("当前版本未发布适用于本系统的自动更新包".into());
         }
 
+        #[cfg(target_os = "windows")]
+        if let Some(ctrl_tok) = local_sidecar_token_for_control(&state) {
+            if sidecar_client::local_sidecar_supports_silent_update().await {
+                let _ = app.emit(
+                    "fastdesk-update-progress",
+                    updater::UpdateProgressEvent {
+                        phase: "downloading".into(),
+                        downloaded_bytes: 0,
+                        total_bytes: info.asset_size,
+                        percent: 3.0,
+                        message: "已由系统后台服务接管更新（免管理员弹窗）...".into(),
+                    },
+                );
+
+                teardown_active_session(&app, &state).await;
+                let tag = format!("v{}", info.latest_version.trim_start_matches(['v', 'V']));
+                sidecar_client::trigger_local_silent_update(
+                    &ctrl_tok,
+                    Some(&tag),
+                    std::process::id(),
+                    true,
+                )
+                .await?;
+
+                let deadline = Instant::now() + Duration::from_secs(240);
+                let mut consecutive_poll_errs = 0u32;
+                let mut last_phase = String::new();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if Instant::now() >= deadline {
+                        return Err("后台静默更新超时，请稍后重试".into());
+                    }
+                    match sidecar_client::fetch_local_silent_update_status(&ctrl_tok).await {
+                        Ok(st) => {
+                            consecutive_poll_errs = 0;
+                            let phase = st
+                                .get("phase")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("downloading")
+                                .to_string();
+                            last_phase = phase.clone();
+                            let downloaded = st
+                                .get("downloaded_bytes")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let total = st
+                                .get("total_bytes")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(info.asset_size);
+                            let percent = st
+                                .get("percent")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let msg = st
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("后台服务正在更新...")
+                                .to_string();
+
+                            if phase == "error" {
+                                let err_msg = st
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&msg)
+                                    .to_string();
+                                return Err(err_msg);
+                            }
+
+                            if phase == "applying" || phase == "restarting" {
+                                let _ = app.emit(
+                                    "fastdesk-update-progress",
+                                    updater::UpdateProgressEvent {
+                                        phase: "restarting".into(),
+                                        downloaded_bytes: total,
+                                        total_bytes: total,
+                                        percent: 100.0,
+                                        message: "校验通过，后台服务正在静默替换并重启 FastDesk..."
+                                            .into(),
+                                    },
+                                );
+                                tokio::time::sleep(Duration::from_millis(240)).await;
+                                state.exiting.store(true, Ordering::SeqCst);
+                                remove_ui_wake_file();
+                                app.exit(0);
+                                return Ok(());
+                            }
+
+                            let _ = app.emit(
+                                "fastdesk-update-progress",
+                                updater::UpdateProgressEvent {
+                                    phase,
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: total,
+                                    percent,
+                                    message: msg,
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            consecutive_poll_errs += 1;
+                            if last_phase == "verifying" && consecutive_poll_errs >= 2 {
+                                state.exiting.store(true, Ordering::SeqCst);
+                                remove_ui_wake_file();
+                                app.exit(0);
+                                return Ok(());
+                            }
+                            if consecutive_poll_errs >= 16 {
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let dl_dir = std::env::temp_dir().join("fastdesk-updates");
         let app_emit = app.clone();
         let pkg_path = updater::download_and_verify_asset(

@@ -60,6 +60,7 @@ fn main() {
         "winmm",
         "advapi32",
         "wtsapi32",
+        "userenv",
         "setupapi",
     ] {
         println!("cargo:rustc-link-lib={lib}");
