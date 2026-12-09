@@ -726,13 +726,6 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
         (cfg, frm, update)
     };
 
-    if let Some(cfg) = cfg_opt {
-        eng.deliver_frame(cfg);
-    }
-    if let Some(frm) = frame_opt {
-        eng.deliver_frame(frm);
-    }
-
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.frames_received += 1;
@@ -747,6 +740,13 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
             st.live_fps = (fps * 10.0).round() / 10.0;
             st.bitrate_mbps = (mbps * 10.0).round() / 10.0;
         }
+    }
+
+    if let Some(cfg) = cfg_opt {
+        eng.deliver_frame(cfg);
+    }
+    if let Some(frm) = frame_opt {
+        eng.deliver_frame(frm);
     }
 
     DR_OK
@@ -1211,13 +1211,6 @@ pub(crate) fn push_core_annexb_frame(
         (cfg, frm, update)
     };
 
-    if let Some(cfg) = cfg_opt {
-        eng.deliver_frame(cfg);
-    }
-    if let Some(frm) = frame_opt {
-        eng.deliver_frame(frm);
-    }
-
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.frames_received += 1;
@@ -1232,6 +1225,13 @@ pub(crate) fn push_core_annexb_frame(
             st.live_fps = (fps * 10.0).round() / 10.0;
             st.bitrate_mbps = (mbps * 10.0).round() / 10.0;
         }
+    }
+
+    if let Some(cfg) = cfg_opt {
+        eng.deliver_frame(cfg);
+    }
+    if let Some(frm) = frame_opt {
+        eng.deliver_frame(frm);
     }
 
     true

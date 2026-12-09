@@ -940,6 +940,7 @@ mod tests {
     #[test]
     fn test_stream_c_abi_status_callback_and_poll_roundtrip() {
         let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ffi::fastdesk_mobile_stream_stop();
         use std::ffi::c_void;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
