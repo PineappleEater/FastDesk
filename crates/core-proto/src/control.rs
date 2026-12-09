@@ -223,7 +223,7 @@ pub enum DesktopState {
     Reattaching,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ClientHello {
     pub protocol_version: u16,
     pub client_name: String,
@@ -235,6 +235,28 @@ pub struct ClientHello {
     #[serde(default)]
     pub resume_session_id: Option<u64>,
     pub requested: StreamSpec,
+    /// Optional E2E-encrypted Windows lock-screen unlock secret supplied on initial connect
+    /// so hosts unlock and activate Super Screen before opening the client stream window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_password: Option<String>,
+}
+
+impl std::fmt::Debug for ClientHello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHello")
+            .field("protocol_version", &self.protocol_version)
+            .field("client_name", &self.client_name)
+            .field("client_os", &self.client_os)
+            .field("timestamp_secs", &self.timestamp_secs)
+            .field("hmac_hex", &self.hmac_hex)
+            .field("resume_session_id", &self.resume_session_id)
+            .field("requested", &self.requested)
+            .field(
+                "unlock_password",
+                &self.unlock_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +274,12 @@ pub struct ServerHello {
     pub displays: Vec<RemoteDisplayInfo>,
     #[serde(default)]
     pub active_display_id: String,
+    #[serde(default)]
+    pub pre_unlock_attempted: bool,
+    #[serde(default)]
+    pub pre_unlock_ok: bool,
+    #[serde(default)]
+    pub deferred_display_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -707,5 +735,49 @@ mod tests {
         assert_eq!(StreamSpec::sanitize_fec_group_size(4), 4);
         assert_eq!(StreamSpec::sanitize_fec_group_size(8), 8);
         assert_eq!(StreamSpec::sanitize_fec_group_size(99), 16);
+    }
+
+    #[test]
+    fn hello_unlock_fields_are_backwards_compatible_and_redacted() {
+        let hello = ClientHello {
+            protocol_version: 1,
+            client_name: "MacBook".into(),
+            client_os: OsKind::MacOS,
+            timestamp_secs: 1_700_000_000,
+            hmac_hex: "00".repeat(32),
+            resume_session_id: None,
+            requested: StreamSpec::default(),
+            unlock_password: Some("super-secret-pin-1234".into()),
+        };
+        let dbg = format!("{hello:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("super-secret-pin-1234"));
+
+        // Older v0.2.10 ClientHello JSON without unlock_password deserializes cleanly.
+        let legacy_client_json = serde_json::json!({
+            "protocol_version": 1,
+            "client_name": "MacBook",
+            "client_os": "macos",
+            "timestamp_secs": 1_700_000_000u64,
+            "hmac_hex": "aa",
+            "requested": StreamSpec::default(),
+        });
+        let legacy_client: ClientHello = serde_json::from_value(legacy_client_json).unwrap();
+        assert_eq!(legacy_client.unlock_password, None);
+
+        // Older v0.2.10 ServerHello JSON without pre_unlock_* / deferred_display_pending deserializes cleanly.
+        let legacy_server_json = serde_json::json!({
+            "accepted": true,
+            "session_id": 7u64,
+            "resumed": false,
+            "host_name": "WinPC",
+            "host_os": "windows",
+            "capabilities": HostCapabilities::default(),
+            "negotiated": StreamSpec::default(),
+        });
+        let legacy_server: ServerHello = serde_json::from_value(legacy_server_json).unwrap();
+        assert!(!legacy_server.pre_unlock_attempted);
+        assert!(!legacy_server.pre_unlock_ok);
+        assert!(!legacy_server.deferred_display_pending);
     }
 }

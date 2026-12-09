@@ -1052,6 +1052,13 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         }
     }
 
+    fn has_deferred_display(&self) -> bool {
+        self.deferred_display
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
     fn maybe_promote_deferred_display(
         &self,
     ) -> Option<Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String>> {
@@ -1156,6 +1163,32 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_privacy_screen: true,
             supports_dynamic_bitrate: true,
             supports_vfr: false,
+        }
+    }
+
+    fn pre_unlock_if_locked(&self, password: &str) -> Result<bool, String> {
+        #[cfg(target_os = "windows")]
+        {
+            unsafe { fd_host_win_wake_display() };
+            if unsafe { fd_host_win_is_session_locked() == 0 } {
+                return Ok(false);
+            }
+            unlock_windows_desktop(password)?;
+            // Give Windows 11 DWM & LogonUI teardown time to finish settling onto Default desktop
+            // before start_session probes `fd_host_win_is_session_locked()` and applies SuperScreen.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            for _ in 0..14 {
+                if unsafe { fd_host_win_is_session_locked() == 0 } {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(true)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = password;
+            Ok(false)
         }
     }
 

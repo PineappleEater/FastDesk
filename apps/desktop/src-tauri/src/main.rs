@@ -4758,20 +4758,30 @@ async fn open_stream_window(
                             )
                             .current_bitrate_kbps();
                             req_spec.bitrate_kbps = eff_br;
-                            match fastdesk_core_proto::session::CoreClientSession::attach(
+                            let resolved_unlock_pw: Option<String> =
+                                if config.host_os != OsKind::MacOS {
+                                    match pre_unlock_task {
+                                        Some(h) => h.await.ok().flatten(),
+                                        None => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                            match fastdesk_core_proto::session::CoreClientSession::attach_with_unlock(
                                 conn,
                                 *rt.node.endpoint_id().as_bytes(),
                                 keys.auth_key,
                                 local_dev_name.clone(),
                                 P2pRuntime::local_os(),
-                                req_spec,
+                                req_spec.clone(),
+                                resolved_unlock_pw.clone(),
                             )
                             .await
                             {
                                 Ok((client, mut streams)) => {
-                                    let neg = client.server_hello.negotiated.clone();
-                                    let init_displays = client.server_hello.displays.clone();
-                                    let init_active_display_id =
+                                    let mut neg = client.server_hello.negotiated.clone();
+                                    let mut init_displays = client.server_hello.displays.clone();
+                                    let mut init_active_display_id =
                                         client.server_hello.active_display_id.clone();
                                     let eff_host_os = if client.server_hello.host_os != OsKind::Unknown {
                                         client.server_hello.host_os
@@ -4788,6 +4798,206 @@ async fn open_stream_window(
                                                 },
                                             )
                                             .await;
+                                    }
+                                    let auto_unlock_pw: Option<String> =
+                                        if eff_host_os == OsKind::Windows {
+                                            resolved_unlock_pw
+                                        } else {
+                                            None
+                                        };
+                                    let mut pre_unlock_done_ok =
+                                        client_arc.server_hello.pre_unlock_ok;
+                                    let mut pre_unlock_failed =
+                                        client_arc.server_hello.pre_unlock_attempted
+                                            && !client_arc.server_hello.pre_unlock_ok;
+                                    let mut first_keyframe: Option<
+                                        fastdesk_core_proto::wire::VideoFrame,
+                                    > = None;
+
+                                    let expect_deferred_promote =
+                                        if req_spec.display_mode.uses_virtual_display() {
+                                            client_arc
+                                                .server_hello
+                                                .capabilities
+                                                .supports_virtual_display
+                                        } else if req_spec.display_mode
+                                            == DisplayMode::PhysicalPrivacy
+                                        {
+                                            client_arc
+                                                .server_hello
+                                                .capabilities
+                                                .supports_privacy_screen
+                                        } else {
+                                            false
+                                        };
+
+                                    // Backwards-compatibility pre-open gate for older v0.2.10 Windows
+                                    // hosts without handshake-time `unlock_password` support: complete
+                                    // unlock + deferred Super Screen promotion BEFORE opening the native
+                                    // window so there is zero flash of Physical -> SuperScreen after entry.
+                                    if eff_host_os == OsKind::Windows
+                                        && !client_arc.server_hello.pre_unlock_attempted
+                                        && req_spec.display_mode != DisplayMode::Physical
+                                        && neg.display_mode == DisplayMode::Physical
+                                        && expect_deferred_promote
+                                    {
+                                        if let Some(ref pw) = auto_unlock_pw {
+                                            emit_stage(
+                                                3,
+                                                "running",
+                                                82,
+                                                &core_lane,
+                                                path_st.rtt_ms,
+                                                "远端处于锁屏，正在免密解锁并准备超级屏...".into(),
+                                                &steps,
+                                            );
+                                            let unlock_t0 = Instant::now();
+                                            let _ = client_arc
+                                                .send_control(
+                                                    fastdesk_core_proto::control::ControlMessage::UnlockDesktop {
+                                                        password: pw.clone(),
+                                                    },
+                                                )
+                                                .await;
+                                            let mut unlock_phase_done = false;
+                                            let mut phase_deadline =
+                                                Instant::now() + Duration::from_secs(5);
+                                            let mut nudge_stage = 0u8;
+                                            loop {
+                                                let now = Instant::now();
+                                                if now >= phase_deadline {
+                                                    break;
+                                                }
+                                                let remain = phase_deadline - now;
+                                                let step_wait =
+                                                    remain.min(Duration::from_millis(120));
+                                                tokio::select! {
+                                                    _ = streams.video_rx.recv() => {}
+                                                    _ = streams.audio_rx.recv() => {}
+                                                    msg_opt = streams.control_rx.recv() => {
+                                                        let Some(msg) = msg_opt else { break; };
+                                                        match msg {
+                                                            fastdesk_core_proto::control::ControlMessage::UnlockResult { ok, .. } => {
+                                                                if !ok {
+                                                                    pre_unlock_failed = true;
+                                                                    break;
+                                                                }
+                                                                pre_unlock_done_ok = true;
+                                                                unlock_phase_done = true;
+                                                                let wait_ms = if unlock_t0.elapsed() < Duration::from_millis(120) {
+                                                                    1000
+                                                                } else {
+                                                                    4200
+                                                                };
+                                                                phase_deadline = Instant::now() + Duration::from_millis(wait_ms);
+                                                            }
+                                                            fastdesk_core_proto::control::ControlMessage::DisplayChanged {
+                                                                width,
+                                                                height,
+                                                                fps,
+                                                                virtual_display: _,
+                                                                display_mode,
+                                                                dpi_percent,
+                                                                active_display_id,
+                                                                displays,
+                                                            } => {
+                                                                neg.width = width;
+                                                                neg.height = height;
+                                                                neg.fps = fps;
+                                                                neg.display_mode = display_mode;
+                                                                neg.virtual_display = display_mode.uses_virtual_display();
+                                                                neg.privacy_screen = display_mode.hides_physical_displays();
+                                                                if dpi_percent.is_some() {
+                                                                    neg.dpi_percent = dpi_percent;
+                                                                }
+                                                                if !displays.is_empty() {
+                                                                    init_displays = displays;
+                                                                }
+                                                                if !active_display_id.is_empty() {
+                                                                    init_active_display_id = active_display_id;
+                                                                }
+                                                                if display_mode != DisplayMode::Physical {
+                                                                    pre_unlock_done_ok = true;
+                                                                    break;
+                                                                }
+                                                            }
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    _ = tokio::time::sleep(step_wait) => {
+                                                        if unlock_phase_done {
+                                                            let elapsed = unlock_t0.elapsed();
+                                                            if nudge_stage == 0 && elapsed >= Duration::from_millis(300) {
+                                                                nudge_stage = 1;
+                                                                let _ = client_arc
+                                                                    .send_control(
+                                                                        fastdesk_core_proto::control::ControlMessage::Ping {
+                                                                            seq: 9001,
+                                                                            client_ts_us: 0,
+                                                                        },
+                                                                    )
+                                                                    .await;
+                                                            } else if nudge_stage == 1 && elapsed >= Duration::from_millis(1100) {
+                                                                nudge_stage = 2;
+                                                                let _ = client_arc
+                                                                    .send_control(
+                                                                        fastdesk_core_proto::control::ControlMessage::Ping {
+                                                                            seq: 9002,
+                                                                            client_ts_us: 0,
+                                                                        },
+                                                                    )
+                                                                    .await;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if neg.display_mode != DisplayMode::Physical {
+                                                // Flush any stale pre-switch Physical / lock-screen frames
+                                                // and grab a clean post-switch Super Screen keyframe.
+                                                let flush_until =
+                                                    Instant::now() + Duration::from_millis(140);
+                                                loop {
+                                                    let now = Instant::now();
+                                                    if now >= flush_until {
+                                                        break;
+                                                    }
+                                                    tokio::select! {
+                                                        _ = streams.video_rx.recv() => {}
+                                                        _ = streams.audio_rx.recv() => {}
+                                                        _ = tokio::time::sleep(flush_until - now) => break,
+                                                    }
+                                                }
+                                                while streams.video_rx.try_recv().is_ok() {}
+                                                let _ = client_arc
+                                                    .send_control(
+                                                        fastdesk_core_proto::control::ControlMessage::ForceIdr {
+                                                            reason: "post_pre_unlock_ready".into(),
+                                                        },
+                                                    )
+                                                    .await;
+                                                let idr_deadline =
+                                                    Instant::now() + Duration::from_millis(450);
+                                                loop {
+                                                    let now = Instant::now();
+                                                    if now >= idr_deadline {
+                                                        break;
+                                                    }
+                                                    tokio::select! {
+                                                        _ = streams.audio_rx.recv() => {}
+                                                        vf_opt = streams.video_rx.recv() => {
+                                                            let Some(vf) = vf_opt else { break; };
+                                                            if vf.meta.is_keyframe() {
+                                                                first_keyframe = Some(vf);
+                                                                break;
+                                                            }
+                                                        }
+                                                        _ = tokio::time::sleep(idr_deadline - now) => break,
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     let core_stop = Arc::new(AtomicBool::new(false));
                                     let clip_stop = Arc::new(AtomicBool::new(false));
@@ -4976,6 +5186,26 @@ async fn open_stream_window(
                                         });
                                     }
 
+                                    if let Some(vf) = first_keyframe.take() {
+                                        let _ = core_feeder.submit_video(
+                                            &vf.payload,
+                                            vf.meta.is_keyframe(),
+                                            vf.meta.frame_id,
+                                            vf.meta.capture_ts_us as u64,
+                                        );
+                                    }
+                                    if pre_unlock_failed {
+                                        let _ = app.emit_to(
+                                            "orb",
+                                            "fastdesk-unlock-status",
+                                            json!({
+                                                "phase": "done",
+                                                "ok": false,
+                                                "message": "自动解锁未成功，请手动输入或核对密码"
+                                            }),
+                                        );
+                                    }
+
                                     // Pump 1: Lock-free video frames -> native hardware decoder (ZERO state.stream lock!)
                                     let feeder_v = core_feeder.clone();
                                     let stop_v = Arc::clone(&core_stop);
@@ -5062,17 +5292,8 @@ async fn open_stream_window(
                                     let auto_br = config.bitrate_kbps == 0;
                                     let cfg_cap_kbps = config.bitrate_kbps;
                                     let init_is_relay = core_link_mode == "relay";
-                                    let auto_unlock_pw_task = if eff_host_os == OsKind::Windows {
-                                        pre_unlock_task
-                                    } else {
-                                        None
-                                    };
                                     let neg_chroma444 = neg.chroma444;
                                     tauri::async_runtime::spawn(async move {
-                                        let auto_unlock_pw: Option<String> = match auto_unlock_pw_task {
-                                            Some(h) => h.await.ok().flatten(),
-                                            None => None,
-                                        };
                                         let mut abr =
                                             fastdesk_core_proto::abr::AdaptiveBitrateController::new(
                                                 cfg_cap_kbps,
@@ -5082,10 +5303,13 @@ async fn open_stream_window(
                                         // Fast one-shot auto-unlock: triggers immediately on the first
                                         // LockScreen state (arrives in ~6ms from Ping #1), with a 220ms
                                         // fallback if initial state is Reattaching; never retries in a loop!
-                                        let mut auto_unlock_armed = auto_unlock_pw.is_some();
+                                        let mut auto_unlock_armed =
+                                            auto_unlock_pw.is_some() && !pre_unlock_failed;
                                         let mut auto_unlock_in_flight = false;
-                                        let mut saw_normal_desktop = false;
-                                        let mut initial_unlock_done = !auto_unlock_armed;
+                                        let mut saw_normal_desktop = pre_unlock_done_ok;
+                                        let mut initial_unlock_done = !auto_unlock_armed
+                                            || pre_unlock_done_ok
+                                            || pre_unlock_failed;
                                         let fallback_unlock_sleep =
                                             tokio::time::sleep(Duration::from_millis(220));
                                         tokio::pin!(fallback_unlock_sleep);

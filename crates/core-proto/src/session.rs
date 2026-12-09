@@ -92,6 +92,11 @@ pub trait CoreEncoderSession: Send + Sync {
         DesktopState::Normal
     }
 
+    /// True if a deferred display topology promotion (e.g. lock-screen Super Screen) is waiting for unlock.
+    fn has_deferred_display(&self) -> bool {
+        false
+    }
+
     /// If the host deferred a Super Screen / Virtual Extended / Privacy topology change while
     /// Windows was locked (to avoid `SetDisplayConfig rc=1610` and Win11 LogonUI freezes),
     /// promote it once the desktop is unlocked and return the new display tuple.
@@ -138,6 +143,13 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     fn handle_input(&self, event: CoreInputEvent);
 
     fn lock_host_screen(&self) {}
+
+    /// Attempt to unlock a locked Windows desktop (Winlogon) BEFORE `start_session` applies display
+    /// topology, so Super Screen initializes immediately without a visible post-connect switch.
+    /// Returns `Ok(true)` if an unlock was performed, `Ok(false)` if already unlocked / unsupported.
+    fn pre_unlock_if_locked(&self, _password: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 
     /// Attempt to unlock a locked Windows desktop (Winlogon) using the end-to-end encrypted
     /// credential supplied by the authenticated workspace client. NEVER log `password`.
@@ -549,6 +561,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
+                    pre_unlock_attempted: false,
+                    pre_unlock_ok: false,
+                    deferred_display_pending: false,
                 },
             )
             .await;
@@ -577,6 +592,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         negotiated: hello.requested,
                         displays: Vec::new(),
                         active_display_id: String::new(),
+                        pre_unlock_attempted: false,
+                        pre_unlock_ok: false,
+                        deferred_display_pending: false,
                     },
                 )
                 .await;
@@ -616,6 +634,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
+                    pre_unlock_attempted: false,
+                    pre_unlock_ok: false,
+                    deferred_display_pending: false,
                 },
             )
             .await;
@@ -627,7 +648,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         // 2. Establish either an independent auxiliary monitor session (`secondary_display == true`)
         //    or the primary session (with zero-restart hot path migration via `resume_session_id`).
         let is_secondary = hello.requested.secondary_display;
-        let (session_id, resumed, negotiated, sink, encoder, ctrl_send_arc, prev_conn_to_close) = if is_secondary {
+        let (
+            session_id,
+            resumed,
+            negotiated,
+            sink,
+            encoder,
+            ctrl_send_arc,
+            prev_conn_to_close,
+            pre_unlock_attempted,
+            pre_unlock_ok,
+        ) = if is_secondary {
             let mut aux_guard = self.aux_sessions.lock().await;
             let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
             let sink = CoreFrameSink::new(conn.clone(), hello.requested.fec_group_size);
@@ -654,7 +685,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             ctrl_send: Arc::clone(&ctrl_arc),
                         },
                     );
-                    (sid, false, neg, sink, enc_arc, ctrl_arc, None)
+                    (sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false)
                 }
                 Err(e) => {
                     let _ = write_json_frame(
@@ -670,6 +701,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             negotiated: hello.requested,
                             displays: Vec::new(),
                             active_display_id: String::new(),
+                            pre_unlock_attempted: false,
+                            pre_unlock_ok: false,
+                            deferred_display_pending: false,
                         },
                     )
                     .await;
@@ -705,6 +739,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     Arc::clone(&sess.encoder),
                     ctrl_arc,
                     Some(old_conn),
+                    false,
+                    false,
                 )
             } else {
                 // New primary session: cleanly stop any orphaned aux sessions and prior primary first
@@ -722,11 +758,30 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 let backend_st = Arc::clone(&self.backend);
                 let req_st = hello.requested.clone();
                 let sink_st = sink.clone();
-                let start_res = tokio::task::spawn_blocking(move || backend_st.start_session(req_st, sink_st))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("start_session join error: {e}")));
+                let pre_unlock_pw = hello.unlock_password.clone().filter(|p| !p.is_empty());
+                let start_res = tokio::task::spawn_blocking(move || {
+                    let (pre_attempted, pre_ok) = if let Some(ref pw) = pre_unlock_pw {
+                        match backend_st.pre_unlock_if_locked(pw) {
+                            Ok(true) => (true, true),
+                            Ok(false) => (false, false),
+                            Err(err) => {
+                                eprintln!(
+                                    "[FastDesk Core] pre-unlock before start_session failed: {err}"
+                                );
+                                (true, false)
+                            }
+                        }
+                    } else {
+                        (false, false)
+                    };
+                    backend_st
+                        .start_session(req_st, sink_st)
+                        .map(|(neg, enc)| (pre_attempted, pre_ok, neg, enc))
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("start_session join error: {e}")));
                 match start_res {
-                    Ok((neg, enc)) => {
+                    Ok((pre_attempted, pre_ok, neg, enc)) => {
                         let enc_arc = Arc::new(enc);
                         let enc_idr = Arc::clone(&enc_arc);
                         sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
@@ -739,7 +794,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
                         });
-                        (sid, false, neg, sink, enc_arc, ctrl_arc, None)
+                        (
+                            sid,
+                            false,
+                            neg,
+                            sink,
+                            enc_arc,
+                            ctrl_arc,
+                            None,
+                            pre_attempted,
+                            pre_ok,
+                        )
                     }
                     Err(e) => {
                         let _ = write_json_frame(
@@ -755,6 +820,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 negotiated: hello.requested,
                                 displays: Vec::new(),
                                 active_display_id: String::new(),
+                                pre_unlock_attempted: false,
+                                pre_unlock_ok: false,
+                                deferred_display_pending: false,
                             },
                         )
                         .await;
@@ -769,6 +837,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         // 3. Send ServerHello on the newly established connection
         let displays = self.backend.list_displays();
         let active_display_id = encoder.active_display_id();
+        let deferred_display_pending = if is_secondary {
+            false
+        } else {
+            encoder.has_deferred_display()
+        };
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -780,6 +853,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             negotiated,
             displays,
             active_display_id,
+            pre_unlock_attempted,
+            pre_unlock_ok,
+            deferred_display_pending,
         };
         {
             let mut w = ctrl_send_arc.lock().await;
@@ -1247,6 +1323,27 @@ impl CoreClientSession {
         client_os: OsKind,
         requested: StreamSpec,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_unlock(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+        )
+        .await
+    }
+
+    pub async fn attach_with_unlock(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+    ) -> Result<(Self, CoreClientStreams), String> {
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -1255,6 +1352,7 @@ impl CoreClientSession {
             client_os,
             None,
             requested,
+            unlock_password,
         )
         .await?;
 
@@ -1291,6 +1389,7 @@ impl CoreClientSession {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handshake_on_conn(
         conn: &Connection,
         client_ep_bytes: [u8; 32],
@@ -1299,10 +1398,12 @@ impl CoreClientSession {
         client_os: OsKind,
         resume_session_id: Option<u64>,
         requested: StreamSpec,
+        unlock_password: Option<String>,
     ) -> Result<(ServerHello, SendStream, RecvStream, SendStream), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         let hmac_tag = compute_tunnel_hmac(auth_key, &client_ep_bytes, host_ep.as_bytes(), now);
+        let has_unlock = unlock_password.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
 
         let (mut ctrl_send, mut ctrl_recv) = conn
             .open_bi()
@@ -1316,11 +1417,17 @@ impl CoreClientSession {
             hmac_hex: hex::encode(hmac_tag),
             resume_session_id,
             requested,
+            unlock_password,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
 
+        let hello_timeout = if has_unlock {
+            Duration::from_secs(14)
+        } else {
+            Duration::from_secs(10)
+        };
         let server_hello: ServerHello = tokio::time::timeout(
-            Duration::from_secs(6),
+            hello_timeout,
             read_json_frame(&mut ctrl_recv),
         )
         .await
@@ -1544,6 +1651,7 @@ impl CoreClientSession {
             self.client_os,
             Some(self.server_hello.session_id),
             updated_spec,
+            None,
         )
         .await?;
 
@@ -2094,6 +2202,159 @@ mod tests {
         assert!(server.aux_sessions.lock().await.is_empty());
 
         primary.close(false).await;
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn e2e_pre_unlock_on_hello_applies_super_screen_without_post_connect_switch() {
+        struct LockedMockEncoder {
+            deferred: bool,
+        }
+        impl CoreEncoderSession for LockedMockEncoder {
+            fn set_bitrate(&self, _bitrate_kbps: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn force_idr(&self) {}
+            fn set_display(
+                &self,
+                w: u32,
+                h: u32,
+                fps: u32,
+                mode: DisplayMode,
+                dpi: Option<u32>,
+                target_id: Option<String>,
+            ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+                Ok((w, h, fps, mode, dpi, target_id.unwrap_or_default(), Vec::new()))
+            }
+            fn set_privacy_screen(&self, _enabled: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn has_deferred_display(&self) -> bool {
+                self.deferred
+            }
+            fn stop(&self) {}
+        }
+
+        struct LockedMockBackend {
+            locked: AtomicBool,
+            expected_pw: String,
+        }
+        impl CoreMediaBackend for LockedMockBackend {
+            fn host_name(&self) -> String {
+                "Locked-Win11".into()
+            }
+            fn host_os(&self) -> OsKind {
+                OsKind::Windows
+            }
+            fn capabilities(&self) -> HostCapabilities {
+                HostCapabilities {
+                    supports_virtual_display: true,
+                    supports_privacy_screen: true,
+                    ..Default::default()
+                }
+            }
+            fn pre_unlock_if_locked(&self, password: &str) -> Result<bool, String> {
+                if !self.locked.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                if password == self.expected_pw {
+                    self.locked.store(false, Ordering::SeqCst);
+                    Ok(true)
+                } else {
+                    Err("wrong password".into())
+                }
+            }
+            fn start_session(
+                &self,
+                mut spec: StreamSpec,
+                _sink: CoreFrameSink,
+            ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+                let locked = self.locked.load(Ordering::SeqCst);
+                if locked && spec.display_mode != DisplayMode::Physical {
+                    spec.display_mode = DisplayMode::Physical;
+                    spec.virtual_display = false;
+                    spec.privacy_screen = false;
+                    Ok((spec, Box::new(LockedMockEncoder { deferred: true })))
+                } else {
+                    Ok((spec, Box::new(LockedMockEncoder { deferred: false })))
+                }
+            }
+            fn handle_input(&self, _event: CoreInputEvent) {}
+        }
+
+        let keys = derive_workspace_keys("core-proto-pre-unlock-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+
+        let backend = Arc::new(LockedMockBackend {
+            locked: AtomicBool::new(true),
+            expected_pw: "pin-9527".into(),
+        });
+        let server = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let host_ep_bytes = *host_ep.id().as_bytes();
+        let server_bg = Arc::clone(&server);
+        let host_bg = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = host_bg.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&server_bg);
+                    tokio::spawn(async move { s.handle_connection(conn, host_ep_bytes).await });
+                }
+            }
+        });
+
+        let host_addr = host_ep.addr();
+        let mut want = StreamSpec::default();
+        want.display_mode = DisplayMode::SuperScreen;
+        want.virtual_display = true;
+        want.privacy_screen = true;
+
+        // Wrong password: falls back cleanly to Physical lock screen with deferred pending
+        let conn_bad = client_ep.connect(host_addr.clone(), crate::CORE_ALPN).await.unwrap();
+        let (cli_bad, _st_bad) = CoreClientSession::attach_with_unlock(
+            conn_bad,
+            *client_ep.id().as_bytes(),
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            want.clone(),
+            Some("wrong-pin".into()),
+        )
+        .await
+        .expect("wrong unlock password should still open physical lock screen");
+        assert!(cli_bad.server_hello.pre_unlock_attempted);
+        assert!(!cli_bad.server_hello.pre_unlock_ok);
+        assert!(cli_bad.server_hello.deferred_display_pending);
+        assert_eq!(cli_bad.server_hello.negotiated.display_mode, DisplayMode::Physical);
+        cli_bad.close(false).await;
+
+        // Valid password: host unlocks BEFORE start_session and returns SuperScreen directly
+        let conn_ok = client_ep.connect(host_addr, crate::CORE_ALPN).await.unwrap();
+        let (cli_ok, _st_ok) = CoreClientSession::attach_with_unlock(
+            conn_ok,
+            *client_ep.id().as_bytes(),
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            want,
+            Some("pin-9527".into()),
+        )
+        .await
+        .expect("valid unlock password");
+        assert!(cli_ok.server_hello.pre_unlock_attempted);
+        assert!(cli_ok.server_hello.pre_unlock_ok);
+        assert!(!cli_ok.server_hello.deferred_display_pending);
+        assert_eq!(cli_ok.server_hello.negotiated.display_mode, DisplayMode::SuperScreen);
+        cli_ok.close(false).await;
+
         accept_task.abort();
         client_ep.close().await;
         host_ep.close().await;

@@ -4506,6 +4506,7 @@ void *fd_host_win_capture_start_ex(int width,
     sess->video_cb = video_cb;
     sess->audio_cb = audio_cb;
     sess->ctx = ctx;
+    sess->desktop_state.store(detect_active_desktop_state(false), std::memory_order_relaxed);
 
     sess->video_thread = std::thread([sess]() { sess->run_video_loop(); });
     sess->audio_thread = std::thread([sess]() { sess->run_audio_loop(); });
