@@ -37,12 +37,13 @@ import {
   QrCode,
   Copy,
   KeyRound,
+  Pencil,
+  WifiOff,
 } from "lucide-react";
 import type {
   ClipHistoryItem,
   KeymapMode,
   MouseMode,
-  NetworkStatus,
   PeerDevice,
   PortForwardInfo,
   PreviewResponse,
@@ -243,6 +244,22 @@ function cachePreviewKey(deviceId: string): string {
   return `fastdesk_preview_${deviceId}`;
 }
 
+function readCachedPreviewUrl(dev: PeerDevice): string | null {
+  const candidates = [dev.id, dev.endpoint_id || "", dev.name].filter(Boolean);
+  for (const key of candidates) {
+    try {
+      const raw = localStorage.getItem(cachePreviewKey(key));
+      if (raw) {
+        const parsed = JSON.parse(raw) as { url?: string };
+        if (parsed?.url) return parsed.url;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return null;
+}
+
 /** Apple Shortcuts / Instruments style rounded-elbow orthogonal bus path */
 function buildFilletedBusPath(midY: number, laneY: number): string {
   const xStart = 112;
@@ -434,6 +451,10 @@ export default function ConsoleView({
 
   async function handleRemoveKnownPeer(endpointId: string, peerName: string) {
     try {
+      const displayLabel =
+        wsConfig.peer_aliases?.[endpointId.toLowerCase()]?.trim() ||
+        wsConfig.peer_aliases?.[peerName.toLowerCase()]?.trim() ||
+        peerName;
       const updated = await invoke<WorkspaceConfig>("remove_device", {
         deviceId: endpointId,
         name: peerName,
@@ -443,7 +464,7 @@ export default function ConsoleView({
       savedWsRef.current = updated;
       setWsConfig(updated);
       await refreshDevices();
-      showToast(`已移除设备 ${peerName}`);
+      showToast(`已移除设备 ${displayLabel}`);
     } catch (e) {
       showToast(`移除设备失败: ${String(e)}`);
     }
@@ -453,6 +474,7 @@ export default function ConsoleView({
     if (deletingDevice) return;
     setDeletingDevice(true);
     try {
+      const displayLabel = getDeviceDisplayName(dev);
       const extraIps = (dev.routes || [])
         .map((r) => r.target)
         .filter((t) => Boolean(t));
@@ -469,6 +491,12 @@ export default function ConsoleView({
       setWsConfig(updated);
       try {
         localStorage.removeItem(cachePreviewKey(dev.id));
+        if (dev.endpoint_id && dev.endpoint_id !== dev.id) {
+          localStorage.removeItem(cachePreviewKey(dev.endpoint_id));
+        }
+        if (dev.name !== dev.id) {
+          localStorage.removeItem(cachePreviewKey(dev.name));
+        }
       } catch {
         // ignore storage errors
       }
@@ -491,7 +519,7 @@ export default function ConsoleView({
       });
       setDeleteTarget(null);
       await refreshDevices(true);
-      showToast(`已删除设备 ${dev.name}`);
+      showToast(`已删除设备 ${displayLabel}`);
     } catch (e) {
       showToast(`删除设备失败: ${String(e)}`);
     } finally {
@@ -517,12 +545,16 @@ export default function ConsoleView({
     }
   }
 
-  const [networkStatus, setNetworkStatus] = useState<NetworkStatus>({
-    relay_region: "p2p-direct",
-    relay_label: "P2P 直连",
-    relay_ip: "",
-    active: true,
-  });
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [editingSurface, setEditingSurface] = useState<
+    "header" | "self-card" | "sidebar" | null
+  >(null);
+  const [editingNameDraft, setEditingNameDraft] = useState("");
+  const [renamingSaving, setRenamingSaving] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameEscapedRef = useRef(false);
+  const renameSubmittingRef = useRef(false);
+  const bgPreviewTsRef = useRef<Record<string, number>>({});
 
   const [previewMap, setPreviewMap] = useState<
     Record<string, { url: string; source: "live" | "wallpaper" | "cached" }>
@@ -616,6 +648,7 @@ export default function ConsoleView({
     auto_unlock_on_connect: true,
     peer_unlock_secrets: {},
     peer_route_prefs: {},
+    peer_aliases: {},
     preferred_codec: "auto",
     chroma_profile: "auto",
     color_full_range: true,
@@ -749,9 +782,8 @@ export default function ConsoleView({
       const prevSelectedName = devices
         .find((d) => d.id === selectedId)
         ?.name?.toLowerCase();
-      const [list, net, scr] = await Promise.all([
+      const [list, scr] = await Promise.all([
         invoke<PeerDevice[]>("discover_devices"),
-        invoke<NetworkStatus>("get_network_status").catch(() => null),
         invoke<[number, number]>("get_screen_resolution").catch(() => null),
       ]);
       if (seq !== refreshSeqRef.current) return;
@@ -765,8 +797,20 @@ export default function ConsoleView({
       }
       setDevices(list);
       setInitialLoading(false);
-      if (net) setNetworkStatus(net);
       if (scr) setScreenPx(scr);
+      setPreviewMap((prev) => {
+        let next: typeof prev | null = null;
+        for (const d of list) {
+          if (d.is_self || prev[d.id]?.url) continue;
+          const cachedUrl = readCachedPreviewUrl(d);
+          if (cachedUrl) {
+            if (!next) next = { ...prev };
+            next[d.id] = { url: cachedUrl, source: "cached" };
+          }
+        }
+        return next ?? prev;
+      });
+      prefetchOnlinePreviews(list).catch(() => {});
       const keepExact = selectedId ? list.find((d) => d.id === selectedId) : undefined;
       const keepByName =
         !keepExact && prevSelectedName
@@ -866,10 +910,11 @@ export default function ConsoleView({
       }));
       await refreshDevices();
       setRoutePopoverOpen(false);
+      const displayLabel = getDeviceDisplayName(dev);
       showToast(
         kind === "auto"
-          ? `${dev.name} 已恢复自动优选链路`
-          : `${dev.name} 已选择：${routeKindShortName(kind)}`
+          ? `${displayLabel} 已恢复自动优选链路`
+          : `${displayLabel} 已选择：${routeKindShortName(kind)}`
       );
     } catch (e) {
       showToast(`设置链路失败: ${String(e)}`);
@@ -934,6 +979,15 @@ export default function ConsoleView({
       // ignore outside tauri
     }
   }
+
+  useEffect(() => {
+    if (!editingDeviceId || !editingSurface) return;
+    const raf = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [editingDeviceId, editingSurface]);
 
   // Clear focus on underlying buttons whenever drawers/popovers open or close to prevent stuck pressed states
   useEffect(() => {
@@ -1207,6 +1261,10 @@ export default function ConsoleView({
         rendezvous_url:
           "rendezvous_url" in patch ? saved.rendezvous_url : cur.rendezvous_url,
         invite_code: "invite_code" in patch ? saved.invite_code : cur.invite_code,
+        peer_aliases:
+          "peer_aliases" in patch
+            ? saved.peer_aliases
+            : cur.peer_aliases ?? saved.peer_aliases,
       }));
       await renderWorkspaceQr();
       await refreshLocalHostStatus();
@@ -1222,23 +1280,163 @@ export default function ConsoleView({
   const currentDevice =
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
 
+  function getPeerAliasKey(dev: PeerDevice): string {
+    return (dev.endpoint_id || dev.id || dev.name).trim().toLowerCase();
+  }
+
+  function getDeviceDisplayName(dev: PeerDevice): string {
+    if (dev.is_self) {
+      return wsConfig.device_name.trim() || dev.name;
+    }
+    const aliases = wsConfig.peer_aliases || {};
+    const candidates = [dev.endpoint_id || "", dev.id, dev.name];
+    for (const raw of candidates) {
+      const k = raw.trim().toLowerCase();
+      if (k && aliases[k]?.trim()) {
+        return aliases[k].trim();
+      }
+    }
+    return dev.name;
+  }
+
+  function startInlineRename(
+    dev: PeerDevice,
+    surface: "header" | "self-card" | "sidebar"
+  ) {
+    if (renamingSaving) return;
+    renameEscapedRef.current = false;
+    setEditingDeviceId(dev.id);
+    setEditingSurface(surface);
+    setEditingNameDraft(getDeviceDisplayName(dev));
+  }
+
+  function cancelInlineRename() {
+    renameEscapedRef.current = true;
+    setEditingDeviceId(null);
+    setEditingSurface(null);
+  }
+
+  async function commitInlineRename(dev: PeerDevice) {
+    if (renameEscapedRef.current || renameSubmittingRef.current) {
+      renameEscapedRef.current = false;
+      return;
+    }
+    const currentShown = getDeviceDisplayName(dev);
+    const nextTrimmed = editingNameDraft.trim().slice(0, 48);
+    setEditingDeviceId(null);
+    setEditingSurface(null);
+
+    if (dev.is_self) {
+      if (!nextTrimmed || nextTrimmed === currentShown) return;
+    } else if (nextTrimmed === currentShown) {
+      return;
+    }
+
+    const aliasToSave =
+      !dev.is_self && (!nextTrimmed || nextTrimmed === dev.name)
+        ? ""
+        : nextTrimmed;
+
+    renameSubmittingRef.current = true;
+    setRenamingSaving(true);
+    try {
+      const fallbackKeys = Array.from(
+        new Set(
+          [dev.endpoint_id || "", dev.id, dev.name]
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      );
+      const updated = await invoke<WorkspaceConfig>("set_peer_alias", {
+        peerKey: getPeerAliasKey(dev),
+        alias: aliasToSave,
+        isSelf: dev.is_self,
+        fallbackKeys,
+      });
+      if (savedWsRef.current) {
+        savedWsRef.current = {
+          ...savedWsRef.current,
+          device_name: updated.device_name,
+          peer_aliases: updated.peer_aliases,
+        };
+      }
+      setWsConfig((cur) => ({
+        ...cur,
+        device_name: updated.device_name,
+        peer_aliases: updated.peer_aliases,
+      }));
+      if (dev.is_self) {
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.is_self ? { ...d, name: updated.device_name } : d
+          )
+        );
+      }
+      showToast(
+        aliasToSave
+          ? `已重命名为「${aliasToSave}」`
+          : `已恢复默认设备名「${dev.name}」`
+      );
+    } catch (e) {
+      showToast(`修改名称失败: ${String(e)}`);
+    } finally {
+      renameSubmittingRef.current = false;
+      setRenamingSaving(false);
+    }
+  }
+
+  async function prefetchOnlinePreviews(list: PeerDevice[]) {
+    const now = Date.now();
+    const candidates = list
+      .filter((d) => !d.is_self && d.online && d.host_ready)
+      .filter((d) => {
+        const prevTs = bgPreviewTsRef.current[d.id] ?? 0;
+        return now - prevTs > 180000;
+      })
+      .slice(0, 3);
+    if (candidates.length === 0) return;
+
+    await Promise.allSettled(
+      candidates.map(async (dev) => {
+        bgPreviewTsRef.current[dev.id] = Date.now();
+        try {
+          const res = await invoke<PreviewResponse>("fetch_host_preview", {
+            ip: dev.ip,
+            sidecarPort: dev.sidecar_port,
+            refresh: false,
+          });
+          if (res?.ok && res.data_base64) {
+            const dataUrl = `data:${res.mime || "image/jpeg"};base64,${res.data_base64}`;
+            setPreviewMap((m) => ({
+              ...m,
+              [dev.id]: { url: dataUrl, source: res.source },
+            }));
+            try {
+              localStorage.setItem(
+                cachePreviewKey(dev.id),
+                JSON.stringify({ url: dataUrl })
+              );
+            } catch {
+              // ignore quota overflow
+            }
+          }
+        } catch {
+          // ignore background preview fetch failure
+        }
+      })
+    );
+  }
+
   async function loadDevicePreview(dev: PeerDevice, forceRefresh: boolean) {
     if (!dev || dev.is_self) return;
     // Populate cached thumbnail immediately if not in memory yet
     if (!previewMap[dev.id]) {
-      try {
-        const raw = localStorage.getItem(cachePreviewKey(dev.id));
-        if (raw) {
-          const parsed = JSON.parse(raw) as { url: string };
-          if (parsed.url) {
-            setPreviewMap((m) => ({
-              ...m,
-              [dev.id]: { url: parsed.url, source: "cached" },
-            }));
-          }
-        }
-      } catch {
-        // ignore storage errors
+      const cachedUrl = readCachedPreviewUrl(dev);
+      if (cachedUrl) {
+        setPreviewMap((m) => ({
+          ...m,
+          [dev.id]: { url: cachedUrl, source: "cached" },
+        }));
       }
     }
     if (!dev.online) return;
@@ -1300,7 +1498,7 @@ export default function ConsoleView({
       return;
     }
     if (!dev.online) {
-      showToast(`${dev.name} 当前离线`);
+      showToast(`${getDeviceDisplayName(dev)} 当前离线`);
       return;
     }
     if (connecting) return;
@@ -1374,7 +1572,7 @@ export default function ConsoleView({
         const modeLabel = dev.link_mode === "relay" ? "加密中继" : "直连";
         const engTag = mode === "live_stream_core" ? "Core" : "Apollo";
         showToast(
-          `已连接 ${dev.name} · ${engTag} · ${useFps}Hz (${modeLabel})`
+          `已连接 ${getDeviceDisplayName(dev)} · ${engTag} · ${useFps}Hz (${modeLabel})`
         );
       }
     } catch (e) {
@@ -1437,6 +1635,9 @@ export default function ConsoleView({
             ],
           }));
           setProbeVisible(true);
+        }
+        if (/离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(err)) {
+          refreshDevicesRef.current(true).catch(() => {});
         }
       }
     } finally {
@@ -1611,7 +1812,7 @@ export default function ConsoleView({
         hostOs: currentDevice.os,
         shell,
       });
-      showToast(`已在 Terminal 打开 ${currentDevice.name}`);
+      showToast(`已在 Terminal 打开 ${getDeviceDisplayName(currentDevice)}`);
     } catch (e) {
       showToast(String(e));
     }
@@ -1718,7 +1919,7 @@ export default function ConsoleView({
                         navSection === "device" && selectedId === dev.id
                           ? "active"
                           : ""
-                      }`}
+                      } ${!dev.is_self && !dev.online ? "offline" : ""}`}
                       onClick={() => {
                         setSelectedId(dev.id);
                         setNavSection("device");
@@ -1749,11 +1950,44 @@ export default function ConsoleView({
                           <WindowsFourPaneIcon />
                         )}
                       </span>
-                      <span className="fd-device-label">{dev.name}</span>
+                      {editingDeviceId === dev.id && editingSurface === "sidebar" ? (
+                        <input
+                          ref={renameInputRef}
+                          className="fd-nav-rename-input"
+                          value={editingNameDraft}
+                          maxLength={48}
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) => setEditingNameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitInlineRename(dev);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              cancelInlineRename();
+                            }
+                          }}
+                          onBlur={() => void commitInlineRename(dev)}
+                        />
+                      ) : (
+                        <span
+                          className="fd-device-label"
+                          title={`${getDeviceDisplayName(dev)}（双击可重命名）`}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            startInlineRename(dev, "sidebar");
+                          }}
+                        >
+                          {getDeviceDisplayName(dev)}
+                        </span>
+                      )}
                       <span
                         className={`fd-rtt-chip ${
                           dev.is_self
                             ? "self"
+                            : !dev.online
+                            ? "offline"
                             : dev.link_mode === "relay"
                             ? "relay"
                             : ""
@@ -1873,46 +2107,6 @@ export default function ConsoleView({
             </div>
           </div>
         </div>
-
-        {/* Workspace & Direct-First P2P Footer */}
-        <div className="fd-sidebar-footer">
-          <button
-            type="button"
-            className={`fd-sidebar-status-pill ${
-              drawer === "settings" && settingsTab === "network" ? "active" : ""
-            }`}
-            title="网络与中继设置"
-            onClick={() => {
-              if (drawer === "settings" && settingsTab === "network") {
-                setDrawer(null);
-              } else {
-                openSettings("network");
-              }
-            }}
-          >
-            <span className="fd-status-pill-left">
-              <span
-                className={`fd-relay-dot ${
-                  wsConfig.passphrase || networkStatus.active ? "" : "down"
-                }`}
-              />
-              <span className="fd-status-pill-label">
-                {wsConfig.direct_only
-                  ? "仅直连"
-                  : wsConfig.relay_url.trim()
-                  ? "P2P + 中继"
-                  : "P2P 直连"}
-              </span>
-            </span>
-            <span
-              className={`fd-status-pill-badge ${
-                wsConfig.host_mode_enabled ? "ok" : ""
-              }`}
-            >
-              {wsConfig.host_mode_enabled ? "可连入" : "仅主控"}
-            </span>
-          </button>
-        </div>
       </aside>
 
       {/* Right Main Pane */}
@@ -1937,7 +2131,43 @@ export default function ConsoleView({
                     ? "在线"
                     : "离线"}
                 </span>
-                <span className="fd-header-title">{currentDevice.name}</span>
+                {editingDeviceId === currentDevice.id && editingSurface === "header" ? (
+                  <input
+                    ref={renameInputRef}
+                    className="fd-header-title-input"
+                    value={editingNameDraft}
+                    maxLength={48}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onChange={(e) => setEditingNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitInlineRename(currentDevice);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelInlineRename();
+                      }
+                    }}
+                    onBlur={() => void commitInlineRename(currentDevice)}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="fd-header-title-btn"
+                    title="点击修改设备名称"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={() => startInlineRename(currentDevice, "header")}
+                  >
+                    <span className="fd-header-title">
+                      {getDeviceDisplayName(currentDevice)}
+                    </span>
+                    <Pencil
+                      size={12}
+                      strokeWidth={1.8}
+                      className="fd-header-title-edit-icon"
+                    />
+                  </button>
+                )}
                 {currentDevice.online && !currentDevice.is_self && (() => {
                   const lockedKind =
                     currentDevice.preferred_route &&
@@ -2109,7 +2339,7 @@ export default function ConsoleView({
             {navSection === "device" && currentDevice && !currentDevice.is_self && (
               <button
                 className="fd-circle-btn danger"
-                title={`删除设备「${currentDevice.name}」`}
+                title={`删除设备「${getDeviceDisplayName(currentDevice)}」`}
                 onClick={() => setDeleteTarget(currentDevice)}
               >
                 <Trash2 size={14} strokeWidth={1.7} />
@@ -2241,9 +2471,40 @@ export default function ConsoleView({
                     <div className="fd-self-hero">
                       <div className="fd-self-toprow">
                         <div className="fd-self-id-group">
-                          <strong style={{ fontSize: 16 }}>
-                            {currentDevice.name}
-                          </strong>
+                          {editingDeviceId === currentDevice.id &&
+                          editingSurface === "self-card" ? (
+                            <input
+                              ref={renameInputRef}
+                              className="fd-header-title-input"
+                              value={editingNameDraft}
+                              maxLength={48}
+                              onChange={(e) => setEditingNameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void commitInlineRename(currentDevice);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  cancelInlineRename();
+                                }
+                              }}
+                              onBlur={() => void commitInlineRename(currentDevice)}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className="fd-self-title-btn"
+                              title="点击修改本机名称"
+                              onClick={() => startInlineRename(currentDevice, "self-card")}
+                            >
+                              <span>{getDeviceDisplayName(currentDevice)}</span>
+                              <Pencil
+                                size={12.5}
+                                strokeWidth={1.8}
+                                className="fd-header-title-edit-icon"
+                              />
+                            </button>
+                          )}
                           <span className="fd-self-ip">
                             {currentDevice.os === "macos"
                               ? "macOS"
@@ -2606,7 +2867,7 @@ export default function ConsoleView({
                       {activePreview ? (
                         <img
                           src={activePreview.url}
-                          alt={currentDevice.name}
+                          alt={getDeviceDisplayName(currentDevice)}
                           className={`fd-hero-photo ${
                             currentDevice.online ? "" : "dimmed"
                           }`}
@@ -2621,21 +2882,31 @@ export default function ConsoleView({
                           connecting || probeVisible ? "hidden-meta" : ""
                         }`}
                       >
-                        {currentDevice.online && (
-                          <button
-                            className="fd-preview-refresh"
-                            title="立即刷新远端预览图"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                        <button
+                          className="fd-preview-refresh"
+                          title={
+                            currentDevice.online
+                              ? "立即刷新远端预览图"
+                              : "重新检测设备在线状态"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (currentDevice.online) {
                               loadDevicePreview(currentDevice, true);
-                            }}
-                          >
-                            <RefreshCw
-                              size={13}
-                              className={previewLoading ? "fd-spin" : ""}
-                            />
-                          </button>
-                        )}
+                            } else {
+                              refreshDevices();
+                            }
+                          }}
+                        >
+                          <RefreshCw
+                            size={13}
+                            className={
+                              previewLoading || (!currentDevice.online && refreshingNodes)
+                                ? "fd-spin"
+                                : ""
+                            }
+                          />
+                        </button>
                       </div>
 
                       <div
@@ -2643,17 +2914,20 @@ export default function ConsoleView({
                           connecting || probeVisible ? "cta-hidden" : ""
                         }`}
                       >
-                        <span>
-                          {!currentDevice.online
-                            ? "设备离线"
-                            : !currentDevice.host_ready
-                            ? "未启用推流"
-                            : "进入桌面"}
-                        </span>
-                        {currentDevice.online && (
-                          <span className="fd-enter-arrow">
-                            <ArrowRight size={16} strokeWidth={1.85} />
-                          </span>
+                        {!currentDevice.online ? (
+                          <>
+                            <WifiOff size={15} strokeWidth={1.85} />
+                            <span>设备已离线</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>
+                              {!currentDevice.host_ready ? "未启用推流" : "进入桌面"}
+                            </span>
+                            <span className="fd-enter-arrow">
+                              <ArrowRight size={16} strokeWidth={1.85} />
+                            </span>
+                          </>
                         )}
                       </div>
 
@@ -2681,8 +2955,8 @@ export default function ConsoleView({
                             />
                             <span className="fd-c-title">
                               {connectProbe?.status === "error"
-                                ? `无法接入 ${connectProbe?.host_name || currentDevice.name}`
-                                : `正在接入 ${connectProbe?.host_name || currentDevice.name}`}
+                                ? `无法接入 ${getDeviceDisplayName(currentDevice)}`
+                                : `正在接入 ${getDeviceDisplayName(currentDevice)}`}
                             </span>
                           </div>
                           <span className="fd-c-route-summary fd-mono">
@@ -2885,7 +3159,7 @@ export default function ConsoleView({
                               className="fd-c-node-rect"
                             />
                             <text x="462" y="56" textAnchor="middle" className="fd-c-node-title">
-                              {(connectProbe?.host_name || currentDevice.name).slice(0, 13)}
+                              {getDeviceDisplayName(currentDevice).slice(0, 13)}
                             </text>
                             <text x="462" y="70" textAnchor="middle" className="fd-c-node-sub">
                               {currentDevice.os === "macos" ? "macOS 远端" : "Windows 远端"}
@@ -3214,7 +3488,7 @@ export default function ConsoleView({
                               }}
                             >
                               <strong style={{ fontSize: 13 }}>
-                                {unlockModalPeer.name} · 锁屏免密凭据
+                                {getDeviceDisplayName(unlockModalPeer)} · 锁屏免密凭据
                               </strong>
                               <button
                                 className="fd-btn-sm"
@@ -3365,7 +3639,9 @@ export default function ConsoleView({
                 {sortedDevices.map((dev) => (
                   <div
                     key={dev.id}
-                    className={`fd-all-card ${dev.is_self ? "is-self" : ""}`}
+                    className={`fd-all-card ${dev.is_self ? "is-self" : ""} ${
+                      !dev.is_self && !dev.online ? "offline" : ""
+                    }`}
                     onClick={() => {
                       setProbeVisible(false);
                       setDirListing(null);
@@ -3406,7 +3682,7 @@ export default function ConsoleView({
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {dev.name}
+                          {getDeviceDisplayName(dev)}
                         </strong>
                       </div>
                       <span
@@ -3444,7 +3720,7 @@ export default function ConsoleView({
                         <button
                           type="button"
                           className="fd-btn-danger-ghost"
-                          title={`删除设备「${dev.name}」`}
+                          title={`删除设备「${getDeviceDisplayName(dev)}」`}
                           onClick={(e) => {
                             e.stopPropagation();
                             setDeleteTarget(dev);
@@ -4325,7 +4601,13 @@ export default function ConsoleView({
                                           whiteSpace: "nowrap",
                                         }}
                                       >
-                                        {kp.name}
+                                        {wsConfig.peer_aliases?.[
+                                          kp.endpoint_id.toLowerCase()
+                                        ]?.trim() ||
+                                          wsConfig.peer_aliases?.[
+                                            kp.name.toLowerCase()
+                                          ]?.trim() ||
+                                          kp.name}
                                       </div>
                                       <div className="fd-mono fd-settings-sub">
                                         {kp.os} · {kp.endpoint_id.slice(0, 8)}…
@@ -4775,7 +5057,7 @@ export default function ConsoleView({
               <>
                 <div className="fd-drawer-header">
                   <span className="fd-drawer-title">
-                    文件快传 · {currentDevice.name}
+                    文件快传 · {getDeviceDisplayName(currentDevice)}
                   </span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
@@ -5107,7 +5389,7 @@ export default function ConsoleView({
               <>
                 <div className="fd-drawer-header">
                   <span className="fd-drawer-title">
-                    端口映射 · {currentDevice.name}
+                    端口映射 · {getDeviceDisplayName(currentDevice)}
                   </span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
@@ -5384,7 +5666,7 @@ export default function ConsoleView({
                 }}
               >
                 <strong style={{ fontSize: 14.5 }}>
-                  删除设备「{renderedDeleteTarget.name}」？
+                  删除设备「{getDeviceDisplayName(renderedDeleteTarget)}」？
                 </strong>
                 <button
                   className="fd-btn-sm"
@@ -5453,7 +5735,9 @@ export default function ConsoleView({
           <div className={`fd-modal-mask ${pairModal ? "" : "closing"}`}>
             <div className="fd-modal">
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 14 }}>首次配对 {renderedPairModal.dev.name}</strong>
+                <strong style={{ fontSize: 14 }}>
+                  首次配对 {getDeviceDisplayName(renderedPairModal.dev)}
+                </strong>
                 <button
                   className="fd-btn-sm"
                   onClick={() => {

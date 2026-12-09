@@ -16,7 +16,7 @@ use fastdesk_p2p::crypto::{
     RelayConfigPayload,
 };
 use fastdesk_p2p::rendezvous::verify_invite_and_quota_via;
-use fastdesk_p2p::tunnel::{TunnelBridge, TunnelDialMode};
+use fastdesk_p2p::tunnel::{TunnelBridge, TunnelDialMode, TunnelPathStatus};
 use fastdesk_p2p::{detect_local_media_status, P2pRuntime};
 use fastdesk_proto::{
     DisplayMode, HiddenPeer, KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset,
@@ -1677,9 +1677,14 @@ async fn remove_device(
     if let Some(ref ep) = clean_ep {
         cfg.trusted_endpoint_ids
             .retain(|id| !id.eq_ignore_ascii_case(ep));
+        cfg.peer_aliases.remove(&ep.to_ascii_lowercase());
+    }
+    if !clean_id.is_empty() {
+        cfg.peer_aliases.remove(&clean_id.to_ascii_lowercase());
     }
     if !clean_name.is_empty() {
         cfg.peer_route_prefs.remove(&clean_name.to_lowercase());
+        cfg.peer_aliases.remove(&clean_name.to_ascii_lowercase());
     }
 
     if hide_auto_discovery.unwrap_or(true) && (!clean_name.is_empty() || !clean_id.is_empty() || clean_ep.is_some()) {
@@ -1906,14 +1911,128 @@ async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
     }))
 }
 
+fn resolve_peer_display_name(
+    cfg: &WorkspaceConfig,
+    endpoint_id: Option<&str>,
+    id: Option<&str>,
+    canonical_name: &str,
+) -> String {
+    for raw in [endpoint_id, id, Some(canonical_name)].into_iter().flatten() {
+        let key = raw.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            if let Some(alias) = cfg.peer_aliases.get(&key) {
+                let trimmed = alias.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    canonical_name.to_string()
+}
+
+#[tauri::command]
+async fn set_peer_alias(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    peer_key: String,
+    alias: String,
+    is_self: Option<bool>,
+    fallback_keys: Option<Vec<String>>,
+) -> Result<WorkspaceConfig, String> {
+    let clean: String = alias.trim().chars().take(48).collect();
+    if is_self.unwrap_or(false) {
+        if clean.is_empty() {
+            return Err("本机设备名称不能为空".into());
+        }
+        let next_cfg = {
+            let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+            cfg_guard.device_name = clean.clone();
+            persist_workspace_config(&cfg_guard)?;
+            cfg_guard.clone()
+        };
+        if let Ok(mut cat) = state.peer_catalog.lock() {
+            let mut self_entry: Option<(String, PeerDevice)> = None;
+            for (k, dev) in cat.iter() {
+                if dev.is_self {
+                    let mut updated_dev = dev.clone();
+                    updated_dev.name = clean.clone();
+                    self_entry = Some((k.clone(), updated_dev));
+                    break;
+                }
+            }
+            if let Some((old_k, updated_dev)) = self_entry {
+                cat.remove(&old_k);
+                cat.insert(clean.to_lowercase(), updated_dev);
+            }
+        }
+        if let Some(rt) = state.p2p.lock().await.clone() {
+            rt.update_device_name_config(next_cfg.clone()).await;
+            let _ = rt.announce_controller_presence(&clean).await;
+        }
+        let _ = app.emit("fastdesk-aliases-changed", &next_cfg.peer_aliases);
+        return Ok(redact_workspace_config(next_cfg));
+    }
+
+    let key = peer_key.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return Err("无效的设备标识".into());
+    }
+    let next_cfg = {
+        let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        if let Some(extras) = fallback_keys {
+            for raw in extras {
+                let k = raw.trim().to_ascii_lowercase();
+                if !k.is_empty() {
+                    cfg_guard.peer_aliases.remove(&k);
+                }
+            }
+        }
+        if clean.is_empty() {
+            cfg_guard.peer_aliases.remove(&key);
+        } else {
+            cfg_guard.peer_aliases.insert(key, clean);
+        }
+        persist_workspace_config(&cfg_guard)?;
+        cfg_guard.clone()
+    };
+    let _ = app.emit("fastdesk-aliases-changed", &next_cfg.peer_aliases);
+    Ok(redact_workspace_config(next_cfg))
+}
+
 async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
+    let prev_cat_snapshot: HashMap<String, PeerDevice> = state
+        .peer_catalog
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let active_stream_target: Option<(String, Option<String>)> = state
+        .meta
+        .lock()
+        .ok()
+        .and_then(|g| {
+            let m = g.as_ref()?;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let core_ep = m.core.as_ref().map(|c| c.host_ep_id.clone());
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let core_ep: Option<String> = None;
+            Some((
+                m.peer_name.to_lowercase(),
+                m._bridge
+                    .as_ref()
+                    .map(|b| b.host_endpoint_id.clone())
+                    .or(core_ep),
+            ))
+        });
 
     let mut p2p_peers = Vec::new();
+    let mut p2p_rt_opt: Option<Arc<P2pRuntime>> = None;
     if !cfg.passphrase.trim().is_empty() {
         if let Ok(rt) = ensure_p2p_runtime(state).await {
             let _ = rt.announce_controller_presence(&cfg.device_name).await;
             p2p_peers = rt.discover_workspace_peers().await;
+            p2p_rt_opt = Some(rt);
         }
     }
 
@@ -1936,7 +2055,180 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         list.retain(|dev| !cfg.hidden_peers.iter().any(|h| matches_hidden_peer(dev, h)));
     }
 
-    // Preserve recently probed (<= 60s) P2P/Relay RTTs when fresh discovery hasn't dialed yet,
+    // Preserve previously discovered Tailscale-only FastDesk hosts as offline entries when they disconnect
+    for prev_dev in prev_cat_snapshot.values() {
+        if prev_dev.is_self || prev_dev.endpoint_id.is_some() {
+            continue;
+        }
+        if !cfg.hidden_peers.is_empty()
+            && cfg.hidden_peers.iter().any(|h| matches_hidden_peer(prev_dev, h))
+        {
+            continue;
+        }
+        if !list.iter().any(|d| d.name.eq_ignore_ascii_case(&prev_dev.name)) {
+            let mut offline_dev = prev_dev.clone();
+            offline_dev.online = false;
+            offline_dev.host_ready = false;
+            offline_dev.link_mode = "offline".into();
+            offline_dev.rtt_ms = None;
+            offline_dev.codec_summary = "设备已离线".into();
+            for r in &mut offline_dev.routes {
+                r.available = false;
+                r.rtt_ms = None;
+            }
+            list.push(offline_dev);
+        }
+    }
+
+    // Verify P2P peer liveness concurrently when not already proven reachable via LAN/Tailscale TCP
+    if let Some(ref rt) = p2p_rt_opt {
+        enum LivenessOutcome {
+            Online(TunnelPathStatus),
+            Offline,
+        }
+        let mut probes = tokio::task::JoinSet::new();
+        for (idx, dev) in list.iter_mut().enumerate() {
+            if dev.is_self {
+                continue;
+            }
+            let matches_active_stream = active_stream_target
+                .as_ref()
+                .map(|(sname, sep)| {
+                    dev.name.eq_ignore_ascii_case(sname)
+                        || sep
+                            .as_deref()
+                            .zip(dev.endpoint_id.as_deref())
+                            .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if matches_active_stream {
+                dev.online = true;
+                dev.host_ready = true;
+                continue;
+            }
+            let lan_verified = dev
+                .routes
+                .iter()
+                .any(|r| r.kind == RouteKind::LanDirect && r.available);
+            let ts_verified = dev.online
+                && dev
+                    .routes
+                    .iter()
+                    .any(|r| r.kind == RouteKind::Tailscale && r.available && r.rtt_ms.is_some());
+            if lan_verified || ts_verified {
+                continue;
+            }
+            let Some(ep) = dev
+                .endpoint_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let ep_owned = ep.to_string();
+            let sport = dev.sidecar_port;
+            let rt_c = Arc::clone(rt);
+            probes.spawn(async move {
+                let existing_bridge = rt_c
+                    .tunnels
+                    .lock()
+                    .await
+                    .get(&ep_owned)
+                    .filter(|b| !b.is_closed())
+                    .cloned();
+                if let Some(br) = existing_bridge {
+                    let local_sp = br.local_tcp_port(sport);
+                    let ok_opt = tokio::time::timeout(
+                        Duration::from_millis(1200),
+                        sidecar_client::fetch_sidecar_health(&br.local_ip, local_sp),
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+                    if ok_opt.is_some() {
+                        return (idx, LivenessOutcome::Online(br.path_status()));
+                    }
+                    rt_c.drop_tunnel_for_peer(&ep_owned).await;
+                }
+                match tokio::time::timeout(
+                    Duration::from_millis(3000),
+                    rt_c.prewarm_tunnel_for_peer(&ep_owned, TunnelDialMode::Auto),
+                )
+                .await
+                {
+                    Ok(Ok(pw)) => {
+                        let st = pw.status.clone();
+                        pw.close();
+                        (idx, LivenessOutcome::Online(st))
+                    }
+                    _ => (idx, LivenessOutcome::Offline),
+                }
+            });
+        }
+
+        while let Some(res) = probes.join_next().await {
+            let Ok((idx, outcome)) = res else { continue };
+            let Some(dev) = list.get_mut(idx) else { continue };
+            match outcome {
+                LivenessOutcome::Online(st) => {
+                    dev.online = true;
+                    if matches!(dev.os, OsKind::Windows | OsKind::MacOS) {
+                        dev.host_ready = true;
+                    }
+                    if st.is_relay {
+                        if let Some(r_rel) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pRelay) {
+                            r_rel.available = !cfg.direct_only;
+                            r_rel.rtt_ms = st.rtt_ms;
+                            r_rel.link_mode = "relay".into();
+                            if let Some(ref addr) = st.remote_addr {
+                                r_rel.detail = format!("经 {addr}");
+                            }
+                        }
+                        if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
+                            r_dir.available = true;
+                            r_dir.rtt_ms = st.rtt_ms;
+                            r_dir.link_mode = st.link_mode.clone();
+                            r_dir.detail = "当前 NAT 未打通直连（经中继连通）".into();
+                        }
+                    } else {
+                        if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
+                            r_dir.available = true;
+                            r_dir.rtt_ms = st.rtt_ms;
+                            r_dir.link_mode = st.link_mode.clone();
+                            if let Some(ref addr) = st.remote_addr {
+                                r_dir.detail = format!("QUIC 直连 · {addr}");
+                            }
+                        }
+                        if let Some(r_rel) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pRelay) {
+                            r_rel.available = !cfg.direct_only;
+                        }
+                    }
+                    if dev.codec_summary == "已配对 · 当前离线" || dev.codec_summary == "设备已离线" {
+                        dev.codec_summary = "HEVC 10-bit 4:4:4 · P2P".into();
+                    }
+                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                        apply_selected_route(dev, best);
+                    }
+                    record_peer_probe_time(&dev.name.to_lowercase());
+                }
+                LivenessOutcome::Offline => {
+                    dev.online = false;
+                    dev.host_ready = false;
+                    dev.link_mode = "offline".into();
+                    dev.rtt_ms = None;
+                    dev.codec_summary = "设备已离线".into();
+                    for r in &mut dev.routes {
+                        r.available = false;
+                        r.rtt_ms = None;
+                    }
+                }
+            }
+        }
+    }
+
+    // Preserve recently probed (<= 60s) P2P/Relay RTTs for online peers when fresh discovery hasn't dialed yet,
     // EXCEPT never restore stale P2pDirect RTT if the peer's live bridge is currently on Relay.
     let live_relay_eps: std::collections::HashSet<String> = {
         let mut set = std::collections::HashSet::new();
@@ -1950,53 +2242,119 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         }
         set
     };
-    if let Ok(prev_cat) = state.peer_catalog.lock() {
-        for dev in &mut list {
-            if dev.is_self {
-                continue;
-            }
-            let norm = dev.name.to_lowercase();
-            let fresh = is_peer_probe_fresh(&norm, Duration::from_secs(60));
-            let ep_on_relay = dev
-                .endpoint_id
-                .as_deref()
-                .map(|ep| live_relay_eps.contains(ep))
-                .unwrap_or(false);
-            if fresh {
-                if let Some(prev) = prev_cat.get(&norm) {
-                    for r in &mut dev.routes {
-                        if r.rtt_ms.is_none()
-                            && matches!(r.kind, RouteKind::P2pDirect | RouteKind::P2pRelay)
+    for dev in &mut list {
+        if dev.is_self || !dev.online {
+            continue;
+        }
+        let norm = dev.name.to_lowercase();
+        let fresh = is_peer_probe_fresh(&norm, Duration::from_secs(60));
+        let ep_on_relay = dev
+            .endpoint_id
+            .as_deref()
+            .map(|ep| live_relay_eps.contains(ep))
+            .unwrap_or(false);
+        if fresh {
+            if let Some(prev) = prev_cat_snapshot.get(&norm) {
+                for r in &mut dev.routes {
+                    if r.rtt_ms.is_none()
+                        && matches!(r.kind, RouteKind::P2pDirect | RouteKind::P2pRelay)
+                    {
+                        if r.kind == RouteKind::P2pDirect && ep_on_relay {
+                            continue;
+                        }
+                        if let Some(old_r) = prev
+                            .routes
+                            .iter()
+                            .find(|pr| pr.kind == r.kind && pr.rtt_ms.is_some())
                         {
-                            if r.kind == RouteKind::P2pDirect && ep_on_relay {
-                                continue;
-                            }
-                            if let Some(old_r) = prev
-                                .routes
-                                .iter()
-                                .find(|pr| pr.kind == r.kind && pr.rtt_ms.is_some())
-                            {
-                                r.rtt_ms = old_r.rtt_ms;
-                                if r.kind == RouteKind::P2pDirect {
-                                    // Preserve relay-fallback truth too so we never stamp a Relay RTT onto "direct"
-                                    r.link_mode = old_r.link_mode.clone();
-                                    if !old_r.detail.is_empty() {
-                                        r.detail = old_r.detail.clone();
-                                    }
-                                    if !old_r.label.is_empty() {
-                                        r.label = old_r.label.clone();
-                                    }
+                            r.rtt_ms = old_r.rtt_ms;
+                            if r.kind == RouteKind::P2pDirect {
+                                // Preserve relay-fallback truth too so we never stamp a Relay RTT onto "direct"
+                                r.link_mode = old_r.link_mode.clone();
+                                if !old_r.detail.is_empty() {
+                                    r.detail = old_r.detail.clone();
+                                }
+                                if !old_r.label.is_empty() {
+                                    r.label = old_r.label.clone();
                                 }
                             }
                         }
                     }
-                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned()
-                    {
-                        apply_selected_route(dev, best);
-                    }
+                }
+                if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                    apply_selected_route(dev, best);
                 }
             }
         }
+    }
+
+    // Auto-remember online P2P workspace peers into known_peers so they remain visible in grayscale when offline
+    let mut updated_cfg_for_rt: Option<WorkspaceConfig> = None;
+    if let Ok(mut cfg_guard) = state.workspace_cfg.lock() {
+        let mut cfg_dirty = false;
+        for dev in &list {
+            if dev.is_self || !dev.online {
+                continue;
+            }
+            let Some(ep) = dev
+                .endpoint_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if cfg_guard
+                .hidden_peers
+                .iter()
+                .any(|h| matches_hidden_peer(dev, h))
+            {
+                continue;
+            }
+            let existing_idx = cfg_guard
+                .known_peers
+                .iter()
+                .position(|k| k.endpoint_id.eq_ignore_ascii_case(ep));
+            let existing_ref = existing_idx.map(|i| &cfg_guard.known_peers[i]);
+            let candidate = KnownPeer {
+                endpoint_id: ep.to_string(),
+                name: dev.name.clone(),
+                os: dev.os,
+                direct_addrs: dev.direct_addrs.clone(),
+                relay_url: dev
+                    .relay_url
+                    .clone()
+                    .or_else(|| existing_ref.and_then(|e| e.relay_url.clone())),
+                media_port: if dev.media_port > 0 { dev.media_port } else { 37989 },
+                sidecar_port: if dev.sidecar_port > 0 {
+                    dev.sidecar_port
+                } else {
+                    27995
+                },
+                ssh_user: dev
+                    .ssh_user
+                    .clone()
+                    .or_else(|| existing_ref.and_then(|e| e.ssh_user.clone())),
+            };
+            match existing_idx {
+                Some(i) if cfg_guard.known_peers[i] != candidate => {
+                    cfg_guard.known_peers[i] = candidate;
+                    cfg_dirty = true;
+                }
+                None => {
+                    cfg_guard.known_peers.push(candidate);
+                    cfg_dirty = true;
+                }
+                _ => {}
+            }
+        }
+        if cfg_dirty {
+            let _ = persist_workspace_config(&cfg_guard);
+            updated_cfg_for_rt = Some(cfg_guard.clone());
+        }
+    }
+    if let (Some(updated_cfg), Some(rt)) = (updated_cfg_for_rt, p2p_rt_opt.as_ref()) {
+        *rt.cfg.lock().await = updated_cfg;
     }
 
     if !list.iter().any(|d| d.is_self) {
@@ -2056,6 +2414,20 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         });
     }
 
+    list.sort_by(|a, b| {
+        let rank = |d: &PeerDevice| -> u8 {
+            if !d.is_self && d.host_ready {
+                0
+            } else if !d.is_self && d.online {
+                1
+            } else if d.is_self {
+                2
+            } else {
+                3
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+    });
     if let Ok(mut map) = state.peer_links.lock() {
         for d in &list {
             for r in &d.routes {
@@ -4509,6 +4881,22 @@ async fn open_stream_window(
         let chroma444 = req_chroma444;
         let sidecar_port = 27995u16;
         let raw_target = config.host_ip.clone();
+        let display_host_name = {
+            let matched = state
+                .peer_catalog
+                .lock()
+                .ok()
+                .and_then(|cat| {
+                    routing::find_peer_in_catalog(&cat, &config.host_name)
+                        .or_else(|| routing::find_peer_in_catalog(&cat, &raw_target))
+                });
+            resolve_peer_display_name(
+                &ws_defaults,
+                matched.as_ref().and_then(|d| d.endpoint_id.as_deref()),
+                matched.as_ref().map(|d| d.id.as_str()),
+                &config.host_name,
+            )
+        };
         let local_dev_name = ws_defaults.device_name.clone();
 
         let seq = CONNECT_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -5050,7 +5438,7 @@ async fn open_stream_window(
                                         .map(|h| h.0 as usize)
                                         .map_err(|e| format!("failed to get orb hwnd: {e}"))?;
                                     let orb_native = orb_native_addr as *mut std::ffi::c_void;
-                                    let title = format!("FastDesk Core · {}", config.host_name);
+                                    let title = format!("FastDesk Core · {display_host_name}");
                                     let theme_mode =
                                         state.theme_mode.lock().map(|g| *g).unwrap_or(0);
                                     if let Ok(mut g) = state.host_muted.lock() {
@@ -6040,7 +6428,7 @@ async fn open_stream_window(
         };
         let orb_native = orb_native_addr as *mut std::ffi::c_void;
 
-        let title = format!("FastDesk · {}", config.host_name);
+        let title = format!("FastDesk · {display_host_name}");
         let theme_mode = state.theme_mode.lock().map(|g| *g).unwrap_or(0);
 
         if let Ok(mut g) = state.host_muted.lock() {
@@ -8873,6 +9261,7 @@ fn main() {
             verify_server_invite,
             get_p2p_status,
             discover_devices,
+            set_peer_alias,
             set_peer_route_preference,
             set_auto_switch_better_route,
             probe_peer_routes,
@@ -9014,5 +9403,30 @@ mod tests {
         assert_eq!(cap_aspect_even(5120, 2880, 2560, 1600), (2560, 1440));
         assert_eq!(cap_aspect_even(2160, 3840, 3840, 2400), (1350, 2400));
         assert_eq!(cap_aspect_even(2560, 1440, 3840, 2400), (2560, 1440));
+    }
+
+    #[test]
+    fn peer_display_name_prefers_endpoint_alias_then_fallbacks() {
+        let mut cfg = WorkspaceConfig::default();
+        cfg.peer_aliases
+            .insert("ep-xyz".into(), "实验室主工作站".into());
+        cfg.peer_aliases.insert("legacy-host".into(), "旧别名".into());
+
+        // EndpointId wins over canonical name
+        assert_eq!(
+            resolve_peer_display_name(&cfg, Some("EP-XYZ"), Some("id-1"), "legacy-host"),
+            "实验室主工作站"
+        );
+        // Falls back to id or canonical name when endpoint_id has no alias
+        assert_eq!(
+            resolve_peer_display_name(&cfg, Some("ep-other"), Some("id-2"), "Legacy-Host"),
+            "旧别名"
+        );
+        // Falls back to canonical hostname when no alias matches or alias is blank
+        cfg.peer_aliases.insert("blank-ep".into(), "   ".into());
+        assert_eq!(
+            resolve_peer_display_name(&cfg, Some("blank-ep"), None, "Studio-Mac"),
+            "Studio-Mac"
+        );
     }
 }

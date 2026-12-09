@@ -882,9 +882,11 @@ pub fn merge_discovered_peers_with_prefs(
         if !ts.is_self {
             if let Some(&idx) = by_name.get(&norm) {
                 let target = &mut out[idx];
-                target.online = target.online || ts.online;
+                let ts_fastdesk_alive = ts.online
+                    && (ts.host_ready || ts.codec_summary.starts_with("FastDesk 在线"));
+                target.online = target.online || ts_fastdesk_alive;
                 // Trust active Tailscale /serverinfo probe when it definitively answers or proves media absent
-                if ts.host_ready {
+                if ts.online && ts.host_ready {
                     target.host_ready = true;
                     if ts.media_port > 0 {
                         target.media_port = ts.media_port;
@@ -892,14 +894,23 @@ pub fn merge_discovered_peers_with_prefs(
                     if !ts.codec_summary.is_empty() && !ts.codec_summary.contains("未检测") {
                         target.codec_summary = ts.codec_summary;
                     }
-                } else if ts.online && target.codec_summary == "P2P 已绑定设备" {
+                } else if ts.online
+                    && (target.codec_summary == "P2P 已绑定设备"
+                        || target.codec_summary == "已配对 · 当前离线")
+                {
                     target.host_ready = false;
-                    target.codec_summary = ts.codec_summary;
+                    if ts_fastdesk_alive {
+                        target.codec_summary = ts.codec_summary;
+                    }
                 }
                 if target.ssh_user.is_none() && ts.ssh_user.is_some() {
                     target.ssh_user = ts.ssh_user;
                 }
-                for r in ts.routes {
+                for mut r in ts.routes {
+                    if !ts_fastdesk_alive {
+                        r.available = false;
+                        r.rtt_ms = None;
+                    }
                     upsert_route(&mut target.routes, r);
                 }
                 continue;
@@ -943,7 +954,7 @@ pub fn merge_discovered_peers_with_prefs(
         if dev.is_self {
             continue;
         }
-        if probe_lan && dev.online {
+        if probe_lan {
             let mut all_addrs = dev.direct_addrs.clone();
             for r in &dev.routes {
                 for a in &r.direct_addrs {
@@ -959,6 +970,10 @@ pub fn merge_discovered_peers_with_prefs(
                 Some(&dev.name),
                 &self_ipv4s,
             );
+            if lan_cand.available {
+                dev.online = true;
+                dev.host_ready = true;
+            }
             upsert_route(&mut dev.routes, lan_cand);
         }
 
@@ -991,6 +1006,13 @@ pub fn merge_discovered_peers_with_prefs(
             .unwrap_or(dev.preferred_route);
         dev.preferred_route = pref;
 
+        if !dev.online {
+            for r in &mut dev.routes {
+                r.available = false;
+                r.rtt_ms = None;
+            }
+        }
+
         if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
             if !best.target.is_empty() {
                 dev.ip = best.target.clone();
@@ -1019,6 +1041,10 @@ pub fn merge_discovered_peers_with_prefs(
                 RouteKind::P2pRelay => "Relay".into(),
                 RouteKind::Auto => dev.transport_kind.clone(),
             };
+        } else if !dev.online {
+            dev.link_mode = "offline".into();
+            dev.rtt_ms = None;
+            dev.host_ready = false;
         }
     }
 
@@ -1217,5 +1243,77 @@ mod tests {
         assert!(cands.iter().any(|c| c.ends_with("tailscale.exe")));
         #[cfg(not(target_os = "windows"))]
         assert!(cands.contains(&"tailscale"));
+    }
+
+    #[test]
+    fn offline_known_peer_stays_offline_unless_fastdesk_tailscale_is_alive() {
+        let mk_p2p = |online: bool| PeerDevice {
+            id: "ep-off".into(),
+            name: "Workstation-A".into(),
+            os: OsKind::Windows,
+            ip: "ep-off".into(),
+            media_port: 37989,
+            sidecar_port: 27995,
+            online,
+            is_self: false,
+            host_ready: online,
+            codec_summary: "已配对 · 当前离线".into(),
+            transport_kind: "P2P".into(),
+            link_mode: if online { "direct".into() } else { "offline".into() },
+            relay_region: String::new(),
+            rtt_ms: None,
+            endpoint_id: Some("ep-off".into()),
+            direct_addrs: vec![],
+            relay_url: None,
+            ssh_user: None,
+            routes: vec![],
+            preferred_route: RouteKind::Auto,
+        };
+        let mk_ts = |online: bool, host_ready: bool, summary: &str| PeerDevice {
+            id: "ts-a".into(),
+            name: "workstation-a".into(),
+            os: OsKind::Windows,
+            ip: "100.64.2.5".into(),
+            media_port: 37989,
+            sidecar_port: 27995,
+            online,
+            is_self: false,
+            host_ready,
+            codec_summary: summary.into(),
+            transport_kind: "Tailscale".into(),
+            link_mode: if online { "direct".into() } else { "offline".into() },
+            relay_region: String::new(),
+            rtt_ms: if online && host_ready { Some(8) } else { None },
+            endpoint_id: None,
+            direct_addrs: vec![],
+            relay_url: None,
+            ssh_user: None,
+            routes: vec![],
+            preferred_route: RouteKind::Auto,
+        };
+
+        // 1. Offline known_peer + offline Tailscale => stays offline
+        let m1 = merge_discovered_peers(vec![mk_p2p(false)], vec![mk_ts(false, false, "离线")]);
+        assert!(!m1[0].online);
+        assert_eq!(m1[0].link_mode, "offline");
+        assert!(m1[0].routes.iter().all(|r| !r.available));
+
+        // 2. Offline known_peer + Tailscale OS online WITHOUT FastDesk => stays offline
+        let m2 = merge_discovered_peers(
+            vec![mk_p2p(false)],
+            vec![mk_ts(true, false, "未检测到 FastDesk 服务")],
+        );
+        assert!(!m2[0].online);
+        assert_eq!(m2[0].link_mode, "offline");
+        assert!(m2[0].routes.iter().all(|r| !r.available));
+
+        // 3. Offline known_peer + live Tailscale FastDesk host => becomes online
+        let m3 = merge_discovered_peers(
+            vec![mk_p2p(false)],
+            vec![mk_ts(true, true, "HEVC 10-bit 4:4:4")],
+        );
+        assert!(m3[0].online);
+        assert!(m3[0].host_ready);
+        assert_eq!(m3[0].link_mode, "direct");
     }
 }

@@ -113,6 +113,7 @@ export interface WorkspaceConfig {
   auto_unlock_on_connect?: boolean;
   peer_unlock_secrets?: Record<string, string>;
   peer_route_prefs?: Record<string, RouteKind>;
+  peer_aliases?: Record<string, string>;
   preferred_codec?: "auto" | "hevc" | "h264" | "av1" | string;
   chroma_profile?: "auto" | "444_10" | "444_8" | "420_10" | "420_8" | string;
   color_full_range?: boolean;

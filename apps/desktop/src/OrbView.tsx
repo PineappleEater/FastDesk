@@ -36,6 +36,7 @@ import type {
   RouteSwitchedEvent,
   ScaleMode,
   StreamTelemetry,
+  WorkspaceConfig,
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
 
@@ -118,6 +119,10 @@ export default function OrbView() {
   const [reconfiguring, setReconfiguring] = useState(false);
   const [switchingDisplayId, setSwitchingDisplayId] = useState<string | null>(null);
   const [optimisticDisplayId, setOptimisticDisplayId] = useState<string | null>(null);
+  const [wsAliases, setWsAliases] = useState<Record<string, string>>({});
+  const [wsKnownPeers, setWsKnownPeers] = useState<
+    Array<{ endpoint_id: string; name: string }>
+  >([]);
   const [openingAuxId, setOpeningAuxId] = useState<string | null>(null);
   const [togglingDisplayId, setTogglingDisplayId] = useState<string | null>(null);
   const [moreModesOpen, setMoreModesOpen] = useState(false);
@@ -347,6 +352,17 @@ export default function OrbView() {
     await syncOverlayBounds(menuOpenRef.current, false);
   }
 
+  function resolveOrbHostName(rawName?: string | null): string {
+    const raw = (rawName || "").trim();
+    if (!raw) return "LAPTOP";
+    const norm = raw.toLowerCase();
+    const known = wsKnownPeers.find((k) => k.name.trim().toLowerCase() === norm);
+    const epKey = known?.endpoint_id?.trim().toLowerCase();
+    const alias =
+      (epKey ? wsAliases[epKey] : undefined) || wsAliases[norm] || "";
+    return alias.trim() || raw;
+  }
+
   function flashNotice(msg: string) {
     setNotice(msg);
     setTimeout(() => setNotice((cur) => (cur === msg ? "" : cur)), 2200);
@@ -381,6 +397,21 @@ export default function OrbView() {
     invoke<string>("local_os")
       .then((os) => setIsMacClient(os === "macos"))
       .catch(() => {});
+
+    const syncAliasesFromConfig = () => {
+      invoke<WorkspaceConfig>("get_workspace_config")
+        .then((cfg) => {
+          setWsAliases(cfg?.peer_aliases ?? {});
+          setWsKnownPeers(
+            (cfg?.known_peers ?? []).map((k) => ({
+              endpoint_id: k.endpoint_id,
+              name: k.name,
+            }))
+          );
+        })
+        .catch(() => {});
+    };
+    syncAliasesFromConfig();
 
     const t = setInterval(async () => {
       try {
@@ -641,6 +672,15 @@ export default function OrbView() {
       })
       .catch(() => {});
 
+    let unlistenAliases: (() => void) | null = null;
+    listen("fastdesk-aliases-changed", () => {
+      syncAliasesFromConfig();
+    })
+      .then((fn) => {
+        unlistenAliases = fn;
+      })
+      .catch(() => {});
+
     return () => {
       clearInterval(t);
       if (menuCloseTimerRef.current) {
@@ -656,6 +696,7 @@ export default function OrbView() {
       if (unlistenAuto) unlistenAuto();
       if (unlistenOrbState) unlistenOrbState();
       if (unlistenUnlockStatus) unlistenUnlockStatus();
+      if (unlistenAliases) unlistenAliases();
     };
   }, []);
 
@@ -1465,7 +1506,7 @@ export default function OrbView() {
       }
     >
       <div className="topbar-left">
-        <span className="topbar-host">{tel?.host_name || "LAPTOP"}</span>
+        <span className="topbar-host">{resolveOrbHostName(tel?.host_name)}</span>
         {!isCoreEngine && (
           <span
             className="topbar-link-pill fd-mono"

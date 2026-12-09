@@ -95,50 +95,65 @@ impl LanBeacon {
         let seen_bg = Arc::clone(&seen);
 
         let handle = std::thread::spawn(move || {
+            let mut fullname_to_id: HashMap<String, String> = HashMap::new();
             while let Ok(evt) = rx.recv() {
-                if let ServiceEvent::ServiceResolved(resolved) = evt {
-                    if let Some((ns, ct)) = join_txt_chunks(resolved.get_properties()) {
-                        if ns == ns_prefix {
-                            if let Ok(mut ann) = decrypt_meta::<DeviceAnnouncement>(&meta_key, &ct)
-                            {
-                                // Also merge mDNS-discovered direct LAN IP addresses (using exact IpAddr match),
-                                // inheriting the peer's advertised iroh UDP port so prewarm_connect does not
-                                // discard them as `:0`.
-                                let inherited_port = ann
-                                    .direct_addrs
-                                    .iter()
-                                    .filter_map(|a| a.parse::<std::net::SocketAddr>().ok())
-                                    .map(|sa| sa.port())
-                                    .find(|&p| p != 0)
-                                    .unwrap_or(0);
-                                for addr in resolved.get_addresses() {
-                                    let found_ip = addr.to_ip_addr();
-                                    let already = ann.direct_addrs.iter().any(|a| {
-                                        if let Ok(sa) = a.parse::<std::net::SocketAddr>() {
-                                            sa.ip() == found_ip
-                                        } else {
-                                            a.trim_matches(['[', ']'])
-                                                .parse::<std::net::IpAddr>()
-                                                .map(|ip| ip == found_ip)
-                                                .unwrap_or(false)
+                match evt {
+                    ServiceEvent::ServiceResolved(resolved) => {
+                        if let Some((ns, ct)) = join_txt_chunks(resolved.get_properties()) {
+                            if ns == ns_prefix {
+                                if let Ok(mut ann) = decrypt_meta::<DeviceAnnouncement>(&meta_key, &ct)
+                                {
+                                    // Also merge mDNS-discovered direct LAN IP addresses (using exact IpAddr match),
+                                    // inheriting the peer's advertised iroh UDP port so prewarm_connect does not
+                                    // discard them as `:0`.
+                                    let inherited_port = ann
+                                        .direct_addrs
+                                        .iter()
+                                        .filter_map(|a| a.parse::<std::net::SocketAddr>().ok())
+                                        .map(|sa| sa.port())
+                                        .find(|&p| p != 0)
+                                        .unwrap_or(0);
+                                    for addr in resolved.get_addresses() {
+                                        let found_ip = addr.to_ip_addr();
+                                        let already = ann.direct_addrs.iter().any(|a| {
+                                            if let Ok(sa) = a.parse::<std::net::SocketAddr>() {
+                                                sa.ip() == found_ip
+                                            } else {
+                                                a.trim_matches(['[', ']'])
+                                                    .parse::<std::net::IpAddr>()
+                                                    .map(|ip| ip == found_ip)
+                                                    .unwrap_or(false)
+                                            }
+                                        });
+                                        if !already {
+                                            let ip_str = found_ip.to_string();
+                                            let formatted = if found_ip.is_ipv6() {
+                                                format!("[{ip_str}]:{inherited_port}")
+                                            } else {
+                                                format!("{ip_str}:{inherited_port}")
+                                            };
+                                            ann.direct_addrs.push(formatted);
                                         }
-                                    });
-                                    if !already {
-                                        let ip_str = found_ip.to_string();
-                                        let formatted = if found_ip.is_ipv6() {
-                                            format!("[{ip_str}]:{inherited_port}")
-                                        } else {
-                                            format!("{ip_str}:{inherited_port}")
-                                        };
-                                        ann.direct_addrs.push(formatted);
                                     }
-                                }
-                                if let Ok(mut guard) = seen_bg.lock() {
-                                    guard.insert(ann.device_id.clone(), (ann, Instant::now()));
+                                    fullname_to_id.insert(
+                                        resolved.get_fullname().to_string(),
+                                        ann.device_id.clone(),
+                                    );
+                                    if let Ok(mut guard) = seen_bg.lock() {
+                                        guard.insert(ann.device_id.clone(), (ann, Instant::now()));
+                                    }
                                 }
                             }
                         }
                     }
+                    ServiceEvent::ServiceRemoved(_, fullname) => {
+                        if let Some(dev_id) = fullname_to_id.remove(&fullname) {
+                            if let Ok(mut guard) = seen_bg.lock() {
+                                guard.remove(&dev_id);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         });

@@ -342,6 +342,31 @@ impl P2pRuntime {
         Ok(())
     }
 
+    /// Lightweight config update when renaming the local device so active tunnels
+    /// stay connected while LAN mDNS announcements refresh with the new hostname.
+    pub async fn update_device_name_config(&self, cfg: WorkspaceConfig) {
+        *self.cfg.lock().await = cfg.clone();
+        let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
+        let delegated_to_service = self.host_endpoint_id_override.is_some();
+        let mut beacon_guard = self.lan_beacon.lock().await;
+        if beacon_guard.is_some()
+            && cfg.enable_lan_mdns
+            && !cfg.passphrase.trim().is_empty()
+        {
+            *beacon_guard = None;
+            if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
+                let self_ann = if !delegated_to_service && cfg.host_mode_enabled {
+                    Some(self.build_announcement(&cfg, media_ready, media_engine, media_port))
+                } else {
+                    None
+                };
+                if let Ok(beacon) = LanBeacon::start(&keys, self_ann.as_ref()) {
+                    *beacon_guard = Some(beacon);
+                }
+            }
+        }
+    }
+
     pub fn local_os() -> OsKind {
         #[cfg(target_os = "macos")]
         {
@@ -368,9 +393,10 @@ impl P2pRuntime {
             return Vec::new();
         };
 
-        let mut by_id: HashMap<String, (DeviceAnnouncement, String)> = HashMap::new();
+        let mut by_id: HashMap<String, (DeviceAnnouncement, String, bool)> = HashMap::new();
 
-        // 1. Peers added directly via QR / pairing link (works across internet with ZERO server)
+        // 1. Peers added directly via QR / pairing link (works across internet with ZERO server).
+        // Start with has_live_signal=false until proven reachable by mDNS, rendezvous, tunnel, or probe.
         for kp in &cfg.known_peers {
             if kp.endpoint_id.trim().is_empty() || self.is_local_endpoint(&kp.endpoint_id) {
                 continue;
@@ -392,13 +418,13 @@ impl P2pRuntime {
                     kp.media_port
                 },
                 sidecar_port: kp.sidecar_port,
-                codec_summary: "P2P 已绑定设备".into(),
+                codec_summary: "已配对设备".into(),
                 media_ready: None,
                 media_engine: String::new(),
                 ssh_user: kp.ssh_user.clone(),
                 updated_at: 0,
             };
-            by_id.insert(ann.device_id.clone(), (ann, "P2P 直连".into()));
+            by_id.insert(ann.device_id.clone(), (ann, "P2P 直连".into(), false));
         }
 
         // 2. Optional blinded rendezvous peers (if user configured a custom server)
@@ -413,7 +439,7 @@ impl P2pRuntime {
             {
                 for ann in list {
                     if !self.is_local_endpoint(&ann.endpoint_id) {
-                        by_id.insert(ann.device_id.clone(), (ann, "私有信令".into()));
+                        by_id.insert(ann.device_id.clone(), (ann, "私有信令".into(), true));
                     }
                 }
             }
@@ -423,7 +449,7 @@ impl P2pRuntime {
         if cfg.enable_lan_mdns {
             let lan_snapshot = {
                 let guard = self.lan_beacon.lock().await;
-                guard.as_ref().map(|b| b.snapshot(Duration::from_secs(60)))
+                guard.as_ref().map(|b| b.snapshot(Duration::from_secs(35)))
             };
             let lan_list = match lan_snapshot {
                 Some(list) => list,
@@ -442,7 +468,7 @@ impl P2pRuntime {
                 }
                 by_id
                     .entry(ann.device_id.clone())
-                    .and_modify(|(existing, label)| {
+                    .and_modify(|(existing, label, live)| {
                         let mut set: HashSet<String> =
                             existing.direct_addrs.iter().cloned().collect();
                         for a in ann.direct_addrs.drain(..) {
@@ -472,8 +498,9 @@ impl P2pRuntime {
                             existing.codec_summary = ann.codec_summary.clone();
                         }
                         *label = "局域网直连".into();
+                        *live = true;
                     })
-                    .or_insert((ann, "局域网直连".into()));
+                    .or_insert((ann, "局域网直连".into(), true));
             }
         }
 
@@ -482,7 +509,7 @@ impl P2pRuntime {
             let mut cache = self.cached_peers.lock().await;
             let now = Instant::now();
             cache.retain(|(_, ts)| now.duration_since(*ts) < Duration::from_secs(180));
-            for (ann, _) in by_id.values() {
+            for (ann, _, _) in by_id.values() {
                 cache.retain(|(old, _)| old.device_id != ann.device_id);
                 cache.push((ann.clone(), now));
             }
@@ -490,24 +517,29 @@ impl P2pRuntime {
 
         let region = relay_region_from_url(&cfg.relay_url);
         let tunnels_guard = self.tunnels.lock().await;
-        for (_, (ann, transport_label)) in by_id {
+        for (_, (ann, transport_label, has_live_signal)) in by_id {
             let live_bridge = tunnels_guard
                 .get(&ann.endpoint_id)
                 .filter(|b| !b.is_closed());
+            let is_online = has_live_signal || live_bridge.is_some();
             let tunnel_st = live_bridge.map(|b| b.path_status());
             let dial_mode = live_bridge.map(|b| b.dial_mode());
 
-            let (link_mode, rtt_ms, direct_detail) = match &tunnel_st {
-                Some(st) => {
-                    let det = st
-                        .remote_addr
-                        .clone()
-                        .unwrap_or_else(|| "已建立加密中继隧道".into());
-                    (st.link_mode.clone(), st.rtt_ms, det)
-                }
-                None => {
-                    let short_ep: String = ann.endpoint_id.chars().take(10).collect();
-                    ("direct".into(), None, format!("QUIC 端到端 · {short_ep}…"))
+            let (link_mode, rtt_ms, direct_detail) = if !is_online {
+                ("offline".into(), None, "设备当前离线或暂未上线".into())
+            } else {
+                match &tunnel_st {
+                    Some(st) => {
+                        let det = st
+                            .remote_addr
+                            .clone()
+                            .unwrap_or_else(|| "已建立加密中继隧道".into());
+                        (st.link_mode.clone(), st.rtt_ms, det)
+                    }
+                    None => {
+                        let short_ep: String = ann.endpoint_id.chars().take(10).collect();
+                        ("direct".into(), None, format!("QUIC 端到端 · {short_ep}…"))
+                    }
                 }
             };
 
@@ -539,13 +571,15 @@ impl P2pRuntime {
                 kind: RouteKind::P2pDirect,
                 label: "FastDesk P2P".into(),
                 target: ann.endpoint_id.clone(),
-                detail: if tunnel_st.as_ref().map(|s| !s.is_relay).unwrap_or(false) {
+                detail: if !is_online {
+                    "设备当前离线".into()
+                } else if tunnel_st.as_ref().map(|s| !s.is_relay).unwrap_or(false) {
                     direct_detail
                 } else {
                     "QUIC 打洞直连（端到端加密）".into()
                 },
                 link_mode: p2p_direct_mode,
-                available: true,
+                available: is_online,
                 rtt_ms: p2p_direct_rtt,
                 media_port: ann.media_port,
                 sidecar_port: ann.sidecar_port,
@@ -575,13 +609,15 @@ impl P2pRuntime {
                 target: ann.endpoint_id.clone(),
                 detail: if cfg.direct_only {
                     "已启用「仅使用点对点直连」".into()
+                } else if !is_online {
+                    "设备当前离线".into()
                 } else if let Some(ref u) = eff_relay_url {
                     format!("经自建节点 {u}")
                 } else {
                     "QUIC 端到端加密中继转发".into()
                 },
                 link_mode: "relay".into(),
-                available: !cfg.direct_only,
+                available: is_online && !cfg.direct_only,
                 rtt_ms: relay_rtt,
                 media_port: ann.media_port,
                 sidecar_port: ann.sidecar_port,
@@ -595,9 +631,10 @@ impl P2pRuntime {
                 .get(&ann.hostname.to_lowercase())
                 .copied()
                 .unwrap_or(RouteKind::Auto);
-            let host_ready = ann
-                .media_ready
-                .unwrap_or(matches!(ann.os, OsKind::Windows | OsKind::MacOS));
+            let host_ready = is_online
+                && ann
+                    .media_ready
+                    .unwrap_or(matches!(ann.os, OsKind::Windows | OsKind::MacOS));
 
             out.push(PeerDevice {
                 id: ann.endpoint_id.clone(),
@@ -606,10 +643,12 @@ impl P2pRuntime {
                 ip: ann.endpoint_id.clone(),
                 media_port: ann.media_port,
                 sidecar_port: ann.sidecar_port,
-                online: true,
+                online: is_online,
                 is_self: false,
                 host_ready,
-                codec_summary: if ann.codec_summary.is_empty() {
+                codec_summary: if !is_online {
+                    "已配对 · 当前离线".into()
+                } else if ann.codec_summary.is_empty() {
                     if host_ready {
                         "HEVC 10-bit 4:4:4 · P2P".into()
                     } else {

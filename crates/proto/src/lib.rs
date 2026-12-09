@@ -256,6 +256,8 @@ pub struct WorkspaceConfig {
     pub peer_unlock_secrets: HashMap<String, String>,
     #[serde(default)]
     pub peer_route_prefs: HashMap<String, RouteKind>,
+    #[serde(default)]
+    pub peer_aliases: HashMap<String, String>,
     /// Preferred video codec: "auto" | "hevc" | "h264" | "av1".
     #[serde(default = "default_auto_string")]
     pub preferred_codec: String,
@@ -295,6 +297,7 @@ impl Default for WorkspaceConfig {
             auto_unlock_on_connect: true,
             peer_unlock_secrets: HashMap::new(),
             peer_route_prefs: HashMap::new(),
+            peer_aliases: HashMap::new(),
             preferred_codec: default_auto_string(),
             chroma_profile: default_auto_string(),
             color_full_range: true,
@@ -608,6 +611,16 @@ mod tests {
         assert!(ws.color_full_range);
         assert_eq!(ws.fec_group_size, 4);
         assert!(!ws.vfr_enabled);
+        assert!(ws.peer_aliases.is_empty());
+
+        let ws_alias: WorkspaceConfig = serde_json::from_str(
+            r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ws_alias.peer_aliases.get("ep-123").map(String::as_str),
+            Some("Studio Mac")
+        );
 
         // Legacy StreamConfig JSON missing all 5 new encoding fields
         let sc: StreamConfig = serde_json::from_str(
