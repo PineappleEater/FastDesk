@@ -1404,6 +1404,7 @@ async fn save_workspace_config(
             .to_string();
     config.fec_group_size =
         fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(config.fec_group_size);
+    config.accent_color = normalize_accent_color(&config.accent_color);
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
         // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
@@ -3634,6 +3635,39 @@ async fn pair_host(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn normalize_accent_color(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    match clean.as_str() {
+        "blue" | "indigo" | "rose" | "amber" | "emerald" | "cyan" | "graphite" => clean,
+        _ => {
+            if clean.len() == 7
+                && clean.starts_with('#')
+                && clean[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                clean
+            } else {
+                "blue".to_string()
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn set_app_accent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    accent: String,
+) -> Result<String, String> {
+    let clean = normalize_accent_color(&accent);
+    {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.accent_color = clean.clone();
+        persist_workspace_config(&cfg)?;
+    }
+    let _ = app.emit("fastdesk-accent-changed", clean.clone());
+    Ok(clean)
 }
 
 #[tauri::command]
@@ -8195,9 +8229,9 @@ async fn open_aux_display_window(
                 d.width.max(640),
                 d.height.max(480),
                 if d.fps > 0 {
-                    d.fps.clamp(30, 120)
+                    d.fps.clamp(30, 144)
                 } else {
-                    base_spec.fps.clamp(30, 120)
+                    base_spec.fps.clamp(30, 144)
                 },
                 if d.name.trim().is_empty() {
                     format!("显示器 {}", display_id)
@@ -8209,7 +8243,7 @@ async fn open_aux_display_window(
             (
                 base_spec.width.max(640),
                 base_spec.height.max(480),
-                base_spec.fps.clamp(30, 120),
+                base_spec.fps.clamp(30, 144),
                 format!("显示器 {}", display_id),
             )
         };
@@ -9303,6 +9337,72 @@ async fn push_clipboard_item(
 }
 
 #[tauri::command]
+async fn copy_clipboard_history_item(
+    state: State<'_, AppState>,
+    sha256: String,
+) -> Result<(), String> {
+    let payload = state
+        .clip_history
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.iter()
+                .find(|item| item.sha256 == sha256)
+                .and_then(|item| item.full_payload.clone())
+        })
+        .ok_or_else(|| "未找到该条剪贴板历史".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || fastdesk_clipboard::write_clipboard(&payload))
+        .await
+        .map_err(|e| format!("clipboard write join: {e}"))?
+}
+
+#[tauri::command]
+fn clear_clipboard_history(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut g) = state.clip_history.lock() {
+        g.clear();
+    }
+    let _ = app.emit("fastdesk-clipboard-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_local_clipboard_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ip: String,
+    sidecar_port: u16,
+) -> Result<(), String> {
+    let payload = tauri::async_runtime::spawn_blocking(fastdesk_clipboard::read_clipboard)
+        .await
+        .map_err(|e| format!("clipboard read join: {e}"))?
+        .ok_or_else(|| "本机剪贴板为空或暂无可同步的文字/图片".to_string())?;
+
+    let mut sent_via_core = false;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let core_clip = state.meta.lock().ok().and_then(|g| {
+            g.as_ref()
+                .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
+        });
+        if let Some(clip) = core_clip {
+            clip.push_explicit(&payload).await?;
+            sent_via_core = true;
+        }
+    }
+
+    if !sent_via_core {
+        let (eff_ip, eff_sport) =
+            resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+        sidecar_client::push_clipboard_payload(&eff_ip, eff_sport, &payload).await?;
+    }
+
+    if sidecar_client::record_clip_history(&state.clip_history, "local->remote", &payload) {
+        let _ = app.emit("fastdesk-clipboard-updated", ());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn list_port_forwards(state: State<'_, AppState>) -> Vec<PortForwardInfo> {
     if let Ok(mut map) = state.port_forwards.lock() {
         // Reap any SSH child processes that exited on their own
@@ -10302,6 +10402,7 @@ fn main() {
             reset_peer_pinned_cert,
             pair_host,
             set_app_theme,
+            set_app_accent,
             get_screen_resolution,
             get_network_status,
             fetch_host_preview,
@@ -10335,6 +10436,9 @@ fn main() {
             get_clipboard_history,
             set_clipboard_paused,
             push_clipboard_item,
+            copy_clipboard_history_item,
+            clear_clipboard_history,
+            sync_local_clipboard_now,
             list_port_forwards,
             start_port_forward,
             stop_port_forward,

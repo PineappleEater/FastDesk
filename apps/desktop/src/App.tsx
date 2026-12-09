@@ -3,7 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ConsoleView from "./ConsoleView";
 import OrbView from "./OrbView";
-import type { ThemeMode } from "./types";
+import type { ThemeMode, WorkspaceConfig } from "./types";
+import {
+  applyAccentTokens,
+  loadSavedAccent,
+  normalizeAccent,
+  saveAccentLocal,
+} from "./theme";
 
 const THEME_STORAGE_KEY = "fastdesk_theme";
 
@@ -38,6 +44,7 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
     resolveTheme(loadSavedTheme())
   );
+  const [accentColor, setAccentColor] = useState<string>(loadSavedAccent);
 
   useEffect(() => {
     invoke<string>("local_os")
@@ -82,19 +89,37 @@ export default function App() {
     return () => mq?.removeEventListener?.("change", onSystemChange);
   }, [themeMode]);
 
-  // Sync theme on startup (from main console window) and subscribe across windows
+  useEffect(() => {
+    applyAccentTokens(accentColor, resolvedTheme);
+  }, [accentColor, resolvedTheme]);
+
+  // Sync theme & accent on startup and subscribe across main/orb windows
   useEffect(() => {
     if (!isOrb) {
       invoke("set_app_theme", { theme: themeMode }).catch(() => {});
     }
-    const unlistenPromise = listen<string>("fastdesk-theme-changed", (ev) => {
+    invoke<WorkspaceConfig>("get_workspace_config")
+      .then((cfg) => {
+        if (cfg?.accent_color) {
+          const norm = saveAccentLocal(cfg.accent_color);
+          setAccentColor(norm);
+        }
+      })
+      .catch(() => {});
+
+    const unlistenThemePromise = listen<string>("fastdesk-theme-changed", (ev) => {
       const m = ev.payload;
       if (m === "light" || m === "dark" || m === "system") {
         setThemeMode(m);
       }
     });
+    const unlistenAccentPromise = listen<string>("fastdesk-accent-changed", (ev) => {
+      const norm = saveAccentLocal(ev.payload);
+      setAccentColor(norm);
+    });
     return () => {
-      unlistenPromise.then((u) => u()).catch(() => {});
+      unlistenThemePromise.then((u) => u()).catch(() => {});
+      unlistenAccentPromise.then((u) => u()).catch(() => {});
     };
   }, [isOrb]);
 
@@ -108,6 +133,17 @@ export default function App() {
     invoke("set_app_theme", { theme: next }).catch(() => {});
   }
 
+  function handleChangeAccent(next: string) {
+    const norm = saveAccentLocal(normalizeAccent(next));
+    setAccentColor(norm);
+    invoke<string>("set_app_accent", { accent: norm })
+      .then((saved) => {
+        const clean = saveAccentLocal(saved);
+        setAccentColor(clean);
+      })
+      .catch(() => {});
+  }
+
   return isOrb ? (
     <OrbView />
   ) : (
@@ -116,6 +152,8 @@ export default function App() {
       themeMode={themeMode}
       resolvedTheme={resolvedTheme}
       onChangeTheme={handleChangeTheme}
+      accentColor={accentColor}
+      onChangeAccent={handleChangeAccent}
     />
   );
 }

@@ -2,6 +2,20 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.5] - 2026-12-10
+
+### Added
+- **Personalized Accent Colors (`set_app_accent` + `theme.ts`)**:
+  - Added dedicated **外观** Settings tab with theme selector, 7 curated accent swatches, custom `#RRGGBB` picker, live contrast-aware `--accent` / `--accent-soft` / `--accent-border` / `--accent-fg` token computation, and real-time preview synced across Console & Stream Control Center windows.
+- **Decoupled Frame Rate, Chroma, Bit-Depth & Scenario Presets**:
+  - Separated FPS (`30 / 60 / 90 / 120 / 144 Hz`), chroma subsampling (`4:4:4 / 4:2:0`), bit depth (`自动 / 10-bit / 8-bit`), and bitrate caps (`15–200 Mbps`) across both Console Settings and the in-session Control Center **画质** submenu, alongside 4 quick scenario presets (`办公原色`, `省流流畅`, `高刷电竞`, `影院 10-bit`).
+- **Redesigned Clipboard Sync Drawer**:
+  - Extended `ClipHistoryEntry` with `size_bytes`, `char_count`, `thumbnail_data_url` (up to 24 entries), added `copy_clipboard_history_item`, `clear_clipboard_history`, and `sync_local_clipboard_now` commands, and rebuilt the UI drawer with filter tabs, inline screenshot thumbnails, direction/size badges, labeled Copy/Send actions, and fixed tooltip overlap over the header.
+
+### Fixed
+- **macOS Stream Orb HTML Root Transparency**:
+  - Added `html:has(body.orb-mode)` transparency rule in `styles.css` reinforcing the native `FastDeskTopBarBgView` rounded topbar corners.
+
 ## [0.3.4] - 2026-12-10
 
 ### Fixed

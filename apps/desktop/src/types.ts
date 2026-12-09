@@ -121,6 +121,7 @@ export interface WorkspaceConfig {
   color_full_range?: boolean;
   fec_group_size?: number;
   vfr_enabled?: boolean;
+  accent_color?: string;
 }
 
 export interface PassphraseStrength {
@@ -171,6 +172,7 @@ export interface StreamConfig {
   color_full_range?: boolean;
   fec_group_size?: number;
   vfr_enabled?: boolean;
+  accent_color?: string;
 }
 
 export interface RemoteDisplayInfo {
@@ -237,6 +239,7 @@ export interface StreamTelemetry {
   color_full_range?: boolean;
   fec_group_size?: number;
   vfr_enabled?: boolean;
+  accent_color?: string;
 }
 
 export interface RemoteFileEntry {
@@ -269,6 +272,9 @@ export interface ClipHistoryItem {
   preview: string;
   sha256: string;
   timestamp: string;
+  size_bytes?: number;
+  char_count?: number | null;
+  thumbnail_data_url?: string | null;
 }
 
 export interface PortForwardInfo {

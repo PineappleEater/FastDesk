@@ -67,16 +67,26 @@ import type {
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
+import {
+  ACCENT_PRESETS,
+  normalizeAccent,
+  readableAccentFg,
+  resolveAccentHex,
+} from "./theme";
 
 interface ConsoleViewProps {
   localOs?: string;
   themeMode: ThemeMode;
   resolvedTheme: "light" | "dark";
   onChangeTheme: (next: ThemeMode) => void;
+  accentColor: string;
+  onChangeAccent: (next: string) => void;
 }
 
 type DrawerKind = null | "settings" | "files" | "clipboard" | "ports" | "workspace" | "update";
-type SettingsTab = "stream" | "input" | "host" | "network";
+type SettingsTab = "stream" | "appearance" | "input" | "host" | "network";
+type ChromaSubsampling = "444" | "420";
+type ColorBitDepth = "auto" | "10" | "8";
 
 const STREAM_PREFS_KEY = "fastdesk_stream_prefs_v1";
 
@@ -102,6 +112,9 @@ function displayModeShortLabel(mode: DisplayMode): string {
 
 function loadSavedStreamPrefs(): Partial<{
   preset: QualityPreset;
+  fpsOption: number;
+  chromaSubsampling: ChromaSubsampling;
+  colorBitDepth: ColorBitDepth;
   resOption: string;
   dpiOption: number;
   bitrateOption: number;
@@ -116,6 +129,32 @@ function loadSavedStreamPrefs(): Partial<{
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
+  }
+}
+
+function composeChromaProfile(
+  subsampling: ChromaSubsampling,
+  bitDepth: ColorBitDepth
+): string {
+  if (bitDepth === "10") return subsampling === "444" ? "444_10" : "420_10";
+  if (bitDepth === "8") return subsampling === "444" ? "444_8" : "420_8";
+  return "auto";
+}
+
+function parseChromaProfile(
+  raw?: string | null
+): { sub?: ChromaSubsampling; depth: ColorBitDepth } {
+  switch ((raw ?? "").trim().toLowerCase()) {
+    case "444_10":
+      return { sub: "444", depth: "10" };
+    case "444_8":
+      return { sub: "444", depth: "8" };
+    case "420_10":
+      return { sub: "420", depth: "10" };
+    case "420_8":
+      return { sub: "420", depth: "8" };
+    default:
+      return { depth: "auto" };
   }
 }
 
@@ -295,6 +334,8 @@ export default function ConsoleView({
   themeMode,
   resolvedTheme,
   onChangeTheme,
+  accentColor,
+  onChangeAccent,
 }: ConsoleViewProps) {
   const [devices, setDevices] = useState<PeerDevice[]>([]);
   const [isWinMaximized, setIsWinMaximized] = useState(false);
@@ -324,6 +365,29 @@ export default function ConsoleView({
   const [preset, setPreset] = useState<QualityPreset>(
     initPrefs.preset ?? "true_color_office"
   );
+  const [fpsOption, setFpsOption] = useState<number>(() => {
+    const allowed = [30, 60, 90, 120, 144];
+    if (typeof initPrefs.fpsOption === "number" && allowed.includes(initPrefs.fpsOption)) {
+      return initPrefs.fpsOption;
+    }
+    return initPrefs.preset === "smooth_low_bandwidth" ? 60 : 120;
+  });
+  const [chromaSubsampling, setChromaSubsampling] = useState<ChromaSubsampling>(() => {
+    if (initPrefs.chromaSubsampling === "444" || initPrefs.chromaSubsampling === "420") {
+      return initPrefs.chromaSubsampling;
+    }
+    return initPrefs.preset === "smooth_low_bandwidth" ? "420" : "444";
+  });
+  const [colorBitDepth, setColorBitDepth] = useState<ColorBitDepth>(() => {
+    if (
+      initPrefs.colorBitDepth === "auto" ||
+      initPrefs.colorBitDepth === "10" ||
+      initPrefs.colorBitDepth === "8"
+    ) {
+      return initPrefs.colorBitDepth;
+    }
+    return "auto";
+  });
   const [resOption, setResOption] = useState<string>(
     initPrefs.resOption ?? "2560x1600"
   );
@@ -383,6 +447,9 @@ export default function ConsoleView({
         STREAM_PREFS_KEY,
         JSON.stringify({
           preset,
+          fpsOption,
+          chromaSubsampling,
+          colorBitDepth,
           resOption,
           dpiOption,
           bitrateOption,
@@ -398,6 +465,9 @@ export default function ConsoleView({
     }
   }, [
     preset,
+    fpsOption,
+    chromaSubsampling,
+    colorBitDepth,
     resOption,
     dpiOption,
     bitrateOption,
@@ -627,6 +697,8 @@ export default function ConsoleView({
   // Clipboard drawer state
   const [clipPaused, setClipPaused] = useState(false);
   const [clipItems, setClipItems] = useState<ClipHistoryItem[]>([]);
+  const [clipFilter, setClipFilter] = useState<"all" | "text" | "image">("all");
+  const [clipSyncing, setClipSyncing] = useState(false);
   const drawerRef = useRef<DrawerKind>(null);
 
   // Port forward drawer state
@@ -1052,6 +1124,11 @@ export default function ConsoleView({
         if (c) {
           savedWsRef.current = c;
           setWsConfig(c);
+          if (c.chroma_profile) {
+            const parsed = parseChromaProfile(c.chroma_profile);
+            if (parsed.sub) setChromaSubsampling(parsed.sub);
+            setColorBitDepth(parsed.depth);
+          }
           if (
             c.default_display_mode === "super_screen" ||
             c.default_display_mode === "virtual_extended" ||
@@ -1345,9 +1422,16 @@ export default function ConsoleView({
   // Auto-save switch toggles against the last committed config so unsaved text edits
   // (device_name / passphrase / relay_url / rendezvous_url / invite_code) are never clobbered
   // or accidentally committed mid-edit.
-  async function patchWorkspaceToggle(patch: Partial<WorkspaceConfig>) {
+  async function patchWorkspaceToggle(
+    patch: Partial<WorkspaceConfig>,
+    silentToast = false
+  ) {
     const base = savedWsRef.current ?? wsConfig;
-    const nextToSave: WorkspaceConfig = { ...base, ...patch };
+    const nextToSave: WorkspaceConfig = {
+      ...base,
+      accent_color: accentColor,
+      ...patch,
+    };
     setWsSaving(true);
     try {
       const saved = await invoke<WorkspaceConfig>("save_workspace_config", {
@@ -1370,7 +1454,9 @@ export default function ConsoleView({
       await renderWorkspaceQr();
       await refreshLocalHostStatus();
       await refreshDevices();
-      showToast("设置已保存");
+      if (!silentToast) {
+        showToast("设置已保存");
+      }
     } catch (e) {
       showToast(`保存设置失败: ${String(e)}`);
     } finally {
@@ -1626,9 +1712,15 @@ export default function ConsoleView({
     });
     setTerminalPopover(false);
     const [rw, rh] = parseSelectedDims();
-    const usePreset: QualityPreset = preset;
-    const useFps = usePreset === "smooth_low_bandwidth" ? 60 : 120;
+    const usePreset: QualityPreset =
+      chromaSubsampling === "444"
+        ? "true_color_office"
+        : fpsOption >= 120
+        ? "low_latency_gaming"
+        : "smooth_low_bandwidth";
+    const useFps = fpsOption;
     const useBitrate = bitrateOption;
+    const useChromaProfile = composeChromaProfile(chromaSubsampling, colorBitDepth);
 
     const cfg: StreamConfig = {
       host_name: dev.name,
@@ -1648,7 +1740,7 @@ export default function ConsoleView({
       dpi_percent: dpiOption > 0 ? dpiOption : null,
       preferred_route: dev.preferred_route ?? "auto",
       preferred_codec: wsConfig.preferred_codec ?? "auto",
-      chroma_profile: wsConfig.chroma_profile ?? "auto",
+      chroma_profile: useChromaProfile,
       color_full_range: wsConfig.color_full_range ?? true,
       fec_group_size: wsConfig.fec_group_size ?? 4,
       vfr_enabled: Boolean(wsConfig.vfr_enabled),
@@ -1864,6 +1956,50 @@ export default function ConsoleView({
     }
   }
 
+  async function copyClipItem(sha256: string) {
+    try {
+      await invoke("copy_clipboard_history_item", { sha256 });
+      showToast("已复制到本机剪贴板");
+    } catch (e) {
+      showToast(`复制失败: ${String(e)}`);
+    }
+  }
+
+  async function clearClipHistory() {
+    try {
+      await invoke("clear_clipboard_history");
+      setClipItems([]);
+      showToast("已清空本次会话同步记录");
+    } catch (e) {
+      showToast(`清空失败: ${String(e)}`);
+    }
+  }
+
+  async function syncClipboardNow() {
+    const targetDev =
+      currentDevice && !currentDevice.is_self
+        ? currentDevice
+        : devices.find((d) => !d.is_self && d.online);
+    if (!targetDev) {
+      showToast("请先选择一台在线远端设备");
+      return;
+    }
+    if (clipSyncing) return;
+    setClipSyncing(true);
+    try {
+      await invoke("sync_local_clipboard_now", {
+        ip: targetDev.ip,
+        sidecarPort: targetDev.sidecar_port,
+      });
+      await loadClipboardDrawer();
+      showToast(`已将本机剪贴板同步到 ${targetDev.name}`);
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setClipSyncing(false);
+    }
+  }
+
   // ---- Port Forward Actions ----
   async function loadPortForwards() {
     try {
@@ -1954,16 +2090,64 @@ export default function ConsoleView({
 
   const activePreview = currentDevice ? previewMap[currentDevice.id] : undefined;
   const proCodec = wsConfig.preferred_codec || "auto";
-  const proChroma = wsConfig.chroma_profile || "auto";
   const proFullRange = wsConfig.color_full_range ?? true;
   const proFec = wsConfig.fec_group_size ?? 4;
   const proVfr = Boolean(wsConfig.vfr_enabled);
   const hasCustomProCodec =
     proCodec !== "auto" ||
-    proChroma !== "auto" ||
     proFullRange !== true ||
     proFec !== 4 ||
     proVfr !== false;
+
+  const activeComboId =
+    chromaSubsampling === "444" &&
+    fpsOption === 120 &&
+    colorBitDepth === "auto" &&
+    bitrateOption === 0
+      ? "office"
+      : chromaSubsampling === "420" &&
+        fpsOption === 60 &&
+        colorBitDepth === "auto" &&
+        (bitrateOption === 0 || bitrateOption === 25000)
+      ? "smooth"
+      : chromaSubsampling === "420" && fpsOption === 144 && bitrateOption === 80000
+      ? "esports"
+      : chromaSubsampling === "420" &&
+        fpsOption === 60 &&
+        colorBitDepth === "10" &&
+        bitrateOption === 60000
+      ? "cinema"
+      : "custom";
+
+  function applyColorPreferences(nextSub: ChromaSubsampling, nextDepth: ColorBitDepth) {
+    setChromaSubsampling(nextSub);
+    setColorBitDepth(nextDepth);
+    setPreset(nextSub === "444" ? "true_color_office" : "smooth_low_bandwidth");
+    const nextProfile = composeChromaProfile(nextSub, nextDepth);
+    if ((wsConfig.chroma_profile || "auto") !== nextProfile) {
+      patchWorkspaceToggle({ chroma_profile: nextProfile }, true);
+    }
+  }
+
+  function applyComboPreset(id: "office" | "smooth" | "esports" | "cinema") {
+    if (id === "office") {
+      setFpsOption(120);
+      setBitrateOption(0);
+      applyColorPreferences("444", "auto");
+    } else if (id === "smooth") {
+      setFpsOption(60);
+      setBitrateOption(0);
+      applyColorPreferences("420", "auto");
+    } else if (id === "esports") {
+      setFpsOption(144);
+      setBitrateOption(80000);
+      applyColorPreferences("420", "8");
+    } else {
+      setFpsOption(60);
+      setBitrateOption(60000);
+      applyColorPreferences("420", "10");
+    }
+  }
 
   return (
     <div
@@ -3502,7 +3686,7 @@ export default function ConsoleView({
                           {connectProbe?.protocol_line || "正在建立远控连接..."}
                         </span>
                         <span className="fd-dock-metrics fd-mono">
-                          {preset === "smooth_low_bandwidth" ? "60Hz" : "120Hz · 4:4:4"} ·{" "}
+                          {fpsOption}Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
                           <strong>{connectProbe?.percent ?? 0}%</strong>
                           {connectProbe ? ` (${connectProbe.elapsed_ms} ms)` : ""}
                         </span>
@@ -3600,10 +3784,9 @@ export default function ConsoleView({
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
                             : resOption.replace("x", "×")}{" "}
-                          ·{" "}
-                          {preset === "smooth_low_bandwidth"
-                            ? "60Hz 4:2:0"
-                            : "120Hz 4:4:4"}
+                          · {fpsOption}Hz{" "}
+                          {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"}
+                          {colorBitDepth === "auto" ? "" : ` ${colorBitDepth}b`}
                           {currentDevice.os === "windows"
                             ? ` · ${displayModeShortLabel(displayMode)}`
                             : ""}
@@ -3977,7 +4160,13 @@ export default function ConsoleView({
           onClick={() => setDrawer(null)}
         >
           <div
-            className={`fd-drawer ${renderedDrawer === "settings" ? "wide" : ""}`}
+            className={`fd-drawer ${
+              renderedDrawer === "settings"
+                ? "wide"
+                : renderedDrawer === "clipboard"
+                ? "clip-drawer"
+                : ""
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             {renderedDrawer === "settings" && (
@@ -3997,6 +4186,7 @@ export default function ConsoleView({
                   activeId={settingsTab}
                   items={[
                     { id: "stream", label: "显示" },
+                    { id: "appearance", label: "外观" },
                     { id: "input", label: "操控" },
                     { id: "host", label: "本机" },
                     { id: "network", label: "网络" },
@@ -4014,36 +4204,135 @@ export default function ConsoleView({
                   {settingsTab === "stream" && (
                     <>
                       <div className="fd-settings-group">
+                        <span className="fd-settings-group-title">快捷组合</span>
+                        <div className="fd-combo-grid">
+                          <button
+                            type="button"
+                            className={`fd-combo-pill ${
+                              activeComboId === "office" ? "active" : ""
+                            }`}
+                            onClick={() => applyComboPreset("office")}
+                          >
+                            <span className="fd-combo-title">办公原色</span>
+                            <span className="fd-combo-desc">4:4:4 · 120Hz · 自动码率</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fd-combo-pill ${
+                              activeComboId === "smooth" ? "active" : ""
+                            }`}
+                            onClick={() => applyComboPreset("smooth")}
+                          >
+                            <span className="fd-combo-title">省流流畅</span>
+                            <span className="fd-combo-desc">4:2:0 · 60Hz · 弱网省流</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fd-combo-pill ${
+                              activeComboId === "esports" ? "active" : ""
+                            }`}
+                            onClick={() => applyComboPreset("esports")}
+                          >
+                            <span className="fd-combo-title">高刷电竞</span>
+                            <span className="fd-combo-desc">4:2:0 8b · 144Hz · 80M</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fd-combo-pill ${
+                              activeComboId === "cinema" ? "active" : ""
+                            }`}
+                            onClick={() => applyComboPreset("cinema")}
+                          >
+                            <span className="fd-combo-title">影院 10-bit</span>
+                            <span className="fd-combo-desc">4:2:0 10b · 60Hz · 60M</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="fd-settings-group">
                         <span className="fd-settings-group-title">画质与编码</span>
                         <div className="fd-settings-card">
-                          <div className="fd-settings-item">
-                            <div className="fd-settings-copy">
-                              <span>色彩与帧率</span>
-                              <span className="fd-settings-sub">
-                                办公推荐 4:4:4 原生锐利字迹
+                          <div className="fd-settings-item col">
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                              }}
+                            >
+                              <span>刷新率</span>
+                              <span className="fd-settings-sub fd-mono">
+                                {fpsOption} Hz · Win 最高 144 / Mac 最高 120
                               </span>
                             </div>
                             <LiquidTabs
                               size="xs"
-                              ariaLabel="色彩与帧率"
-                              activeId={
-                                preset === "smooth_low_bandwidth"
-                                  ? "smooth_low_bandwidth"
-                                  : "true_color_office"
-                              }
+                              fullWidth
+                              className="fd-mono"
+                              ariaLabel="刷新率"
+                              activeId={String(fpsOption)}
+                              items={[30, 60, 90, 120, 144].map((hz) => ({
+                                id: String(hz),
+                                label: `${hz}`,
+                                title: `${hz} Hz`,
+                              }))}
+                              onSelect={(id) => {
+                                const nextFps = Number(id);
+                                setFpsOption(nextFps);
+                                if (chromaSubsampling === "420" && nextFps >= 120) {
+                                  setPreset("low_latency_gaming");
+                                }
+                              }}
+                            />
+                          </div>
+
+                          <div className="fd-settings-item">
+                            <div className="fd-settings-copy">
+                              <span>色彩采样</span>
+                              <span className="fd-settings-sub">
+                                4:4:4 字迹零彩边；4:2:0 省带宽更易跑满高刷
+                              </span>
+                            </div>
+                            <LiquidTabs
+                              size="xs"
+                              ariaLabel="色彩采样"
+                              activeId={chromaSubsampling}
                               items={[
-                                {
-                                  id: "true_color_office",
-                                  label: "4:4:4 · 120Hz",
-                                  title: "HEVC 10-bit 4:4:4 · 120Hz",
-                                },
-                                {
-                                  id: "smooth_low_bandwidth",
-                                  label: "4:2:0 · 60Hz",
-                                  title: "4:2:0 省流流畅 · 60Hz",
-                                },
+                                { id: "444", label: "4:4:4 原生" },
+                                { id: "420", label: "4:2:0 流畅" },
                               ]}
-                              onSelect={(id) => setPreset(id as QualityPreset)}
+                              onSelect={(id) =>
+                                applyColorPreferences(
+                                  id as ChromaSubsampling,
+                                  colorBitDepth
+                                )
+                              }
+                            />
+                          </div>
+
+                          <div className="fd-settings-item">
+                            <div className="fd-settings-copy">
+                              <span>色深位深</span>
+                              <span className="fd-settings-sub">
+                                10-bit 渐变顺滑无断层，8-bit 硬件兼容性最好
+                              </span>
+                            </div>
+                            <LiquidTabs
+                              size="xs"
+                              ariaLabel="色深位深"
+                              activeId={colorBitDepth}
+                              items={[
+                                { id: "auto", label: "自动", disabled: wsSaving },
+                                { id: "10", label: "10-bit", disabled: wsSaving },
+                                { id: "8", label: "8-bit", disabled: wsSaving },
+                              ]}
+                              onSelect={(id) =>
+                                applyColorPreferences(
+                                  chromaSubsampling,
+                                  id as ColorBitDepth
+                                )
+                              }
                             />
                           </div>
 
@@ -4060,9 +4349,10 @@ export default function ConsoleView({
                               onChange={(e) => setResOption(e.target.value)}
                             >
                               <option value="match">匹配本机</option>
+                              <option value="3840x2160">3840×2160 (4K)</option>
                               <option value="2560x1600">2560×1600</option>
                               <option value="2560x1440">2560×1440 (2K)</option>
-                              <option value="3840x2160">3840×2160 (4K)</option>
+                              <option value="1920x1200">1920×1200</option>
                               <option value="1920x1080">1920×1080</option>
                             </select>
                           </div>
@@ -4084,8 +4374,10 @@ export default function ConsoleView({
                               <option value={160000}>160 Mbps（推荐）</option>
                               <option value={120000}>120 Mbps</option>
                               <option value={80000}>80 Mbps</option>
+                              <option value={60000}>60 Mbps</option>
                               <option value={40000}>40 Mbps</option>
-                              <option value={20000}>20 Mbps</option>
+                              <option value={25000}>25 Mbps</option>
+                              <option value={15000}>15 Mbps（省流）</option>
                             </select>
                           </div>
                         </div>
@@ -4137,31 +4429,6 @@ export default function ConsoleView({
                                     <option value="hevc">HEVC (H.265)</option>
                                     <option value="h264">H.264 (AVC)</option>
                                     <option value="av1">AV1</option>
-                                  </select>
-                                </div>
-
-                                <div className="fd-settings-item">
-                                  <div className="fd-settings-copy">
-                                    <span>色度与位深</span>
-                                    <span className="fd-settings-sub">
-                                      按本机硬件解码能力自动匹配
-                                    </span>
-                                  </div>
-                                  <select
-                                    className="fd-select"
-                                    value={proChroma}
-                                    disabled={wsSaving}
-                                    onChange={(e) =>
-                                      patchWorkspaceToggle({
-                                        chroma_profile: e.target.value,
-                                      })
-                                    }
-                                  >
-                                    <option value="auto">自动</option>
-                                    <option value="444_10">10-bit 4:4:4</option>
-                                    <option value="444_8">8-bit 4:4:4</option>
-                                    <option value="420_10">10-bit 4:2:0</option>
-                                    <option value="420_8">8-bit 4:2:0</option>
                                   </select>
                                 </div>
 
@@ -4241,7 +4508,6 @@ export default function ConsoleView({
                                       onClick={() =>
                                         patchWorkspaceToggle({
                                           preferred_codec: "auto",
-                                          chroma_profile: "auto",
                                           color_full_range: true,
                                           fec_group_size: 4,
                                           vfr_enabled: false,
@@ -4388,6 +4654,158 @@ export default function ConsoleView({
                     </>
                   )}
 
+                  {settingsTab === "appearance" && (
+                    <>
+                      <div className="fd-settings-group">
+                        <span className="fd-settings-group-title">主题模式</span>
+                        <div className="fd-settings-card">
+                          <div className="fd-settings-item">
+                            <div className="fd-settings-copy">
+                              <span>颜色主题</span>
+                              <span className="fd-settings-sub">
+                                主窗口与远控顶栏自动同步
+                              </span>
+                            </div>
+                            <LiquidTabs
+                              size="xs"
+                              ariaLabel="颜色主题"
+                              activeId={themeMode}
+                              items={[
+                                {
+                                  id: "system",
+                                  label: (
+                                    <span className="lg-tab-ic">
+                                      <SunMoon size={12} />
+                                      自动
+                                    </span>
+                                  ),
+                                },
+                                {
+                                  id: "light",
+                                  label: (
+                                    <span className="lg-tab-ic">
+                                      <Sun size={12} />
+                                      浅色
+                                    </span>
+                                  ),
+                                },
+                                {
+                                  id: "dark",
+                                  label: (
+                                    <span className="lg-tab-ic">
+                                      <Moon size={12} />
+                                      深色
+                                    </span>
+                                  ),
+                                },
+                              ]}
+                              onSelect={(id) => onChangeTheme(id as ThemeMode)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="fd-settings-group">
+                        <span className="fd-settings-group-title">个性化强调色</span>
+                        <div className="fd-settings-card">
+                          <div className="fd-settings-item col">
+                            <div className="fd-accent-meta-row">
+                              <span style={{ fontWeight: 520 }}>主题强调色</span>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                <span className="fd-accent-hex-chip fd-mono">
+                                  {resolveAccentHex(accentColor, resolvedTheme)}
+                                </span>
+                                {normalizeAccent(accentColor) !== "blue" && (
+                                  <button
+                                    type="button"
+                                    className="fd-link-reset-btn"
+                                    onClick={() => onChangeAccent("blue")}
+                                  >
+                                    恢复默认
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="fd-accent-grid">
+                              {ACCENT_PRESETS.map((p) => {
+                                const swatchHex =
+                                  resolvedTheme === "dark" ? p.dark : p.light;
+                                const active = normalizeAccent(accentColor) === p.id;
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    title={p.name}
+                                    aria-label={p.name}
+                                    className={`fd-accent-swatch ${active ? "active" : ""}`}
+                                    style={{ background: swatchHex }}
+                                    onClick={() => onChangeAccent(p.id)}
+                                  >
+                                    {active && (
+                                      <Check
+                                        size={13}
+                                        strokeWidth={2.5}
+                                        color={readableAccentFg(swatchHex)}
+                                      />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                              <label
+                                className={`fd-accent-custom ${
+                                  normalizeAccent(accentColor).startsWith("#")
+                                    ? "active"
+                                    : ""
+                                }`}
+                                title="自定义任意色彩"
+                              >
+                                <span
+                                  className="fd-accent-custom-inner"
+                                  style={{
+                                    background: normalizeAccent(accentColor).startsWith("#")
+                                      ? normalizeAccent(accentColor)
+                                      : "var(--bg-surface)",
+                                  }}
+                                />
+                                <input
+                                  type="color"
+                                  aria-label="自定义强调色"
+                                  value={resolveAccentHex(accentColor, resolvedTheme)}
+                                  onChange={(e) => onChangeAccent(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                            <span className="fd-settings-sub">
+                              作用于进入桌面主按钮、开关、选中状态及远控控制中心；支持同步保存。
+                            </span>
+                          </div>
+
+                          <div className="fd-settings-item col">
+                            <span style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                              实时效果预览
+                            </span>
+                            <div className="fd-accent-preview-strip">
+                              <span className="fd-accent-preview-pill">
+                                <span className="fd-accent-preview-dot" />
+                                P2P 直连就绪
+                              </span>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                <span className="fd-btn-sm primary" style={{ pointerEvents: "none" }}>
+                                  进入桌面
+                                </span>
+                                <span
+                                  className="fd-switch on"
+                                  aria-hidden="true"
+                                  style={{ pointerEvents: "none" }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
                   {settingsTab === "input" && (
                     <>
                       <div className="fd-settings-group">
@@ -4428,55 +4846,6 @@ export default function ConsoleView({
                                 { id: "passthrough", label: "物理直通" },
                               ]}
                               onSelect={(id) => setKeymapMode(id as KeymapMode)}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">外观</span>
-                        <div className="fd-settings-card">
-                          <div className="fd-settings-item">
-                            <div className="fd-settings-copy">
-                              <span>颜色主题</span>
-                              <span className="fd-settings-sub">
-                                主窗口与远控顶栏同步
-                              </span>
-                            </div>
-                            <LiquidTabs
-                              size="xs"
-                              ariaLabel="颜色主题"
-                              activeId={themeMode}
-                              items={[
-                                {
-                                  id: "system",
-                                  label: (
-                                    <span className="lg-tab-ic">
-                                      <SunMoon size={12} />
-                                      自动
-                                    </span>
-                                  ),
-                                },
-                                {
-                                  id: "light",
-                                  label: (
-                                    <span className="lg-tab-ic">
-                                      <Sun size={12} />
-                                      浅色
-                                    </span>
-                                  ),
-                                },
-                                {
-                                  id: "dark",
-                                  label: (
-                                    <span className="lg-tab-ic">
-                                      <Moon size={12} />
-                                      深色
-                                    </span>
-                                  ),
-                                },
-                              ]}
-                              onSelect={(id) => onChangeTheme(id as ThemeMode)}
                             />
                           </div>
                         </div>
@@ -5413,76 +5782,163 @@ export default function ConsoleView({
             {renderedDrawer === "clipboard" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">跨机剪贴板同步记录</span>
-                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
-                    <X size={13} />
-                  </button>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                    <span className="fd-drawer-title">剪贴板同步</span>
+                    <span className="fd-clip-count fd-mono">{clipItems.length}</span>
+                  </div>
+                  <div className="fd-clip-head-actions">
+                    {clipItems.length > 0 && (
+                      <button
+                        className="fd-btn-sm"
+                        title="清空本次会话记录"
+                        onClick={clearClipHistory}
+                      >
+                        <Trash2 size={12} />
+                        <span>清空</span>
+                      </button>
+                    )}
+                    <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                      <X size={13} />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="fd-setting-row">
-                  <span>
-                    状态：{clipPaused ? "已暂停同步" : "自动双向同步已开启"}
-                  </span>
-                  <button className="fd-btn-sm" onClick={toggleClipPaused}>
-                    {clipPaused ? <Play size={12} /> : <Pause size={12} />}
-                    <span>{clipPaused ? "恢复" : "暂停"}</span>
-                  </button>
-                </div>
-
-                <div className="fd-list-col">
-                  {clipItems.length === 0 ? (
+                <div className="fd-clip-status-bar">
+                  <div className="fd-clip-status-left">
                     <span
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text-3)",
-                        padding: "10px 4px",
-                      }}
+                      className={`fd-clip-status-dot ${clipPaused ? "paused" : ""}`}
+                    />
+                    <span>{clipPaused ? "同步已暂停" : "双向自动同步已开启"}</span>
+                  </div>
+                  <div className="fd-clip-status-btns">
+                    <button
+                      className="fd-btn-sm"
+                      disabled={clipSyncing}
+                      onClick={syncClipboardNow}
                     >
-                      本次会话暂无同步记录；进入桌面后，本机与远端复制的文字或截图会显示在这里。
-                    </span>
-                  ) : (
-                    clipItems.map((item) => (
-                      <div key={item.id} className="fd-file-row">
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 2,
-                            minWidth: 0,
-                            flex: 1,
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: 6,
-                              fontSize: 11,
-                              color: "var(--text-3)",
-                            }}
-                          >
-                            <span>
-                              {item.direction === "local->remote"
-                                ? "本机 → 远端"
-                                : "远端 → 本机"}
-                            </span>
-                            <span className="fd-mono">
+                      <RefreshCw
+                        size={11.5}
+                        className={clipSyncing ? "fd-spin" : ""}
+                      />
+                      <span>立即同步</span>
+                    </button>
+                    <button className="fd-btn-sm" onClick={toggleClipPaused}>
+                      {clipPaused ? <Play size={11.5} /> : <Pause size={11.5} />}
+                      <span>{clipPaused ? "恢复" : "暂停"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <LiquidTabs
+                  size="xs"
+                  fullWidth
+                  ariaLabel="剪贴板内容筛选"
+                  activeId={clipFilter}
+                  items={[
+                    { id: "all", label: `全部 (${clipItems.length})` },
+                    {
+                      id: "text",
+                      label: `文字 (${
+                        clipItems.filter((i) => i.kind === "text").length
+                      })`,
+                    },
+                    {
+                      id: "image",
+                      label: `图片 (${
+                        clipItems.filter((i) => i.kind === "image").length
+                      })`,
+                    },
+                  ]}
+                  onSelect={(id) =>
+                    setClipFilter(id as "all" | "text" | "image")
+                  }
+                />
+
+                <div className="fd-clip-list">
+                  {(() => {
+                    const visibleItems = clipItems.filter((it) =>
+                      clipFilter === "all" ? true : it.kind === clipFilter
+                    );
+                    if (visibleItems.length === 0) {
+                      return (
+                        <div className="fd-clip-empty">
+                          <ClipboardList size={20} strokeWidth={1.6} />
+                          <div>
+                            {clipItems.length === 0
+                              ? "暂无跨机剪贴板同步记录。远控期间复制文字或截图会自动记录在这里，也可以点击上方「立即同步」手动推送本机剪贴板。"
+                              : "当前筛选条件下暂无记录。"}
+                          </div>
+                        </div>
+                      );
+                    }
+                    return visibleItems.map((item) => {
+                      const isInbound = item.direction === "remote->local";
+                      const kindMeta =
+                        item.kind === "image"
+                          ? item.size_bytes
+                            ? `图片 · ${formatBytes(item.size_bytes)}`
+                            : "图片"
+                          : item.char_count
+                          ? `文字 · ${item.char_count} 字`
+                          : "文字";
+                      return (
+                        <div key={item.id} className="fd-clip-card">
+                          <div className="fd-clip-meta">
+                            <div className="fd-clip-meta-left">
+                              <span
+                                className={`fd-clip-dir ${
+                                  isInbound ? "inbound" : ""
+                                }`}
+                              >
+                                {isInbound ? "远端 → 本机" : "本机 → 远端"}
+                              </span>
+                              <span className="fd-clip-kind fd-mono">
+                                {kindMeta}
+                              </span>
+                            </div>
+                            <span className="fd-clip-time fd-mono">
                               {formatClipTime(item.timestamp)}
                             </span>
                           </div>
-                          <div className="fd-file-name" title={item.preview}>
-                            {item.preview}
+
+                          {item.kind === "image" && item.thumbnail_data_url ? (
+                            <div className="fd-clip-thumb-wrap">
+                              <img
+                                className="fd-clip-thumb"
+                                src={item.thumbnail_data_url}
+                                alt="剪贴板截图"
+                              />
+                            </div>
+                          ) : (
+                            <div className="fd-clip-text">{item.preview}</div>
+                          )}
+
+                          <div className="fd-clip-actions">
+                            <button
+                              type="button"
+                              className="fd-clip-btn"
+                              onClick={() => copyClipItem(item.sha256)}
+                            >
+                              <Copy size={11.5} />
+                              <span>复制到本机</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="fd-clip-btn accent"
+                              onClick={() => resendClipItem(item.sha256)}
+                            >
+                              <Send size={11.5} />
+                              <span>发到远端</span>
+                            </button>
                           </div>
                         </div>
-                        <button
-                          className="fd-btn-sm"
-                          title="再次发送到远端剪贴板"
-                          onClick={() => resendClipItem(item.sha256)}
-                        >
-                          <Send size={12} />
-                        </button>
-                      </div>
-                    ))
-                  )}
+                      );
+                    });
+                  })()}
+                </div>
+
+                <div className="fd-clip-foot">
+                  仅保存在本机内存（最多 24 条），退出应用自动清除
                 </div>
               </>
             )}

@@ -277,6 +277,9 @@ pub struct WorkspaceConfig {
     /// Variable framerate on idle desktop to save encoder power & bandwidth.
     #[serde(default)]
     pub vfr_enabled: bool,
+    /// Personalized UI accent preset ID (`"blue"`, `"indigo"`, etc.) or `#RRGGBB` hex.
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
 }
 
 impl Default for WorkspaceConfig {
@@ -307,8 +310,13 @@ impl Default for WorkspaceConfig {
             color_full_range: true,
             fec_group_size: default_fec_group_size(),
             vfr_enabled: false,
+            accent_color: default_accent_color(),
         }
     }
+}
+
+fn default_accent_color() -> String {
+    "blue".into()
 }
 
 fn default_auto_string() -> String {
@@ -618,6 +626,7 @@ mod tests {
         assert_eq!(ws.fec_group_size, 4);
         assert!(!ws.vfr_enabled);
         assert!(ws.peer_aliases.is_empty());
+        assert_eq!(ws.accent_color, "blue");
 
         let ws_alias: WorkspaceConfig = serde_json::from_str(
             r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,

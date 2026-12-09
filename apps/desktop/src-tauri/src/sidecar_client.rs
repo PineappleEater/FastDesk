@@ -309,6 +309,9 @@ pub struct ClipHistoryEntry {
     pub preview: String,
     pub sha256: String,
     pub timestamp: String,
+    pub size_bytes: usize,
+    pub char_count: Option<usize>,
+    pub thumbnail_data_url: Option<String>,
     #[serde(skip)]
     pub full_payload: Option<ClipboardPayload>,
 }
@@ -318,20 +321,27 @@ pub(crate) fn record_clip_history(
     direction: &str,
     payload: &ClipboardPayload,
 ) -> bool {
-    let preview = match payload.kind.as_str() {
+    let (preview, size_bytes, char_count, thumbnail_data_url) = match payload.kind.as_str() {
         "text" => {
-            let txt = payload.text.as_deref().unwrap_or("").trim();
-            let mut s: String = txt.chars().take(110).collect();
-            if txt.chars().count() > 110 {
+            let raw_txt = payload.text.as_deref().unwrap_or("");
+            let trimmed = raw_txt.trim();
+            let chars = raw_txt.chars().count();
+            let mut s: String = trimmed.chars().take(240).collect();
+            if trimmed.chars().count() > 240 {
                 s.push('…');
             }
-            s.replace('\n', " ")
+            (s.replace('\r', ""), raw_txt.len(), Some(chars), None)
         }
         "image" => {
-            let kb = payload.png_base64.as_ref().map(|b| (b.len() * 3) / 4 / 1024).unwrap_or(0);
-            format!("[截图 / 图片 · ~{kb} KB]")
+            let b64_opt = payload.png_base64.as_deref();
+            let est_bytes = b64_opt.map(|b| (b.len() * 3) / 4).unwrap_or(0);
+            let kb = (est_bytes / 1024).max(1);
+            let thumb = b64_opt
+                .filter(|b| !b.is_empty() && b.len() <= 1_500_000)
+                .map(|b| format!("data:image/png;base64,{b}"));
+            (format!("截图 · ~{kb} KB"), est_bytes, None, thumb)
         }
-        _ => "[剪贴板内容]".into(),
+        _ => ("[剪贴板内容]".into(), 0, None, None),
     };
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -351,10 +361,13 @@ pub(crate) fn record_clip_history(
                 preview,
                 sha256: payload.sha256.clone(),
                 timestamp: ts_ms.to_string(),
+                size_bytes,
+                char_count,
+                thumbnail_data_url,
                 full_payload: Some(payload.clone()),
             },
         );
-        g.truncate(12);
+        g.truncate(24);
         return true;
     }
     false

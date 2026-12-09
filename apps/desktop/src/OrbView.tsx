@@ -1452,6 +1452,21 @@ export default function OrbView() {
   })();
   const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms}ms` : "--ms";
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
+  const activeBitDepth: "auto" | "10" | "8" = chromaProfile.endsWith("_10")
+    ? "10"
+    : chromaProfile.endsWith("_8")
+    ? "8"
+    : "auto";
+
+  function composeOrbChromaProfile(
+    sub444: boolean,
+    depth: "auto" | "10" | "8"
+  ): string {
+    if (depth === "10") return sub444 ? "444_10" : "420_10";
+    if (depth === "8") return sub444 ? "444_8" : "420_8";
+    return "auto";
+  }
+
   const proCodecTag = (() => {
     const chromaRaw = (tel?.chroma || "").toUpperCase();
     const codecPart =
@@ -2265,31 +2280,67 @@ export default function OrbView() {
                 <div className="cc-section-label">色彩采样</div>
                 <button
                   className="cc-item"
-                  onClick={() => applyStreamReconfigure({ chroma: true })}
+                  onClick={() =>
+                    applyStreamReconfigure({
+                      chroma: true,
+                      chromaProfileVal: composeOrbChromaProfile(true, activeBitDepth),
+                    })
+                  }
                 >
-                  <span>4:4:4 原生色度 (10-bit)</span>
+                  <span>4:4:4 原生锐利</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
-                  onClick={() => applyStreamReconfigure({ chroma: false })}
+                  onClick={() =>
+                    applyStreamReconfigure({
+                      chroma: false,
+                      chromaProfileVal: composeOrbChromaProfile(false, activeBitDepth),
+                    })
+                  }
                 >
-                  <span>4:2:0 标准色度</span>
+                  <span>4:2:0 标准流畅</span>
                   {!chroma444 && <Check size={13.5} />}
                 </button>
 
-                <div className="cc-divider" />
-                <div className="cc-section-label">刷新率</div>
+                <div className="cc-section-label">色深位深</div>
                 <div className="cc-lg-wrap">
                   <LiquidTabs
-                    size="sm"
+                    size="xs"
+                    fullWidth
+                    className="cc-lg-tabs"
+                    ariaLabel="色深位深"
+                    activeId={activeBitDepth}
+                    items={[
+                      { id: "auto", label: "自动", disabled: reconfiguring },
+                      { id: "10", label: "10-bit", disabled: reconfiguring },
+                      { id: "8", label: "8-bit", disabled: reconfiguring },
+                    ]}
+                    onSelect={(id) =>
+                      applyStreamReconfigure({
+                        chroma: chroma444,
+                        chromaProfileVal: composeOrbChromaProfile(
+                          chroma444,
+                          id as "auto" | "10" | "8"
+                        ),
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="cc-divider" />
+                <div className="cc-section-label">刷新率 (Hz)</div>
+                <div className="cc-lg-wrap">
+                  <LiquidTabs
+                    size="xs"
                     fullWidth
                     className="cc-lg-tabs fd-mono"
                     ariaLabel="刷新率"
                     activeId={String(fps)}
-                    items={[120, 60, 30].map((hz) => ({
+                    items={[30, 60, 90, 120, 144].map((hz) => ({
                       id: String(hz),
-                      label: `${hz} Hz`,
+                      label: `${hz}`,
+                      title: `${hz} Hz`,
                       disabled: reconfiguring,
                     }))}
                     onSelect={(id) => applyStreamReconfigure({ fpsVal: Number(id) })}
@@ -2298,24 +2349,31 @@ export default function OrbView() {
 
                 <div className="cc-divider" />
                 <div className="cc-section-label">码率上限</div>
-                <div className="cc-lg-wrap">
-                  <LiquidTabs
-                    size="xs"
-                    fullWidth
-                    className="cc-lg-tabs fd-mono"
-                    ariaLabel="码率上限"
-                    activeId={String(bitrateKbps)}
-                    items={[
-                      { id: "0", label: "自动", disabled: reconfiguring },
-                      { id: "40000", label: "40M", disabled: reconfiguring },
-                      { id: "80000", label: "80M", disabled: reconfiguring },
-                      { id: "160000", label: "160M", disabled: reconfiguring },
-                      { id: "200000", label: "200M", disabled: reconfiguring },
-                    ]}
-                    onSelect={(id) =>
-                      applyStreamReconfigure({ bitrateVal: Number(id) })
-                    }
-                  />
+                <div className="cc-bitrate-grid fd-mono">
+                  {[
+                    { id: 0, label: "自动" },
+                    { id: 20000, label: "20M" },
+                    { id: 40000, label: "40M" },
+                    { id: 60000, label: "60M" },
+                    { id: 80000, label: "80M" },
+                    { id: 120000, label: "120M" },
+                    { id: 160000, label: "160M" },
+                    { id: 200000, label: "200M" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={reconfiguring}
+                      className={`cc-bitrate-pill ${
+                        bitrateKbps === opt.id ? "active" : ""
+                      }`}
+                      onClick={() =>
+                        applyStreamReconfigure({ bitrateVal: opt.id })
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="cc-divider" />
@@ -2396,26 +2454,6 @@ export default function OrbView() {
                             applyStreamReconfigure({ preferredCodecVal: id })
                           }
                         />
-                      </div>
-
-                      <div className="cc-pro-row">
-                        <span className="cc-pro-label">色度位深</span>
-                        <select
-                          className="cc-pro-select fd-mono"
-                          value={chromaProfile}
-                          disabled={reconfiguring}
-                          onChange={(e) =>
-                            applyStreamReconfigure({
-                              chromaProfileVal: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="auto">自动</option>
-                          <option value="444_10">4:4:4 10b</option>
-                          <option value="444_8">4:4:4 8b</option>
-                          <option value="420_10">4:2:0 10b</option>
-                          <option value="420_8">4:2:0 8b</option>
-                        </select>
                       </div>
 
                       <div className="cc-pro-row">
