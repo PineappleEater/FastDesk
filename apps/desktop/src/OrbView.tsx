@@ -1492,6 +1492,8 @@ export default function OrbView() {
       className={`stream-topbar ${
         isFs
           ? `fs-capsule ${fsCapsuleVisible ? "fs-shown" : "fs-hidden"}`
+          : isMacClient
+          ? "mac-windowed"
           : ""
       }`}
       onMouseEnter={

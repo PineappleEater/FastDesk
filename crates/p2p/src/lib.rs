@@ -5,7 +5,7 @@ use crate::rendezvous::{announce_self_via, fetch_workspace_peers_via};
 use crate::tunnel::{
     inspect_connection_path, read_windows_service_host_endpoint_id, spawn_host_acceptor_full,
     CoreConnDispatcher, DialedCoreConnection, HostTunnelConfig, NodeOptions, P2pNode,
-    PrewarmedTunnel, TunnelBridge, TunnelDialMode,
+    PrewarmedTunnel, TunnelBridge, TunnelDialMode, TunnelPathStatus,
 };
 use fastdesk_proto::{
     DeviceAnnouncement, OsKind, PeerDevice, RouteCandidate, RouteKind, WorkspaceConfig,
@@ -860,6 +860,83 @@ impl P2pRuntime {
         .await
     }
 
+    /// Verify peer liveness via an active 1-RTT Sidecar health probe when reusing a cached
+    /// prewarm connection, or fall back to a fresh dial. Never trusts cached QUIC liveness alone.
+    pub async fn probe_peer_liveness(
+        &self,
+        endpoint_id: &str,
+        sidecar_port: u16,
+    ) -> Option<TunnelPathStatus> {
+        let ep_clean = endpoint_id.trim().to_string();
+        if ep_clean.is_empty() {
+            return None;
+        }
+        let cached_hit = {
+            let mut cache = self.prewarm_cache.lock().await;
+            let now = Instant::now();
+            let mut expired = Vec::new();
+            for (k, (entry, ts)) in cache.iter() {
+                if now.duration_since(*ts) >= Duration::from_secs(25)
+                    || entry.conn.close_reason().is_some()
+                {
+                    expired.push(k.clone());
+                }
+            }
+            for k in expired {
+                if let Some((old, _)) = cache.remove(&k) {
+                    old.close();
+                }
+            }
+            cache.remove(&ep_clean).map(|(pw, _)| pw)
+        };
+        if let Some(mut pw) = cached_hit {
+            if pw
+                .probe_sidecar_health(sidecar_port, Duration::from_millis(1200))
+                .await
+            {
+                pw.status = inspect_connection_path(&pw.conn);
+                let st = pw.status.clone();
+                if !st.is_relay {
+                    self.store_prewarmed_tunnel(pw).await;
+                } else {
+                    pw.close();
+                }
+                return Some(st);
+            }
+            pw.close();
+        }
+
+        let cfg = self.cfg.lock().await.clone();
+        let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+            return None;
+        };
+        let (direct_addrs, relay_url) = self.peer_dial_hints(&ep_clean).await;
+        match tokio::time::timeout(
+            Duration::from_millis(3500),
+            TunnelBridge::prewarm_connect(
+                &self.node,
+                &ep_clean,
+                &direct_addrs,
+                relay_url.as_deref(),
+                &keys.auth_key,
+                TunnelDialMode::Auto,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(pw)) => {
+                let st = pw.status.clone();
+                if !st.is_relay {
+                    self.store_prewarmed_tunnel(pw).await;
+                } else {
+                    pw.close();
+                }
+                Some(st)
+            }
+            _ => None,
+        }
+    }
+
     /// Dial a peer directly over `CORE_ALPN` (`fastdesk-core/1`) reusing discovered LAN/WAN
     /// direct addresses and custom relay configuration.
     pub async fn connect_core_for_peer(
@@ -968,9 +1045,19 @@ impl P2pRuntime {
     }
 
     pub async fn drop_tunnel_for_peer(&self, endpoint_id: &str) {
-        let old = self.tunnels.lock().await.remove(endpoint_id);
+        let ep_clean = endpoint_id.trim();
+        let old = self.tunnels.lock().await.remove(ep_clean);
         if let Some(old_br) = old {
             old_br.close().await;
+        }
+        let cached = self
+            .prewarm_cache
+            .lock()
+            .await
+            .remove(ep_clean)
+            .map(|(pw, _)| pw);
+        if let Some(old_pw) = cached {
+            old_pw.close();
         }
     }
 

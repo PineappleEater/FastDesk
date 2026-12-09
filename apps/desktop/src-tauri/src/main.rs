@@ -590,6 +590,15 @@ fn is_peer_probe_fresh(norm_name: &str, max_age: Duration) -> bool {
         .unwrap_or(false)
 }
 
+fn invalidate_peer_probe_time(norm_name: &str) {
+    if let Ok(mut map) = PEER_PROBE_TIMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.remove(norm_name);
+    }
+}
+
 fn is_loopback_target(raw: &str) -> bool {
     let clean = raw.trim().trim_matches(&['[', ']'][..]);
     if clean.eq_ignore_ascii_case("localhost") {
@@ -2559,22 +2568,9 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     }
                     rt_c.drop_tunnel_for_peer(&ep_owned).await;
                 }
-                match tokio::time::timeout(
-                    Duration::from_millis(3500),
-                    rt_c.prewarm_tunnel_for_peer(&ep_owned, TunnelDialMode::Auto),
-                )
-                .await
-                {
-                    Ok(Ok(pw)) => {
-                        let st = pw.status.clone();
-                        if !st.is_relay {
-                            rt_c.store_prewarmed_tunnel(pw).await;
-                        } else {
-                            pw.close();
-                        }
-                        (idx, lan_verified, ts_verified, LivenessOutcome::Online(st))
-                    }
-                    _ => (idx, lan_verified, ts_verified, LivenessOutcome::Offline),
+                match rt_c.probe_peer_liveness(&ep_owned, sport).await {
+                    Some(st) => (idx, lan_verified, ts_verified, LivenessOutcome::Online(st)),
+                    None => (idx, lan_verified, ts_verified, LivenessOutcome::Offline),
                 }
             });
         }
@@ -5317,6 +5313,14 @@ async fn teardown_active_session_locked(
     }
 
     if let Some(m) = meta_opt {
+        let ended_peer_name = m.peer_name.clone();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let core_ep_id = m.core.as_ref().map(|c| c.host_ep_id.clone());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let core_ep_id: Option<String> = None;
+        let bridge_ep_id = m._bridge.as_ref().map(|b| b.host_endpoint_id.clone());
+        let ended_ep_id = bridge_ep_id.or(core_ep_id);
+
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(core_sess) = m.core {
             core_sess.stop.store(true, Ordering::SeqCst);
@@ -5343,12 +5347,18 @@ async fn teardown_active_session_locked(
                 .await;
         }
         if let Some(br) = m._bridge {
-            let ep = br.host_endpoint_id.clone();
             br.close().await;
+        }
+        if let Some(ref ep) = ended_ep_id {
             if let Some(rt) = state.p2p.lock().await.clone() {
-                rt.drop_tunnel_for_peer(&ep).await;
+                rt.drop_tunnel_for_peer(ep).await;
             }
         }
+        invalidate_peer_probe_time(&ended_peer_name.to_lowercase());
+        let _ = app.emit(
+            "fastdesk-session-ended",
+            json!({ "peer_name": ended_peer_name }),
+        );
     }
 }
 

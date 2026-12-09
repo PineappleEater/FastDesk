@@ -667,8 +667,20 @@ mod tests {
         let too_big = vec![b'a'; MAX_TEXT_BYTES + 1];
         assert!(ClipboardRaw::from_parts(CLIP_KIND_TEXT, too_big, None).is_err());
 
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         assert!(clipboard_change_seq().is_some());
+
+        #[cfg(target_os = "windows")]
+        {
+            // In headless CI / Session 0 SSH without an interactive desktop, Win32
+            // GetClipboardSequenceNumber() returns 0 which intentionally maps to None.
+            let seq = clipboard_change_seq();
+            if let Some(v) = seq {
+                assert!(v > 0);
+            } else {
+                assert_eq!(unsafe { win_clip_ffi::GetClipboardSequenceNumber() }, 0);
+            }
+        }
     }
 
     #[test]

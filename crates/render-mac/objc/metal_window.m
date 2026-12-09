@@ -69,6 +69,39 @@ static void fd_ensure_orb_accepts_first_mouse(NSWindow *orb) {
     fd_patch_view_hierarchy_first_mouse(orb.contentView);
 }
 
+@interface FastDeskTopBarBgView : NSVisualEffectView {
+    NSView *_bottomBorder;
+}
+- (void)applyDarkMode:(BOOL)isDark;
+@end
+
+@implementation FastDeskTopBarBgView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.material = NSVisualEffectMaterialHeaderView;
+        self.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        self.state = NSVisualEffectStateActive;
+        self.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        _bottomBorder = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, frameRect.size.width, 1.0)];
+        _bottomBorder.wantsLayer = YES;
+        _bottomBorder.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+        [self addSubview:_bottomBorder];
+        [self applyDarkMode:NO];
+    }
+    return self;
+}
+- (BOOL)mouseDownCanMoveWindow { return YES; }
+- (void)applyDarkMode:(BOOL)isDark {
+    if (!_bottomBorder.layer) {
+        _bottomBorder.wantsLayer = YES;
+    }
+    _bottomBorder.layer.backgroundColor = isDark
+        ? [NSColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.09].CGColor
+        : [NSColor colorWithRed:0.059 green:0.090 blue:0.165 alpha:0.08].CGColor;
+}
+@end
+
 @interface FastDeskStreamWindow : NSWindow
 @property (nonatomic) BOOL backgroundProbeMode;
 @end
@@ -347,6 +380,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
 @interface FastDeskWindowController : NSObject <NSWindowDelegate> {
 @public
     NSWindow *_streamWindow;
+    FastDeskTopBarBgView *_topBarBgView;
     FastDeskMetalView *_metalView;
     __weak NSWindow *_orbWindow;
     os_unfair_lock _statsLock;
@@ -443,6 +477,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 
 - (AVSampleBufferDisplayLayer *)videoDisplayLayer { return _videoLayer; }
 
@@ -1264,8 +1299,15 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
             ? [NSColor colorWithRed:0.110 green:0.114 blue:0.129 alpha:1.0]
             : [NSColor whiteColor]);
     win.backgroundColor = bg;
-    if (isStreamWindow && win.contentView.layer) {
-        win.contentView.layer.backgroundColor = bg.CGColor;
+    if (isStreamWindow && win.contentView) {
+        if (win.contentView.layer) {
+            win.contentView.layer.backgroundColor = bg.CGColor;
+        }
+        for (NSView *sub in win.contentView.subviews) {
+            if ([sub isKindOfClass:[FastDeskTopBarBgView class]]) {
+                [(FastDeskTopBarBgView *)sub applyDarkMode:isDark];
+            }
+        }
     }
 }
 
@@ -1730,6 +1772,8 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         [self notifyOrbStateFullscreen:YES visible:(_fsPinTopBar ? YES : NO) force:YES];
 
         win.styleMask = NSWindowStyleMaskBorderless;
+        win.movableByWindowBackground = NO;
+        if (_topBarBgView) _topBarBgView.hidden = YES;
         win.backgroundColor = [NSColor blackColor];
         if (win.contentView.layer) {
             win.contentView.layer.backgroundColor = [NSColor blackColor].CGColor;
@@ -1787,6 +1831,8 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
                           NSWindowStyleMaskFullSizeContentView;
             w.titleVisibility = NSWindowTitleHidden;
             w.titlebarAppearsTransparent = YES;
+            w.movableByWindowBackground = YES;
+            if (s->_topBarBgView) s->_topBarBgView.hidden = NO;
             w.acceptsMouseMovedEvents = YES;
             NSButton *zoomBtn = [w standardWindowButton:NSWindowZoomButton];
             if (zoomBtn) {
@@ -1835,6 +1881,12 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     CGFloat metalH = _isFullScreen
         ? MAX(100.0, contentBounds.size.height - notchTop)
         : MAX(100.0, contentBounds.size.height - kTopBarHeight);
+    if (_topBarBgView) {
+        _topBarBgView.hidden = _isFullScreen ? YES : NO;
+        if (!_isFullScreen) {
+            _topBarBgView.frame = NSMakeRect(0.0, contentBounds.size.height - kTopBarHeight, contentBounds.size.width, kTopBarHeight);
+        }
+    }
     if (_metalView) {
         _metalView.frame = NSMakeRect(0, 0, contentBounds.size.width, metalH);
     }
@@ -2148,6 +2200,7 @@ void *fastdesk_mac_open_stream(const char *title,
         win.minSize = NSMakeSize(520.0, 340.0);
         win.titleVisibility = NSWindowTitleHidden;
         win.titlebarAppearsTransparent = YES;
+        win.movableByWindowBackground = YES;
         win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         win.backgroundColor = [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0];
         win.releasedWhenClosed = NO;
@@ -2169,6 +2222,10 @@ void *fastdesk_mac_open_stream(const char *title,
         root.wantsLayer = YES;
         root.layer.backgroundColor = [NSColor colorWithRed:0.906 green:0.914 blue:0.929 alpha:1.0].CGColor;
 
+        FastDeskTopBarBgView *topBarBg = [[FastDeskTopBarBgView alloc]
+            initWithFrame:NSMakeRect(0.0, root.bounds.size.height - kTopBarHeight, root.bounds.size.width, kTopBarHeight)];
+        [root addSubview:topBarBg];
+
         NSRect metalRect = NSMakeRect(0, 0, root.bounds.size.width, MAX(100.0, root.bounds.size.height - kTopBarHeight));
         FastDeskMetalView *mv = [[FastDeskMetalView alloc] initWithFrame:metalRect];
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -2180,6 +2237,7 @@ void *fastdesk_mac_open_stream(const char *title,
 
         os_unfair_lock_lock(&ctrl->_statsLock);
         ctrl->_streamWindow = win;
+        ctrl->_topBarBgView = topBarBg;
         ctrl->_metalView = mv;
         bool initHudVis = ctrl->_hudVisible;
         float initHudOp = ctrl->_hudOpacity;

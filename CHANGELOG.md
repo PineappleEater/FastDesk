@@ -2,6 +2,15 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.4] - 2026-12-10
+
+### Fixed
+- **macOS Stream Window Top-Right Rounded Corner**:
+  - Added a full-width native `NSVisualEffectView` header backdrop (`FastDeskTopBarBgView`) inside `FastDeskStreamWindow` (`crates/render-mac/objc/metal_window.m`) and made the child macOS windowed `.stream-topbar.mac-windowed` transparent so AppKit / WindowServer natively clips both top corners with the exact OS squircle curve.
+- **Accurate Offline Status & Responsive Auto-Refresh**:
+  - Added `PrewarmedTunnel::probe_sidecar_health` and `P2pRuntime::probe_peer_liveness` so peer discovery actively probes cached QUIC tunnels with a 1-RTT `/v1/health` check instead of returning zombie cached connections, and ensured `drop_tunnel_for_peer` evicts `prewarm_cache` entries as well.
+  - Cleared peer tunnel/probe caches and emitted `fastdesk-session-ended` on session teardown (`teardown_active_session_locked`), triggering an immediate forced device refresh in `ConsoleView` upon exiting remote control, alongside tighter idle (8s), focus/visibility (3s), and network-online auto-refreshes with single-flight coalescing.
+
 ## [0.3.3] - 2026-12-10
 
 ### Added

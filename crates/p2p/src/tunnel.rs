@@ -2124,7 +2124,42 @@ pub struct PrewarmedTunnel {
     activated: bool,
 }
 
+pub(crate) fn is_http_200_health_response(buf: &[u8]) -> bool {
+    buf.starts_with(b"HTTP/1.1 200") || buf.starts_with(b"HTTP/1.0 200")
+}
+
 impl PrewarmedTunnel {
+    /// Actively verify over the existing QUIC connection that the remote peer and its
+    /// Sidecar `/v1/health` endpoint respond within `timeout` (1 RTT when alive).
+    pub async fn probe_sidecar_health(&self, sidecar_port: u16, timeout: Duration) -> bool {
+        if sidecar_port == 0 || self.conn.close_reason().is_some() {
+            return false;
+        }
+        let res = tokio::time::timeout(timeout, async {
+            let (mut tx, mut rx) = self.conn.open_bi().await.ok()?;
+            let port_bytes = sidecar_port.to_be_bytes();
+            let mut req = Vec::with_capacity(68);
+            req.extend_from_slice(&[MAGIC_AUTH_REQ, KIND_TCP_PROXY, port_bytes[0], port_bytes[1]]);
+            req.extend_from_slice(
+                b"GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+            tx.write_all(&req).await.ok()?;
+            let _ = tx.finish();
+
+            let mut buf = [0u8; 64];
+            let mut read_len = 0usize;
+            while read_len < 12 {
+                match rx.read(&mut buf[read_len..]).await {
+                    Ok(Some(n)) if n > 0 => read_len += n,
+                    _ => break,
+                }
+            }
+            Some(is_http_200_health_response(&buf[..read_len]))
+        })
+        .await;
+        matches!(res, Ok(Some(true)))
+    }
+
     pub fn close(mut self) {
         self.activated = true;
         self.conn.close(0u32.into(), b"prewarm_cancelled");
@@ -2983,7 +3018,17 @@ mod tests {
         let out_range = String::from_utf8(rewrite_rtsp_header_block(setup_range, &map)).unwrap();
         assert!(out_range.contains("server_port=54103-54104;source=127.0.0.1"));
 
-        let http_resp = b"HTTP/1.1 200 OK\r\nTransport: server_port=37998\r\n\r\n";
+        let http_resp = b"HTTP/1.0 200 OK\r\nTransport: server_port=37998\r\n\r\n";
         assert_eq!(rewrite_rtsp_header_block(http_resp, &map), http_resp);
+    }
+
+    #[test]
+    fn http_200_health_response_validation() {
+        assert!(is_http_200_health_response(b"HTTP/1.1 200 OK\r\n"));
+        assert!(is_http_200_health_response(b"HTTP/1.0 200 OK\r\n"));
+        assert!(!is_http_200_health_response(b"HTTP/1.1 500 Error\r\n"));
+        assert!(!is_http_200_health_response(b"HTTP/1.1 403"));
+        assert!(!is_http_200_health_response(b""));
+        assert!(!is_http_200_health_response(b"garbage"));
     }
 }

@@ -2082,6 +2082,15 @@ select {
   gap: 8px;
 }
 
+.stream-topbar.mac-windowed {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: none;
+  box-shadow: none;
+  padding-right: 11px;
+}
+
 .fs-capsule-hitwrap {
   width: fit-content;
   margin: 0 auto;

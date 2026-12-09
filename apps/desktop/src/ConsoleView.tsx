@@ -773,14 +773,29 @@ export default function ConsoleView({
     };
   }, [initialLoading]);
 
-  const refreshDevicesRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
+  const refreshDevicesRef = useRef<(silent?: boolean, force?: boolean) => Promise<void>>(
+    async () => {}
+  );
+  const refreshInFlightRef = useRef(false);
+  const pendingForceRefreshRef = useRef(false);
+  const telemetryActiveRef = useRef(false);
+  const lastSessionEndRefreshTsRef = useRef(0);
   const connectingRef = useRef(false);
   const lastAutoRefreshTsRef = useRef(0);
   const previewRefreshTsRef = useRef<Record<string, number>>({});
   connectingRef.current = connecting;
 
-  async function refreshDevices(silent = false) {
+  async function refreshDevices(silent = false, force = false) {
+    if (refreshInFlightRef.current) {
+      if (force) {
+        pendingForceRefreshRef.current = true;
+      }
+      if (silent || force) {
+        return;
+      }
+    }
     const seq = ++refreshSeqRef.current;
+    refreshInFlightRef.current = true;
     if (!silent) {
       setRefreshingNodes(true);
     }
@@ -841,8 +856,16 @@ export default function ConsoleView({
         }
       }
     } finally {
-      if (seq === refreshSeqRef.current && !silent) {
-        setRefreshingNodes(false);
+      if (seq === refreshSeqRef.current) {
+        refreshInFlightRef.current = false;
+        lastAutoRefreshTsRef.current = Date.now();
+        if (!silent) {
+          setRefreshingNodes(false);
+        }
+        if (pendingForceRefreshRef.current) {
+          pendingForceRefreshRef.current = false;
+          refreshDevicesRef.current(true, true).catch(() => {});
+        }
       }
     }
   }
@@ -1126,6 +1149,24 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    const triggerSessionEndRefresh = () => {
+      const now = Date.now();
+      if (now - lastSessionEndRefreshTsRef.current < 1500) return;
+      lastSessionEndRefreshTsRef.current = now;
+      lastAutoRefreshTsRef.current = now;
+      refreshDevicesRef.current(true, true).catch(() => {});
+      refreshLocalHostStatus();
+    };
+
+    let unlistenSessionEnded: (() => void) | null = null;
+    listen("fastdesk-session-ended", () => {
+      triggerSessionEndRefresh();
+    })
+      .then((fn) => {
+        unlistenSessionEnded = fn;
+      })
+      .catch(() => {});
+
     const bgCheckTimer = setTimeout(() => {
       checkAppUpdate(false);
     }, 2200);
@@ -1134,32 +1175,53 @@ export default function ConsoleView({
       try {
         const res = await invoke<StreamTelemetry>("get_stream_telemetry");
         setTelemetry(res);
+        const nowActive = Boolean(res?.active);
+        const wasActive = telemetryActiveRef.current;
+        telemetryActiveRef.current = nowActive;
+        if (wasActive && !nowActive) {
+          triggerSessionEndRefresh();
+        }
       } catch {
         // ignore outside tauri
       }
     }, 600);
 
     const idlePeerRefresh = window.setInterval(() => {
-      if (document.hidden || connectingRef.current) return;
+      if (document.hidden || connectingRef.current || telemetryActiveRef.current) return;
       const now = Date.now();
-      if (now - lastAutoRefreshTsRef.current < 15000) return;
+      if (now - lastAutoRefreshTsRef.current < 6500) return;
       lastAutoRefreshTsRef.current = now;
       refreshDevicesRef.current(true).catch(() => {});
-    }, 18000);
+    }, 8000);
 
     const onFocusRefresh = () => {
-      if (document.hidden || connectingRef.current) return;
+      if (document.hidden || connectingRef.current || telemetryActiveRef.current) return;
       const now = Date.now();
-      if (now - lastAutoRefreshTsRef.current < 8000) return;
+      if (now - lastAutoRefreshTsRef.current < 3000) return;
       lastAutoRefreshTsRef.current = now;
       refreshDevicesRef.current(true).catch(() => {});
     };
+    const onVisibilityRefresh = () => {
+      if (!document.hidden) {
+        onFocusRefresh();
+      }
+    };
+    const onOnlineRefresh = () => {
+      if (connectingRef.current) return;
+      lastAutoRefreshTsRef.current = Date.now();
+      refreshDevicesRef.current(true, true).catch(() => {});
+      refreshLocalHostStatus();
+    };
     window.addEventListener("focus", onFocusRefresh);
+    document.addEventListener("visibilitychange", onVisibilityRefresh);
+    window.addEventListener("online", onOnlineRefresh);
 
     return () => {
       clearInterval(t);
       window.clearInterval(idlePeerRefresh);
       window.removeEventListener("focus", onFocusRefresh);
+      document.removeEventListener("visibilitychange", onVisibilityRefresh);
+      window.removeEventListener("online", onOnlineRefresh);
       clearTimeout(bgCheckTimer);
       if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
       if (latencyBadgeTimer.current) window.clearTimeout(latencyBadgeTimer.current);
@@ -1169,6 +1231,7 @@ export default function ConsoleView({
       if (unlistenAutoSwitch) unlistenAutoSwitch();
       if (unlistenAutostart) unlistenAutostart();
       if (unlistenClipUpdated) unlistenClipUpdated();
+      if (unlistenSessionEnded) unlistenSessionEnded();
     };
   }, []);
 
