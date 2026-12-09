@@ -39,7 +39,7 @@ jobs:
       - name: Install native dependencies & moonlight-common-c
         run: |
           brew install openssl@3 opus cmake
-          git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+          bash scripts/setup-deps.sh
       - name: Build desktop frontend placeholder
         working-directory: apps/desktop
         run: npm ci && npm run build
@@ -60,7 +60,7 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Clone moonlight-common-c
         shell: bash
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
         with:
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - name: Install XcodeGen
         run: brew install xcodegen
       - uses: dtolnay/rust-toolchain@stable
@@ -150,7 +150,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android

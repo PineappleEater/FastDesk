@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: bash scripts/setup-deps.sh || git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - name: Install OpenSSL 3 & Opus static libs
         run: brew install openssl@3 opus
       - uses: actions/setup-node@v4
@@ -64,7 +64,7 @@ jobs:
             exit 0
           fi
           VER="${FASTDESK_VERSION#v}"
-          VER="${VER:-0.2.10}"
+          VER="${VER:-0.3.0}"
           ARCH="$(uname -m)"
           DMG_PATH="dist-release/FastDesk_${VER}_${ARCH}.dmg"
           EVERGREEN_DMG="dist-release/FastDesk-macOS-${ARCH}.dmg"
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
         shell: bash
-        run: git clone --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
         with:
@@ -169,7 +169,7 @@ jobs:
             choco install innosetup -y
           }
           $appVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if (-not $appVer) { $appVer = "0.2.10" }
+          if (-not $appVer) { $appVer = "0.3.0" }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$appVer" installers\windows\FastDesk-Setup.iss
           $exe = Get-ChildItem dist-release\FastDesk-Setup-*-x64.exe | Select-Object -First 1
           if ($exe) {
@@ -204,7 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -244,7 +244,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone moonlight-common-c
-        run: git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+        run: bash scripts/setup-deps.sh
       - name: Install XcodeGen
         run: brew install xcodegen
       - uses: dtolnay/rust-toolchain@stable

@@ -67,7 +67,7 @@ apps/mobile/
 Clone `moonlight-common-c` once at the repository root (no OpenSSL required — `src/ml_crypto.rs` and `src/ml_client.rs` implement all crypto and mTLS in pure Rust), then run all unit, mTLS, HTTP integration, and end-to-end `iroh` loopback tunnel tests:
 
 ```bash
-git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+bash scripts/setup-deps.sh
 cd apps/mobile/rust-core
 RUSTFLAGS="-D warnings" cargo test --all-targets
 cargo build --release
