@@ -870,11 +870,15 @@ select {
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  padding-bottom: 24px;
+  padding-bottom: 26px;
 }
 
 .fd-hero-banner.offline {
   cursor: default;
+}
+
+.fd-hero-banner.offline.wol-ready {
+  cursor: pointer;
 }
 
 .fd-hero-photo {
@@ -965,54 +969,55 @@ select {
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 18px 9px 22px;
-  border-radius: 999px;
-  background: rgba(18, 20, 26, 0.48);
-  backdrop-filter: blur(18px) saturate(175%);
-  -webkit-backdrop-filter: blur(18px) saturate(175%);
-  border: 0.5px solid rgba(255, 255, 255, 0.26);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30);
-  color: rgba(255, 255, 255, 0.96);
-  font-size: 15px;
-  font-weight: 560;
-  letter-spacing: 0.02em;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.32);
+  gap: 10px;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.62), 0 1px 3px rgba(0, 0, 0, 0.44);
+  transform: translate3d(0, 0, 0) scale(1);
+  will-change: transform;
   transition:
-    transform 280ms var(--ease-out),
-    background-color 200ms ease,
-    border-color 200ms ease,
-    box-shadow 260ms var(--ease-out),
-    opacity 200ms ease;
+    transform 360ms var(--ease-out),
+    color 240ms ease,
+    text-shadow 280ms var(--ease-out),
+    opacity 220ms ease;
 }
 
 .fd-hero-banner.offline .fd-enter-cta {
-  padding: 8px 18px;
-  background: rgba(18, 20, 26, 0.52);
-  color: rgba(255, 255, 255, 0.72);
-  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 16px;
+  letter-spacing: 0.03em;
 }
 
 .fd-enter-arrow {
   display: inline-flex;
   align-items: center;
-  transition: transform 280ms var(--ease-out);
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.52));
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform 360ms var(--ease-out);
 }
 
-.fd-hero-banner:not(.probing):not(.offline):hover .fd-enter-cta {
+.fd-hero-banner:not(.probing):not(.offline):hover .fd-enter-cta,
+.fd-hero-banner.offline.wol-ready:not(.probing):hover .fd-enter-cta {
   color: #ffffff;
-  background: rgba(18, 20, 26, 0.58);
-  border-color: rgba(255, 255, 255, 0.38);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.38);
-  transform: translateY(-2px) scale(1.02);
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.68), 0 1px 4px rgba(0, 0, 0, 0.46);
+  transform: translate3d(0, -6px, 0) scale(1.06);
 }
 
 .fd-hero-banner:not(.probing):not(.offline):hover .fd-enter-arrow {
-  transform: translateX(4px);
+  transform: translate3d(6px, 0, 0);
 }
 
-.fd-hero-banner:not(.probing):not(.offline):active .fd-enter-cta {
-  transform: scale(0.98);
+.fd-hero-banner:not(.probing):not(.offline):active .fd-enter-cta,
+.fd-hero-banner.offline.wol-ready:not(.probing):active .fd-enter-cta {
+  transform: translate3d(0, -3px, 0) scale(1.02);
 }
 
 /* Non-clickable Self Host Status Hero */

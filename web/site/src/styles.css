@@ -939,9 +939,9 @@ html[lang="zh-CN"] .hero-title {
 .console-preview-enter {
   position: absolute;
   left: 50%;
-  bottom: 42px;
-  transform: translateX(-50%);
-  color: rgba(255, 255, 255, 0.96);
+  bottom: 34px;
+  transform: translate3d(-50%, 0, 0) scale(1);
+  color: rgba(255, 255, 255, 0.94);
   font-size: 19px;
   font-weight: 500;
   letter-spacing: 0.04em;
@@ -950,20 +950,25 @@ html[lang="zh-CN"] .hero-title {
   gap: 10px;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.68), 0 1px 3px rgba(0, 0, 0, 0.45);
   pointer-events: none;
-  transition: transform 280ms var(--ease-out), opacity 240ms ease;
+  will-change: transform;
+  transition: transform 360ms var(--ease-out), color 240ms ease, text-shadow 280ms var(--ease-out), opacity 240ms ease;
 }
 
 .console-enter-arrow {
   filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.55));
-  transition: transform 320ms var(--ease-out);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform 360ms var(--ease-out);
 }
 
 .console-preview-card:hover .console-preview-enter {
-  transform: translateX(-50%) scale(1.03);
+  color: #ffffff;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.72), 0 1px 4px rgba(0, 0, 0, 0.48);
+  transform: translate3d(-50%, -6px, 0) scale(1.06);
 }
 
 .console-preview-card:hover .console-enter-arrow {
-  transform: translateX(5px);
+  transform: translate3d(6px, 0, 0);
 }
 
 .console-tool-strip {
@@ -6431,20 +6436,6 @@ html[lang="zh-CN"] .hero-title {
   transform: scale(0.72);
   transform-origin: top left;
   pointer-events: none;
-}
-
-.console-preview-enter {
-  bottom: 34px;
-  padding: 9px 20px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
 }
 
 /* Primary Pro Multi-Pane IDE Window */

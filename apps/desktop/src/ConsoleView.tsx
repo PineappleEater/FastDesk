@@ -2857,7 +2857,11 @@ export default function ConsoleView({
                     <div
                       className={`fd-hero-banner ${
                         connecting || probeVisible ? "probing" : ""
-                      } ${!currentDevice.online ? "offline" : ""}`}
+                      } ${!currentDevice.online ? "offline" : ""} ${
+                        !currentDevice.online && (currentDevice.mac_addrs?.length ?? 0) > 0
+                          ? "wol-ready"
+                          : ""
+                      }`}
                       onClick={async () => {
                         if (currentDevice.online) {
                           launchDesktop(currentDevice);
@@ -2939,7 +2943,7 @@ export default function ConsoleView({
                               {!currentDevice.host_ready ? "未启用推流" : "进入桌面"}
                             </span>
                             <span className="fd-enter-arrow">
-                              <ArrowRight size={16} strokeWidth={1.85} />
+                              <ArrowRight size={19} strokeWidth={1.85} />
                             </span>
                           </>
                         )}
