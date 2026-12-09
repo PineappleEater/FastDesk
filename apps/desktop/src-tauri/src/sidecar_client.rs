@@ -253,7 +253,7 @@ pub(crate) fn record_clip_history(
     history: &Arc<Mutex<Vec<ClipHistoryEntry>>>,
     direction: &str,
     payload: &ClipboardPayload,
-) {
+) -> bool {
     let preview = match payload.kind.as_str() {
         "text" => {
             let txt = payload.text.as_deref().unwrap_or("").trim();
@@ -275,7 +275,7 @@ pub(crate) fn record_clip_history(
         .unwrap_or(0);
     if let Ok(mut g) = history.lock() {
         if g.first().map(|e| e.sha256.as_str()) == Some(payload.sha256.as_str()) {
-            return;
+            return false;
         }
         let short_sha: String = payload.sha256.chars().take(8).collect();
         g.insert(
@@ -291,7 +291,9 @@ pub(crate) fn record_clip_history(
             },
         );
         g.truncate(12);
+        return true;
     }
+    false
 }
 
 #[derive(Deserialize)]
@@ -609,37 +611,44 @@ pub fn spawn_clipboard_sync(
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    app: Option<tauri::AppHandle>,
 ) {
+    use tauri::Emitter;
     let token = load_trust_token_or_placeholder();
     let Ok(client) = build_http(4) else {
         return;
     };
 
     tauri::async_runtime::spawn(async move {
+        let mut initial_synced = false;
         let mut last_local_seq = clipboard_change_seq();
-        let mut last_local_sha = tauri::async_runtime::spawn_blocking(read_clipboard_raw)
-            .await
-            .ok()
-            .flatten()
-            .map(|r| r.sha256_hex)
-            .unwrap_or_default();
+        let mut last_local_sha = String::new();
         let mut last_remote_sha = String::new();
 
         while !stop.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            if initial_synced {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             if paused.load(Ordering::Relaxed) {
+                if !initial_synced {
+                    initial_synced = true;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 continue;
             }
 
             // 1. Fast change-seq check before touching OS clipboard (zero lock/copy while idle)
             let cur_seq = clipboard_change_seq();
-            if cur_seq.is_none() || cur_seq != last_local_seq {
+            if !initial_synced || cur_seq.is_none() || cur_seq != last_local_seq {
                 if let Ok(Some(raw)) = tauri::async_runtime::spawn_blocking(read_clipboard_raw).await {
-                    last_local_seq = cur_seq.or(raw.change_seq);
+                    last_local_seq = raw.change_seq.or(cur_seq);
                     if let Some(local) = raw.to_payload() {
+                        if !last_remote_sha.is_empty() && local.sha256 != last_remote_sha {
+                            last_remote_sha.clear();
+                        }
                         if local.sha256 != last_local_sha && local.sha256 != last_remote_sha {
                             let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
                             if let Ok(resp) = client
@@ -650,7 +659,8 @@ pub fn spawn_clipboard_sync(
                                 .await
                             {
                                 if resp.status().is_success() {
-                                    last_local_seq = raw.change_seq.or_else(clipboard_change_seq);
+                                    initial_synced = true;
+                                    last_local_seq = clipboard_change_seq().or(raw.change_seq);
                                     last_local_sha = local.sha256.clone();
                                     let echoed_sha = resp
                                         .json::<Value>()
@@ -663,12 +673,21 @@ pub fn spawn_clipboard_sync(
                                         })
                                         .unwrap_or_else(|| local.sha256.clone());
                                     last_remote_sha = echoed_sha;
-                                    record_clip_history(&history, "local->remote", &local);
+                                    if record_clip_history(&history, "local->remote", &local) {
+                                        if let Some(ref handle) = app {
+                                            let _ = handle.emit("fastdesk-clipboard-updated", ());
+                                        }
+                                    }
                                 }
                             }
+                        } else {
+                            initial_synced = true;
                         }
+                    } else {
+                        initial_synced = true;
                     }
                 } else {
+                    initial_synced = true;
                     last_local_seq = cur_seq;
                 }
             }
@@ -699,10 +718,15 @@ pub fn spawn_clipboard_sync(
                                 .ok()
                                 .and_then(|r| r.ok());
                                 if let Some(receipt) = receipt_opt {
+                                    initial_synced = true;
                                     last_local_sha = receipt.sha256.clone();
                                     last_remote_sha = receipt.sha256;
-                                    last_local_seq = clipboard_change_seq().or(receipt.change_seq);
-                                    record_clip_history(&history, "remote->local", &hist_copy);
+                                    last_local_seq = receipt.change_seq.or_else(clipboard_change_seq);
+                                    if record_clip_history(&history, "remote->local", &hist_copy) {
+                                        if let Some(ref handle) = app {
+                                            let _ = handle.emit("fastdesk-clipboard-updated", ());
+                                        }
+                                    }
                                 }
                             }
                         }

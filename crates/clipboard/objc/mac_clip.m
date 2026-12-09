@@ -98,3 +98,55 @@ int fd_mac_clipboard_read_fast(uint8_t **out_buf, size_t *out_len, uint8_t *out_
         return 0;
     }
 }
+
+int64_t fd_mac_clipboard_write_fast(const uint8_t *buf, size_t len, uint8_t kind, int *out_ok) {
+    if (out_ok) *out_ok = 0;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return -1;
+        if (!buf || len == 0) {
+            return (int64_t)[pb changeCount];
+        }
+
+        if (kind == 1) {
+            if (len > FD_MAX_CLIP_TEXT_BYTES) {
+                return (int64_t)[pb changeCount];
+            }
+            NSString *str = [[NSString alloc] initWithBytes:buf
+                                                     length:(NSUInteger)len
+                                                   encoding:NSUTF8StringEncoding];
+            if (!str) {
+                return (int64_t)[pb changeCount];
+            }
+            [pb clearContents];
+            BOOL ok = [pb setString:str forType:NSPasteboardTypeString];
+            if (out_ok) *out_ok = ok ? 1 : 0;
+            return (int64_t)[pb changeCount];
+        } else if (kind == 2) {
+            if (len > FD_MAX_CLIP_PNG_BYTES) {
+                return (int64_t)[pb changeCount];
+            }
+            NSData *pngData = [NSData dataWithBytes:buf length:(NSUInteger)len];
+            if (!pngData) {
+                return (int64_t)[pb changeCount];
+            }
+            NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+            BOOL setPng = [item setData:pngData forType:NSPasteboardTypePNG];
+            NSImage *img = [[NSImage alloc] initWithData:pngData];
+            if (img) {
+                NSData *tiffData = [img TIFFRepresentation];
+                if (tiffData && [tiffData length] > 0) {
+                    [item setData:tiffData forType:NSPasteboardTypeTIFF];
+                }
+            }
+            if (setPng) {
+                [pb clearContents];
+                BOOL ok = [pb writeObjects:@[item]];
+                if (out_ok) *out_ok = ok ? 1 : 0;
+            }
+            return (int64_t)[pb changeCount];
+        }
+
+        return (int64_t)[pb changeCount];
+    }
+}

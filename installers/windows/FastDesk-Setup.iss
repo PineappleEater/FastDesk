@@ -1,6 +1,6 @@
 #define AppName "FastDesk"
 #ifndef AppVersion
-#define AppVersion "0.3.1"
+#define AppVersion "0.3.2"
 #endif
 #define AppPublisher "FastDesk"
 #define AppExeName "fastdesk-desktop.exe"
@@ -40,6 +40,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Files]
 Source: "..\..\dist-win-stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{app}\FastDesk.exe"
+Type: files; Name: "{app}\fastdesk-sidecar.exe.prev"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
@@ -61,6 +65,8 @@ begin
   Result := '';
   Exec('sc.exe', 'stop FastDeskService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(600);
+  Exec('taskkill.exe', '/F /IM fastdesk-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM FastDesk.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM fastdesk-sidecar.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM fastdesk-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM sunshine.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);

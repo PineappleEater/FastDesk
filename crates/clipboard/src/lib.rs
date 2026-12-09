@@ -17,7 +17,29 @@ pub const CLIP_KIND_PNG: u8 = 2;
 unsafe extern "C" {
     fn fd_mac_clipboard_change_count() -> i64;
     fn fd_mac_clipboard_read_fast(out_buf: *mut *mut u8, out_len: *mut usize, out_kind: *mut u8) -> i32;
+    fn fd_mac_clipboard_write_fast(buf: *const u8, len: usize, kind: u8, out_ok: *mut i32) -> i64;
     fn fd_mac_clipboard_free(buf: *mut u8);
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn clipboard_seq_from_win32(raw: u32) -> Option<u64> {
+    std::num::NonZeroU32::new(raw).map(|n| u64::from(n.get()))
+}
+
+fn clipboard_change_seq_direct() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let cnt = unsafe { fd_mac_clipboard_change_count() };
+        (cnt >= 0).then_some(cnt as u64)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        clipboard_seq_from_win32(unsafe { win_clip_ffi::GetClipboardSequenceNumber() })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -47,17 +69,31 @@ mod win_clip_ffi {
 /// Fast OS clipboard change sequence counter (zero clipboard lock, zero payload copy).
 /// Increments monotonically whenever the OS clipboard owner changes.
 pub fn clipboard_change_seq() -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    {
-        Some(unsafe { fd_mac_clipboard_change_count() } as u64)
-    }
     #[cfg(target_os = "windows")]
     {
-        Some(unsafe { win_clip_ffi::GetClipboardSequenceNumber() } as u64)
+        win_worker::change_seq()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     {
-        None
+        clipboard_change_seq_direct()
+    }
+}
+
+fn retry_clipboard_op<T>(
+    cb: &mut Clipboard,
+    mut op: impl FnMut(&mut Clipboard) -> Result<T, arboard::Error>,
+) -> Result<T, arboard::Error> {
+    const BACKOFF_MS: [u64; 5] = [15, 30, 50, 80, 120];
+    let mut attempt = 0usize;
+    loop {
+        match op(cb) {
+            Ok(v) => return Ok(v),
+            Err(arboard::Error::ClipboardOccupied) if attempt < BACKOFF_MS.len() => {
+                std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -272,6 +308,9 @@ mod win_worker {
     use std::sync::{mpsc, OnceLock};
 
     enum WinClipJob {
+        ChangeSeq {
+            reply: mpsc::Sender<Option<u64>>,
+        },
         Read {
             reply: mpsc::Sender<Option<ClipboardRaw>>,
         },
@@ -350,12 +389,21 @@ mod win_worker {
                 .name("fastdesk-win-clip".into())
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
-                        sync_win_input_desktop();
                         match job {
+                            WinClipJob::ChangeSeq { reply } => {
+                                let mut seq = super::clipboard_change_seq_direct();
+                                if seq.is_none() || HELD_DESK.with(|d| d.get() == 0) {
+                                    sync_win_input_desktop();
+                                    seq = super::clipboard_change_seq_direct();
+                                }
+                                let _ = reply.send(seq);
+                            }
                             WinClipJob::Read { reply } => {
+                                sync_win_input_desktop();
                                 let _ = reply.send(super::read_clipboard_raw_direct());
                             }
                             WinClipJob::WriteRaw { kind, bytes, reply } => {
+                                sync_win_input_desktop();
                                 let _ = reply.send(super::write_clipboard_raw_direct(kind, &bytes));
                             }
                         }
@@ -363,6 +411,14 @@ mod win_worker {
                 });
             tx
         })
+    }
+
+    pub fn change_seq() -> Option<u64> {
+        let (tx, rx) = mpsc::channel();
+        if worker_tx().send(WinClipJob::ChangeSeq { reply: tx }).is_err() {
+            return None;
+        }
+        rx.recv().ok().flatten()
     }
 
     pub fn read_raw() -> Option<ClipboardRaw> {
@@ -387,10 +443,16 @@ mod win_worker {
     }
 }
 
+fn canonical_png_digest(w: usize, h: usize, rgba: &[u8], fallback: [u8; 32]) -> [u8; 32] {
+    encode_rgba_to_png(w, h, rgba)
+        .map(|p| sha256_bytes(&p))
+        .unwrap_or(fallback)
+}
+
 fn read_clipboard_raw_direct() -> Option<ClipboardRaw> {
     #[cfg(target_os = "macos")]
     {
-        let seq = clipboard_change_seq();
+        let seq = clipboard_change_seq_direct();
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: usize = 0;
         let mut kind: u8 = 0;
@@ -404,10 +466,10 @@ fn read_clipboard_raw_direct() -> Option<ClipboardRaw> {
         }
     }
 
-    let seq = clipboard_change_seq();
+    let seq = clipboard_change_seq_direct();
     let mut cb = open_clipboard_with_retry().ok()?;
 
-    if let Ok(text) = cb.get_text() {
+    if let Ok(text) = retry_clipboard_op(&mut cb, |c| c.get_text()) {
         if !text.is_empty() && text.len() <= MAX_TEXT_BYTES {
             if let Ok(raw) = ClipboardRaw::from_parts(CLIP_KIND_TEXT, text.into_bytes(), seq) {
                 return Some(raw);
@@ -415,7 +477,7 @@ fn read_clipboard_raw_direct() -> Option<ClipboardRaw> {
         }
     }
 
-    if let Ok(img) = cb.get_image() {
+    if let Ok(img) = retry_clipboard_op(&mut cb, |c| c.get_image()) {
         let pixels = img.width.checked_mul(img.height).unwrap_or(usize::MAX);
         if img.width > 0 && img.height > 0 && pixels <= MAX_IMAGE_PIXELS {
             if let Ok(png_bytes) = encode_rgba_to_png(img.width, img.height, &img.bytes) {
@@ -434,37 +496,76 @@ fn read_clipboard_raw_direct() -> Option<ClipboardRaw> {
 fn write_clipboard_raw_direct(kind: u8, bytes: &[u8]) -> Result<ClipboardWriteReceipt, String> {
     let digest = sha256_bytes(bytes);
     let sha_hex = hex::encode(digest);
+
+    #[cfg(target_os = "macos")]
+    {
+        match kind {
+            CLIP_KIND_TEXT => {
+                if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
+                    return Err(format!("clipboard text length out of range ({} bytes)", bytes.len()));
+                }
+                let _ = std::str::from_utf8(bytes)
+                    .map_err(|e| format!("clipboard text utf-8 invalid: {e}"))?;
+            }
+            CLIP_KIND_PNG => {
+                if bytes.is_empty() || bytes.len() > MAX_PNG_BYTES {
+                    return Err(format!("clipboard png length out of range ({} bytes)", bytes.len()));
+                }
+                let _ = decode_png_to_rgba(bytes)?;
+            }
+            other => return Err(format!("unknown clipboard kind: {other}")),
+        }
+        let mut ok: i32 = 0;
+        let seq = unsafe {
+            fd_mac_clipboard_write_fast(bytes.as_ptr(), bytes.len(), kind, &mut ok)
+        };
+        if ok == 1 {
+            let change_seq = (seq >= 0)
+                .then_some(seq as u64)
+                .or_else(clipboard_change_seq_direct);
+            return Ok(ClipboardWriteReceipt {
+                sha256: sha_hex,
+                sha256_bytes: digest,
+                change_seq,
+            });
+        }
+    }
+
     match kind {
         CLIP_KIND_TEXT => {
-            if bytes.len() > MAX_TEXT_BYTES {
+            if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
                 return Err(format!("clipboard text too large ({} bytes)", bytes.len()));
             }
             let txt = String::from_utf8(bytes.to_vec())
                 .map_err(|e| format!("clipboard text utf-8 invalid: {e}"))?;
             let mut cb = open_clipboard_with_retry()?;
-            cb.set_text(txt).map_err(|e| format!("set_text: {e}"))?;
+            retry_clipboard_op(&mut cb, |c| c.set_text(txt.clone()))
+                .map_err(|e| format!("set_text: {e}"))?;
             Ok(ClipboardWriteReceipt {
                 sha256: sha_hex,
                 sha256_bytes: digest,
-                change_seq: clipboard_change_seq(),
+                change_seq: clipboard_change_seq_direct(),
             })
         }
         CLIP_KIND_PNG => {
-            if bytes.len() > MAX_PNG_BYTES {
+            if bytes.is_empty() || bytes.len() > MAX_PNG_BYTES {
                 return Err(format!("clipboard png too large ({} bytes)", bytes.len()));
             }
             let (w, h, rgba) = decode_png_to_rgba(bytes)?;
             let mut cb = open_clipboard_with_retry()?;
-            cb.set_image(ImageData {
-                width: w,
-                height: h,
-                bytes: Cow::Owned(rgba),
+            retry_clipboard_op(&mut cb, |c| {
+                c.set_image(ImageData {
+                    width: w,
+                    height: h,
+                    bytes: Cow::Owned(rgba.clone()),
+                })
             })
             .map_err(|e| format!("set_image: {e}"))?;
+            let canonical_sha = canonical_png_digest(w, h, &rgba, digest);
             Ok(ClipboardWriteReceipt {
-                sha256: sha_hex,
-                sha256_bytes: digest,
-                change_seq: clipboard_change_seq(),
+                sha256: hex::encode(canonical_sha),
+                sha256_bytes: canonical_sha,
+                change_seq: clipboard_change_seq_direct(),
             })
         }
         other => Err(format!("unknown clipboard kind: {other}")),
@@ -605,5 +706,21 @@ mod tests {
         fake_ihdr.extend_from_slice(&crc32(b"IEND").to_be_bytes());
         let err = decode_png_to_rgba(&fake_ihdr).unwrap_err();
         assert!(err.contains("exceed limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn win32_zero_seq_maps_to_none_and_canonical_png_is_deterministic() {
+        assert_eq!(clipboard_seq_from_win32(0), None);
+        assert_eq!(clipboard_seq_from_win32(1), Some(1));
+        assert_eq!(clipboard_seq_from_win32(u32::MAX), Some(u64::from(u32::MAX)));
+
+        let rgba = vec![
+            10, 20, 30, 255, 40, 50, 60, 255,
+            70, 80, 90, 255, 100, 110, 120, 255,
+        ];
+        let p1 = encode_rgba_to_png(2, 2, &rgba).unwrap();
+        let d1 = canonical_png_digest(2, 2, &rgba, [0u8; 32]);
+        let d2 = sha256_bytes(&p1);
+        assert_eq!(d1, d2);
     }
 }

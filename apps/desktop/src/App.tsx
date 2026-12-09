@@ -24,12 +24,34 @@ function resolveTheme(mode: ThemeMode): "light" | "dark" {
     : "light";
 }
 
+function detectInitialOs(): string {
+  if (typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)) {
+    return "windows";
+  }
+  return "macos";
+}
+
 export default function App() {
   const [hash, setHash] = useState(window.location.hash);
+  const [localOs, setLocalOs] = useState<string>(detectInitialOs);
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedTheme);
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
     resolveTheme(loadSavedTheme())
   );
+
+  useEffect(() => {
+    invoke<string>("local_os")
+      .then((os) => {
+        if (os === "windows" || os === "macos" || os === "linux") {
+          setLocalOs(os);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.os = localOs;
+  }, [localOs]);
 
   useEffect(() => {
     const onHash = () => setHash(window.location.hash);
@@ -90,6 +112,7 @@ export default function App() {
     <OrbView />
   ) : (
     <ConsoleView
+      localOs={localOs}
       themeMode={themeMode}
       resolvedTheme={resolvedTheme}
       onChangeTheme={handleChangeTheme}

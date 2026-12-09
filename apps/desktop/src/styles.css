@@ -51,7 +51,8 @@
   --c-wire-muted: rgba(15, 23, 42, 0.10);
   --c-wire-probe: rgba(15, 23, 42, 0.34);
   --c-wire-win: #181a20;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1);
 }
@@ -129,13 +130,31 @@ body,
 #root {
   width: 100%;
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.4;
   color: var(--text-1);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.45);
 }
 
 body.console-mode {
@@ -154,7 +173,7 @@ select {
 }
 
 .fd-mono {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -3557,7 +3576,7 @@ select {
 }
 
 .fd-c-node-title {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -3565,7 +3584,7 @@ select {
 }
 
 .fd-c-node-sub {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-family: var(--font-sans);
   font-size: 9px;
   font-weight: 450;
   fill: var(--text-3);
@@ -3617,7 +3636,7 @@ select {
 }
 
 .fd-c-lane-txt {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-family: var(--font-sans);
   font-size: 9.2px;
   font-weight: 480;
   fill: var(--text-2);
@@ -4407,4 +4426,71 @@ select {
   padding-top: 6px;
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
+}
+
+/* ================= WINDOWS FRAMELESS CHROME PARITY ================= */
+
+:root[data-os="windows"] .fd-drag-spacer {
+  display: none;
+}
+
+:root[data-os="windows"] .fd-sidebar-brand {
+  height: 56px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-os="windows"] .fd-sidebar-scroll {
+  padding-top: 10px;
+}
+
+:root[data-os="windows"] .fd-header {
+  padding: 0 10px 0 24px;
+}
+
+.fd-win-ctrl-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-strong);
+  margin: 0 2px 0 4px;
+  flex-shrink: 0;
+}
+
+.fd-win-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.fd-win-ctrl-btn {
+  width: 30px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+
+.fd-win-ctrl-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.fd-win-ctrl-btn:active {
+  background: var(--bg-active);
+}
+
+.fd-win-ctrl-btn.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.fd-win-ctrl-btn.close:active {
+  background: #c50f1f;
+  color: #ffffff;
 }

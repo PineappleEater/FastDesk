@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.2] - 2026-12-09
+
+### Fixed
+- **Clipboard Sync Stale-Content & Echo Loop Fixes**:
+  - Push pre-connect initial clipboard immediately on connect and on the first `Cmd/Ctrl+V` instead of short-circuiting when `last_synced_sha` is `None`.
+  - Clear `last_written_sha` / `last_written_os_seq` across both client (`CoreClipboardSync` + legacy fallback) and host (`CoreHostServer::spawn_clipboard_watcher`) whenever the clipboard diverges, preventing permanent `flush_before_paste` poisoning and re-copy (`A -> B -> A`) suppression.
+  - Return real `ClipboardAck` confirmation from `CoreClientSession::send_clipboard_raw`, log host `write_host_clipboard` failures, and emit live clipboard drawer updates via `fastdesk-clipboard-updated`.
+  - Route Windows `clipboard_change_seq()` through the `WinSta0\Default`-synced `fastdesk-win-clip` worker thread (`0 -> None`), add `ClipboardOccupied` operation retry backoff + canonical PNG digest receipts, never cache `None` in Sidecar `GET /v1/clipboard`, and write macOS text/PNG atomically via native `NSPasteboard` `clearContents`.
+- **Windows & macOS UI Chrome Consistency**:
+  - Remove the native white Windows titlebar (`set_decorations(false)`), hide the macOS traffic-light spacer on Windows, align the sidebar brand bar with the 56px header, add native-feel minimize / maximize-restore / close controls + header double-click toggle, unify cross-platform UI font stacks & overlay scrollbars, and remove stale `FastDesk.exe` during Windows installer upgrades.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added

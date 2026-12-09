@@ -1034,20 +1034,28 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 })
                                 .await
                                 .unwrap_or_else(|e| Err(format!("clipboard write join: {e}")));
-                                if let Ok((written_sha, post_seq)) = write_res {
-                                    if let Ok(mut echo) = clip_echo_c.lock() {
-                                        echo.last_written_os_seq = post_seq;
-                                        echo.last_synced_sha = Some(pkt.sha256);
-                                        echo.last_written_sha = Some(written_sha);
+                                match write_res {
+                                    Ok((written_sha, post_seq)) => {
+                                        if let Ok(mut echo) = clip_echo_c.lock() {
+                                            echo.last_written_os_seq = post_seq;
+                                            echo.last_synced_sha = Some(pkt.sha256);
+                                            echo.last_written_sha = Some(written_sha);
+                                        }
+                                        let mut w = ctrl_clip_c.lock().await;
+                                        let _ = write_json_frame(
+                                            &mut *w,
+                                            &ControlMessage::ClipboardAck {
+                                                sha256: hex::encode(pkt.sha256),
+                                            },
+                                        )
+                                        .await;
                                     }
-                                    let mut w = ctrl_clip_c.lock().await;
-                                    let _ = write_json_frame(
-                                        &mut *w,
-                                        &ControlMessage::ClipboardAck {
-                                            sha256: hex::encode(pkt.sha256),
-                                        },
-                                    )
-                                    .await;
+                                    Err(err) => {
+                                        eprintln!(
+                                            "[FastDesk Core] write_host_clipboard failed (kind={kind}, len={}): {err}",
+                                            pkt.data.len()
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1547,13 +1555,36 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                let cur_os_seq_locked = backend.host_clipboard_seq();
+                if let Some(seq) = cur_os_seq_locked {
+                    let suppressed_now = clip_echo
+                        .lock()
+                        .ok()
+                        .and_then(|e| e.last_written_os_seq)
+                        == Some(seq);
+                    if suppressed_now {
+                        last_seen_os_seq = Some(seq);
+                        continue;
+                    }
+                }
                 let b_read = Arc::clone(&backend);
                 let item = tokio::task::spawn_blocking(move || b_read.read_host_clipboard())
                     .await
                     .ok()
                     .flatten();
                 let Some((kind, sha256, data_bytes, read_seq)) = item else {
-                    if let Some(seq) = backend.host_clipboard_seq() {
+                    let post_seq = backend.host_clipboard_seq().or(cur_os_seq_locked);
+                    if let Ok(mut echo) = clip_echo.lock() {
+                        let seq_moved = post_seq
+                            .map(|s| echo.last_written_os_seq != Some(s))
+                            .unwrap_or(true);
+                        if seq_moved {
+                            echo.last_written_sha = None;
+                            echo.last_written_os_seq = None;
+                            echo.last_synced_sha = None;
+                        }
+                    }
+                    if let Some(seq) = post_seq {
                         last_seen_os_seq = Some(seq);
                     }
                     baseline_checked = true;
@@ -1563,9 +1594,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 if !baseline_checked {
                     baseline_checked = true;
                     if let Ok(mut echo) = clip_echo.lock() {
-                        echo.last_synced_sha = Some(sha256);
+                        if echo.last_synced_sha.is_none() {
+                            echo.last_synced_sha = Some(sha256);
+                        }
                     }
-                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    last_seen_os_seq = read_seq.or(cur_os_seq_locked);
                     continue;
                 }
 
@@ -1575,7 +1608,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .map(|e| e.last_synced_sha == Some(sha256) || e.last_written_sha == Some(sha256))
                     .unwrap_or(false);
                 if is_echo {
-                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    last_seen_os_seq = read_seq.or(cur_os_seq_locked);
                     continue;
                 }
 
@@ -1586,7 +1619,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     data: Bytes::from(data_bytes),
                 };
                 let Ok(frame) = encode_clipboard_stream(&pkt) else {
-                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    last_seen_os_seq = read_seq.or(cur_os_seq_locked);
                     continue;
                 };
 
@@ -1598,9 +1631,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     let _ = send.set_priority(2);
                     if send.write_all(&frame).await.is_ok() && send.finish().is_ok() {
                         seq_counter = seq_counter.saturating_add(1);
-                        last_seen_os_seq = read_seq.or(cur_os_seq);
+                        last_seen_os_seq = read_seq.or(cur_os_seq_locked);
                         if let Ok(mut echo) = clip_echo.lock() {
                             echo.last_synced_sha = Some(sha256);
+                            // Host clipboard diverged from last client write; clear echo suppression so re-copying works later.
+                            echo.last_written_sha = None;
+                            echo.last_written_os_seq = None;
                         }
                     }
                 }
@@ -2081,7 +2117,7 @@ impl CoreClientSession {
         sha256: [u8; 32],
         data: Bytes,
         wait_ack: Option<Duration>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if !self.supports_clipboard {
             return Err("对端主机暂不支持原生剪贴板通道".into());
         }
@@ -2118,12 +2154,13 @@ impl CoreClientSession {
         let _ = send.finish();
 
         if let (Some(dur), Some(rx)) = (wait_ack, ack_rx) {
-            let _ = tokio::time::timeout(dur, rx).await;
+            let acked = matches!(tokio::time::timeout(dur, rx).await, Ok(Ok(())));
             if let Ok(mut waiters) = self.pending_clip_acks.lock() {
                 waiters.retain(|(s, tx)| s != &sha_hex && !tx.is_closed());
             }
+            return Ok(acked);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub async fn send_input(&self, event: CoreInputEvent) -> Result<(), String> {
@@ -3122,7 +3159,7 @@ mod tests {
         // 1. Client -> Host PNG with wait_ack (simulates Pre-Paste Flush waiting for ClipboardAck)
         let png_bytes = Bytes::from_static(b"\x89PNG\r\n\x1a\nfake-png-body");
         let sha_png = [0x42u8; 32];
-        client
+        let acked = client
             .send_clipboard_raw(
                 crate::wire::CLIP_KIND_PNG,
                 sha_png,
@@ -3131,6 +3168,7 @@ mod tests {
             )
             .await
             .expect("send PNG clipboard with ack");
+        assert!(acked, "expected real ClipboardAck when host write succeeds");
         {
             let g = clip_state.lock().unwrap();
             assert_eq!(g.kind, crate::wire::CLIP_KIND_PNG);
@@ -3142,7 +3180,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(streams.clipboard_rx.try_recv().is_err(), "echo must be suppressed");
 
-        // 3. Host local clipboard changes -> pushed to client via MAGIC_CLIPBOARD_STREAM
+        // 3. Host local clipboard changes to B -> pushed to client via MAGIC_CLIPBOARD_STREAM
         {
             let mut g = clip_state.lock().unwrap();
             g.seq += 1;
@@ -3156,6 +3194,122 @@ mod tests {
             .expect("clipboard push packet");
         assert_eq!(pushed.kind, crate::wire::CLIP_KIND_TEXT);
         assert_eq!(pushed.data.as_ref(), b"copied-on-windows-123");
+
+        // 4. Host re-copies original PNG content (A -> B -> A): must NOT remain suppressed as echo!
+        {
+            let mut g = clip_state.lock().unwrap();
+            let mut h = [0u8; 32];
+            for (i, &b) in png_bytes.iter().enumerate() {
+                h[i % 32] ^= b;
+            }
+            g.seq += 1;
+            g.kind = crate::wire::CLIP_KIND_PNG;
+            g.sha = h;
+            g.data = png_bytes.to_vec();
+        }
+        let pushed_again = tokio::time::timeout(Duration::from_secs(2), streams.clipboard_rx.recv())
+            .await
+            .expect("clipboard recopy timeout")
+            .expect("clipboard recopy packet");
+        assert_eq!(pushed_again.kind, crate::wire::CLIP_KIND_PNG);
+        assert_eq!(pushed_again.data.as_ref(), png_bytes.as_ref());
+
+        client.close(false).await;
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn core_clipboard_wait_ack_returns_false_when_host_write_fails() {
+        struct FailWriteClipBackend;
+        impl CoreMediaBackend for FailWriteClipBackend {
+            fn host_name(&self) -> String {
+                "FailClip-Win".into()
+            }
+            fn host_os(&self) -> OsKind {
+                OsKind::Windows
+            }
+            fn capabilities(&self) -> HostCapabilities {
+                HostCapabilities {
+                    supports_input_seq: true,
+                    supports_clipboard: true,
+                    ..Default::default()
+                }
+            }
+            fn start_session(
+                &self,
+                spec: StreamSpec,
+                sink: CoreFrameSink,
+            ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+                Ok((
+                    spec,
+                    Box::new(MockEncoder {
+                        bitrate: Arc::new(AtomicU32::new(10_000)),
+                        idr_count: Arc::new(AtomicU32::new(0)),
+                        stopped: Arc::new(AtomicBool::new(false)),
+                        sink,
+                    }),
+                ))
+            }
+            fn handle_input(&self, _ev: CoreInputEvent) {}
+            fn write_host_clipboard(
+                &self,
+                _kind: u8,
+                _data: &[u8],
+            ) -> Result<([u8; 32], Option<u64>), String> {
+                Err("simulated OpenClipboard denied".into())
+            }
+        }
+
+        let keys = derive_workspace_keys("core-proto-clipboard-no-ack-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let backend = Arc::new(FailWriteClipBackend);
+        let server = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let srv_accept = Arc::clone(&server);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id_bytes).await });
+                }
+            }
+        });
+
+        let conn = client_ep
+            .connect(host_ep.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let (client, _streams) = CoreClientSession::attach(
+            conn,
+            *client_ep.id().as_bytes(),
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            StreamSpec::default(),
+        )
+        .await
+        .expect("attach");
+
+        let acked = client
+            .send_clipboard_raw(
+                crate::wire::CLIP_KIND_TEXT,
+                [0x11u8; 32],
+                Bytes::from_static(b"must-not-ack"),
+                Some(Duration::from_millis(120)),
+            )
+            .await
+            .expect("stream write succeeds even if host write rejects");
+        assert!(!acked, "must return false when host does not emit ClipboardAck");
 
         client.close(false).await;
         accept_task.abort();

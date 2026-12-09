@@ -1004,10 +1004,10 @@ async fn get_clipboard(
             .await
             .ok()
             .unwrap_or((None, None));
-            if let Some(s) = seq {
+            if let (Some(s), Some(p)) = (seq, fresh.as_ref()) {
                 *st.last_local_clip_cache
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = (Some(s), fresh.clone());
+                    .unwrap_or_else(|e| e.into_inner()) = (Some(s), Some(p.clone()));
             }
             fresh
         }

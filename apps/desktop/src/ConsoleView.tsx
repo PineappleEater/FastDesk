@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import QRCode from "qrcode";
 import {
   Monitor,
@@ -39,6 +40,7 @@ import {
   KeyRound,
   Pencil,
   WifiOff,
+  Minus,
 } from "lucide-react";
 import type {
   ClipHistoryItem,
@@ -67,6 +69,7 @@ import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
 
 interface ConsoleViewProps {
+  localOs?: string;
   themeMode: ThemeMode;
   resolvedTheme: "light" | "dark";
   onChangeTheme: (next: ThemeMode) => void;
@@ -288,11 +291,13 @@ function buildFilletedBusPath(midY: number, laneY: number): string {
 }
 
 export default function ConsoleView({
+  localOs = "macos",
   themeMode,
   resolvedTheme,
   onChangeTheme,
 }: ConsoleViewProps) {
   const [devices, setDevices] = useState<PeerDevice[]>([]);
+  const [isWinMaximized, setIsWinMaximized] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [bootProgress, setBootProgress] = useState(14);
   const [bootPhase, setBootPhase] = useState("正在启动 P2P 引擎与加密工作区...");
@@ -622,6 +627,7 @@ export default function ConsoleView({
   // Clipboard drawer state
   const [clipPaused, setClipPaused] = useState(false);
   const [clipItems, setClipItems] = useState<ClipHistoryItem[]>([]);
+  const drawerRef = useRef<DrawerKind>(null);
 
   // Port forward drawer state
   const [forwards, setForwards] = useState<PortForwardInfo[]>([]);
@@ -991,11 +997,31 @@ export default function ConsoleView({
 
   // Clear focus on underlying buttons whenever drawers/popovers open or close to prevent stuck pressed states
   useEffect(() => {
+    drawerRef.current = drawer;
     const active = document.activeElement as HTMLElement | null;
     if (active && active.tagName === "BUTTON") {
       active.blur();
     }
   }, [drawer, routePopoverOpen, terminalPopover]);
+
+  useEffect(() => {
+    if (localOs !== "windows") return;
+    let alive = true;
+    const win = getCurrentWindow();
+    const syncMax = () => {
+      win.isMaximized()
+        .then((v) => {
+          if (alive) setIsWinMaximized(v);
+        })
+        .catch(() => {});
+    };
+    syncMax();
+    window.addEventListener("resize", syncMax);
+    return () => {
+      alive = false;
+      window.removeEventListener("resize", syncMax);
+    };
+  }, [localOs]);
 
   useEffect(() => {
     invoke<WorkspaceConfig>("get_workspace_config")
@@ -1089,6 +1115,17 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    let unlistenClipUpdated: (() => void) | null = null;
+    listen("fastdesk-clipboard-updated", () => {
+      if (drawerRef.current === "clipboard") {
+        loadClipboardDrawer();
+      }
+    })
+      .then((fn) => {
+        unlistenClipUpdated = fn;
+      })
+      .catch(() => {});
+
     const bgCheckTimer = setTimeout(() => {
       checkAppUpdate(false);
     }, 2200);
@@ -1131,6 +1168,7 @@ export default function ConsoleView({
       if (unlistenConnect) unlistenConnect();
       if (unlistenAutoSwitch) unlistenAutoSwitch();
       if (unlistenAutostart) unlistenAutostart();
+      if (unlistenClipUpdated) unlistenClipUpdated();
     };
   }, []);
 
@@ -2111,7 +2149,18 @@ export default function ConsoleView({
 
       {/* Right Main Pane */}
       <main className="fd-main">
-        <header className="fd-header" data-tauri-drag-region>
+        <header
+          className="fd-header"
+          data-tauri-drag-region
+          onDoubleClick={(e) => {
+            if (localOs !== "windows") return;
+            const target = e.target as HTMLElement;
+            if (target.closest("button, input, a, select, textarea, .fd-header-actions")) {
+              return;
+            }
+            getCurrentWindow().toggleMaximize().catch(() => {});
+          }}
+        >
           <div className="fd-header-left">
             {navSection === "device" && currentDevice ? (
               <>
@@ -2405,7 +2454,9 @@ export default function ConsoleView({
               title={
                 updateInfo?.update_available
                   ? `发现新版本 v${updateInfo.latest_version} · 点击一键更新`
-                  : `检查软件更新（当前 v${appVer?.version || "0.2.10"}）`
+                  : appVer?.version
+                  ? `检查软件更新（当前 v${appVer.version}）`
+                  : "检查软件更新"
               }
               onClick={() => {
                 const opening = drawer !== "update";
@@ -2430,6 +2481,68 @@ export default function ConsoleView({
             >
               <SlidersHorizontal size={14.5} strokeWidth={1.7} />
             </button>
+
+            {localOs === "windows" && (
+              <>
+                <span className="fd-win-ctrl-sep" aria-hidden="true" />
+                <div className="fd-win-ctrls">
+                  <button
+                    type="button"
+                    className="fd-win-ctrl-btn"
+                    title="最小化"
+                    onClick={() => getCurrentWindow().minimize().catch(() => {})}
+                  >
+                    <Minus size={13} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    className="fd-win-ctrl-btn"
+                    title={isWinMaximized ? "还原" : "最大化"}
+                    onClick={() =>
+                      getCurrentWindow()
+                        .toggleMaximize()
+                        .then(() =>
+                          getCurrentWindow().isMaximized().then(setIsWinMaximized)
+                        )
+                        .catch(() => {})
+                    }
+                  >
+                    {isWinMaximized ? (
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 11 11"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.2"
+                      >
+                        <rect x="1.6" y="3.1" width="6.2" height="6.2" rx="1" />
+                        <path d="M3.4 3.1V2.2a1 1 0 0 1 1-1h4.4a1 1 0 0 1 1 1v4.4a1 1 0 0 1-1 1h-0.9" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="10.5"
+                        height="10.5"
+                        viewBox="0 0 11 11"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.2"
+                      >
+                        <rect x="1.4" y="1.4" width="8.2" height="8.2" rx="1.2" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="fd-win-ctrl-btn close"
+                    title="最小化到托盘"
+                    onClick={() => getCurrentWindow().close().catch(() => {})}
+                  >
+                    <X size={13.5} strokeWidth={1.75} />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </header>
 

@@ -71,8 +71,9 @@ type PendingDisplayReply = (
 );
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-#[derive(Default)]
+#[derive(Default, Debug, Clone)]
 struct CoreClipTrack {
+    initial_synced: bool,
     last_local_seq: Option<u64>,
     last_synced_sha: Option<[u8; 32]>,
     last_written_sha: Option<[u8; 32]>,
@@ -80,7 +81,76 @@ struct CoreClipTrack {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+impl CoreClipTrack {
+    fn can_skip_poll(&self, cur_seq: Option<u64>) -> bool {
+        self.initial_synced && cur_seq.is_some() && cur_seq == self.last_local_seq
+    }
+
+    fn should_skip_locked(&self, cur_seq: Option<u64>, force_if_unacked: bool) -> bool {
+        if !self.initial_synced || cur_seq.is_none() || cur_seq != self.last_local_seq {
+            return false;
+        }
+        let need_resend = force_if_unacked
+            && self.last_synced_sha.is_some()
+            && self.last_acked_sha != self.last_synced_sha;
+        !need_resend
+    }
+
+    fn can_skip_flush(&self, cur_seq: Option<u64>) -> bool {
+        self.initial_synced
+            && cur_seq.is_some()
+            && self.last_local_seq == cur_seq
+            && self.last_synced_sha.is_some()
+            && self.last_acked_sha == self.last_synced_sha
+    }
+
+    fn should_skip_local_payload(&mut self, sha: [u8; 32], force_if_unacked: bool) -> bool {
+        if self.last_written_sha.is_some() && self.last_written_sha != Some(sha) {
+            self.last_written_sha = None;
+        }
+        let is_echo = self.last_written_sha == Some(sha);
+        let already_synced = is_echo || self.last_synced_sha == Some(sha);
+        let already_acked = is_echo || self.last_acked_sha == Some(sha);
+        already_synced && (!force_if_unacked || already_acked)
+    }
+
+    fn on_read_none(&mut self, cur_seq: Option<u64>) {
+        if !self.initial_synced || cur_seq.is_none() || cur_seq != self.last_local_seq {
+            self.last_written_sha = None;
+            self.last_synced_sha = None;
+            self.last_acked_sha = None;
+        }
+        self.initial_synced = true;
+        self.last_local_seq = cur_seq;
+    }
+
+    fn on_local_sent(&mut self, sha: [u8; 32], post_seq: Option<u64>, acked: bool) {
+        self.initial_synced = true;
+        self.last_local_seq = post_seq;
+        self.last_synced_sha = Some(sha);
+        self.last_written_sha = None;
+        self.last_acked_sha = acked.then_some(sha);
+    }
+
+    fn should_skip_remote_packet(&self, pkt_sha: [u8; 32], cur_seq: Option<u64>) -> bool {
+        self.initial_synced
+            && cur_seq.is_some()
+            && self.last_local_seq == cur_seq
+            && (self.last_synced_sha == Some(pkt_sha) || self.last_written_sha == Some(pkt_sha))
+    }
+
+    fn on_remote_written(&mut self, pkt_sha: [u8; 32], written_sha: [u8; 32], post_seq: Option<u64>) {
+        self.initial_synced = true;
+        self.last_local_seq = post_seq;
+        self.last_synced_sha = Some(pkt_sha);
+        self.last_written_sha = Some(written_sha);
+        self.last_acked_sha = Some(pkt_sha);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct CoreClipboardSync {
+    app: AppHandle,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     paused: Arc<AtomicBool>,
     history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
@@ -91,17 +161,20 @@ struct CoreClipboardSync {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl CoreClipboardSync {
     fn new(
+        app: AppHandle,
         client: Arc<fastdesk_core_proto::session::CoreClientSession>,
         paused: Arc<AtomicBool>,
         history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
     ) -> Self {
         let seq = fastdesk_clipboard::clipboard_change_seq();
         Self {
+            app,
             client,
             paused,
             history,
             sync_lock: tokio::sync::Mutex::new(()),
             state: Mutex::new(CoreClipTrack {
+                initial_synced: false,
                 last_local_seq: seq,
                 ..Default::default()
             }),
@@ -119,13 +192,13 @@ impl CoreClipboardSync {
         let cur_seq = fastdesk_clipboard::clipboard_change_seq();
         if !force_if_unacked {
             if let Ok(st) = self.state.lock() {
-                if cur_seq.is_some() && cur_seq == st.last_local_seq {
+                if st.can_skip_poll(cur_seq) {
                     return;
                 }
             }
         }
         let _guard = if force_if_unacked {
-            match tokio::time::timeout(Duration::from_millis(260), self.sync_lock.lock()).await {
+            match tokio::time::timeout(Duration::from_millis(360), self.sync_lock.lock()).await {
                 Ok(g) => g,
                 Err(_) => return,
             }
@@ -135,13 +208,8 @@ impl CoreClipboardSync {
 
         let cur_seq_locked = fastdesk_clipboard::clipboard_change_seq();
         if let Ok(st) = self.state.lock() {
-            if cur_seq_locked.is_some() && cur_seq_locked == st.last_local_seq {
-                let need_resend = force_if_unacked
-                    && st.last_synced_sha.is_some()
-                    && st.last_acked_sha != st.last_synced_sha;
-                if !need_resend {
-                    return;
-                }
+            if st.should_skip_locked(cur_seq_locked, force_if_unacked) {
+                return;
             }
         }
 
@@ -151,32 +219,30 @@ impl CoreClipboardSync {
             .flatten();
         let Some(raw) = raw_opt else {
             if let Ok(mut st) = self.state.lock() {
-                st.last_local_seq =
-                    cur_seq_locked.or_else(fastdesk_clipboard::clipboard_change_seq);
+                let post_seq = cur_seq_locked.or_else(fastdesk_clipboard::clipboard_change_seq);
+                st.on_read_none(post_seq);
             }
             return;
         };
 
-        let (already_synced, already_acked) = self
+        let skip_send = self
             .state
             .lock()
-            .map(|st| {
-                let synced = st.last_synced_sha == Some(raw.sha256)
-                    || st.last_written_sha == Some(raw.sha256);
-                let acked = st.last_acked_sha == Some(raw.sha256)
-                    || st.last_written_sha == Some(raw.sha256);
-                (synced, acked)
+            .map(|mut st| {
+                let skip = st.should_skip_local_payload(raw.sha256, force_if_unacked);
+                if skip {
+                    st.initial_synced = true;
+                    st.last_local_seq = raw.change_seq.or(cur_seq_locked);
+                }
+                skip
             })
-            .unwrap_or((false, false));
-        if already_synced && (!force_if_unacked || already_acked) {
-            if let Ok(mut st) = self.state.lock() {
-                st.last_local_seq = raw.change_seq.or(cur_seq_locked);
-            }
+            .unwrap_or(false);
+        if skip_send {
             return;
         }
 
         let payload_hist = raw.to_payload();
-        let send_res = self
+        match self
             .client
             .send_clipboard_raw(
                 raw.kind,
@@ -184,19 +250,23 @@ impl CoreClipboardSync {
                 bytes::Bytes::from(raw.bytes),
                 wait_ack,
             )
-            .await;
-        if send_res.is_ok() {
-            if let Ok(mut st) = self.state.lock() {
-                st.last_local_seq = fastdesk_clipboard::clipboard_change_seq()
-                    .or(raw.change_seq)
-                    .or(cur_seq_locked);
-                st.last_synced_sha = Some(raw.sha256);
-                if wait_ack.is_some() {
-                    st.last_acked_sha = Some(raw.sha256);
+            .await
+        {
+            Ok(acked) => {
+                if let Ok(mut st) = self.state.lock() {
+                    let post_seq = fastdesk_clipboard::clipboard_change_seq()
+                        .or(raw.change_seq)
+                        .or(cur_seq_locked);
+                    st.on_local_sent(raw.sha256, post_seq, acked);
+                }
+                if let Some(ref p) = payload_hist {
+                    if sidecar_client::record_clip_history(&self.history, "local->remote", p) {
+                        let _ = self.app.emit("fastdesk-clipboard-updated", ());
+                    }
                 }
             }
-            if let Some(ref p) = payload_hist {
-                sidecar_client::record_clip_history(&self.history, "local->remote", p);
+            Err(e) => {
+                eprintln!("[FastDesk Core] send_clipboard_raw failed: {e}");
             }
         }
     }
@@ -207,16 +277,11 @@ impl CoreClipboardSync {
         }
         let cur_seq = fastdesk_clipboard::clipboard_change_seq();
         if let Ok(st) = self.state.lock() {
-            if let Some(s) = cur_seq {
-                if st.last_local_seq == Some(s)
-                    && (st.last_synced_sha.is_some() || st.last_written_sha.is_some())
-                    && (st.last_acked_sha == st.last_synced_sha || st.last_written_sha.is_some())
-                {
-                    return;
-                }
+            if st.can_skip_flush(cur_seq) {
+                return;
             }
         }
-        self.sync_local_if_changed(Some(Duration::from_millis(240)), true)
+        self.sync_local_if_changed(Some(Duration::from_millis(350)), true)
             .await;
     }
 
@@ -225,8 +290,9 @@ impl CoreClipboardSync {
             return;
         }
         let _guard = self.sync_lock.lock().await;
+        let cur_seq = fastdesk_clipboard::clipboard_change_seq();
         if let Ok(st) = self.state.lock() {
-            if st.last_synced_sha == Some(pkt.sha256) || st.last_written_sha == Some(pkt.sha256) {
+            if st.should_skip_remote_packet(pkt.sha256, cur_seq) {
                 return;
             }
         }
@@ -238,27 +304,33 @@ impl CoreClipboardSync {
         })
         .await
         .unwrap_or_else(|e| Err(format!("clipboard write join: {e}")));
-        if let Ok(receipt) = receipt_res {
-            if let Ok(mut st) = self.state.lock() {
-                st.last_local_seq =
-                    fastdesk_clipboard::clipboard_change_seq().or(receipt.change_seq);
-                st.last_synced_sha = Some(pkt.sha256);
-                st.last_written_sha = Some(receipt.sha256_bytes);
-                st.last_acked_sha = Some(pkt.sha256);
-            }
-            if let Ok(raw_hist) =
-                fastdesk_clipboard::ClipboardRaw::from_parts(kind, data_for_hist, None)
-            {
-                if let Some(p) = raw_hist.to_payload() {
-                    sidecar_client::record_clip_history(&self.history, "remote->local", &p);
+        match receipt_res {
+            Ok(receipt) => {
+                if let Ok(mut st) = self.state.lock() {
+                    let post_seq = receipt
+                        .change_seq
+                        .or_else(fastdesk_clipboard::clipboard_change_seq);
+                    st.on_remote_written(pkt.sha256, receipt.sha256_bytes, post_seq);
                 }
+                if let Ok(raw_hist) =
+                    fastdesk_clipboard::ClipboardRaw::from_parts(kind, data_for_hist, None)
+                {
+                    if let Some(p) = raw_hist.to_payload() {
+                        if sidecar_client::record_clip_history(&self.history, "remote->local", &p) {
+                            let _ = self.app.emit("fastdesk-clipboard-updated", ());
+                        }
+                    }
+                }
+                let _ = self
+                    .client
+                    .send_control(fastdesk_core_proto::control::ControlMessage::ClipboardAck {
+                        sha256: hex::encode(pkt.sha256),
+                    })
+                    .await;
             }
-            let _ = self
-                .client
-                .send_control(fastdesk_core_proto::control::ControlMessage::ClipboardAck {
-                    sha256: hex::encode(pkt.sha256),
-                })
-                .await;
+            Err(e) => {
+                eprintln!("[FastDesk Core] apply_remote_packet write failed: {e}");
+            }
         }
     }
 
@@ -271,7 +343,8 @@ impl CoreClipboardSync {
         }
         let raw = fastdesk_clipboard::ClipboardRaw::from_payload(payload)?;
         let _guard = self.sync_lock.lock().await;
-        self.client
+        let acked = self
+            .client
             .send_clipboard_raw(
                 raw.kind,
                 raw.sha256,
@@ -280,8 +353,8 @@ impl CoreClipboardSync {
             )
             .await?;
         if let Ok(mut st) = self.state.lock() {
-            st.last_synced_sha = Some(raw.sha256);
-            st.last_acked_sha = Some(raw.sha256);
+            let post_seq = fastdesk_clipboard::clipboard_change_seq();
+            st.on_local_sent(raw.sha256, post_seq, acked);
         }
         Ok(())
     }
@@ -4707,6 +4780,7 @@ async fn execute_route_switch(
     // Non-blocking teardown of evicted bridges & clipboard reattachment
     let clip_paused = Arc::clone(&state.clip_paused);
     let clip_history = Arc::clone(&state.clip_history);
+    let app_clip_switch = app.clone();
     tokio::spawn(async move {
         for br in bridges_to_close_async {
             br.close().await;
@@ -4718,6 +4792,7 @@ async fn execute_route_switch(
                 new_clip_stop,
                 clip_paused,
                 clip_history,
+                Some(app_clip_switch),
             );
         }
     });
@@ -5890,6 +5965,7 @@ async fn open_stream_window(
                                     let monitor_stop = Arc::new(AtomicBool::new(false));
                                     let core_clip = if client_arc.supports_clipboard {
                                         Some(Arc::new(CoreClipboardSync::new(
+                                            app.clone(),
                                             Arc::clone(&client_arc),
                                             Arc::clone(&state.clip_paused),
                                             Arc::clone(&state.clip_history),
@@ -6142,6 +6218,12 @@ async fn open_stream_window(
                                         let stop_clip_c = Arc::clone(&clip_stop);
                                         let mut clip_rx = streams.clipboard_rx;
                                         tauri::async_runtime::spawn(async move {
+                                            clip_c
+                                                .sync_local_if_changed(
+                                                    Some(Duration::from_millis(500)),
+                                                    true,
+                                                )
+                                                .await;
                                             let mut tick =
                                                 tokio::time::interval(Duration::from_millis(60));
                                             tick.set_missed_tick_behavior(
@@ -6157,7 +6239,7 @@ async fn open_stream_window(
                                                     _ = tick.tick() => {
                                                         clip_c
                                                             .sync_local_if_changed(
-                                                                Some(Duration::from_millis(500)),
+                                                                Some(Duration::from_millis(300)),
                                                                 false,
                                                             )
                                                             .await;
@@ -7185,6 +7267,7 @@ async fn open_stream_window(
             let init_privacy = config.privacy_screen;
             let clip_paused = Arc::clone(&state.clip_paused);
             let clip_history = Arc::clone(&state.clip_history);
+            let app_clip = app.clone();
             tauri::async_runtime::spawn(async move {
                 if stop_flag.load(Ordering::Relaxed) {
                     return;
@@ -7204,6 +7287,7 @@ async fn open_stream_window(
                         stop_flag,
                         clip_paused,
                         clip_history,
+                        Some(app_clip),
                     );
                 }
             });
@@ -10010,7 +10094,12 @@ fn main() {
             }
             let _ = tray_builder.build(app)?;
 
-            // 2. Show window on normal launch; stay cleanly in system tray on --background autostart
+            // 2. Use borderless integrated chrome on Windows for macOS UI parity,
+            // then show window on normal launch (stay in tray on --background autostart).
+            #[cfg(target_os = "windows")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_decorations(false);
+            }
             if !start_bg {
                 show_main_window(app.handle());
             }
@@ -10246,5 +10335,48 @@ mod tests {
             resolve_peer_display_name(&cfg, Some("blank-ep"), None, "Studio-Mac"),
             "Studio-Mac"
         );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn core_clip_track_syncs_initial_clears_echo_and_retries_unacked() {
+        let sha_a = [0xAAu8; 32];
+        let sha_b = [0xBBu8; 32];
+        let sha_r = [0xCCu8; 32];
+
+        // 1. Pre-connect local clipboard must never be skipped even if seq matches initial seq
+        let mut st = CoreClipTrack {
+            initial_synced: false,
+            last_local_seq: Some(10),
+            ..Default::default()
+        };
+        assert!(!st.can_skip_poll(Some(10)));
+        assert!(!st.should_skip_locked(Some(10), true));
+        assert!(!st.can_skip_flush(Some(10)));
+
+        // 2. Receiving remote item sets last_written_sha; pressing Cmd+V after local changes must NOT skip
+        st.on_remote_written(sha_r, sha_r, Some(11));
+        assert!(st.can_skip_flush(Some(11)));
+        // Local clipboard changes to seq=12
+        assert!(!st.can_skip_flush(Some(12)));
+        assert!(!st.should_skip_local_payload(sha_a, true));
+        // Previously received item sha_r MUST have been cleared from last_written_sha when sha_a was seen
+        assert_eq!(st.last_written_sha, None);
+
+        // 3. Unacked send must retry on Cmd+V flush until ACK arrives
+        st.on_local_sent(sha_a, Some(12), false);
+        assert!(!st.can_skip_flush(Some(12)));
+        assert!(!st.should_skip_locked(Some(12), true));
+        assert!(!st.should_skip_local_payload(sha_a, true));
+
+        // 4. Once ACK arrives, same seq skips immediately on Cmd+V
+        st.on_local_sent(sha_a, Some(12), true);
+        assert!(st.can_skip_flush(Some(12)));
+        assert!(st.should_skip_locked(Some(12), true));
+
+        // 5. Re-copying sha_r after diverging to sha_b works cleanly without echo suppression
+        st.on_local_sent(sha_b, Some(13), true);
+        assert_eq!(st.last_written_sha, None);
+        assert!(!st.should_skip_local_payload(sha_r, false));
     }
 }
