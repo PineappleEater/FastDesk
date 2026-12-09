@@ -3,8 +3,22 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
+pub const MAGIC_CLIPBOARD_STREAM: u8 = 0xFC;
 pub const MAGIC_MEDIA_DGRAM: u8 = 0xFD;
 pub const MAGIC_UNI_VIDEO: u8 = 0xFE;
+
+pub const CLIP_KIND_TEXT: u8 = 1;
+pub const CLIP_KIND_PNG: u8 = 2;
+pub const MAX_CLIP_TEXT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_CLIP_PNG_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreClipboardPacket {
+    pub kind: u8,
+    pub seq: u64,
+    pub sha256: [u8; 32],
+    pub data: Bytes,
+}
 
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
@@ -336,6 +350,61 @@ pub fn decode_gop_stream_header(hdr: &[u8; 16]) -> Option<(VideoFrameMeta, usize
         },
         payload_len,
     ))
+}
+
+pub fn encode_clipboard_stream(pkt: &CoreClipboardPacket) -> Result<Bytes, String> {
+    let max_len = match pkt.kind {
+        CLIP_KIND_TEXT => MAX_CLIP_TEXT_BYTES,
+        CLIP_KIND_PNG => MAX_CLIP_PNG_BYTES,
+        other => return Err(format!("invalid clipboard kind: {other}")),
+    };
+    if pkt.data.is_empty() || pkt.data.len() > max_len {
+        return Err(format!("clipboard payload length out of range: {}", pkt.data.len()));
+    }
+    let mut buf = BytesMut::with_capacity(48 + pkt.data.len());
+    buf.put_u8(MAGIC_CLIPBOARD_STREAM);
+    buf.put_u8(pkt.kind);
+    buf.put_u16(0);
+    buf.put_u64(pkt.seq);
+    buf.put_slice(&pkt.sha256);
+    buf.put_u32(pkt.data.len() as u32);
+    buf.put_slice(&pkt.data);
+    Ok(buf.freeze())
+}
+
+pub async fn read_clipboard_stream_after_magic<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<CoreClipboardPacket, String> {
+    use tokio::io::AsyncReadExt;
+    let mut hdr = [0u8; 47];
+    r.read_exact(&mut hdr)
+        .await
+        .map_err(|e| format!("read clipboard header: {e}"))?;
+    let kind = hdr[0];
+    let max_len = match kind {
+        CLIP_KIND_TEXT => MAX_CLIP_TEXT_BYTES,
+        CLIP_KIND_PNG => MAX_CLIP_PNG_BYTES,
+        other => return Err(format!("invalid clipboard kind: {other}")),
+    };
+    let seq = u64::from_be_bytes(hdr[3..11].try_into().map_err(|_| "clip seq slice")?);
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&hdr[11..43]);
+    let data_len = u32::from_be_bytes(hdr[43..47].try_into().map_err(|_| "clip len slice")?) as usize;
+    if data_len == 0 || data_len > max_len {
+        return Err(format!(
+            "clipboard payload length out of range: {data_len} > {max_len}"
+        ));
+    }
+    let mut body = vec![0u8; data_len];
+    r.read_exact(&mut body)
+        .await
+        .map_err(|e| format!("read clipboard body: {e}"))?;
+    Ok(CoreClipboardPacket {
+        kind,
+        seq,
+        sha256,
+        data: Bytes::from(body),
+    })
 }
 
 struct InFlightFrame {
@@ -871,6 +940,31 @@ mod tests {
         assert_eq!(dec_meta, meta);
         assert_eq!(dec_len, payload.len());
         assert_eq!(&framed[16..], payload);
+    }
+
+    #[tokio::test]
+    async fn clipboard_stream_roundtrip_and_bounds() {
+        let pkt = CoreClipboardPacket {
+            kind: CLIP_KIND_TEXT,
+            seq: 99,
+            sha256: [0xAB; 32],
+            data: Bytes::from_static(b"clip-text-123"),
+        };
+        let encoded = encode_clipboard_stream(&pkt).unwrap();
+        assert_eq!(encoded[0], MAGIC_CLIPBOARD_STREAM);
+        let mut cur = std::io::Cursor::new(encoded.slice(1..));
+        let dec = read_clipboard_stream_after_magic(&mut cur).await.unwrap();
+        assert_eq!(dec, pkt);
+
+        // Oversized header must be rejected before allocating
+        let mut bad = BytesMut::new();
+        bad.put_u8(CLIP_KIND_TEXT);
+        bad.put_u16(0);
+        bad.put_u64(1);
+        bad.put_slice(&[0u8; 32]);
+        bad.put_u32((MAX_CLIP_TEXT_BYTES + 1) as u32);
+        let mut bad_cur = std::io::Cursor::new(bad.freeze());
+        assert!(read_clipboard_stream_after_magic(&mut bad_cur).await.is_err());
     }
 
     #[test]

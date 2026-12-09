@@ -1,10 +1,11 @@
 use crate::crypto::{derive_workspace_keys, WorkspaceKeys};
 use crate::lan::LanBeacon;
+use crate::punch::PunchContext;
 use crate::rendezvous::{announce_self_via, fetch_workspace_peers_via};
 use crate::tunnel::{
-    read_windows_service_host_endpoint_id, spawn_host_acceptor_with_core, CoreConnDispatcher,
-    DialedCoreConnection, HostTunnelConfig, NodeOptions, P2pNode, PrewarmedTunnel, TunnelBridge,
-    TunnelDialMode,
+    inspect_connection_path, read_windows_service_host_endpoint_id, spawn_host_acceptor_full,
+    CoreConnDispatcher, DialedCoreConnection, HostTunnelConfig, NodeOptions, P2pNode,
+    PrewarmedTunnel, TunnelBridge, TunnelDialMode,
 };
 use fastdesk_proto::{
     DeviceAnnouncement, OsKind, PeerDevice, RouteCandidate, RouteKind, WorkspaceConfig,
@@ -17,6 +18,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub mod crypto;
 pub mod lan;
+pub mod phys_transport;
+pub mod portmap;
+pub mod punch;
 pub mod relay_proxy;
 pub mod rendezvous;
 pub mod stun;
@@ -60,8 +64,10 @@ pub struct P2pRuntime {
     pub cfg: AsyncMutex<WorkspaceConfig>,
     pub host_cfg_slot: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
     pub core_dispatcher: Arc<StdMutex<Option<CoreConnDispatcher>>>,
+    pub punch_ctx: Arc<StdMutex<Option<PunchContext>>>,
     pub active_host_conns: Arc<StdMutex<Vec<iroh::endpoint::Connection>>>,
     pub tunnels: AsyncMutex<HashMap<String, Arc<TunnelBridge>>>,
+    pub prewarm_cache: AsyncMutex<HashMap<String, (PrewarmedTunnel, Instant)>>,
     pub install_lock: AsyncMutex<()>,
     pub cached_peers: AsyncMutex<Vec<(DeviceAnnouncement, Instant)>>,
     pub lan_beacon: AsyncMutex<Option<LanBeacon>>,
@@ -115,12 +121,14 @@ impl P2pRuntime {
         let host_slot = Arc::new(AsyncMutex::new(None));
         let core_dispatcher: Arc<StdMutex<Option<CoreConnDispatcher>>> =
             Arc::new(StdMutex::new(None));
+        let punch_ctx: Arc<StdMutex<Option<PunchContext>>> = Arc::new(StdMutex::new(None));
         let active_conns = Arc::new(StdMutex::new(Vec::new()));
-        let accept_task = spawn_host_acceptor_with_core(
+        let accept_task = spawn_host_acceptor_full(
             node.endpoint.clone(),
             Arc::clone(&host_slot),
             Arc::clone(&active_conns),
             Arc::clone(&core_dispatcher),
+            Arc::clone(&punch_ctx),
         );
 
         let initial_port = tokio::task::spawn_blocking(detect_local_media_port)
@@ -137,8 +145,10 @@ impl P2pRuntime {
             cfg: AsyncMutex::new(cfg.clone()),
             host_cfg_slot: host_slot,
             core_dispatcher,
+            punch_ctx,
             active_host_conns: active_conns,
             tunnels: AsyncMutex::new(HashMap::new()),
+            prewarm_cache: AsyncMutex::new(HashMap::new()),
             install_lock: AsyncMutex::new(()),
             cached_peers: AsyncMutex::new(Vec::new()),
             lan_beacon: AsyncMutex::new(None),
@@ -278,6 +288,13 @@ impl P2pRuntime {
     }
 
     pub async fn close_all_tunnels(&self) {
+        let cached: Vec<PrewarmedTunnel> = {
+            let mut g = self.prewarm_cache.lock().await;
+            g.drain().map(|(_, (pw, _))| pw).collect()
+        };
+        for pw in cached {
+            pw.close();
+        }
         let old: Vec<Arc<TunnelBridge>> = {
             let mut g = self.tunnels.lock().await;
             g.drain().map(|(_, b)| b).collect()
@@ -308,20 +325,27 @@ impl P2pRuntime {
         let delegated_to_service = self.host_endpoint_id_override.is_some();
         if !delegated_to_service && cfg.host_mode_enabled && !cfg.passphrase.trim().is_empty() {
             let keys = derive_workspace_keys(&cfg.passphrase)?;
+            let allowed_ids: Option<HashSet<String>> = if cfg.strict_peer_allowlist {
+                Some(cfg.trusted_endpoint_ids.iter().cloned().collect())
+            } else {
+                None
+            };
             let mut hcfg = HostTunnelConfig::for_native_host_and_sidecar(
                 keys.auth_key,
                 media_port,
                 27995,
                 sidecar_tok,
             );
-            hcfg.allowed_endpoint_ids = if cfg.strict_peer_allowlist {
-                Some(cfg.trusted_endpoint_ids.iter().cloned().collect())
-            } else {
-                None
-            };
+            hcfg.allowed_endpoint_ids = allowed_ids.clone();
             *self.host_cfg_slot.lock().await = Some(hcfg);
+            if let Ok(mut g) = self.punch_ctx.lock() {
+                *g = self.node.punch_context(keys.auth_key, allowed_ids);
+            }
         } else {
             *self.host_cfg_slot.lock().await = None;
+            if let Ok(mut g) = self.punch_ctx.lock() {
+                *g = None;
+            }
         }
         self.close_incoming_host_conns();
 
@@ -726,17 +750,108 @@ impl P2pRuntime {
         (Vec::new(), eff_r)
     }
 
+    pub async fn store_prewarmed_tunnel(&self, pw: PrewarmedTunnel) {
+        if pw.conn.close_reason().is_some() {
+            pw.close();
+            return;
+        }
+        let ep_key = pw.host_endpoint_id.clone();
+        let mut evicted: Vec<PrewarmedTunnel> = Vec::new();
+        {
+            let mut cache = self.prewarm_cache.lock().await;
+            let now = Instant::now();
+            let mut drop_keys = Vec::new();
+            for (k, (entry, ts)) in cache.iter() {
+                if now.duration_since(*ts) >= Duration::from_secs(25)
+                    || entry.conn.close_reason().is_some()
+                {
+                    drop_keys.push(k.clone());
+                }
+            }
+            for k in drop_keys {
+                if let Some((old, _)) = cache.remove(&k) {
+                    evicted.push(old);
+                }
+            }
+            if let Some((old, _)) = cache.remove(&ep_key) {
+                evicted.push(old);
+            }
+            while cache.len() >= 4 {
+                let oldest_key = cache
+                    .iter()
+                    .min_by_key(|(_, (_, ts))| *ts)
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = oldest_key {
+                    if let Some((old, _)) = cache.remove(&k) {
+                        evicted.push(old);
+                    }
+                } else {
+                    break;
+                }
+            }
+            cache.insert(ep_key, (pw, now));
+        }
+        for old in evicted {
+            old.close();
+        }
+    }
+
     pub async fn prewarm_tunnel_for_peer(
         &self,
         endpoint_id: &str,
         dial_mode: TunnelDialMode,
     ) -> Result<PrewarmedTunnel, String> {
+        let ep_clean = endpoint_id.trim().to_string();
+        let cached_hit = {
+            let mut cache = self.prewarm_cache.lock().await;
+            let now = Instant::now();
+            let mut expired = Vec::new();
+            for (k, (entry, ts)) in cache.iter() {
+                if now.duration_since(*ts) >= Duration::from_secs(25)
+                    || entry.conn.close_reason().is_some()
+                {
+                    expired.push(k.clone());
+                }
+            }
+            for k in expired {
+                if let Some((old, _)) = cache.remove(&k) {
+                    old.close();
+                }
+            }
+            if let Some((entry, ts)) = cache.get(&ep_clean) {
+                let compatible = match (entry.dial_mode, dial_mode) {
+                    (a, b) if a == b => true,
+                    (_, TunnelDialMode::Auto) => entry.dial_mode != TunnelDialMode::RelayOnly,
+                    (TunnelDialMode::Auto, TunnelDialMode::DirectPreferred) => {
+                        !entry.status.is_relay
+                    }
+                    _ => false,
+                };
+                if compatible && now.duration_since(*ts) < Duration::from_secs(25) {
+                    cache.remove(&ep_clean).map(|(pw, _)| pw)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(mut pw) = cached_hit {
+            if pw.conn.close_reason().is_none() {
+                pw.status = inspect_connection_path(&pw.conn);
+                if dial_mode != TunnelDialMode::DirectPreferred || !pw.status.is_relay {
+                    return Ok(pw);
+                }
+            }
+            pw.close();
+        }
+
         let cfg = self.cfg.lock().await.clone();
         let keys = derive_workspace_keys(&cfg.passphrase)?;
-        let (direct_addrs, relay_url) = self.peer_dial_hints(endpoint_id).await;
+        let (direct_addrs, relay_url) = self.peer_dial_hints(&ep_clean).await;
         TunnelBridge::prewarm_connect(
             &self.node,
-            endpoint_id,
+            &ep_clean,
             &direct_addrs,
             relay_url.as_deref(),
             &keys.auth_key,

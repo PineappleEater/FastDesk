@@ -3,7 +3,10 @@ use fastdesk_input_map::{KeyAction, Modifiers, ShortcutMapper};
 use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc, Mutex, OnceLock, RwLock,
+};
 
 // Ensure static moonlight-common-c crate is linked
 #[allow(unused_imports)]
@@ -224,14 +227,14 @@ extern "C" {
 
 type CoreInputFn = Arc<dyn Fn(CoreInputEvent) + Send + Sync>;
 
-fn core_input_slot() -> &'static Mutex<Option<CoreInputFn>> {
-    static SLOT: OnceLock<Mutex<Option<CoreInputFn>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+fn core_input_slot() -> &'static RwLock<Option<CoreInputFn>> {
+    static SLOT: OnceLock<RwLock<Option<CoreInputFn>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
 }
 
 #[cfg(target_os = "macos")]
 extern "C" fn on_mac_core_input(kind: u8, a: i32, b: i32, c: i32, d: i32) {
-    let cb = core_input_slot().lock().ok().and_then(|g| g.clone());
+    let cb = core_input_slot().read().ok().and_then(|g| g.clone());
     let Some(cb) = cb else {
         return;
     };
@@ -270,7 +273,6 @@ struct SharedCallbackState {
     host_name: String,
     host_ip: String,
     https_port: u16,
-    host_os: OsKind,
     keymap_mode: KeymapMode,
     mouse_mode: MouseMode,
     privacy_screen: bool,
@@ -343,6 +345,42 @@ fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
     out
 }
 
+struct CallbackContext {
+    state: Mutex<SharedCallbackState>,
+    host_os: AtomicU8,
+    keymap_mode: AtomicU8,
+}
+
+fn encode_os_kind(os: OsKind) -> u8 {
+    match os {
+        OsKind::MacOS => 1,
+        OsKind::Windows => 2,
+        OsKind::Linux | OsKind::Unknown => 3,
+    }
+}
+
+fn decode_os_kind(v: u8) -> OsKind {
+    match v {
+        1 => OsKind::MacOS,
+        2 => OsKind::Windows,
+        _ => OsKind::Linux,
+    }
+}
+
+fn encode_keymap_mode(m: KeymapMode) -> u8 {
+    match m {
+        KeymapMode::OfficeSmart => 0,
+        KeymapMode::Passthrough => 1,
+    }
+}
+
+fn decode_keymap_mode(v: u8) -> KeymapMode {
+    match v {
+        1 => KeymapMode::Passthrough,
+        _ => KeymapMode::OfficeSmart,
+    }
+}
+
 extern "C" fn on_native_key(
     ctx: *mut c_void,
     key: *const c_char,
@@ -356,47 +394,55 @@ extern "C" fn on_native_key(
     if ctx.is_null() || key.is_null() {
         return FastDeskMappedKey::default();
     }
-    let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
-    let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
-    if let Ok(mut guard) = state.lock() {
-        let mapper = ShortcutMapper::new(OsKind::MacOS, guard.host_os, guard.keymap_mode);
-        let mods = Modifiers {
-            shift,
-            ctrl,
-            alt_or_opt: opt,
-            meta_or_cmd: cmd,
+    // Zero-lock fast path for plain unmodified keystrokes (e.g. rapid 0-9 / letters typing)
+    if !shift && !ctrl && !opt && !cmd {
+        return FastDeskMappedKey {
+            forward: true,
+            vk_code: default_vk,
+            modifiers: 0,
         };
-        match mapper.map_key(&key_str, mods) {
-            KeyAction::LocalGuard { reason } => {
-                if is_down {
+    }
+
+    let holder = unsafe { &*(ctx as *const CallbackContext) };
+    let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    let host_os = decode_os_kind(holder.host_os.load(Ordering::Relaxed));
+    let keymap_mode = decode_keymap_mode(holder.keymap_mode.load(Ordering::Relaxed));
+    let mapper = ShortcutMapper::new(OsKind::MacOS, host_os, keymap_mode);
+    let mods = Modifiers {
+        shift,
+        ctrl,
+        alt_or_opt: opt,
+        meta_or_cmd: cmd,
+    };
+    match mapper.map_key(&key_str, mods) {
+        KeyAction::LocalGuard { reason } => {
+            if is_down {
+                if let Ok(mut guard) = holder.state.lock() {
                     guard.last_shortcut = format!("[本地保护] {reason}");
                     guard.last_shortcut_at = Some(std::time::Instant::now());
                 }
-                return FastDeskMappedKey {
-                    forward: false,
-                    vk_code: 0,
-                    modifiers: 0,
-                };
             }
-            KeyAction::Forward {
-                modifiers, label, ..
-            } => {
-                if is_down && (shift || ctrl || opt || cmd) {
+            FastDeskMappedKey {
+                forward: false,
+                vk_code: 0,
+                modifiers: 0,
+            }
+        }
+        KeyAction::Forward {
+            modifiers, label, ..
+        } => {
+            if is_down && !label.is_empty() {
+                if let Ok(mut guard) = holder.state.lock() {
                     guard.last_shortcut = label;
                     guard.last_shortcut_at = Some(std::time::Instant::now());
                 }
-                return FastDeskMappedKey {
-                    forward: true,
-                    vk_code: default_vk,
-                    modifiers: modifiers_to_moonlight_mask(modifiers),
-                };
+            }
+            FastDeskMappedKey {
+                forward: true,
+                vk_code: default_vk,
+                modifiers: modifiers_to_moonlight_mask(modifiers),
             }
         }
-    }
-    FastDeskMappedKey {
-        forward: true,
-        vk_code: default_vk,
-        modifiers: 0,
     }
 }
 
@@ -404,8 +450,8 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
     }
-    let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
-    let (cancel_target, hook) = if let Ok(mut guard) = state.lock() {
+    let holder = unsafe { &*(ctx as *const CallbackContext) };
+    let (cancel_target, hook) = if let Ok(mut guard) = holder.state.lock() {
         let was_closed = guard.closed;
         guard.closed = true;
         guard.orb_state_hook = None;
@@ -437,8 +483,9 @@ extern "C" fn on_native_orb_state(ctx: *mut c_void, is_fullscreen: bool, bar_vis
     if ctx.is_null() {
         return;
     }
-    let state = unsafe { &*(ctx as *const Mutex<SharedCallbackState>) };
-    let hook = state
+    let holder = unsafe { &*(ctx as *const CallbackContext) };
+    let hook = holder
+        .state
         .lock()
         .ok()
         .and_then(|guard| (!guard.closed).then(|| guard.orb_state_hook.clone()).flatten());
@@ -450,7 +497,7 @@ extern "C" fn on_native_orb_state(ctx: *mut c_void, is_fullscreen: bool, bar_vis
 extern "C" fn release_cb_state(ctx: *mut c_void) {
     if !ctx.is_null() {
         unsafe {
-            let _ = Arc::from_raw(ctx as *const Mutex<SharedCallbackState>);
+            let _ = Arc::from_raw(ctx as *const CallbackContext);
         }
     }
 }
@@ -491,8 +538,8 @@ impl MacStreamHandle {
 
 pub struct MacStreamHandle {
     raw: *mut c_void,
-    cb_state: Arc<Mutex<SharedCallbackState>>,
-    cb_state_ptr: *const Mutex<SharedCallbackState>,
+    cb_holder: Arc<CallbackContext>,
+    cb_state_ptr: *const CallbackContext,
 }
 
 unsafe impl Send for MacStreamHandle {}
@@ -525,45 +572,48 @@ impl MacStreamHandle {
             .map(|l| (l.ip.clone(), l.https_port))
             .unwrap_or_default();
 
-        let cb_state = Arc::new(Mutex::new(SharedCallbackState {
-            host_name,
-            host_ip,
-            https_port,
-            host_os,
-            keymap_mode,
-            mouse_mode,
-            privacy_screen,
-            virtual_display,
-            display_mode: if !virtual_display {
-                if privacy_screen {
-                    DisplayMode::PhysicalPrivacy
+        let cb_holder = Arc::new(CallbackContext {
+            state: Mutex::new(SharedCallbackState {
+                host_name,
+                host_ip,
+                https_port,
+                keymap_mode,
+                mouse_mode,
+                privacy_screen,
+                virtual_display,
+                display_mode: if !virtual_display {
+                    if privacy_screen {
+                        DisplayMode::PhysicalPrivacy
+                    } else {
+                        DisplayMode::Physical
+                    }
+                } else if privacy_screen {
+                    DisplayMode::SuperScreen
                 } else {
-                    DisplayMode::Physical
-                }
-            } else if privacy_screen {
-                DisplayMode::SuperScreen
-            } else {
-                DisplayMode::VirtualExtended
-            },
-            stream_engine: "apollo".into(),
-            chroma444,
-            show_hud: true,
-            audio_muted: false,
-            last_shortcut: String::new(),
-            last_shortcut_at: None,
-            link_mode,
-            relay_region,
-            active_route_kind: String::new(),
-            active_route_label: String::new(),
-            active_rtt_ms: None,
-            target_fps,
-            target_bitrate_kbps,
-            closed: false,
-            hide_local_cursor: true,
-            on_closed_hook: None,
-            orb_state_hook: None,
-        }));
-        let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_state));
+                    DisplayMode::VirtualExtended
+                },
+                stream_engine: "apollo".into(),
+                chroma444,
+                show_hud: true,
+                audio_muted: false,
+                last_shortcut: String::new(),
+                last_shortcut_at: None,
+                link_mode,
+                relay_region,
+                active_route_kind: String::new(),
+                active_route_label: String::new(),
+                active_rtt_ms: None,
+                target_fps,
+                target_bitrate_kbps,
+                closed: false,
+                hide_local_cursor: true,
+                on_closed_hook: None,
+                orb_state_hook: None,
+            }),
+            host_os: AtomicU8::new(encode_os_kind(host_os)),
+            keymap_mode: AtomicU8::new(encode_keymap_mode(keymap_mode)),
+        });
+        let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_holder));
         let c_title = safe_cstring(title);
 
         let raw = if let Some(l) = launch {
@@ -628,7 +678,7 @@ impl MacStreamHandle {
         }
         Self {
             raw,
-            cb_state,
+            cb_holder,
             cb_state_ptr,
         }
     }
@@ -673,7 +723,10 @@ impl MacStreamHandle {
         show_hud: bool,
         audio_muted: bool,
     ) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        self.cb_holder
+            .keymap_mode
+            .store(encode_keymap_mode(keymap_mode), Ordering::Relaxed);
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.keymap_mode = keymap_mode;
             g.mouse_mode = mouse_mode;
             g.privacy_screen = privacy_screen;
@@ -690,7 +743,7 @@ impl MacStreamHandle {
     }
 
     pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
-        let flags = if let Ok(mut g) = self.cb_state.lock() {
+        let flags = if let Ok(mut g) = self.cb_holder.state.lock() {
             if let Some(vis) = show_hud {
                 g.show_hud = vis;
             }
@@ -754,7 +807,7 @@ impl MacStreamHandle {
         target_bitrate_kbps: u32,
         l: &LaunchSessionInfo,
     ) {
-        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_state.lock() {
+        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.host_ip = l.ip.clone();
             g.https_port = l.https_port;
             g.virtual_display = virtual_display;
@@ -814,7 +867,7 @@ impl MacStreamHandle {
     ) {
         let badge = hud_transport_badge(&route_kind, &link_mode, &route_label);
         let is_relay = link_mode == "relay" || route_kind == "p2p_relay";
-        let cap_kbps = if let Ok(mut g) = self.cb_state.lock() {
+        let cap_kbps = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.link_mode = link_mode;
             g.relay_region = relay_region;
             g.active_route_kind = route_kind;
@@ -838,7 +891,7 @@ impl MacStreamHandle {
     }
 
     pub fn set_target_bitrate_kbps(&self, bitrate_kbps: u32) {
-        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_state.lock() {
+        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.target_bitrate_kbps = bitrate_kbps;
             let badge = hud_transport_badge(&g.active_route_kind, &g.link_mode, &g.active_route_label);
             let is_relay = g.link_mode == "relay" || g.active_route_kind == "p2p_relay";
@@ -860,7 +913,7 @@ impl MacStreamHandle {
     }
 
     pub fn set_display_mode(&self, display_mode: DisplayMode) {
-        let flags = if let Ok(mut g) = self.cb_state.lock() {
+        let flags = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.display_mode = display_mode;
             g.virtual_display = display_mode.uses_virtual_display();
             g.privacy_screen = display_mode.hides_physical_displays();
@@ -879,7 +932,7 @@ impl MacStreamHandle {
     }
 
     pub fn set_stream_engine(&self, engine: &str) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.stream_engine = engine.to_string();
         }
     }
@@ -895,10 +948,10 @@ impl MacStreamHandle {
         ten_bit: bool,
         input_cb: Arc<dyn Fn(CoreInputEvent) + Send + Sync>,
     ) {
-        if let Ok(mut slot) = core_input_slot().lock() {
+        if let Ok(mut slot) = core_input_slot().write() {
             *slot = Some(input_cb);
         }
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.chroma444 = chroma444;
             g.target_fps = fps;
             g.stream_engine = "core".into();
@@ -950,7 +1003,7 @@ impl MacStreamHandle {
     }
 
     pub fn update_core_rtt(&self, rtt_ms: u32) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.active_rtt_ms = Some(rtt_ms);
         }
         #[cfg(target_os = "macos")]
@@ -960,19 +1013,19 @@ impl MacStreamHandle {
     }
 
     pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.on_closed_hook = Some(hook);
         }
     }
 
     pub fn set_orb_state_hook(&self, hook: Arc<dyn Fn(bool, bool) + Send + Sync>) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.orb_state_hook = Some(hook);
         }
     }
 
     pub fn set_hide_local_cursor(&self, hide: bool) {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             g.hide_local_cursor = hide;
         }
         #[cfg(target_os = "macos")]
@@ -999,7 +1052,7 @@ impl MacStreamHandle {
     }
 
     pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
-        if let Ok(mut g) = self.cb_state.lock() {
+        if let Ok(mut g) = self.cb_holder.state.lock() {
             let was_closed = g.closed;
             g.closed = true;
             g.on_closed_hook = None;
@@ -1024,7 +1077,7 @@ impl MacStreamHandle {
         let codec_str = unsafe { CStr::from_ptr(stats.codec_label.as_ptr()) }
             .to_string_lossy()
             .into_owned();
-        let g = self.cb_state.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.cb_holder.state.lock().unwrap_or_else(|e| e.into_inner());
         let scale_mode = match stats.scale_mode {
             1 => "actual",
             2 => "fill",
@@ -1376,7 +1429,7 @@ impl Drop for MacAuxStreamHandle {
 
 impl Drop for MacStreamHandle {
     fn drop(&mut self) {
-        if let Ok(mut slot) = core_input_slot().lock() {
+        if let Ok(mut slot) = core_input_slot().write() {
             *slot = None;
         }
         let cancel_target = self.take_cancel_on_close();

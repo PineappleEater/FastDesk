@@ -12,6 +12,7 @@
 
 pub mod abr;
 pub mod control;
+pub mod input_queue;
 pub mod session;
 pub mod wire;
 

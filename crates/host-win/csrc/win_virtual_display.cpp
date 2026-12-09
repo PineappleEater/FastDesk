@@ -8,6 +8,7 @@
 #include <winioctl.h>
 #include <setupapi.h>
 #include <dxgi1_6.h>
+#include <d3d11.h>
 
 #include <algorithm>
 #include <atomic>
@@ -391,9 +392,12 @@ static bool is_any_virtual_names(const std::wstring &friendly, const std::wstrin
         || wstr_icontains(dev_path.c_str(), L"gameviewer")
         || wstr_icontains(dev_path.c_str(), L"mttvdd")
         || wstr_icontains(dev_path.c_str(), L"virtualdisplay")
+        || wstr_icontains(dev_path.c_str(), L"root#display#")
         || wstr_icontains(adapter_path.c_str(), L"gameviewer")
         || wstr_icontains(adapter_path.c_str(), L"mttvdd")
-        || wstr_icontains(adapter_path.c_str(), L"virtualdisplay");
+        || wstr_icontains(adapter_path.c_str(), L"virtualdisplay")
+        || wstr_icontains(adapter_path.c_str(), L"root#display#")
+        || wstr_icontains(adapter_path.c_str(), L"root\\display\\");
 }
 
 static bool is_virtual_display_path(const DISPLAYCONFIG_PATH_INFO &p, bool fastdesk_only = false) {
@@ -421,6 +425,116 @@ static DISPLAYCONFIG_PATH_INFO make_clean_active_path(const DISPLAYCONFIG_PATH_I
     p.targetInfo.targetAvailable = TRUE;
     p.flags = DISPLAYCONFIG_PATH_ACTIVE;
     return p;
+}
+
+static void collect_available_physical_paths(std::vector<DISPLAYCONFIG_PATH_INFO> &out) {
+    out.clear();
+    UINT32 pc = 0, mc = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &pc, &mc) != ERROR_SUCCESS || pc == 0) {
+        return;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> all_p(pc);
+    std::vector<DISPLAYCONFIG_MODE_INFO> all_m(mc);
+    if (QueryDisplayConfig(QDC_ALL_PATHS, &pc, all_p.data(), &mc, all_m.data(), nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    for (UINT32 i = 0; i < pc; ++i) {
+        const auto &p = all_p[i];
+        if (!p.targetInfo.targetAvailable) continue;
+        if (is_virtual_display_path(p, false)) continue;
+        bool dup_tgt = false, dup_src = false;
+        for (const auto &ex : out) {
+            if (luid_eq(ex.targetInfo.adapterId, p.targetInfo.adapterId) && ex.targetInfo.id == p.targetInfo.id) {
+                dup_tgt = true;
+                break;
+            }
+            if (luid_eq(ex.sourceInfo.adapterId, p.sourceInfo.adapterId) && ex.sourceInfo.id == p.sourceInfo.id) {
+                dup_src = true;
+                break;
+            }
+        }
+        if (!dup_tgt && !dup_src) {
+            out.push_back(make_clean_active_path(p));
+        }
+    }
+}
+
+static bool evict_third_party_virtual_displays_if_needed() {
+    UINT32 pc = 0, mc = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pc, &mc) != ERROR_SUCCESS || pc == 0) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> active(pc);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mc);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pc, active.data(), &mc, modes.data(), nullptr) != ERROR_SUCCESS || pc == 0) {
+        return false;
+    }
+    bool has_third_party = false;
+    for (UINT32 i = 0; i < pc; ++i) {
+        if (is_virtual_display_path(active[i], false) && !is_virtual_display_path(active[i], true)) {
+            has_third_party = true;
+            break;
+        }
+    }
+    if (!has_third_party) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> phys_avail;
+    collect_available_physical_paths(phys_avail);
+    if (phys_avail.empty()) {
+        return false;
+    }
+    LONG rc = SetDisplayConfig(
+        (UINT32)phys_avail.size(),
+        phys_avail.data(),
+        0,
+        nullptr,
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+    );
+    vdd_log("Evicted third-party virtual display(s), switched to %zu physical path(s) rc=%ld",
+            phys_avail.size(), rc);
+    if (rc == ERROR_SUCCESS) {
+        Sleep(300);
+        return true;
+    }
+    return false;
+}
+
+static void wake_render_adapter_d3d11(const LUID &target_luid) {
+    IDXGIFactory1 *factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return;
+    }
+    for (UINT i = 0; i < 32; ++i) {
+        IDXGIAdapter1 *ad = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &ad)) || !ad) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(ad->GetDesc1(&desc)) && luid_eq(desc.AdapterLuid, target_luid)) {
+            ID3D11Device *dev = nullptr;
+            ID3D11DeviceContext *ctx = nullptr;
+            D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+            HRESULT hr = D3D11CreateDevice(
+                ad,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr,
+                0,
+                D3D11_SDK_VERSION,
+                &dev,
+                &fl,
+                &ctx
+            );
+            if (SUCCEEDED(hr)) {
+                if (ctx) ctx->Release();
+                if (dev) dev->Release();
+            }
+            ad->Release();
+            break;
+        }
+        ad->Release();
+    }
+    factory->Release();
 }
 
 static UINT32 count_active_display_paths() {
@@ -466,20 +580,32 @@ static bool save_topology_backup_if_needed(bool has_active_vdd) {
         modes.clear();
         filtered = true;
     } else if (physical_only.empty()) {
-        // Headless host with only non-FastDesk virtual display: strip FastDesk VDD only
-        std::vector<DISPLAYCONFIG_PATH_INFO> non_fd;
-        for (const auto &p : paths) {
-            if (!is_virtual_display_path(p, true)) {
-                non_fd.push_back(make_clean_active_path(p));
-            }
-        }
-        if (non_fd.empty()) {
-            return false;
-        }
-        if (non_fd.size() < paths.size()) {
-            paths = std::move(non_fd);
+        // Recover real physical displays when an orphaned third-party virtual display
+        // (e.g. GameViewer ROOT#DISPLAY#0000) is the only currently active monitor.
+        std::vector<DISPLAYCONFIG_PATH_INFO> phys_avail;
+        collect_available_physical_paths(phys_avail);
+        if (!phys_avail.empty()) {
+            vdd_log("Backup replaced orphaned virtual-only topology with %zu real physical path(s)",
+                    phys_avail.size());
+            paths = std::move(phys_avail);
             modes.clear();
             filtered = true;
+        } else {
+            // Truly headless host: strip FastDesk VDD only
+            std::vector<DISPLAYCONFIG_PATH_INFO> non_fd;
+            for (const auto &p : paths) {
+                if (!is_virtual_display_path(p, true)) {
+                    non_fd.push_back(make_clean_active_path(p));
+                }
+            }
+            if (non_fd.empty()) {
+                return false;
+            }
+            if (non_fd.size() < paths.size()) {
+                paths = std::move(non_fd);
+                modes.clear();
+                filtered = true;
+            }
         }
     }
 
@@ -524,12 +650,19 @@ static bool query_gdi_name_and_source(
     if (QueryDisplayConfig(flags, &pc, paths.data(), &mc, modes.data(), nullptr) != ERROR_SUCCESS) {
         return false;
     }
-    // Pass 1: exact (AdapterLuid, TargetId) match; Pass 2: TargetId match (matching sudovda.h::GetAddedDisplayName)
+    // Pass 1: exact (AdapterLuid, TargetId) match; Pass 2: FastDesk/SudoVDA TargetId fallback only
     for (int pass = 0; pass < 2; ++pass) {
         for (UINT32 i = 0; i < pc; ++i) {
             const auto &p = paths[i];
             if (p.targetInfo.id != target_id) continue;
             if (pass == 0 && !luid_eq(p.targetInfo.adapterId, adapter_luid)) continue;
+            if (pass == 1) {
+                std::wstring friendly, dev_path, adapter_path;
+                query_target_names(p.targetInfo.adapterId, p.targetInfo.id, friendly, dev_path, adapter_path);
+                if (!is_fastdesk_virtual_names(friendly, dev_path, adapter_path)) {
+                    continue;
+                }
+            }
             if (!active_only && !p.targetInfo.targetAvailable) continue;
             DISPLAYCONFIG_SOURCE_DEVICE_NAME sname = {};
             sname.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -781,44 +914,19 @@ struct VddManager {
         // (NEVER blindly running SDC_TOPOLOGY_EXTEND first, which turns on leftover GameViewer virtual monitors!).
         UINT32 ap = count_active_display_paths();
         if (!restored || ap == 0) {
-            UINT32 pc = 0, mc = 0;
-            if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &pc, &mc) == ERROR_SUCCESS && pc > 0) {
-                std::vector<DISPLAYCONFIG_PATH_INFO> all_p(pc);
-                std::vector<DISPLAYCONFIG_MODE_INFO> all_m(mc);
-                if (QueryDisplayConfig(QDC_ALL_PATHS, &pc, all_p.data(), &mc, all_m.data(), nullptr) == ERROR_SUCCESS) {
-                    std::vector<DISPLAYCONFIG_PATH_INFO> phys_avail;
-                    for (UINT32 i = 0; i < pc; ++i) {
-                        const auto &p = all_p[i];
-                        if (!p.targetInfo.targetAvailable) continue;
-                        if (is_virtual_display_path(p, false)) continue;
-                        bool dup_tgt = false, dup_src = false;
-                        for (const auto &ex : phys_avail) {
-                            if (luid_eq(ex.targetInfo.adapterId, p.targetInfo.adapterId) && ex.targetInfo.id == p.targetInfo.id) {
-                                dup_tgt = true;
-                                break;
-                            }
-                            if (luid_eq(ex.sourceInfo.adapterId, p.sourceInfo.adapterId) && ex.sourceInfo.id == p.sourceInfo.id) {
-                                dup_src = true;
-                                break;
-                            }
-                        }
-                        if (!dup_tgt && !dup_src) {
-                            phys_avail.push_back(make_clean_active_path(p));
-                        }
-                    }
-                    if (!phys_avail.empty()) {
-                        LONG rc = SetDisplayConfig(
-                            (UINT32)phys_avail.size(),
-                            phys_avail.data(),
-                            0,
-                            nullptr,
-                            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE
-                        );
-                        if (rc == ERROR_SUCCESS) {
-                            restored = true;
-                            vdd_log("Restored %zu physical-only fallback display(s)", phys_avail.size());
-                        }
-                    }
+            std::vector<DISPLAYCONFIG_PATH_INFO> phys_avail;
+            collect_available_physical_paths(phys_avail);
+            if (!phys_avail.empty()) {
+                LONG rc = SetDisplayConfig(
+                    (UINT32)phys_avail.size(),
+                    phys_avail.data(),
+                    0,
+                    nullptr,
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE
+                );
+                if (rc == ERROR_SUCCESS) {
+                    restored = true;
+                    vdd_log("Restored %zu physical-only fallback display(s)", phys_avail.size());
                 }
             }
             if (!restored || count_active_display_paths() == 0) {
@@ -1368,91 +1476,114 @@ int fd_host_win_vdd_apply_mode(
         return 0;
     }
     save_topology_backup_if_needed(g_vdd.vdd_active);
-
-    bool need_create = !g_vdd.vdd_active
-        || g_vdd.vdd_w != width
-        || g_vdd.vdd_h != height
-        || g_vdd.vdd_fps != fps;
-
-    if (need_create) {
-        if (g_vdd.vdd_active) {
-            g_vdd.remove_vdd_locked();
-            Sleep(180);
-        } else {
-            // Defensively remove any orphaned FastDesk monitor GUID from a prior run
-            FdVddRemoveParams rp = { kFastDeskVddMonitorGuid };
-            (void)ioctl_sync(g_vdd.h_dev, FD_IOCTL_REMOVE_VIRTUAL_DISPLAY, &rp, sizeof(rp), nullptr, 0);
-        }
-
-        // Bind SudoVDA to the discrete NVIDIA RTX GPU so Core hits zero-copy same_gpu=1 NVENC!
-        LUID best_luid = {};
-        if (select_best_render_adapter_luid(&best_luid)) {
-            FdVddSetRenderAdapterParams ap = { best_luid };
-            bool sra_ok = ioctl_sync(g_vdd.h_dev, FD_IOCTL_SET_RENDER_ADAPTER, &ap, sizeof(ap), nullptr, 0);
-            vdd_log("SetRenderAdapter LUID={%ld,%lu} ok=%d err=%lu",
-                    best_luid.HighPart, best_luid.LowPart, (int)sra_ok, sra_ok ? 0UL : GetLastError());
-        }
-
-        // Start ping thread BEFORE AddVirtualDisplay (matches SudoVDA watchdog expectations)
-        g_vdd.start_ping_locked();
-        (void)ioctl_sync(g_vdd.h_dev, FD_IOCTL_DRIVER_PING, nullptr, 0, nullptr, 0);
-
-        // SudoVDA RefreshRate is in MILLIHERTZ (e.g. 120Hz -> 120000)!
-        FdVddAddParams add_p = {};
-        add_p.Width = (UINT)width;
-        add_p.Height = (UINT)height;
-        add_p.RefreshRate = (UINT)(fps * 1000);
-        add_p.MonitorGuid = kFastDeskVddMonitorGuid;
-        strncpy(add_p.DeviceName, mode == 1 ? "FastDeskSuper" : "FastDeskExt", 13);
-        strncpy(add_p.SerialNumber, "FD-VDD-0001", 13);
-
-        FdVddAddOut add_out = {};
-        if (!ioctl_sync(g_vdd.h_dev, FD_IOCTL_ADD_VIRTUAL_DISPLAY, &add_p, sizeof(add_p), &add_out, sizeof(add_out))) {
-            vdd_log("IOCTL_ADD_VIRTUAL_DISPLAY(%dx%d@%umHz) failed err=%lu",
-                    width, height, add_p.RefreshRate, GetLastError());
-            return 0;
-        }
-        vdd_log("IOCTL_ADD_VIRTUAL_DISPLAY(%dx%d@%umHz) OK! AdapterLuid={%ld,%lu} TargetId=%u",
-                width, height, add_p.RefreshRate,
-                add_out.AdapterLuid.HighPart, add_out.AdapterLuid.LowPart, add_out.TargetId);
-        g_vdd.vdd_active = true;
-        g_vdd.vdd_w = width;
-        g_vdd.vdd_h = height;
-        g_vdd.vdd_fps = fps;
-        g_vdd.vdd_out = add_out;
-
-        // Wait up to 2.5s for Windows PnP/DWM to publish the new virtual display path
-        std::wstring probe_gdi;
-        LUID dummy_ad = {};
-        UINT32 dummy_id = 0;
-        bool appeared = false;
-        for (int i = 0; i < 50; ++i) {
-            if (query_gdi_name_and_source(add_out.AdapterLuid, add_out.TargetId, false, probe_gdi, dummy_ad, dummy_id)) {
-                appeared = true;
-                vdd_log("DisplayConfig published virtual target=%u -> %ls (iter=%d)",
-                        add_out.TargetId, probe_gdi.c_str(), i);
-                break;
-            }
-            Sleep(50);
-        }
-        if (!appeared) {
-            vdd_log("Virtual display target %u did not appear in DisplayConfig within 2.5s", add_out.TargetId);
-            g_vdd.restore_physical_locked();
-            lk.unlock();
-            g_vdd.stop_ping_unlocked();
-            return 0;
-        }
-        // Allow SudoVDA UMDF/IddCx 150ms to finish publishing default mode lists before SetDisplayConfig
-        Sleep(150);
-    }
+    evict_third_party_virtual_displays_if_needed();
 
     std::wstring gdi_name;
-    bool topo_ok = (mode == 1)
-        ? apply_super_screen_topology(g_vdd.vdd_out, width, height, fps, gdi_name)
-        : apply_extended_topology(g_vdd.vdd_out, width, height, fps, gdi_name);
+    bool final_ok = false;
+    for (int vdd_try = 0; vdd_try < 2; ++vdd_try) {
+        bool need_create = !g_vdd.vdd_active
+            || g_vdd.vdd_w != width
+            || g_vdd.vdd_h != height
+            || g_vdd.vdd_fps != fps;
 
-    if (!topo_ok || gdi_name.empty()) {
-        vdd_log("fd_host_win_vdd_apply_mode(mode=%d): topology apply failed (topo_ok=%d), restoring physical displays", mode, (int)topo_ok);
+        if (need_create) {
+            if (g_vdd.vdd_active) {
+                g_vdd.remove_vdd_locked();
+                Sleep(180);
+            } else {
+                // Defensively remove any orphaned FastDesk monitor GUID from a prior run
+                FdVddRemoveParams rp = { kFastDeskVddMonitorGuid };
+                (void)ioctl_sync(g_vdd.h_dev, FD_IOCTL_REMOVE_VIRTUAL_DISPLAY, &rp, sizeof(rp), nullptr, 0);
+            }
+
+            // Wake & bind discrete NVIDIA RTX GPU so SudoVDA hits zero-copy same_gpu=1 NVENC!
+            LUID best_luid = {};
+            if (select_best_render_adapter_luid(&best_luid)) {
+                wake_render_adapter_d3d11(best_luid);
+                FdVddSetRenderAdapterParams ap = { best_luid };
+                bool sra_ok = ioctl_sync(g_vdd.h_dev, FD_IOCTL_SET_RENDER_ADAPTER, &ap, sizeof(ap), nullptr, 0);
+                vdd_log("SetRenderAdapter LUID={%ld,%lu} ok=%d err=%lu",
+                        best_luid.HighPart, best_luid.LowPart, (int)sra_ok, sra_ok ? 0UL : GetLastError());
+            }
+
+            // Start ping thread BEFORE AddVirtualDisplay (matches SudoVDA watchdog expectations)
+            g_vdd.start_ping_locked();
+            (void)ioctl_sync(g_vdd.h_dev, FD_IOCTL_DRIVER_PING, nullptr, 0, nullptr, 0);
+
+            // SudoVDA RefreshRate is in MILLIHERTZ (e.g. 120Hz -> 120000)!
+            FdVddAddParams add_p = {};
+            add_p.Width = (UINT)width;
+            add_p.Height = (UINT)height;
+            add_p.RefreshRate = (UINT)(fps * 1000);
+            add_p.MonitorGuid = kFastDeskVddMonitorGuid;
+            strncpy(add_p.DeviceName, mode == 1 ? "FastDeskSuper" : "FastDeskExt", 13);
+            strncpy(add_p.SerialNumber, "FD-VDD-0001", 13);
+
+            FdVddAddOut add_out = {};
+            if (!ioctl_sync(g_vdd.h_dev, FD_IOCTL_ADD_VIRTUAL_DISPLAY, &add_p, sizeof(add_p), &add_out, sizeof(add_out))) {
+                vdd_log("IOCTL_ADD_VIRTUAL_DISPLAY(%dx%d@%umHz) failed err=%lu",
+                        width, height, add_p.RefreshRate, GetLastError());
+                break;
+            }
+            vdd_log("IOCTL_ADD_VIRTUAL_DISPLAY(%dx%d@%umHz) OK! AdapterLuid={%ld,%lu} TargetId=%u",
+                    width, height, add_p.RefreshRate,
+                    add_out.AdapterLuid.HighPart, add_out.AdapterLuid.LowPart, add_out.TargetId);
+            g_vdd.vdd_active = true;
+            g_vdd.vdd_w = width;
+            g_vdd.vdd_h = height;
+            g_vdd.vdd_fps = fps;
+            g_vdd.vdd_out = add_out;
+
+            // Wait up to 2.5s for Windows PnP/DWM to publish the new virtual display path
+            std::wstring probe_gdi;
+            LUID dummy_ad = {};
+            UINT32 dummy_id = 0;
+            bool appeared = false;
+            for (int i = 0; i < 50; ++i) {
+                if (query_gdi_name_and_source(add_out.AdapterLuid, add_out.TargetId, false, probe_gdi, dummy_ad, dummy_id)) {
+                    appeared = true;
+                    vdd_log("DisplayConfig published virtual target=%u -> %ls (iter=%d)",
+                            add_out.TargetId, probe_gdi.c_str(), i);
+                    break;
+                }
+                Sleep(50);
+            }
+            if (!appeared) {
+                vdd_log("Virtual display target %u did not appear in DisplayConfig within 2.5s", add_out.TargetId);
+                if (mode == 1 && vdd_try == 0) {
+                    g_vdd.remove_vdd_locked();
+                    evict_third_party_virtual_displays_if_needed();
+                    Sleep(250);
+                    continue;
+                }
+                break;
+            }
+            // Allow SudoVDA UMDF/IddCx 80ms to finish publishing default mode lists before SetDisplayConfig
+            Sleep(80);
+        }
+
+        gdi_name.clear();
+        bool topo_ok = (mode == 1)
+            ? apply_super_screen_topology(g_vdd.vdd_out, width, height, fps, gdi_name)
+            : apply_extended_topology(g_vdd.vdd_out, width, height, fps, gdi_name);
+
+        if (topo_ok && !gdi_name.empty()) {
+            final_ok = true;
+            break;
+        }
+        vdd_log("fd_host_win_vdd_apply_mode(mode=%d try=%d): topology apply failed (topo_ok=%d)",
+                mode, vdd_try, (int)topo_ok);
+        if (mode == 1 && vdd_try == 0) {
+            g_vdd.remove_vdd_locked();
+            evict_third_party_virtual_displays_if_needed();
+            Sleep(250);
+            continue;
+        }
+        break;
+    }
+
+    if (!final_ok || gdi_name.empty()) {
+        vdd_log("fd_host_win_vdd_apply_mode(mode=%d): topology apply failed, restoring physical displays", mode);
         fprintf(stderr, "[FastDesk VDD] Failed to apply topology for mode=%d, restoring physical displays\n", mode);
         g_vdd.restore_physical_locked();
         lk.unlock();

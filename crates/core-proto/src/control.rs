@@ -198,6 +198,10 @@ pub struct HostCapabilities {
     pub supports_privacy_screen: bool,
     pub supports_dynamic_bitrate: bool,
     pub supports_vfr: bool,
+    #[serde(default)]
+    pub supports_input_seq: bool,
+    #[serde(default)]
+    pub supports_clipboard: bool,
 }
 
 impl Default for HostCapabilities {
@@ -210,6 +214,8 @@ impl Default for HostCapabilities {
             supports_privacy_screen: false,
             supports_dynamic_bitrate: true,
             supports_vfr: true,
+            supports_input_seq: false,
+            supports_clipboard: false,
         }
     }
 }
@@ -338,11 +344,22 @@ pub enum ControlMessage {
     UnlockDesktop {
         password: String,
     },
+    /// Hint host clipboard watcher to check immediately after a user Ctrl/Cmd+C or Ctrl/Cmd+X.
+    ClipboardSyncHint {
+        reason: String,
+    },
 
     // Host -> Client
     UnlockResult {
         ok: bool,
         message: String,
+    },
+    InputAck {
+        last_seq: u64,
+    },
+    // Bidirectional ack after applying a native Core clipboard stream item
+    ClipboardAck {
+        sha256: String,
     },
     Pong {
         seq: u64,
@@ -462,8 +479,25 @@ const INPUT_TAG_SCROLL: u8 = 4;
 const INPUT_TAG_KEY: u8 = 5;
 const INPUT_TAG_COMBO: u8 = 6;
 const INPUT_TAG_RESET: u8 = 7;
+pub const INPUT_TAG_SEQ_ENVELOPE: u8 = 8;
 
 impl CoreInputEvent {
+    pub fn is_discrete(&self) -> bool {
+        matches!(
+            self,
+            Self::Key { .. }
+                | Self::MouseButton { .. }
+                | Self::SpecialCombo { .. }
+                | Self::ResetInput
+        )
+    }
+
+    pub fn encode_sequenced_into(&self, seq: u64, dst: &mut BytesMut) {
+        dst.put_u8(INPUT_TAG_SEQ_ENVELOPE);
+        dst.put_u64(seq);
+        self.encode_into(dst);
+    }
+
     pub fn encode_into(&self, dst: &mut BytesMut) {
         match *self {
             Self::MouseMoveAbs { x, y, ref_w, ref_h } => {
@@ -513,59 +547,79 @@ impl CoreInputEvent {
     pub async fn read_from<R: AsyncRead + Unpin>(r: &mut R) -> Result<Self, String> {
         let mut tag = [0u8; 1];
         r.read_exact(&mut tag).await.map_err(|e| e.to_string())?;
-        match tag[0] {
+        let (_seq, ev) = Self::read_from_with_first_byte(tag[0], r).await?;
+        Ok(ev)
+    }
+
+    pub async fn read_from_with_first_byte<R: AsyncRead + Unpin>(
+        first_byte: u8,
+        r: &mut R,
+    ) -> Result<(Option<u64>, Self), String> {
+        let (seq, tag) = if first_byte == INPUT_TAG_SEQ_ENVELOPE {
+            let mut sb = [0u8; 8];
+            r.read_exact(&mut sb).await.map_err(|e| e.to_string())?;
+            let mut inner_tag = [0u8; 1];
+            r.read_exact(&mut inner_tag)
+                .await
+                .map_err(|e| e.to_string())?;
+            (Some(u64::from_be_bytes(sb)), inner_tag[0])
+        } else {
+            (None, first_byte)
+        };
+        let ev = match tag {
             INPUT_TAG_MOUSE_ABS => {
                 let mut b = [0u8; 8];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::MouseMoveAbs {
+                Self::MouseMoveAbs {
                     x: i16::from_be_bytes([b[0], b[1]]),
                     y: i16::from_be_bytes([b[2], b[3]]),
                     ref_w: u16::from_be_bytes([b[4], b[5]]),
                     ref_h: u16::from_be_bytes([b[6], b[7]]),
-                })
+                }
             }
             INPUT_TAG_MOUSE_REL => {
                 let mut b = [0u8; 4];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::MouseMoveRel {
+                Self::MouseMoveRel {
                     dx: i16::from_be_bytes([b[0], b[1]]),
                     dy: i16::from_be_bytes([b[2], b[3]]),
-                })
+                }
             }
             INPUT_TAG_MOUSE_BTN => {
                 let mut b = [0u8; 2];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::MouseButton {
+                Self::MouseButton {
                     button: b[0],
                     down: b[1] != 0,
-                })
+                }
             }
             INPUT_TAG_SCROLL => {
                 let mut b = [0u8; 4];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::MouseScroll {
+                Self::MouseScroll {
                     vertical: i16::from_be_bytes([b[0], b[1]]),
                     horizontal: i16::from_be_bytes([b[2], b[3]]),
-                })
+                }
             }
             INPUT_TAG_KEY => {
                 let mut b = [0u8; 6];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::Key {
+                Self::Key {
                     vk: u16::from_be_bytes([b[0], b[1]]),
                     scancode: u16::from_be_bytes([b[2], b[3]]),
                     down: b[4] != 0,
                     mods: b[5],
-                })
+                }
             }
             INPUT_TAG_COMBO => {
                 let mut b = [0u8; 1];
                 r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-                Ok(Self::SpecialCombo { combo_id: b[0] })
+                Self::SpecialCombo { combo_id: b[0] }
             }
-            INPUT_TAG_RESET => Ok(Self::ResetInput),
-            other => Err(format!("unknown CoreInputEvent tag {other}")),
-        }
+            INPUT_TAG_RESET => Self::ResetInput,
+            other => return Err(format!("unknown CoreInputEvent tag {other}")),
+        };
+        Ok((seq, ev))
     }
 }
 
@@ -610,6 +664,25 @@ mod tests {
             let decoded = CoreInputEvent::read_from(&mut cur).await.unwrap();
             assert_eq!(&decoded, expected);
         }
+
+        // Sequenced envelope roundtrip alongside legacy events
+        let mut sbuf = BytesMut::new();
+        events[4].encode_sequenced_into(101, &mut sbuf);
+        events[0].encode_into(&mut sbuf);
+        let mut scur = Cursor::new(sbuf.freeze());
+        let mut tag = [0u8; 1];
+        tokio::io::AsyncReadExt::read_exact(&mut scur, &mut tag).await.unwrap();
+        let (seq1, ev1) = CoreInputEvent::read_from_with_first_byte(tag[0], &mut scur)
+            .await
+            .unwrap();
+        assert_eq!(seq1, Some(101));
+        assert_eq!(ev1, events[4]);
+        tokio::io::AsyncReadExt::read_exact(&mut scur, &mut tag).await.unwrap();
+        let (seq2, ev2) = CoreInputEvent::read_from_with_first_byte(tag[0], &mut scur)
+            .await
+            .unwrap();
+        assert_eq!(seq2, None);
+        assert_eq!(ev2, events[0]);
     }
 
     #[test]

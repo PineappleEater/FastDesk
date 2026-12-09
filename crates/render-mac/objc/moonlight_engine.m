@@ -6,6 +6,7 @@
 #import <mach/mach_time.h>
 #import <os/lock.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <string.h>
 
 static double ml_ticks_ms(uint64_t t) {
@@ -26,7 +27,7 @@ static _Atomic bool g_running = false;
 static _Atomic bool g_connected = false;
 static _Atomic bool g_core_active = false;
 static _Atomic uint32_t g_core_rtt_ms = 0;
-static FastDeskCoreInputCallback g_core_input_cb = NULL;
+static _Atomic uintptr_t g_core_input_cb_ptr = 0;
 static _Atomic bool g_audio_muted = false;
 static _Atomic uint64_t g_session_gen = 0;
 static _Atomic uint64_t g_active_setup_gen = 0;
@@ -787,9 +788,7 @@ static void fd_ml_stop_on_queue(void) {
     atomic_store(&g_connected, false);
     bool was_core = atomic_exchange(&g_core_active, false);
     if (was_core) {
-        pthread_mutex_lock(&g_ml_lock);
-        g_core_input_cb = NULL;
-        pthread_mutex_unlock(&g_ml_lock);
+        atomic_store_explicit(&g_core_input_cb_ptr, 0, memory_order_release);
         pthread_mutex_lock(&g_core_video_lock);
         ml_dr_cleanup();
         pthread_mutex_unlock(&g_core_video_lock);
@@ -961,11 +960,8 @@ void fd_ml_set_audio_muted(bool muted) {
 }
 
 static FastDeskCoreInputCallback load_core_input_cb(void) {
-    if (!atomic_load(&g_core_active)) return NULL;
-    pthread_mutex_lock(&g_ml_lock);
-    FastDeskCoreInputCallback cb = g_core_input_cb;
-    pthread_mutex_unlock(&g_ml_lock);
-    return cb;
+    if (!atomic_load_explicit(&g_core_active, memory_order_acquire)) return NULL;
+    return (FastDeskCoreInputCallback)atomic_load_explicit(&g_core_input_cb_ptr, memory_order_acquire);
 }
 
 void fd_core_start(id<FastDeskVideoTarget> view,
@@ -1012,8 +1008,8 @@ void fd_core_start(id<FastDeskVideoTarget> view,
         snprintf(baseLbl, sizeof(baseLbl), "%s", g_codec_label);
         snprintf(g_codec_label, sizeof(g_codec_label), "%s · Core", baseLbl);
         snprintf(g_status_text, sizeof(g_status_text), "FastDesk Core QUIC");
-        g_core_input_cb = input_cb;
         pthread_mutex_unlock(&g_ml_lock);
+        atomic_store_explicit(&g_core_input_cb_ptr, (uintptr_t)input_cb, memory_order_release);
 
         OPUS_MULTISTREAM_CONFIGURATION ocfg = {0};
         ocfg.sampleRate = 48000;

@@ -4,12 +4,14 @@ use crate::control::{
     read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
     HostCapabilities, ServerHello, StreamSpec,
 };
+use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
-    encode_gop_stream_frame, encode_uni_video_frame, packetize_video_frame, parse_media_datagram,
-    AudioPacket, ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler,
-    DEFAULT_MAX_VIDEO_SHARD_PAYLOAD, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
-    VIDEO_DGRAM_HEADER_LEN,
+    encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
+    packetize_video_frame, parse_media_datagram, read_clipboard_stream_after_magic, AudioPacket,
+    CoreClipboardPacket, ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler,
+    DEFAULT_MAX_VIDEO_SHARD_PAYLOAD, MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM,
+    MAGIC_UNI_VIDEO, VIDEO_DGRAM_HEADER_LEN,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
@@ -20,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -155,6 +157,25 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     /// credential supplied by the authenticated workspace client. NEVER log `password`.
     fn unlock_host_desktop(&self, _password: &str) -> Result<(), String> {
         Err("当前主机系统暂不支持免密一键解锁".into())
+    }
+
+    /// Fast OS clipboard sequence counter (zero clipboard lock, zero payload copy).
+    fn host_clipboard_seq(&self) -> Option<u64> {
+        None
+    }
+
+    /// Read host OS clipboard if supported: `(kind, sha256_bytes, data_bytes, os_seq)`.
+    fn read_host_clipboard(&self) -> Option<(u8, [u8; 32], Vec<u8>, Option<u64>)> {
+        None
+    }
+
+    /// Write host OS clipboard if supported: returns `(post_sha256_bytes, post_os_seq)`.
+    fn write_host_clipboard(
+        &self,
+        _kind: u8,
+        _data: &[u8],
+    ) -> Result<([u8; 32], Option<u64>), String> {
+        Err("当前主机系统暂不支持原生剪贴板直传".into())
     }
 }
 
@@ -293,6 +314,7 @@ impl CoreFrameSink {
                     let framed = encode_uni_video_frame(meta, &payload);
                     let sent_ok = match tokio::time::timeout(Duration::from_millis(250), conn.open_uni()).await {
                         Ok(Ok(mut send)) => {
+                            let _ = send.set_priority(6);
                             let ok = tokio::time::timeout(Duration::from_millis(400), send.write_all(&framed))
                                 .await
                                 .map(|r| r.is_ok())
@@ -324,6 +346,7 @@ impl CoreFrameSink {
                     }
                     match tokio::time::timeout(Duration::from_millis(250), conn.open_uni()).await {
                         Ok(Ok(mut send)) => {
+                            let _ = send.set_priority(6);
                             if send.write_all(&[MAGIC_GOP_VIDEO_STREAM]).await.is_ok() {
                                 active_stream = Some((cur_gen, send));
                             } else {
@@ -462,6 +485,13 @@ pub struct CoreHostConfig {
     pub allowed_clients: Option<HashSet<String>>,
 }
 
+#[derive(Default)]
+struct HostClipboardEchoState {
+    last_written_os_seq: Option<u64>,
+    last_synced_sha: Option<[u8; 32]>,
+    last_written_sha: Option<[u8; 32]>,
+}
+
 struct ActiveHostSession {
     session_id: u64,
     client_ep_id: String,
@@ -469,6 +499,12 @@ struct ActiveHostSession {
     sink: CoreFrameSink,
     encoder: Arc<Box<dyn CoreEncoderSession>>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
+    input_deduper: Arc<Mutex<HostInputDeduper>>,
+    active_conn: Arc<RwLock<Connection>>,
+    clip_echo: Arc<Mutex<HostClipboardEchoState>>,
+    clip_op_lock: Arc<AsyncMutex<()>>,
+    clip_sync_hint: Arc<Notify>,
+    clip_stop: Arc<AtomicBool>,
 }
 
 /// Native FastDesk Core host session manager.
@@ -514,11 +550,15 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         {
             let mut aux = self.aux_sessions.lock().await;
             for (_, sess) in aux.drain() {
+                sess.clip_stop.store(true, Ordering::Release);
+                sess.clip_sync_hint.notify_one();
                 sess.encoder.stop();
             }
         }
         let mut g = self.active.lock().await;
         if let Some(sess) = g.take() {
+            sess.clip_stop.store(true, Ordering::Release);
+            sess.clip_sync_hint.notify_one();
             sess.encoder.stop();
         }
     }
@@ -658,6 +698,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             prev_conn_to_close,
             pre_unlock_attempted,
             pre_unlock_ok,
+            input_deduper,
+            active_conn_arc,
+            clip_echo,
+            clip_op_lock,
+            clip_sync_hint,
+            clip_stop,
         ) = if is_secondary {
             let mut aux_guard = self.aux_sessions.lock().await;
             let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -674,6 +720,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     let enc_idr = Arc::clone(&enc_arc);
                     sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                     let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
+                    let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                    let conn_arc = Arc::new(RwLock::new(conn.clone()));
+                    let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
+                    let op_lock = Arc::new(AsyncMutex::new(()));
+                    let hint = Arc::new(Notify::new());
+                    let cstop = Arc::new(AtomicBool::new(false));
                     aux_guard.insert(
                         sid,
                         ActiveHostSession {
@@ -683,9 +735,18 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
+                            input_deduper: Arc::clone(&deduper),
+                            active_conn: Arc::clone(&conn_arc),
+                            clip_echo: Arc::clone(&echo),
+                            clip_op_lock: Arc::clone(&op_lock),
+                            clip_sync_hint: Arc::clone(&hint),
+                            clip_stop: Arc::clone(&cstop),
                         },
                     );
-                    (sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false)
+                    (
+                        sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false, deduper,
+                        conn_arc, echo, op_lock, hint, cstop,
+                    )
                 }
                 Err(e) => {
                     let _ = write_json_frame(
@@ -727,6 +788,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 let sess = active_guard.as_mut().unwrap();
                 let old_conn = sess.sink.swap_connection(conn.clone());
                 sess.sink.set_fec_group_size(hello.requested.fec_group_size);
+                if let Ok(mut cg) = sess.active_conn.write() {
+                    *cg = conn.clone();
+                }
                 let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
                 sess.ctrl_send = Arc::clone(&ctrl_arc);
                 // Immediately fire 1 IDR frame on the new path!
@@ -741,16 +805,26 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     Some(old_conn),
                     false,
                     false,
+                    Arc::clone(&sess.input_deduper),
+                    Arc::clone(&sess.active_conn),
+                    Arc::clone(&sess.clip_echo),
+                    Arc::clone(&sess.clip_op_lock),
+                    Arc::clone(&sess.clip_sync_hint),
+                    Arc::clone(&sess.clip_stop),
                 )
             } else {
                 // New primary session: cleanly stop any orphaned aux sessions and prior primary first
                 {
                     let mut aux = self.aux_sessions.lock().await;
                     for (_, s) in aux.drain() {
+                        s.clip_stop.store(true, Ordering::Release);
+                        s.clip_sync_hint.notify_one();
                         s.encoder.stop();
                     }
                 }
                 if let Some(old) = active_guard.take() {
+                    old.clip_stop.store(true, Ordering::Release);
+                    old.clip_sync_hint.notify_one();
                     old.encoder.stop();
                 }
                 let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -786,6 +860,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         let enc_idr = Arc::clone(&enc_arc);
                         sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                         let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
+                        let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                        let conn_arc = Arc::new(RwLock::new(conn.clone()));
+                        let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
+                        let op_lock = Arc::new(AsyncMutex::new(()));
+                        let hint = Arc::new(Notify::new());
+                        let cstop = Arc::new(AtomicBool::new(false));
                         *active_guard = Some(ActiveHostSession {
                             session_id: sid,
                             client_ep_id: remote_ep_str.clone(),
@@ -793,6 +873,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
+                            input_deduper: Arc::clone(&deduper),
+                            active_conn: Arc::clone(&conn_arc),
+                            clip_echo: Arc::clone(&echo),
+                            clip_op_lock: Arc::clone(&op_lock),
+                            clip_sync_hint: Arc::clone(&hint),
+                            clip_stop: Arc::clone(&cstop),
                         });
                         (
                             sid,
@@ -804,6 +890,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             None,
                             pre_attempted,
                             pre_ok,
+                            deduper,
+                            conn_arc,
+                            echo,
+                            op_lock,
+                            hint,
+                            cstop,
                         )
                     }
                     Err(e) => {
@@ -859,6 +951,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         };
         {
             let mut w = ctrl_send_arc.lock().await;
+            let _ = w.set_priority(8);
             if write_json_frame(&mut *w, &reply).await.is_err() {
                 conn.close(6u32.into(), b"hello_reply_failed");
                 return;
@@ -872,18 +965,124 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             });
         }
 
-        // 4. Spawn Stream 1 binary input reader for this connection (session-scoped rect mapping!)
+        // 3b. Launch primary host->client clipboard watcher once per session when supported
+        if !is_secondary && !resumed && self.backend.capabilities().supports_clipboard {
+            Self::spawn_clipboard_watcher(
+                Arc::clone(&self.backend),
+                Arc::clone(&active_conn_arc),
+                Arc::clone(&clip_echo),
+                Arc::clone(&clip_op_lock),
+                Arc::clone(&clip_sync_hint),
+                Arc::clone(&clip_stop),
+            );
+        }
+
+        // 4. Spawn Stream 1 binary input & native clipboard uni-stream acceptor for this connection
         let backend_in = Arc::clone(&self.backend);
         let enc_in = Arc::clone(&encoder);
         let conn_in = conn.clone();
+        let deduper_in = Arc::clone(&input_deduper);
+        let clip_echo_in = Arc::clone(&clip_echo);
+        let clip_op_in = Arc::clone(&clip_op_lock);
+        let ctrl_ack_base = Arc::clone(&ctrl_send_arc);
+        let latest_seq_in = Arc::new(AtomicU64::new(0));
+        let ack_notify = Arc::new(Notify::new());
+        let latest_seq_ack = Arc::clone(&latest_seq_in);
+        let ack_notify_rx = Arc::clone(&ack_notify);
+        let ctrl_input_ack = Arc::clone(&ctrl_send_arc);
+        let input_ack_task = tokio::spawn(async move {
+            let mut sent_ack = 0u64;
+            loop {
+                ack_notify_rx.notified().await;
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                let latest = latest_seq_ack.load(Ordering::Acquire);
+                if latest > sent_ack {
+                    let mut w = ctrl_input_ack.lock().await;
+                    if write_json_frame(&mut *w, &ControlMessage::InputAck { last_seq: latest })
+                        .await
+                        .is_ok()
+                    {
+                        sent_ack = latest;
+                    }
+                }
+            }
+        });
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
                 let backend_c = Arc::clone(&backend_in);
                 let enc_c = Arc::clone(&enc_in);
+                let deduper_c = Arc::clone(&deduper_in);
+                let clip_echo_c = Arc::clone(&clip_echo_in);
+                let clip_op_c = Arc::clone(&clip_op_in);
+                let ctrl_clip_c = Arc::clone(&ctrl_ack_base);
+                let latest_seq_c = Arc::clone(&latest_seq_in);
+                let ack_notify_c = Arc::clone(&ack_notify);
                 tokio::spawn(async move {
-                    while let Ok(ev) = CoreInputEvent::read_from(&mut recv_uni).await {
-                        if !enc_c.handle_input(ev) {
-                            backend_c.handle_input(ev);
+                    let mut magic = [0u8; 1];
+                    if recv_uni.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CLIPBOARD_STREAM {
+                        if let Ok(pkt) = read_clipboard_stream_after_magic(&mut recv_uni).await {
+                            if backend_c.capabilities().supports_clipboard {
+                                let _clip_guard = clip_op_c.lock().await;
+                                let b_write = Arc::clone(&backend_c);
+                                let data_vec = pkt.data.to_vec();
+                                let kind = pkt.kind;
+                                let write_res = tokio::task::spawn_blocking(move || {
+                                    b_write.write_host_clipboard(kind, &data_vec)
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("clipboard write join: {e}")));
+                                if let Ok((written_sha, post_seq)) = write_res {
+                                    if let Ok(mut echo) = clip_echo_c.lock() {
+                                        echo.last_written_os_seq = post_seq;
+                                        echo.last_synced_sha = Some(pkt.sha256);
+                                        echo.last_written_sha = Some(written_sha);
+                                    }
+                                    let mut w = ctrl_clip_c.lock().await;
+                                    let _ = write_json_frame(
+                                        &mut *w,
+                                        &ControlMessage::ClipboardAck {
+                                            sha256: hex::encode(pkt.sha256),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    let mut next_first = Some(magic[0]);
+                    loop {
+                        let tag = match next_first.take() {
+                            Some(b) => b,
+                            None => {
+                                let mut b = [0u8; 1];
+                                if recv_uni.read_exact(&mut b).await.is_err() {
+                                    break;
+                                }
+                                b[0]
+                            }
+                        };
+                        let Ok((seq_opt, ev)) =
+                            CoreInputEvent::read_from_with_first_byte(tag, &mut recv_uni).await
+                        else {
+                            break;
+                        };
+                        let accept = deduper_c
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .accept(seq_opt);
+                        if accept {
+                            if !enc_c.handle_input(ev) {
+                                backend_c.handle_input(ev);
+                            }
+                            if let Some(seq) = seq_opt {
+                                latest_seq_c.store(seq, Ordering::Release);
+                                ack_notify_c.notify_one();
+                            }
                         }
                     }
                 });
@@ -1236,7 +1435,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         }
                     });
                 }
+                ControlMessage::ClipboardSyncHint { .. } => {
+                    clip_sync_hint.notify_one();
+                }
                 ControlMessage::ClientTelemetry { .. }
+                | ControlMessage::InputAck { .. }
+                | ControlMessage::ClipboardAck { .. }
                 | ControlMessage::Pong { .. }
                 | ControlMessage::UnlockResult { .. }
                 | ControlMessage::BitrateApplied { .. }
@@ -1247,10 +1451,13 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         }
 
         input_task.abort();
+        input_ack_task.abort();
 
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
             if let Some(sess) = aux.remove(&session_id) {
+                sess.clip_stop.store(true, Ordering::Release);
+                sess.clip_sync_hint.notify_one();
                 sess.encoder.stop();
             }
             conn.close(0u32.into(), b"aux_session_ended");
@@ -1274,11 +1481,15 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .collect();
                 for vid in victim_ids {
                     if let Some(aux_sess) = aux.remove(&vid) {
+                        aux_sess.clip_stop.store(true, Ordering::Release);
+                        aux_sess.clip_sync_hint.notify_one();
                         aux_sess.encoder.stop();
                     }
                 }
             }
             if let Some(sess) = active_guard.take() {
+                sess.clip_stop.store(true, Ordering::Release);
+                sess.clip_sync_hint.notify_one();
                 sess.encoder.stop();
                 self.backend.handle_input(CoreInputEvent::ResetInput);
                 if disconnect_requested && lock_on_disconnect {
@@ -1287,6 +1498,114 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
         conn.close(0u32.into(), b"session_ended");
+    }
+
+    fn spawn_clipboard_watcher(
+        backend: Arc<B>,
+        active_conn: Arc<RwLock<Connection>>,
+        clip_echo: Arc<Mutex<HostClipboardEchoState>>,
+        clip_op_lock: Arc<AsyncMutex<()>>,
+        clip_sync_hint: Arc<Notify>,
+        stop: Arc<AtomicBool>,
+    ) {
+        tokio::spawn(async move {
+            let mut seq_counter = 1u64;
+            let mut last_seen_os_seq = backend.host_clipboard_seq();
+            let mut baseline_checked = last_seen_os_seq.is_some();
+
+            while !stop.load(Ordering::Acquire) {
+                tokio::select! {
+                    _ = clip_sync_hint.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+
+                let cur_os_seq = backend.host_clipboard_seq();
+                let mut should_read = false;
+                if let Some(seq) = cur_os_seq {
+                    let suppressed = clip_echo
+                        .lock()
+                        .ok()
+                        .and_then(|e| e.last_written_os_seq)
+                        == Some(seq);
+                    if !suppressed && last_seen_os_seq != Some(seq) {
+                        should_read = true;
+                    } else if suppressed {
+                        last_seen_os_seq = Some(seq);
+                    }
+                } else {
+                    should_read = true;
+                }
+
+                if !should_read {
+                    continue;
+                }
+
+                let _guard = clip_op_lock.lock().await;
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let b_read = Arc::clone(&backend);
+                let item = tokio::task::spawn_blocking(move || b_read.read_host_clipboard())
+                    .await
+                    .ok()
+                    .flatten();
+                let Some((kind, sha256, data_bytes, read_seq)) = item else {
+                    if let Some(seq) = backend.host_clipboard_seq() {
+                        last_seen_os_seq = Some(seq);
+                    }
+                    baseline_checked = true;
+                    continue;
+                };
+
+                if !baseline_checked {
+                    baseline_checked = true;
+                    if let Ok(mut echo) = clip_echo.lock() {
+                        echo.last_synced_sha = Some(sha256);
+                    }
+                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    continue;
+                }
+
+                let is_echo = clip_echo
+                    .lock()
+                    .ok()
+                    .map(|e| e.last_synced_sha == Some(sha256) || e.last_written_sha == Some(sha256))
+                    .unwrap_or(false);
+                if is_echo {
+                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    continue;
+                }
+
+                let pkt = CoreClipboardPacket {
+                    kind,
+                    seq: seq_counter,
+                    sha256,
+                    data: Bytes::from(data_bytes),
+                };
+                let Ok(frame) = encode_clipboard_stream(&pkt) else {
+                    last_seen_os_seq = read_seq.or(cur_os_seq);
+                    continue;
+                };
+
+                let conn = active_conn
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Ok(mut send) = conn.open_uni().await {
+                    let _ = send.set_priority(2);
+                    if send.write_all(&frame).await.is_ok() && send.finish().is_ok() {
+                        seq_counter = seq_counter.saturating_add(1);
+                        last_seen_os_seq = read_seq.or(cur_os_seq);
+                        if let Ok(mut echo) = clip_echo.lock() {
+                            echo.last_synced_sha = Some(sha256);
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -1300,6 +1619,12 @@ pub struct CoreClientSession {
     conn: Arc<RwLock<Connection>>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
+    input_journal: Arc<Mutex<ClientInputJournal>>,
+    pending_clip_acks: Arc<Mutex<Vec<(String, oneshot::Sender<()>)>>>,
+    clipboard_tx: mpsc::Sender<CoreClipboardPacket>,
+    clip_seq: AtomicU64,
+    supports_input_seq: bool,
+    pub supports_clipboard: bool,
     reader_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     video_tx: mpsc::Sender<VideoFrame>,
     audio_tx: mpsc::Sender<AudioPacket>,
@@ -1312,6 +1637,7 @@ pub struct CoreClientStreams {
     pub video_rx: mpsc::Receiver<VideoFrame>,
     pub audio_rx: mpsc::Receiver<AudioPacket>,
     pub control_rx: mpsc::Receiver<ControlMessage>,
+    pub clipboard_rx: mpsc::Receiver<CoreClipboardPacket>,
 }
 
 impl CoreClientSession {
@@ -1359,7 +1685,10 @@ impl CoreClientSession {
         let (video_tx, video_rx) = mpsc::channel(128);
         let (audio_tx, audio_rx) = mpsc::channel(64);
         let (control_tx, control_rx) = mpsc::channel(64);
+        let (clipboard_tx, clipboard_rx) = mpsc::channel(16);
         let reassembler = Arc::new(Mutex::new(VideoReassembler::default()));
+        let supports_input_seq = server_hello.capabilities.supports_input_seq;
+        let supports_clipboard = server_hello.capabilities.supports_clipboard;
 
         let sess = Self {
             server_hello,
@@ -1370,6 +1699,12 @@ impl CoreClientSession {
             conn: Arc::new(RwLock::new(conn.clone())),
             ctrl_send: Arc::new(AsyncMutex::new(ctrl_send)),
             input_send: Arc::new(AsyncMutex::new(input_send)),
+            input_journal: Arc::new(Mutex::new(ClientInputJournal::default())),
+            pending_clip_acks: Arc::new(Mutex::new(Vec::new())),
+            clipboard_tx,
+            clip_seq: AtomicU64::new(1),
+            supports_input_seq,
+            supports_clipboard,
             reader_tasks: Arc::new(Mutex::new(Vec::new())),
             video_tx,
             audio_tx,
@@ -1385,6 +1720,7 @@ impl CoreClientSession {
                 video_rx,
                 audio_rx,
                 control_rx,
+                clipboard_rx,
             },
         ))
     }
@@ -1409,6 +1745,7 @@ impl CoreClientSession {
             .open_bi()
             .await
             .map_err(|e| format!("open core control stream: {e}"))?;
+        let _ = ctrl_send.set_priority(8);
         let hello = ClientHello {
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: client_name.to_string(),
@@ -1445,16 +1782,43 @@ impl CoreClientSession {
             .open_uni()
             .await
             .map_err(|e| format!("open core input stream: {e}"))?;
+        let _ = input_send.set_priority(10);
 
         Ok((server_hello, ctrl_send, ctrl_recv, input_send))
     }
 
     fn spawn_connection_readers(&self, conn: Connection, mut ctrl_recv: RecvStream) {
         let ctrl_tx = self.control_tx.clone();
+        let journal_ack = Arc::clone(&self.input_journal);
+        let clip_acks = Arc::clone(&self.pending_clip_acks);
         let t_ctrl = tokio::spawn(async move {
             while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
-                if ctrl_tx.send(msg).await.is_err() {
-                    break;
+                match msg {
+                    ControlMessage::InputAck { last_seq } => {
+                        if let Ok(mut j) = journal_ack.lock() {
+                            j.ack(last_seq);
+                        }
+                    }
+                    ControlMessage::ClipboardAck { sha256 } => {
+                        if let Ok(mut waiters) = clip_acks.lock() {
+                            let mut idx = 0;
+                            while idx < waiters.len() {
+                                if waiters[idx].0 == sha256 {
+                                    let (_, tx) = waiters.remove(idx);
+                                    let _ = tx.send(());
+                                } else if waiters[idx].1.is_closed() {
+                                    waiters.remove(idx);
+                                } else {
+                                    idx += 1;
+                                }
+                            }
+                        }
+                    }
+                    other => {
+                        if ctrl_tx.send(other).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -1533,12 +1897,14 @@ impl CoreClientSession {
         let reasm_uni = Arc::clone(&self.reassembler);
         let ctrl_send_uni = Arc::clone(&self.ctrl_send);
         let last_idr_uni = Arc::clone(&self.last_idr_req);
+        let clip_tx_uni = self.clipboard_tx.clone();
         let t_uni = tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_send_uni);
                 let idr_gate = Arc::clone(&last_idr_uni);
+                let clip_tx_c = clip_tx_uni.clone();
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
@@ -1608,6 +1974,10 @@ impl CoreClientSession {
                                 fire_idr(reason);
                             }
                         }
+                    } else if magic[0] == MAGIC_CLIPBOARD_STREAM {
+                        if let Ok(pkt) = read_clipboard_stream_after_magic(&mut recv).await {
+                            let _ = clip_tx_c.send(pkt).await;
+                        }
                     } else if magic[0] == MAGIC_UNI_VIDEO {
                         if let Ok(rest) = recv.read_to_end(8 * 1024 * 1024).await {
                             let mut full = Vec::with_capacity(1 + rest.len());
@@ -1643,24 +2013,43 @@ impl CoreClientSession {
         new_conn: Connection,
         updated_spec: StreamSpec,
     ) -> Result<ServerHello, String> {
-        let (new_hello, new_ctrl_send, new_ctrl_recv, new_input_send) = Self::handshake_on_conn(
-            &new_conn,
-            self.client_ep_bytes,
-            &self.auth_key,
-            &self.client_name,
-            self.client_os,
-            Some(self.server_hello.session_id),
-            updated_spec,
-            None,
-        )
-        .await?;
+        let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
+            Self::handshake_on_conn(
+                &new_conn,
+                self.client_ep_bytes,
+                &self.auth_key,
+                &self.client_name,
+                self.client_os,
+                Some(self.server_hello.session_id),
+                updated_spec,
+                None,
+            )
+            .await?;
+
+        let mut input_guard = self.input_send.lock().await;
+        let _ = new_input_send.set_priority(10);
+        if self.supports_input_seq {
+            let replay = self
+                .input_journal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_replay();
+            if !replay.is_empty() {
+                let mut rbuf = BytesMut::with_capacity(replay.len() * 16);
+                for (seq, ev) in replay {
+                    ev.encode_sequenced_into(seq, &mut rbuf);
+                }
+                let _ = new_input_send.write_all(&rbuf).await;
+            }
+        }
 
         let old_conn = {
             let mut g = self.conn.write().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *g, new_conn.clone())
         };
         *self.ctrl_send.lock().await = new_ctrl_send;
-        *self.input_send.lock().await = new_input_send;
+        *input_guard = new_input_send;
+        drop(input_guard);
         self.spawn_connection_readers(new_conn, new_ctrl_recv);
 
         tokio::spawn(async move {
@@ -1674,32 +2063,136 @@ impl CoreClientSession {
         self.conn.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub fn unacked_input_count(&self) -> usize {
+        self.input_journal
+            .lock()
+            .map(|j| j.unacked_len())
+            .unwrap_or(0)
+    }
+
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
         let mut w = self.ctrl_send.lock().await;
         write_json_frame(&mut *w, &msg).await
     }
 
-    pub async fn send_input(&self, event: CoreInputEvent) -> Result<(), String> {
-        let mut buf = BytesMut::with_capacity(16);
-        event.encode_into(&mut buf);
-        let mut w = self.input_send.lock().await;
-        w.write_all(&buf)
+    pub async fn send_clipboard_raw(
+        &self,
+        kind: u8,
+        sha256: [u8; 32],
+        data: Bytes,
+        wait_ack: Option<Duration>,
+    ) -> Result<(), String> {
+        if !self.supports_clipboard {
+            return Err("对端主机暂不支持原生剪贴板通道".into());
+        }
+        let seq = self.clip_seq.fetch_add(1, Ordering::Relaxed);
+        let pkt = CoreClipboardPacket {
+            kind,
+            seq,
+            sha256,
+            data,
+        };
+        let frame = encode_clipboard_stream(&pkt)?;
+        let sha_hex = hex::encode(sha256);
+        let ack_rx = wait_ack.map(|_| {
+            let (tx, rx) = oneshot::channel();
+            if let Ok(mut waiters) = self.pending_clip_acks.lock() {
+                waiters.retain(|(_, s)| !s.is_closed());
+                if waiters.len() >= 8 {
+                    waiters.remove(0);
+                }
+                waiters.push((sha_hex.clone(), tx));
+            }
+            rx
+        });
+
+        let conn = self.current_connection();
+        let mut send = conn
+            .open_uni()
             .await
-            .map_err(|e| format!("send input: {e}"))
+            .map_err(|e| format!("open clipboard stream: {e}"))?;
+        let _ = send.set_priority(2);
+        send.write_all(&frame)
+            .await
+            .map_err(|e| format!("send clipboard frame: {e}"))?;
+        let _ = send.finish();
+
+        if let (Some(dur), Some(rx)) = (wait_ack, ack_rx) {
+            let _ = tokio::time::timeout(dur, rx).await;
+            if let Ok(mut waiters) = self.pending_clip_acks.lock() {
+                waiters.retain(|(s, tx)| s != &sha_hex && !tx.is_closed());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn send_input(&self, event: CoreInputEvent) -> Result<(), String> {
+        self.send_input_batch(&[event]).await
     }
 
     pub async fn send_input_batch(&self, events: &[CoreInputEvent]) -> Result<(), String> {
         if events.is_empty() {
             return Ok(());
         }
-        let mut buf = BytesMut::with_capacity(events.len() * 12);
-        for ev in events {
-            ev.encode_into(&mut buf);
+        let entries: Vec<(Option<u64>, CoreInputEvent)> = if self.supports_input_seq {
+            self.input_journal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_batch(events)
+        } else {
+            coalesce_input_slice(events)
+                .into_iter()
+                .map(|e| (None, e))
+                .collect()
+        };
+        let mut buf = BytesMut::with_capacity(entries.len() * 16);
+        for &(seq_opt, ev) in &entries {
+            if let Some(seq) = seq_opt {
+                ev.encode_sequenced_into(seq, &mut buf);
+            } else {
+                ev.encode_into(&mut buf);
+            }
         }
         let mut w = self.input_send.lock().await;
-        w.write_all(&buf)
+        if w.write_all(&buf).await.is_ok() {
+            return Ok(());
+        }
+
+        // Input uni-stream broke during a network blip or concurrent hot-switch:
+        // open a fresh priority-10 uni-stream on current_connection() and replay all unacked!
+        let conn = self.current_connection();
+        let mut fresh = conn
+            .open_uni()
             .await
-            .map_err(|e| format!("send input batch: {e}"))
+            .map_err(|e| format!("reopen input stream: {e}"))?;
+        let _ = fresh.set_priority(10);
+        if self.supports_input_seq {
+            let replay = self
+                .input_journal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_replay();
+            let mut rbuf = BytesMut::with_capacity(replay.len() * 16 + entries.len() * 12);
+            for (seq, ev) in replay {
+                ev.encode_sequenced_into(seq, &mut rbuf);
+            }
+            for &(seq_opt, ev) in &entries {
+                if seq_opt.is_none() {
+                    ev.encode_into(&mut rbuf);
+                }
+            }
+            fresh
+                .write_all(&rbuf)
+                .await
+                .map_err(|e| format!("replay input batch: {e}"))?;
+        } else {
+            fresh
+                .write_all(&buf)
+                .await
+                .map_err(|e| format!("retry input batch: {e}"))?;
+        }
+        *w = fresh;
+        Ok(())
     }
 
     /// Snapshot and reset recent frame loss in parts-per-million for ABR control.
@@ -1876,6 +2369,8 @@ mod tests {
                 supports_privacy_screen: true,
                 supports_dynamic_bitrate: true,
                 supports_vfr: true,
+                supports_input_seq: true,
+                supports_clipboard: false,
             }
         }
         fn start_session(
@@ -2355,6 +2850,314 @@ mod tests {
         assert_eq!(cli_ok.server_hello.negotiated.display_mode, DisplayMode::SuperScreen);
         cli_ok.close(false).await;
 
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn e2e_ten_digit_burst_and_hot_switch_zero_drop_zero_dup() {
+        let keys = derive_workspace_keys("core-proto-input-burst-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let backend = Arc::new(MockBackend {
+            starts: Arc::new(AtomicU32::new(0)),
+            bitrate: Arc::new(AtomicU32::new(0)),
+            idr_count: Arc::new(AtomicU32::new(0)),
+            inputs: Arc::clone(&inputs),
+            last_sink: Arc::new(Mutex::new(None)),
+        });
+        let server = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let srv_accept = Arc::clone(&server);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id_bytes).await });
+                }
+            }
+        });
+
+        let host_addr = host_ep.addr();
+        let conn_a = client_ep.connect(host_addr.clone(), crate::CORE_ALPN).await.unwrap();
+        let (client, _streams) = CoreClientSession::attach(
+            conn_a,
+            *client_ep.id().as_bytes(),
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            StreamSpec::default(),
+        )
+        .await
+        .expect("attach");
+        assert!(client.server_hello.capabilities.supports_input_seq);
+
+        // First 5 digits (10 key events) interleaved with mouse motion
+        let mut expected_keys = Vec::new();
+        let mut batch1 = Vec::new();
+        for vk in 0x31u16..=0x35u16 {
+            batch1.push(CoreInputEvent::MouseMoveAbs {
+                x: vk as i16,
+                y: 100,
+                ref_w: 1920,
+                ref_h: 1080,
+            });
+            let d = CoreInputEvent::Key {
+                vk,
+                scancode: 0,
+                down: true,
+                mods: 0,
+            };
+            let u = CoreInputEvent::Key {
+                vk,
+                scancode: 0,
+                down: false,
+                mods: 0,
+            };
+            expected_keys.push(d);
+            expected_keys.push(u);
+            batch1.push(d);
+            batch1.push(u);
+        }
+        client.send_input_batch(&batch1).await.unwrap();
+
+        // Hot-switch immediately (replays any unacked while HostInputDeduper blocks duplicates!)
+        let conn_b = client_ep.connect(host_addr, crate::CORE_ALPN).await.unwrap();
+        client
+            .hot_switch_connection(conn_b, StreamSpec::default())
+            .await
+            .expect("hot switch");
+
+        // Break client's current input stream explicitly to also exercise stream-reset recovery
+        {
+            let mut w = client.input_send.lock().await;
+            let _ = w.reset(1u32.into());
+        }
+
+        // Remaining 5 digits (6..=0 -> 10 more key events)
+        let mut batch2 = Vec::new();
+        for vk in [0x36u16, 0x37, 0x38, 0x39, 0x30] {
+            let d = CoreInputEvent::Key {
+                vk,
+                scancode: 0,
+                down: true,
+                mods: 0,
+            };
+            let u = CoreInputEvent::Key {
+                vk,
+                scancode: 0,
+                down: false,
+                mods: 0,
+            };
+            expected_keys.push(d);
+            expected_keys.push(u);
+            batch2.push(d);
+            batch2.push(u);
+        }
+        client.send_input_batch(&batch2).await.unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let got_keys: Vec<CoreInputEvent> = inputs
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .filter(|e| matches!(e, CoreInputEvent::Key { .. }))
+                .collect();
+            if got_keys.len() >= expected_keys.len() && client.unacked_input_count() == 0 {
+                assert_eq!(got_keys, expected_keys);
+                break;
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "expected {} unique ordered keys and 0 unacked, got {} keys and {} unacked: {:?}",
+                    expected_keys.len(),
+                    got_keys.len(),
+                    client.unacked_input_count(),
+                    got_keys
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        client.close(false).await;
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn e2e_bidirectional_core_clipboard_text_and_png_with_ack() {
+        #[derive(Default)]
+        struct ClipState {
+            seq: u64,
+            kind: u8,
+            sha: [u8; 32],
+            data: Vec<u8>,
+            writes: u32,
+        }
+        struct ClipMockBackend {
+            clip: Arc<Mutex<ClipState>>,
+        }
+        impl CoreMediaBackend for ClipMockBackend {
+            fn host_name(&self) -> String {
+                "Clip-Win".into()
+            }
+            fn host_os(&self) -> OsKind {
+                OsKind::Windows
+            }
+            fn capabilities(&self) -> HostCapabilities {
+                HostCapabilities {
+                    supports_input_seq: true,
+                    supports_clipboard: true,
+                    ..Default::default()
+                }
+            }
+            fn start_session(
+                &self,
+                spec: StreamSpec,
+                sink: CoreFrameSink,
+            ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+                Ok((
+                    spec,
+                    Box::new(MockEncoder {
+                        bitrate: Arc::new(AtomicU32::new(10_000)),
+                        idr_count: Arc::new(AtomicU32::new(0)),
+                        stopped: Arc::new(AtomicBool::new(false)),
+                        sink,
+                    }),
+                ))
+            }
+            fn handle_input(&self, _ev: CoreInputEvent) {}
+            fn host_clipboard_seq(&self) -> Option<u64> {
+                Some(self.clip.lock().unwrap().seq)
+            }
+            fn read_host_clipboard(&self) -> Option<(u8, [u8; 32], Vec<u8>, Option<u64>)> {
+                let g = self.clip.lock().unwrap();
+                if g.data.is_empty() {
+                    None
+                } else {
+                    Some((g.kind, g.sha, g.data.clone(), Some(g.seq)))
+                }
+            }
+            fn write_host_clipboard(
+                &self,
+                kind: u8,
+                data: &[u8],
+            ) -> Result<([u8; 32], Option<u64>), String> {
+                let mut g = self.clip.lock().unwrap();
+                g.seq += 1;
+                g.kind = kind;
+                g.writes += 1;
+                g.data = data.to_vec();
+                let mut h = [0u8; 32];
+                for (i, &b) in data.iter().enumerate() {
+                    h[i % 32] ^= b;
+                }
+                g.sha = h;
+                Ok((h, Some(g.seq)))
+            }
+        }
+
+        let keys = derive_workspace_keys("core-proto-clipboard-e2e-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+
+        let clip_state = Arc::new(Mutex::new(ClipState {
+            seq: 1,
+            kind: 1,
+            sha: [1u8; 32],
+            data: b"initial-host-clip".to_vec(),
+            writes: 0,
+        }));
+        let backend = Arc::new(ClipMockBackend {
+            clip: Arc::clone(&clip_state),
+        });
+        let server = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let srv_accept = Arc::clone(&server);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id_bytes).await });
+                }
+            }
+        });
+
+        let conn = client_ep
+            .connect(host_ep.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let (client, mut streams) = CoreClientSession::attach(
+            conn,
+            *client_ep.id().as_bytes(),
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            StreamSpec::default(),
+        )
+        .await
+        .expect("attach");
+        assert!(client.supports_clipboard);
+
+        // 1. Client -> Host PNG with wait_ack (simulates Pre-Paste Flush waiting for ClipboardAck)
+        let png_bytes = Bytes::from_static(b"\x89PNG\r\n\x1a\nfake-png-body");
+        let sha_png = [0x42u8; 32];
+        client
+            .send_clipboard_raw(
+                crate::wire::CLIP_KIND_PNG,
+                sha_png,
+                png_bytes.clone(),
+                Some(Duration::from_secs(2)),
+            )
+            .await
+            .expect("send PNG clipboard with ack");
+        {
+            let g = clip_state.lock().unwrap();
+            assert_eq!(g.kind, crate::wire::CLIP_KIND_PNG);
+            assert_eq!(g.data.as_slice(), png_bytes.as_ref());
+            assert_eq!(g.writes, 1);
+        }
+
+        // 2. Ensure host watcher does NOT echo the written PNG back!
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(streams.clipboard_rx.try_recv().is_err(), "echo must be suppressed");
+
+        // 3. Host local clipboard changes -> pushed to client via MAGIC_CLIPBOARD_STREAM
+        {
+            let mut g = clip_state.lock().unwrap();
+            g.seq += 1;
+            g.kind = crate::wire::CLIP_KIND_TEXT;
+            g.sha = [0x99u8; 32];
+            g.data = b"copied-on-windows-123".to_vec();
+        }
+        let pushed = tokio::time::timeout(Duration::from_secs(2), streams.clipboard_rx.recv())
+            .await
+            .expect("clipboard push timeout")
+            .expect("clipboard push packet");
+        assert_eq!(pushed.kind, crate::wire::CLIP_KIND_TEXT);
+        assert_eq!(pushed.data.as_ref(), b"copied-on-windows-123");
+
+        client.close(false).await;
         accept_task.abort();
         client_ep.close().await;
         host_ep.close().await;

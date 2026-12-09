@@ -15,7 +15,7 @@
 use netdev::interface::types::InterfaceType;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,21 @@ pub struct PhysicalNic {
     pub ip: Ipv4Addr,
     pub prefix_len: u8,
     pub has_gateway: bool,
+    pub gateway_ip: Option<Ipv4Addr>,
+    pub ipv6_addrs: Vec<(Ipv6Addr, u8)>,
     pub score: u8,
+}
+
+/// Returns true if an IPv6 address is globally routable unicast (`2000::/3`, non-mapped).
+pub fn is_global_unicast_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_multicast()
+        || ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.to_ipv4_mapped().is_some()
+    {
+        return false;
+    }
+    (ip.segments()[0] & 0xe000) == 0x2000
 }
 
 #[derive(Debug, Clone, Default)]
@@ -266,11 +280,24 @@ pub fn inspect_network_bypass() -> NetworkBypassReport {
         if !is_physical_candidate(iface) {
             continue;
         }
-        let has_gateway = iface
+        let gateway_ip = iface
             .gateway
             .as_ref()
-            .map(|g| !g.ipv4.is_empty())
-            .unwrap_or(false);
+            .and_then(|g| g.ipv4.first().copied())
+            .filter(|ip| !ip.is_unspecified() && !ip.is_loopback());
+        let has_gateway = gateway_ip.is_some();
+        let ipv6_addrs: Vec<(Ipv6Addr, u8)> = iface
+            .ipv6
+            .iter()
+            .filter_map(|net| {
+                let addr = net.addr();
+                if is_global_unicast_ipv6(addr) {
+                    Some((addr, net.prefix_len()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let score = physical_rank_score(iface, has_gateway);
         for net in &iface.ipv4 {
             let ip = net.addr();
@@ -287,6 +314,8 @@ pub fn inspect_network_bypass() -> NetworkBypassReport {
                 ip,
                 prefix_len: net.prefix_len(),
                 has_gateway,
+                gateway_ip,
+                ipv6_addrs: ipv6_addrs.clone(),
                 score,
             });
         }
@@ -358,20 +387,30 @@ pub fn bind_socket_to_physical_nic(sock: &Socket, nic: &PhysicalNic) -> io::Resu
     sock.bind(&local)
 }
 
-/// Bind a non-blocking IPv4 UDP socket optionally pinned to a physical NIC so STUN
-/// probes bypass VPN/TUN default routes and reserve a reusable local UDP port.
-pub fn bind_udp_with_physical_bypass(
+/// Bind a non-blocking IPv4 UDP socket on a specific local port optionally pinned to a
+/// physical NIC so QUIC/STUN/portmap sockets bypass VPN/TUN default routes.
+pub fn bind_udp_on_port_with_physical_bypass(
     bind_ip: Ipv4Addr,
+    port: u16,
     nic: Option<&PhysicalNic>,
 ) -> io::Result<std::net::UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     if let Some(physical) = nic {
         apply_interface_binding(&sock, physical)?;
     }
-    let local = SockAddr::from(SocketAddrV4::new(bind_ip, 0));
+    let local = SockAddr::from(SocketAddrV4::new(bind_ip, port));
     sock.bind(&local)?;
     sock.set_nonblocking(true)?;
     Ok(std::net::UdpSocket::from(sock))
+}
+
+/// Bind a non-blocking IPv4 UDP socket on an ephemeral port optionally pinned to a physical NIC so STUN
+/// probes bypass VPN/TUN default routes and reserve a reusable local UDP port.
+pub fn bind_udp_with_physical_bypass(
+    bind_ip: Ipv4Addr,
+    nic: Option<&PhysicalNic>,
+) -> io::Result<std::net::UdpSocket> {
+    bind_udp_on_port_with_physical_bypass(bind_ip, 0, nic)
 }
 
 /// Connect TCP to `addr`, bypassing active VPN/TUN interfaces via the primary physical NIC
@@ -442,6 +481,38 @@ mod tests {
         if let Some(ref nic) = rep.primary_nic {
             assert!(is_usable_physical_ipv4(nic.ip));
             assert!(nic.index > 0);
+            if let Some(gw) = nic.gateway_ip {
+                assert!(!gw.is_unspecified());
+            }
+            for (v6, pfx) in &nic.ipv6_addrs {
+                assert!(is_global_unicast_ipv6(*v6));
+                assert!(*pfx > 0 && *pfx <= 128);
+            }
+        }
+    }
+
+    #[test]
+    fn global_unicast_ipv6_filters_local_and_mapped() {
+        assert!(is_global_unicast_ipv6("240e:390:1234::1".parse().unwrap()));
+        assert!(is_global_unicast_ipv6("2001:da8:8000::5".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("::1".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("fe80::1".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("fc00::1".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("fd12:3456::1".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("::ffff:192.0.2.1".parse().unwrap()));
+        assert!(!is_global_unicast_ipv6("ff02::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn bind_udp_on_port_binds_and_reports_local_port() {
+        let sock = bind_udp_on_port_with_physical_bypass(Ipv4Addr::LOCALHOST, 0, None)
+            .expect("bind ephemeral loopback udp");
+        let port = sock.local_addr().unwrap().port();
+        assert_ne!(port, 0);
+        drop(sock);
+        let rebound = bind_udp_on_port_with_physical_bypass(Ipv4Addr::LOCALHOST, port, None);
+        if let Ok(s2) = rebound {
+            assert_eq!(s2.local_addr().unwrap().port(), port);
         }
     }
 }

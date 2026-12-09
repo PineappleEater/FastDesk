@@ -12,12 +12,15 @@ use axum::{
 
 mod terminal;
 use base64::Engine;
-use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
+use fastdesk_clipboard::{
+    clipboard_change_seq, read_clipboard, write_clipboard_with_receipt, ClipboardPayload,
+};
 use fastdesk_p2p::crypto::derive_workspace_keys;
 use fastdesk_p2p::lan::LanBeacon;
+use fastdesk_p2p::punch::PunchContext;
 use fastdesk_p2p::rendezvous::announce_self_via;
 use fastdesk_p2p::tunnel::{
-    spawn_host_acceptor_with_core, CoreConnDispatcher, HostTunnelConfig, NodeOptions, P2pNode,
+    spawn_host_acceptor_full, CoreConnDispatcher, HostTunnelConfig, NodeOptions, P2pNode,
 };
 use fastdesk_proto::{DeviceAnnouncement, OsKind};
 use serde::{Deserialize, Serialize};
@@ -92,6 +95,7 @@ struct SharedState {
     engine_child_pid: Arc<Mutex<Option<u32>>>,
     engine_cookie: tokio::sync::Mutex<Option<String>>,
     last_remote_clip_sha: Mutex<String>,
+    last_local_clip_cache: Mutex<(Option<u64>, Option<ClipboardPayload>)>,
     clip_lock: tokio::sync::Mutex<()>,
     preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
     transfer_sem: tokio::sync::Semaphore,
@@ -976,10 +980,38 @@ async fn get_clipboard(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let payload = tokio::task::spawn_blocking(read_clipboard)
-        .await
-        .ok()
-        .flatten();
+    let cached = clipboard_change_seq().and_then(|seq| {
+        let g = st
+            .last_local_clip_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (g.0 == Some(seq)).then(|| g.1.clone())
+    });
+    let payload = match cached {
+        Some(p) => p,
+        None => {
+            let (seq, fresh) = tokio::task::spawn_blocking(|| {
+                let s_before = clipboard_change_seq();
+                let p = read_clipboard();
+                let s_after = clipboard_change_seq();
+                let stable = if s_before.is_some() && s_before == s_after {
+                    s_after
+                } else {
+                    None
+                };
+                (stable, p)
+            })
+            .await
+            .ok()
+            .unwrap_or((None, None));
+            if let Some(s) = seq {
+                *st.last_local_clip_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = (Some(s), fresh.clone());
+            }
+            fresh
+        }
+    };
 
     if let Some(p) = payload {
         if q.since_sha.as_deref() == Some(p.sha256.as_str()) || p.sha256 == last_remote {
@@ -1013,28 +1045,23 @@ async fn set_clipboard(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
     let _clip_guard = st.clip_lock.lock().await;
-    let fallback_sha = payload.sha256.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        write_clipboard(&payload)?;
-        // Read back post-OS-roundtrip hash so OS PNG/DIB re-encoding never causes echo ping-pong
-        let roundtrip_sha = read_clipboard()
-            .map(|p| p.sha256)
-            .unwrap_or(fallback_sha);
-        Ok(roundtrip_sha)
-    })
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let res = tokio::task::spawn_blocking(move || write_clipboard_with_receipt(&payload))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     match res {
-        Ok(effective_sha) => {
+        Ok(receipt) => {
             *st.last_remote_clip_sha
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = effective_sha.clone();
-            Ok(Json(json!({ "ok": true, "sha256": effective_sha })))
+                .unwrap_or_else(|e| e.into_inner()) = receipt.sha256.clone();
+            *st.last_local_clip_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = (None, None);
+            Ok(Json(json!({ "ok": true, "sha256": receipt.sha256 })))
         }
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3458,6 +3485,7 @@ async fn async_main() {
         engine_child_pid,
         engine_cookie: tokio::sync::Mutex::new(None),
         last_remote_clip_sha: Mutex::new(String::new()),
+        last_local_clip_cache: Mutex::new((None, None)),
         clip_lock: tokio::sync::Mutex::new(()),
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
@@ -3604,13 +3632,16 @@ async fn run_sidecar_zk_p2p(
         Some(cfg.trust_token.clone()),
     );
     let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let punch_ctx: Arc<Mutex<Option<PunchContext>>> =
+        Arc::new(Mutex::new(node.punch_context(keys.auth_key, None)));
     let active_conns: Arc<Mutex<Vec<fastdesk_p2p::iroh::endpoint::Connection>>> =
         Arc::new(Mutex::new(Vec::new()));
-    let _acceptor = spawn_host_acceptor_with_core(
+    let _acceptor = spawn_host_acceptor_full(
         node.endpoint.clone(),
         Arc::clone(&slot),
         Arc::clone(&active_conns),
         Arc::clone(&core_dispatcher),
+        Arc::clone(&punch_ctx),
     );
     let make_ann = |ready: bool, engine: &str, mport: u16, addrs: Vec<String>, mac_addrs: Vec<String>| DeviceAnnouncement {
         device_id: ep_id.clone(),
@@ -3663,6 +3694,7 @@ async fn run_sidecar_zk_p2p(
             if !was_paused {
                 was_paused = true;
                 *slot.lock().await = None;
+                *punch_ctx.lock().unwrap() = None;
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 if let Some(ref srv) = core_server {
                     srv.set_enabled(false);
@@ -3701,6 +3733,7 @@ async fn run_sidecar_zk_p2p(
                     srv.set_enabled(true);
                 }
             }
+            *punch_ctx.lock().unwrap() = node.punch_context(keys.auth_key, None);
             *slot.lock().await = Some(HostTunnelConfig::for_native_host_and_sidecar(
                 keys.auth_key,
                 cur_port,
@@ -3784,6 +3817,7 @@ mod tests {
             engine_child_pid: Arc::new(Mutex::new(None)),
             engine_cookie: tokio::sync::Mutex::new(None),
             last_remote_clip_sha: Mutex::new(String::new()),
+            last_local_clip_cache: Mutex::new((None, None)),
             clip_lock: tokio::sync::Mutex::new(()),
             preview_cache: tokio::sync::Mutex::new(None),
             transfer_sem: tokio::sync::Semaphore::new(2),

@@ -415,7 +415,11 @@ async fn same_port_local_host_and_strict_tunnel_coexist_with_rtsp_rewrite() {
     // (simulating a local FastDesk Native host running on the SAME machine as the viewer).
     let (base_port, rtsp_tcp, video_udp, control_udp, audio_udp) = {
         let mut found = None;
-        for cand in 44100u16..44900u16 {
+        for cand in (44100u16..44900)
+            .chain(24100..25000)
+            .chain(32100..33000)
+            .chain(18100..19000)
+        {
             let Ok(rtsp) = TcpListener::bind(("0.0.0.0", cand + 21)).await else { continue };
             let Ok(v) = UdpSocket::bind(("0.0.0.0", cand + 9)).await else { continue };
             let Ok(c) = UdpSocket::bind(("0.0.0.0", cand + 10)).await else { continue };
@@ -682,4 +686,196 @@ async fn verify_live_paired_peer_p2p_and_relay() {
     );
     assert!(pw_relay.status.is_relay, "RelayOnly must flow over relay");
     pw_relay.close();
+}
+
+#[tokio::test]
+#[ignore]
+async fn verify_live_zero_tailscale_direct_p2p() {
+    struct TempKeyGuard(std::path::PathBuf);
+    impl Drop for TempKeyGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let ws_path = dirs::config_dir()
+        .unwrap()
+        .join("FastDesk")
+        .join("workspace.json");
+    let raw = std::fs::read_to_string(&ws_path).expect("read local workspace.json");
+    let cfg: fastdesk_proto::WorkspaceConfig =
+        serde_json::from_str(&raw).expect("parse workspace.json");
+    let keys = derive_workspace_keys(&cfg.passphrase).expect("derive workspace keys");
+
+    let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+    println!(
+        "[NET BYPASS] vpn_active={} vpn_ifaces={:?} primary_nic={:?}",
+        bypass.vpn_active, bypass.vpn_ifaces, bypass.primary_nic
+    );
+
+    let key_guard = TempKeyGuard(
+        std::env::temp_dir().join(format!("fastdesk-live-test-{}.key", std::process::id())),
+    );
+    let eff_relay = if cfg.relay_url.trim().is_empty() {
+        cfg.known_peers.first().and_then(|p| p.relay_url.clone())
+    } else {
+        Some(cfg.relay_url.trim().to_string())
+    };
+    let invite_code = if cfg.invite_code.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.invite_code.trim().to_string())
+    };
+
+    let node = P2pNode::bind(NodeOptions {
+        relay_url: eff_relay.clone(),
+        invite_code: invite_code.clone(),
+        key_path: Some(key_guard.0.clone()),
+        ephemeral_key: false,
+        ..Default::default()
+    })
+    .await
+    .expect("bind live test P2pNode");
+
+    // Allow background initial PortMap catch-up (450ms) to finish if needed
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+    let diag = node.route_diagnostics();
+    println!(
+        "[LOCAL NODE] endpoint={} nat_type={} portmap={:?} mapped={:?} stun={:?} phys_udp={:?} predicted={:?} ipv6={:?} direct_addrs={:?}",
+        node.endpoint_id(),
+        diag.nat_type,
+        diag.portmap_protocol,
+        diag.mapped_addr,
+        diag.stun_addr,
+        diag.phys_udp_addr,
+        diag.predicted_addrs,
+        diag.ipv6_addrs,
+        node.direct_addrs(),
+    );
+
+    let rv_peers = if !cfg.rendezvous_url.trim().is_empty() {
+        fastdesk_p2p::rendezvous::fetch_workspace_peers_via(
+            node.bypass_proxy_url(),
+            &cfg.rendezvous_url,
+            &cfg.invite_code,
+            &keys,
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let local_eid = node.endpoint_id().to_string();
+    let target_from_rv = rv_peers
+        .iter()
+        .find(|p| p.endpoint_id != local_eid && p.hostname.contains("LAPTOP-0TDEH0M7"))
+        .or_else(|| rv_peers.iter().find(|p| p.endpoint_id != local_eid))
+        .cloned();
+
+    let (peer_name, peer_eid, peer_addrs, peer_relay) = if let Some(p) = target_from_rv {
+        (p.hostname, p.endpoint_id, p.direct_addrs, p.relay_url)
+    } else {
+        let kp = cfg
+            .known_peers
+            .iter()
+            .find(|p| p.name.contains("LAPTOP-0TDEH0M7"))
+            .or_else(|| cfg.known_peers.first())
+            .expect("at least one remote peer in rendezvous or known_peers");
+        (
+            kp.name.clone(),
+            kp.endpoint_id.clone(),
+            kp.direct_addrs.clone(),
+            kp.relay_url.clone(),
+        )
+    };
+
+    let target_relay = peer_relay.or(eff_relay.clone());
+    println!(
+        "[TARGET PEER] name={} direct_addrs={:?}",
+        peer_name, peer_addrs
+    );
+
+    let mut dialed = node
+        .connect_core(
+            &peer_eid,
+            &peer_addrs,
+            target_relay.as_deref(),
+            TunnelDialMode::DirectPreferred,
+        )
+        .await
+        .expect("connect_core DirectPreferred to target peer");
+
+    println!(
+        "[CORE INITIAL] link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        dialed.status.link_mode,
+        dialed.status.is_relay,
+        dialed.status.rtt_ms,
+        dialed.status.remote_addr
+    );
+
+    if dialed.status.is_relay {
+        for tick in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let st = fastdesk_p2p::tunnel::inspect_connection_path(&dialed.conn);
+            if !st.is_relay {
+                println!(
+                    "[CORE UPGRADED tick={}] link_mode={} rtt_ms={:?} remote={:?}",
+                    tick, st.link_mode, st.rtt_ms, st.remote_addr
+                );
+                dialed.status = st;
+                break;
+            }
+        }
+    }
+
+    if dialed.status.is_relay {
+        println!("[CORE] still on relay; triggering attempt_birthday_punch...");
+        if let Some(won) = node
+            .attempt_birthday_punch(
+                &peer_eid,
+                &peer_addrs,
+                target_relay.as_deref(),
+                &keys.auth_key,
+            )
+            .await
+        {
+            println!("[BIRTHDAY PUNCH] won custom_addr={:?}", won);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            dialed.status = fastdesk_p2p::tunnel::inspect_connection_path(&dialed.conn);
+        }
+    }
+
+    println!(
+        "[CORE FINAL] link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        dialed.status.link_mode,
+        dialed.status.is_relay,
+        dialed.status.rtt_ms,
+        dialed.status.remote_addr
+    );
+    dialed.conn.close(0u32.into(), b"live_test_done");
+
+    let pw = TunnelBridge::prewarm_connect(
+        &node,
+        &peer_eid,
+        &peer_addrs,
+        target_relay.as_deref(),
+        &keys.auth_key,
+        TunnelDialMode::DirectPreferred,
+    )
+    .await
+    .expect("TunnelBridge::prewarm_connect DirectPreferred");
+    println!(
+        "[BRIDGE PREWARM] link_mode={} is_relay={} rtt_ms={:?} remote={:?}",
+        pw.status.link_mode, pw.status.is_relay, pw.status.rtt_ms, pw.status.remote_addr
+    );
+    let bridge_direct = !pw.status.is_relay;
+    let core_direct = !dialed.status.is_relay;
+    pw.close();
+
+    assert!(
+        core_direct || bridge_direct,
+        "Expected Zero-Tailscale Direct P2P (is_relay=false), but both Core and Bridge stayed on Relay"
+    );
 }

@@ -19,6 +19,7 @@ tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
+bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tokio = { version = "1", features = ["time", "fs", "io-util"] }
 sha2 = "0.10"

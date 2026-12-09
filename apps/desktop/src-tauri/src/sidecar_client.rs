@@ -1,4 +1,6 @@
-use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
+use fastdesk_clipboard::{
+    clipboard_change_seq, read_clipboard_raw, write_clipboard_with_receipt, ClipboardPayload,
+};
 use fastdesk_moonlight_client::{generate_pin, pair_with_host_auto};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -247,7 +249,7 @@ pub struct ClipHistoryEntry {
     pub full_payload: Option<ClipboardPayload>,
 }
 
-fn record_clip_history(
+pub(crate) fn record_clip_history(
     history: &Arc<Mutex<Vec<ClipHistoryEntry>>>,
     direction: &str,
     payload: &ClipboardPayload,
@@ -614,16 +616,17 @@ pub fn spawn_clipboard_sync(
     };
 
     tauri::async_runtime::spawn(async move {
-        let mut last_local_sha = tauri::async_runtime::spawn_blocking(read_clipboard)
+        let mut last_local_seq = clipboard_change_seq();
+        let mut last_local_sha = tauri::async_runtime::spawn_blocking(read_clipboard_raw)
             .await
             .ok()
             .flatten()
-            .map(|p| p.sha256)
+            .map(|r| r.sha256_hex)
             .unwrap_or_default();
         let mut last_remote_sha = String::new();
 
         while !stop.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(450)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             if stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -631,23 +634,42 @@ pub fn spawn_clipboard_sync(
                 continue;
             }
 
-            // 1. Push local Mac clipboard changes -> Windows Sidecar
-            if let Ok(Some(local)) = tauri::async_runtime::spawn_blocking(read_clipboard).await {
-                if local.sha256 != last_local_sha && local.sha256 != last_remote_sha {
-                    let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
-                    if let Ok(resp) = client
-                        .post(&url)
-                        .bearer_auth(&token)
-                        .json(&local)
-                        .send()
-                        .await
-                    {
-                        if resp.status().is_success() {
-                            last_local_sha = local.sha256.clone();
-                            last_remote_sha = local.sha256.clone();
-                            record_clip_history(&history, "local->remote", &local);
+            // 1. Fast change-seq check before touching OS clipboard (zero lock/copy while idle)
+            let cur_seq = clipboard_change_seq();
+            if cur_seq.is_none() || cur_seq != last_local_seq {
+                if let Ok(Some(raw)) = tauri::async_runtime::spawn_blocking(read_clipboard_raw).await {
+                    last_local_seq = cur_seq.or(raw.change_seq);
+                    if let Some(local) = raw.to_payload() {
+                        if local.sha256 != last_local_sha && local.sha256 != last_remote_sha {
+                            let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
+                            if let Ok(resp) = client
+                                .post(&url)
+                                .bearer_auth(&token)
+                                .json(&local)
+                                .send()
+                                .await
+                            {
+                                if resp.status().is_success() {
+                                    last_local_seq = raw.change_seq.or_else(clipboard_change_seq);
+                                    last_local_sha = local.sha256.clone();
+                                    let echoed_sha = resp
+                                        .json::<Value>()
+                                        .await
+                                        .ok()
+                                        .and_then(|v| {
+                                            v.get("sha256")
+                                                .and_then(|s| s.as_str())
+                                                .map(|s| s.to_string())
+                                        })
+                                        .unwrap_or_else(|| local.sha256.clone());
+                                    last_remote_sha = echoed_sha;
+                                    record_clip_history(&history, "local->remote", &local);
+                                }
+                            }
                         }
                     }
+                } else {
+                    last_local_seq = cur_seq;
                 }
             }
 
@@ -658,7 +680,7 @@ pub fn spawn_clipboard_sync(
                 continue;
             }
 
-            // 2. Pull remote Windows clipboard changes -> Mac clipboard
+            // 2. Pull remote host clipboard changes -> local clipboard
             let url = sidecar_url(&ip, sidecar_port, "/v1/clipboard");
             let mut req = client.get(&url).bearer_auth(&token);
             if !last_remote_sha.is_empty() {
@@ -669,17 +691,17 @@ pub fn spawn_clipboard_sync(
                     if data.changed {
                         if let Some(payload) = data.payload {
                             if payload.sha256 != last_local_sha && payload.sha256 != last_remote_sha {
-                                let sha = payload.sha256.clone();
                                 let hist_copy = payload.clone();
-                                let ok = tauri::async_runtime::spawn_blocking(move || {
-                                    write_clipboard(&payload)
+                                let receipt_opt = tauri::async_runtime::spawn_blocking(move || {
+                                    write_clipboard_with_receipt(&payload)
                                 })
                                 .await
-                                .map(|r| r.is_ok())
-                                .unwrap_or(false);
-                                if ok {
-                                    last_local_sha = sha.clone();
-                                    last_remote_sha = sha;
+                                .ok()
+                                .and_then(|r| r.ok());
+                                if let Some(receipt) = receipt_opt {
+                                    last_local_sha = receipt.sha256.clone();
+                                    last_remote_sha = receipt.sha256;
+                                    last_local_seq = clipboard_change_seq().or(receipt.change_seq);
                                     record_clip_history(&history, "remote->local", &hist_copy);
                                 }
                             }

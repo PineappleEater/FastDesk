@@ -71,6 +71,325 @@ type PendingDisplayReply = (
 );
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Default)]
+struct CoreClipTrack {
+    last_local_seq: Option<u64>,
+    last_synced_sha: Option<[u8; 32]>,
+    last_written_sha: Option<[u8; 32]>,
+    last_acked_sha: Option<[u8; 32]>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct CoreClipboardSync {
+    client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+    paused: Arc<AtomicBool>,
+    history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    sync_lock: tokio::sync::Mutex<()>,
+    state: Mutex<CoreClipTrack>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl CoreClipboardSync {
+    fn new(
+        client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+        paused: Arc<AtomicBool>,
+        history: Arc<Mutex<Vec<ClipHistoryEntry>>>,
+    ) -> Self {
+        let seq = fastdesk_clipboard::clipboard_change_seq();
+        Self {
+            client,
+            paused,
+            history,
+            sync_lock: tokio::sync::Mutex::new(()),
+            state: Mutex::new(CoreClipTrack {
+                last_local_seq: seq,
+                ..Default::default()
+            }),
+        }
+    }
+
+    async fn sync_local_if_changed(
+        &self,
+        wait_ack: Option<Duration>,
+        force_if_unacked: bool,
+    ) {
+        if self.paused.load(Ordering::Relaxed) || !self.client.supports_clipboard {
+            return;
+        }
+        let cur_seq = fastdesk_clipboard::clipboard_change_seq();
+        if !force_if_unacked {
+            if let Ok(st) = self.state.lock() {
+                if cur_seq.is_some() && cur_seq == st.last_local_seq {
+                    return;
+                }
+            }
+        }
+        let _guard = if force_if_unacked {
+            match tokio::time::timeout(Duration::from_millis(260), self.sync_lock.lock()).await {
+                Ok(g) => g,
+                Err(_) => return,
+            }
+        } else {
+            self.sync_lock.lock().await
+        };
+
+        let cur_seq_locked = fastdesk_clipboard::clipboard_change_seq();
+        if let Ok(st) = self.state.lock() {
+            if cur_seq_locked.is_some() && cur_seq_locked == st.last_local_seq {
+                let need_resend = force_if_unacked
+                    && st.last_synced_sha.is_some()
+                    && st.last_acked_sha != st.last_synced_sha;
+                if !need_resend {
+                    return;
+                }
+            }
+        }
+
+        let raw_opt = tauri::async_runtime::spawn_blocking(fastdesk_clipboard::read_clipboard_raw)
+            .await
+            .ok()
+            .flatten();
+        let Some(raw) = raw_opt else {
+            if let Ok(mut st) = self.state.lock() {
+                st.last_local_seq =
+                    cur_seq_locked.or_else(fastdesk_clipboard::clipboard_change_seq);
+            }
+            return;
+        };
+
+        let (already_synced, already_acked) = self
+            .state
+            .lock()
+            .map(|st| {
+                let synced = st.last_synced_sha == Some(raw.sha256)
+                    || st.last_written_sha == Some(raw.sha256);
+                let acked = st.last_acked_sha == Some(raw.sha256)
+                    || st.last_written_sha == Some(raw.sha256);
+                (synced, acked)
+            })
+            .unwrap_or((false, false));
+        if already_synced && (!force_if_unacked || already_acked) {
+            if let Ok(mut st) = self.state.lock() {
+                st.last_local_seq = raw.change_seq.or(cur_seq_locked);
+            }
+            return;
+        }
+
+        let payload_hist = raw.to_payload();
+        let send_res = self
+            .client
+            .send_clipboard_raw(
+                raw.kind,
+                raw.sha256,
+                bytes::Bytes::from(raw.bytes),
+                wait_ack,
+            )
+            .await;
+        if send_res.is_ok() {
+            if let Ok(mut st) = self.state.lock() {
+                st.last_local_seq = fastdesk_clipboard::clipboard_change_seq()
+                    .or(raw.change_seq)
+                    .or(cur_seq_locked);
+                st.last_synced_sha = Some(raw.sha256);
+                if wait_ack.is_some() {
+                    st.last_acked_sha = Some(raw.sha256);
+                }
+            }
+            if let Some(ref p) = payload_hist {
+                sidecar_client::record_clip_history(&self.history, "local->remote", p);
+            }
+        }
+    }
+
+    async fn flush_before_paste(&self) {
+        if self.paused.load(Ordering::Relaxed) || !self.client.supports_clipboard {
+            return;
+        }
+        let cur_seq = fastdesk_clipboard::clipboard_change_seq();
+        if let Ok(st) = self.state.lock() {
+            if let Some(s) = cur_seq {
+                if st.last_local_seq == Some(s)
+                    && (st.last_synced_sha.is_some() || st.last_written_sha.is_some())
+                    && (st.last_acked_sha == st.last_synced_sha || st.last_written_sha.is_some())
+                {
+                    return;
+                }
+            }
+        }
+        self.sync_local_if_changed(Some(Duration::from_millis(240)), true)
+            .await;
+    }
+
+    async fn apply_remote_packet(&self, pkt: fastdesk_core_proto::wire::CoreClipboardPacket) {
+        if self.paused.load(Ordering::Relaxed) || !self.client.supports_clipboard {
+            return;
+        }
+        let _guard = self.sync_lock.lock().await;
+        if let Ok(st) = self.state.lock() {
+            if st.last_synced_sha == Some(pkt.sha256) || st.last_written_sha == Some(pkt.sha256) {
+                return;
+            }
+        }
+        let kind = pkt.kind;
+        let data_vec = pkt.data.to_vec();
+        let data_for_hist = data_vec.clone();
+        let receipt_res = tauri::async_runtime::spawn_blocking(move || {
+            fastdesk_clipboard::write_clipboard_raw(kind, &data_vec)
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("clipboard write join: {e}")));
+        if let Ok(receipt) = receipt_res {
+            if let Ok(mut st) = self.state.lock() {
+                st.last_local_seq =
+                    fastdesk_clipboard::clipboard_change_seq().or(receipt.change_seq);
+                st.last_synced_sha = Some(pkt.sha256);
+                st.last_written_sha = Some(receipt.sha256_bytes);
+                st.last_acked_sha = Some(pkt.sha256);
+            }
+            if let Ok(raw_hist) =
+                fastdesk_clipboard::ClipboardRaw::from_parts(kind, data_for_hist, None)
+            {
+                if let Some(p) = raw_hist.to_payload() {
+                    sidecar_client::record_clip_history(&self.history, "remote->local", &p);
+                }
+            }
+            let _ = self
+                .client
+                .send_control(fastdesk_core_proto::control::ControlMessage::ClipboardAck {
+                    sha256: hex::encode(pkt.sha256),
+                })
+                .await;
+        }
+    }
+
+    async fn push_explicit(
+        &self,
+        payload: &fastdesk_clipboard::ClipboardPayload,
+    ) -> Result<(), String> {
+        if !self.client.supports_clipboard {
+            return Err("对端主机暂不支持原生剪贴板通道".into());
+        }
+        let raw = fastdesk_clipboard::ClipboardRaw::from_payload(payload)?;
+        let _guard = self.sync_lock.lock().await;
+        self.client
+            .send_clipboard_raw(
+                raw.kind,
+                raw.sha256,
+                bytes::Bytes::from(raw.bytes),
+                Some(Duration::from_millis(400)),
+            )
+            .await?;
+        if let Ok(mut st) = self.state.lock() {
+            st.last_synced_sha = Some(raw.sha256);
+            st.last_acked_sha = Some(raw.sha256);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn is_paste_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool {
+    match *ev {
+        fastdesk_core_proto::control::CoreInputEvent::Key { vk, down, mods, .. } => {
+            down && ((vk == 0x56 && (mods & 0x0A) != 0) || (vk == 0x2D && (mods & 0x01) != 0))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn is_copy_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool {
+    match *ev {
+        fastdesk_core_proto::control::CoreInputEvent::Key { vk, down, mods, .. } => {
+            down
+                && (((vk == 0x43 || vk == 0x58) && (mods & 0x0A) != 0)
+                    || (vk == 0x2D && (mods & 0x02) != 0))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_post_copy_hints(
+    client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+    stop: Arc<AtomicBool>,
+) {
+    if !client.supports_clipboard {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = client
+            .send_control(
+                fastdesk_core_proto::control::ControlMessage::ClipboardSyncHint {
+                    reason: "post_copy_45ms".into(),
+                },
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(115)).await;
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = client
+            .send_control(
+                fastdesk_core_proto::control::ControlMessage::ClipboardSyncHint {
+                    reason: "post_copy_160ms".into(),
+                },
+            )
+            .await;
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_core_input_pump(
+    mut input_rx: tokio::sync::mpsc::UnboundedReceiver<fastdesk_core_proto::control::CoreInputEvent>,
+    stop: Arc<AtomicBool>,
+    client: Arc<fastdesk_core_proto::session::CoreClientSession>,
+    clip_sync: Option<Arc<CoreClipboardSync>>,
+    hint_client: Option<Arc<fastdesk_core_proto::session::CoreClientSession>>,
+) {
+    use fastdesk_core_proto::control::CoreInputEvent;
+    use fastdesk_core_proto::input_queue::coalesce_input_slice;
+    tauri::async_runtime::spawn(async move {
+        let mut raw_batch: Vec<CoreInputEvent> = Vec::with_capacity(128);
+        while let Some(first) = input_rx.recv().await {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            raw_batch.clear();
+            raw_batch.push(first);
+            while raw_batch.len() < 128 {
+                let Ok(next) = input_rx.try_recv() else {
+                    break;
+                };
+                raw_batch.push(next);
+            }
+            let batch = coalesce_input_slice(&raw_batch);
+            let saw_copy = batch.iter().any(is_copy_key_down);
+            if let (Some(ref clip), Some(paste_idx)) =
+                (&clip_sync, batch.iter().position(is_paste_key_down))
+            {
+                if paste_idx > 0 {
+                    let _ = client.send_input_batch(&batch[..paste_idx]).await;
+                }
+                clip.flush_before_paste().await;
+                let _ = client.send_input_batch(&batch[paste_idx..]).await;
+            } else {
+                let _ = client.send_input_batch(&batch).await;
+            }
+            if saw_copy {
+                if let Some(ref hc) = hint_client {
+                    spawn_post_copy_hints(Arc::clone(hc), Arc::clone(&stop));
+                }
+            }
+        }
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveCoreSession {
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     host_ep_id: String,
@@ -82,6 +401,7 @@ struct ActiveCoreSession {
     stop: Arc<AtomicBool>,
     pending_unlock: Mutex<Option<tokio::sync::oneshot::Sender<(bool, String)>>>,
     pending_display: Mutex<Option<tokio::sync::oneshot::Sender<PendingDisplayReply>>>,
+    clipboard: Option<Arc<CoreClipboardSync>>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2123,7 +2443,14 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     .routes
                     .iter()
                     .any(|r| r.kind == RouteKind::Tailscale && r.available && r.rtt_ms.is_some());
-            if lan_verified || ts_verified {
+            let norm_liveness = dev.name.to_lowercase();
+            let p2p_fresh_measured = is_peer_probe_fresh(&norm_liveness, Duration::from_secs(45))
+                && prev_cat_snapshot
+                    .get(&norm_liveness)
+                    .and_then(|p| p.routes.iter().find(|r| r.kind == RouteKind::P2pDirect))
+                    .and_then(|r| r.rtt_ms)
+                    .is_some();
+            if lan_verified || (ts_verified && p2p_fresh_measured) {
                 continue;
             }
             let Some(ep) = dev
@@ -2155,7 +2482,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     .ok()
                     .flatten();
                     if ok_opt.is_some() {
-                        return (idx, LivenessOutcome::Online(br.path_status()));
+                        return (idx, lan_verified, ts_verified, LivenessOutcome::Online(br.path_status()));
                     }
                     rt_c.drop_tunnel_for_peer(&ep_owned).await;
                 }
@@ -2167,16 +2494,22 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                 {
                     Ok(Ok(pw)) => {
                         let st = pw.status.clone();
-                        pw.close();
-                        (idx, LivenessOutcome::Online(st))
+                        if !st.is_relay {
+                            rt_c.store_prewarmed_tunnel(pw).await;
+                        } else {
+                            pw.close();
+                        }
+                        (idx, lan_verified, ts_verified, LivenessOutcome::Online(st))
                     }
-                    _ => (idx, LivenessOutcome::Offline),
+                    _ => (idx, lan_verified, ts_verified, LivenessOutcome::Offline),
                 }
             });
         }
 
         while let Some(res) = probes.join_next().await {
-            let Ok((idx, outcome)) = res else { continue };
+            let Ok((idx, lan_verified, ts_verified, outcome)) = res else {
+                continue;
+            };
             let Some(dev) = list.get_mut(idx) else { continue };
             match outcome {
                 LivenessOutcome::Online(st) => {
@@ -2221,14 +2554,29 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     record_peer_probe_time(&dev.name.to_lowercase());
                 }
                 LivenessOutcome::Offline => {
-                    dev.online = false;
-                    dev.host_ready = false;
-                    dev.link_mode = "offline".into();
-                    dev.rtt_ms = None;
-                    dev.codec_summary = "设备已离线".into();
-                    for r in &mut dev.routes {
-                        r.available = false;
-                        r.rtt_ms = None;
+                    if lan_verified || ts_verified {
+                        // Peer already confirmed online via Tailscale or LAN: mark only P2P unavailable
+                        // instead of overwriting the peer as offline.
+                        for r in &mut dev.routes {
+                            if matches!(r.kind, RouteKind::P2pDirect | RouteKind::P2pRelay) {
+                                r.available = false;
+                                r.rtt_ms = None;
+                            }
+                        }
+                        if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                            apply_selected_route(dev, best);
+                        }
+                        record_peer_probe_time(&dev.name.to_lowercase());
+                    } else {
+                        dev.online = false;
+                        dev.host_ready = false;
+                        dev.link_mode = "offline".into();
+                        dev.rtt_ms = None;
+                        dev.codec_summary = "设备已离线".into();
+                        for r in &mut dev.routes {
+                            r.available = false;
+                            r.rtt_ms = None;
+                        }
                     }
                 }
             }
@@ -2627,7 +2975,7 @@ async fn probe_peer_routes_inner(
             .and_then(|p| p.routes.into_iter().find(|r| r.kind == RouteKind::Tailscale))
     });
 
-    // Check active session bridge (if any) so we avoid redialing an already-active iroh path
+    // Check active session bridge or Core QUIC session so we avoid redialing an active iroh path
     let active_bridge_info = state.meta.lock().ok().and_then(|g| {
         let m = g.as_ref()?;
         if m.peer_name.to_lowercase() != norm_name {
@@ -2637,6 +2985,18 @@ async fn probe_peer_routes_inner(
             .as_ref()
             .map(|b| (b.dial_mode(), b.path_status(), b.host_endpoint_id.clone()))
     });
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let active_core_info = state.meta.lock().ok().and_then(|g| {
+        let m = g.as_ref()?;
+        if m.peer_name.to_lowercase() != norm_name {
+            return None;
+        }
+        let c = m.core.as_ref()?;
+        let st = fastdesk_p2p::tunnel::inspect_connection_path(&c.client.current_connection());
+        Some((m.active_route_kind, st, c.host_ep_id.clone()))
+    });
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let active_core_info: Option<(RouteKind, TunnelPathStatus, String)> = None;
 
     let ep_opt = dev.endpoint_id.clone();
     let direct_only = cfg.direct_only;
@@ -2686,6 +3046,31 @@ async fn probe_peer_routes_inner(
                 };
             }
         }
+        if let Some((_, st, c_ep)) = active_core_info.clone() {
+            if &c_ep == ep && !st.is_relay {
+                return RouteCandidate {
+                    id: "p2p_direct".into(),
+                    kind: RouteKind::P2pDirect,
+                    label: routing::route_label_for_kind(RouteKind::P2pDirect, &st.link_mode, ""),
+                    target: ep.clone(),
+                    detail: st
+                        .remote_addr
+                        .unwrap_or_else(|| "当前活跃 Core QUIC 直连".into()),
+                    link_mode: st.link_mode,
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    relay_region: "p2p-direct".into(),
+                    direct_addrs: dev.direct_addrs.clone(),
+                };
+            }
+        }
         if live_p2p_probe {
             if let Ok(rt) = ensure_p2p_runtime(state).await {
                 if let Ok(Ok(pw)) = tokio::time::timeout(
@@ -2695,7 +3080,11 @@ async fn probe_peer_routes_inner(
                 .await
                 {
                     let st = pw.status.clone();
-                    pw.close();
+                    if !st.is_relay {
+                        rt.store_prewarmed_tunnel(pw).await;
+                    } else {
+                        pw.close();
+                    }
                     let label = routing::route_label_for_kind(
                         RouteKind::P2pDirect,
                         &st.link_mode,
@@ -2785,6 +3174,37 @@ async fn probe_peer_routes_inner(
                     target: ep.clone(),
                     detail: if custom_relay.is_empty() {
                         "当前活跃 QUIC 加密中继".into()
+                    } else {
+                        format!("经 {custom_relay}")
+                    },
+                    link_mode: "relay".into(),
+                    available: true,
+                    rtt_ms: st.rtt_ms,
+                    media_port: mport,
+                    sidecar_port: sport,
+                    relay_url: if custom_relay.is_empty() {
+                        None
+                    } else {
+                        Some(custom_relay.clone())
+                    },
+                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    direct_addrs: Vec::new(),
+                });
+            }
+        }
+        if let Some((rk, st, c_ep)) = active_core_info.clone() {
+            if &c_ep == ep && (rk == RouteKind::P2pRelay || st.is_relay) {
+                return Some(RouteCandidate {
+                    id: "p2p_relay".into(),
+                    kind: RouteKind::P2pRelay,
+                    label: if custom_relay.is_empty() {
+                        "加密中继 (Relay)".into()
+                    } else {
+                        "私有中继 (Relay)".into()
+                    },
+                    target: ep.clone(),
+                    detail: if custom_relay.is_empty() {
+                        "当前活跃 Core QUIC 加密中继".into()
                     } else {
                         format!("经 {custom_relay}")
                     },
@@ -5152,6 +5572,35 @@ async fn open_stream_window(
                         );
                         if let Ok(dialed) = rt.connect_core_for_peer(&peer_ep_id, dial_mode).await {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
+                            if dial_mode != TunnelDialMode::RelayOnly && path_st.is_relay {
+                                let rt_punch = Arc::clone(&rt);
+                                let ep_punch = peer_ep_id.clone();
+                                let auth_punch = keys.auth_key;
+                                let direct_punch = state
+                                    .peer_catalog
+                                    .lock()
+                                    .ok()
+                                    .and_then(|cat| routing::find_peer_in_catalog(&cat, &ep_punch))
+                                    .map(|d| d.direct_addrs)
+                                    .unwrap_or_default();
+                                let relay_punch = state
+                                    .workspace_cfg
+                                    .lock()
+                                    .ok()
+                                    .map(|c| c.relay_url.clone())
+                                    .filter(|s| !s.trim().is_empty());
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = rt_punch
+                                        .node
+                                        .attempt_birthday_punch(
+                                            &ep_punch,
+                                            &direct_punch,
+                                            relay_punch.as_deref(),
+                                            &auth_punch,
+                                        )
+                                        .await;
+                                });
+                            }
                             let core_link_mode = if requested_route == RouteKind::P2pRelay {
                                 "relay".to_string()
                             } else {
@@ -5439,6 +5888,15 @@ async fn open_stream_window(
                                     let core_stop = Arc::new(AtomicBool::new(false));
                                     let clip_stop = Arc::new(AtomicBool::new(false));
                                     let monitor_stop = Arc::new(AtomicBool::new(false));
+                                    let core_clip = if client_arc.supports_clipboard {
+                                        Some(Arc::new(CoreClipboardSync::new(
+                                            Arc::clone(&client_arc),
+                                            Arc::clone(&state.clip_paused),
+                                            Arc::clone(&state.clip_history),
+                                        )))
+                                    } else {
+                                        None
+                                    };
                                     let active_core = Arc::new(ActiveCoreSession {
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
@@ -5450,6 +5908,7 @@ async fn open_stream_window(
                                         stop: Arc::clone(&core_stop),
                                         pending_unlock: Mutex::new(None),
                                         pending_display: Mutex::new(None),
+                                        clipboard: core_clip.clone(),
                                     });
 
                                     steps[0].state = "done".into();
@@ -5500,7 +5959,7 @@ async fn open_stream_window(
                                         *g = None;
                                     }
 
-                                    let (input_tx, mut input_rx) =
+                                    let (input_tx, input_rx) =
                                         tokio::sync::mpsc::unbounded_channel::<
                                             fastdesk_core_proto::control::CoreInputEvent,
                                         >();
@@ -5676,50 +6135,54 @@ async fn open_stream_window(
                                         }
                                     });
 
-                                    // Pump 3: Coalesced & batched binary input forwarding (prevents 240Hz mouse queue buildup!)
-                                    let stop_i = Arc::clone(&core_stop);
-                                    let cli_i = Arc::clone(&client_arc);
-                                    tauri::async_runtime::spawn(async move {
-                                        use fastdesk_core_proto::control::CoreInputEvent;
-                                        let mut batch: Vec<CoreInputEvent> = Vec::with_capacity(16);
-                                        while let Some(first) = input_rx.recv().await {
-                                            if stop_i.load(Ordering::Relaxed) {
-                                                break;
-                                            }
-                                            batch.clear();
-                                            batch.push(first);
-                                            while let Ok(next) = input_rx.try_recv() {
-                                                match (batch.last_mut(), &next) {
-                                                    (
-                                                        Some(CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h }),
-                                                        CoreInputEvent::MouseMoveAbs {
-                                                            x: nx,
-                                                            y: ny,
-                                                            ref_w: nrw,
-                                                            ref_h: nrh,
-                                                        },
-                                                    ) => {
-                                                        *x = *nx;
-                                                        *y = *ny;
-                                                        *ref_w = *nrw;
-                                                        *ref_h = *nrh;
-                                                    }
-                                                    (
-                                                        Some(CoreInputEvent::MouseMoveRel { dx, dy }),
-                                                        CoreInputEvent::MouseMoveRel { dx: ndx, dy: ndy },
-                                                    ) => {
-                                                        *dx = dx.saturating_add(*ndx);
-                                                        *dy = dy.saturating_add(*ndy);
-                                                    }
-                                                    _ => batch.push(next),
-                                                }
-                                                if batch.len() >= 32 {
+                                    // Native bidirectional QUIC clipboard sync (text + PNG, 60ms change-seq watch + pre-paste ACK)
+                                    if let Some(ref clip) = core_clip {
+                                        let clip_c = Arc::clone(clip);
+                                        let stop_core_c = Arc::clone(&core_stop);
+                                        let stop_clip_c = Arc::clone(&clip_stop);
+                                        let mut clip_rx = streams.clipboard_rx;
+                                        tauri::async_runtime::spawn(async move {
+                                            let mut tick =
+                                                tokio::time::interval(Duration::from_millis(60));
+                                            tick.set_missed_tick_behavior(
+                                                tokio::time::MissedTickBehavior::Skip,
+                                            );
+                                            loop {
+                                                if stop_core_c.load(Ordering::Relaxed)
+                                                    || stop_clip_c.load(Ordering::Relaxed)
+                                                {
                                                     break;
                                                 }
+                                                tokio::select! {
+                                                    _ = tick.tick() => {
+                                                        clip_c
+                                                            .sync_local_if_changed(
+                                                                Some(Duration::from_millis(500)),
+                                                                false,
+                                                            )
+                                                            .await;
+                                                    }
+                                                    pkt_opt = clip_rx.recv() => {
+                                                        match pkt_opt {
+                                                            Some(pkt) => clip_c.apply_remote_packet(pkt).await,
+                                                            None => break,
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            let _ = cli_i.send_input_batch(&batch).await;
-                                        }
-                                    });
+                                        });
+                                    }
+
+                                    // Pump 3: Coalesced & batched binary input forwarding + Pre-Paste Flush + Post-Copy hints
+                                    spawn_core_input_pump(
+                                        input_rx,
+                                        Arc::clone(&core_stop),
+                                        Arc::clone(&client_arc),
+                                        core_clip.clone(),
+                                        client_arc
+                                            .supports_clipboard
+                                            .then(|| Arc::clone(&client_arc)),
+                                    );
 
                                     // Pump 4: Control telemetry, live QUIC path sync, real loss_ppm -> ABR, RTT & auto-unlock
                                     let app_c = app.clone();
@@ -7621,6 +8084,8 @@ async fn open_aux_display_window(
                 })
                 .ok_or_else(|| "双窗口多屏查看需要活跃的 FastDesk Core 会话".to_string())?;
 
+        let primary_clip = core_sess.clipboard.clone();
+        let primary_client = Arc::clone(&core_sess.client);
         let base_spec = core_sess
             .spec
             .lock()
@@ -7733,7 +8198,7 @@ async fn open_aux_display_window(
         let neg = client.server_hello.negotiated.clone();
         let client_arc = Arc::new(client);
         let aux_stop = Arc::new(AtomicBool::new(false));
-        let (input_tx, mut input_rx) =
+        let (input_tx, input_rx) =
             tokio::sync::mpsc::unbounded_channel::<fastdesk_core_proto::control::CoreInputEvent>();
 
         let app_for_close = app.clone();
@@ -7786,50 +8251,17 @@ async fn open_aux_display_window(
             }
         });
 
-        // Pump 2: Coalesced input forwarding for secondary monitor window
-        let stop_i = Arc::clone(&aux_stop);
-        let cli_i = Arc::clone(&client_arc);
-        tauri::async_runtime::spawn(async move {
-            use fastdesk_core_proto::control::CoreInputEvent;
-            let mut batch: Vec<CoreInputEvent> = Vec::with_capacity(16);
-            while let Some(first) = input_rx.recv().await {
-                if stop_i.load(Ordering::Relaxed) {
-                    break;
-                }
-                batch.clear();
-                batch.push(first);
-                while let Ok(next) = input_rx.try_recv() {
-                    match (batch.last_mut(), &next) {
-                        (
-                            Some(CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h }),
-                            CoreInputEvent::MouseMoveAbs {
-                                x: nx,
-                                y: ny,
-                                ref_w: nrw,
-                                ref_h: nrh,
-                            },
-                        ) => {
-                            *x = *nx;
-                            *y = *ny;
-                            *ref_w = *nrw;
-                            *ref_h = *nrh;
-                        }
-                        (
-                            Some(CoreInputEvent::MouseMoveRel { dx, dy }),
-                            CoreInputEvent::MouseMoveRel { dx: ndx, dy: ndy },
-                        ) => {
-                            *dx = dx.saturating_add(*ndx);
-                            *dy = dy.saturating_add(*ndy);
-                        }
-                        _ => batch.push(next),
-                    }
-                    if batch.len() >= 32 {
-                        break;
-                    }
-                }
-                let _ = cli_i.send_input_batch(&batch).await;
-            }
-        });
+        // Pump 2: Coalesced input forwarding + Pre-Paste Flush for secondary monitor window
+        let aux_hint_cli = primary_client
+            .supports_clipboard
+            .then_some(primary_client);
+        spawn_core_input_pump(
+            input_rx,
+            Arc::clone(&aux_stop),
+            Arc::clone(&client_arc),
+            primary_clip,
+            aux_hint_cli,
+        );
 
         // Pump 3: Keepalive ping + drain control messages
         let stop_c = Arc::clone(&aux_stop);
@@ -8759,6 +9191,18 @@ async fn push_clipboard_item(
                 .and_then(|item| item.full_payload.clone())
         })
         .ok_or_else(|| "未找到该条剪贴板历史".to_string())?;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let core_clip = state.meta.lock().ok().and_then(|g| {
+            g.as_ref()
+                .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
+        });
+        if let Some(clip) = core_clip {
+            return clip.push_explicit(&payload).await;
+        }
+    }
+
     let (eff_ip, eff_sport) =
         resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
     sidecar_client::push_clipboard_payload(&eff_ip, eff_sport, &payload).await

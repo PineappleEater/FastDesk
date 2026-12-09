@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.1] - 2026-12-09
+
+### Added
+- **Top-Tier P2P Route Discovery & NAT Traversal**: Automated UPnP IGD / NAT-PMP / PCP port mapping, RFC 5780 STUN cone-vs-symmetric NAT classification and Birthday-Paradox hole punching, physical-NIC custom QUIC UDP transport (`FastDeskPhysTransport`) bypassing Clash/VPN TUN interfaces, and QUIC+TLS relay fallback (`quic_port`).
+- **Native Bidirectional QUIC Clipboard Sync & Pre-Paste Flush**: Dedicated QUIC stream (`MAGIC_CLIPBOARD_STREAM`) supporting 8 MiB UTF-8 text and 24 MiB lossless PNG, macOS `NSPasteboard` image-first fast-path and Windows `fastdesk-win-clip` desktop-synced worker thread with retry backoff, OS sequence-number zero-copy change detection (`clipboard_change_seq`), and `Cmd/Ctrl+V` pre-paste flush with remote ACK before injecting the paste keystroke.
+- **Stutter-Proof Input Journal & Adaptive Host Pacing**: Client 512-event discrete input replay journal (`ClientInputJournal`) with sequence envelopes and host deduplication (`HostInputDeduper`), lock-free macOS plain-key forwarding (`AtomicU8` + `_Atomic` callback pointer), dedicated host input threads (`fastdesk-win-input` / `fastdesk-mac-input`) with burst pacing (`HostInputPacer`), and 40 ms cached desktop re-sync on Windows.
+- **Mobile Native Keyboard, Peripherals & Website Showcase Updates** (integrated from `main` commits `829d07f`, `8dd3dd5`, `79d1a50`): iOS/iPadOS & Android native system keyboard IME + hardware keyboard/mouse passthrough, edge-snapping floating orb, refreshed website mobile showcase, borderless enter-desktop button, and mobile stream frame-stat race fix.
+
+### Fixed
+- **Windows 120Hz Super Screen Conflict & 4K Fallback Frame Rate**: Automatically detects and evicts orphaned third-party root virtual displays (such as GameViewer `ROOT#DISPLAY#`), prevents SudoVDA `TargetId` collision during enumeration, wakes discrete NVIDIA GPUs before virtual display attachment, proportionally downscales 4K fallback captures to client bounds via hardware GPU scaler (`fit_aspect_even`) to hold 120 FPS, and prioritizes QUIC video streams (`6`) and control (`8`) above clipboard (`2`).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

@@ -494,6 +494,8 @@ mod tests {
             ip: Ipv4Addr::LOCALHOST,
             prefix_len: 8,
             has_gateway: false,
+            gateway_ip: None,
+            ipv6_addrs: Vec::new(),
             score: 1,
         };
         let proxy = start_physical_bypass_proxy(dummy_nic).await.unwrap();

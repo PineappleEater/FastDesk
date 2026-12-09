@@ -484,6 +484,102 @@ fn parse_cg_display_id(id: Option<&str>) -> u32 {
 }
 
 #[cfg(target_os = "macos")]
+struct MacInputCmd {
+    display_id: Option<u32>,
+    event: CoreInputEvent,
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn inject_mac_input_cmd(cmd: &MacInputCmd) {
+    match cmd.event {
+        CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
+            if let Some(did) = cmd.display_id {
+                fd_host_mac_mouse_move_abs_for_display(did, x, y, ref_w as i16, ref_h as i16);
+            } else {
+                fd_host_mac_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
+            }
+        }
+        CoreInputEvent::MouseMoveRel { dx, dy } => {
+            fd_host_mac_mouse_move_rel(dx, dy);
+        }
+        CoreInputEvent::MouseButton { button, down } => {
+            fd_host_mac_mouse_button(button, down);
+        }
+        CoreInputEvent::MouseScroll { vertical, horizontal } => {
+            fd_host_mac_scroll(vertical, horizontal);
+        }
+        CoreInputEvent::Key { vk, down, mods, .. } => {
+            fd_host_mac_key(vk, down, mods);
+        }
+        CoreInputEvent::SpecialCombo { combo_id } => {
+            send_mac_special_combo(combo_id);
+        }
+        CoreInputEvent::ResetInput => {
+            fd_host_mac_reset_input();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_mac_input_worker() -> std::sync::mpsc::Sender<MacInputCmd> {
+    let (tx, rx) = std::sync::mpsc::channel::<MacInputCmd>();
+    let _ = std::thread::Builder::new()
+        .name("fastdesk-mac-input".into())
+        .spawn(move || {
+            use fastdesk_core_proto::input_queue::{coalesce_host_queue, HostInputPacer};
+            use std::collections::VecDeque;
+            use std::time::Instant;
+
+            let mut queue: VecDeque<MacInputCmd> = VecDeque::with_capacity(64);
+            let mut pacer = HostInputPacer::default();
+
+            let coalesce_mac = |q: &mut VecDeque<MacInputCmd>| {
+                coalesce_host_queue(
+                    q,
+                    |cmd| match cmd.event {
+                        CoreInputEvent::MouseMoveAbs { .. } if cmd.display_id.is_some() => {
+                            CoreInputEvent::ResetInput
+                        }
+                        other => other,
+                    },
+                    |dst, ev| {
+                        dst.event = ev;
+                    },
+                );
+            };
+
+            while let Ok(first) = rx.recv() {
+                queue.push_back(first);
+                while let Ok(more) = rx.try_recv() {
+                    queue.push_back(more);
+                    if queue.len() >= 256 {
+                        break;
+                    }
+                }
+                coalesce_mac(&mut queue);
+
+                while let Some(cmd) = queue.pop_front() {
+                    let delay = pacer.delay_before_event(&cmd.event, queue.len(), Instant::now());
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                        while let Ok(more) = rx.try_recv() {
+                            queue.push_back(more);
+                            if queue.len() >= 256 {
+                                break;
+                            }
+                        }
+                        coalesce_mac(&mut queue);
+                    }
+                    let now = Instant::now();
+                    unsafe { inject_mac_input_cmd(&cmd) };
+                    pacer.record_injected(&cmd.event, now);
+                }
+            }
+        });
+    tx
+}
+
+#[cfg(target_os = "macos")]
 struct MacCoreEncoderSession {
     reconfig_lock: Mutex<()>,
     stopped: AtomicBool,
@@ -494,6 +590,7 @@ struct MacCoreEncoderSession {
     active_cg_id: Mutex<u32>,
     cur_dims: Mutex<(u32, u32, u32)>,
     capture_audio: bool,
+    input_tx: std::sync::mpsc::Sender<MacInputCmd>,
 }
 
 #[cfg(target_os = "macos")]
@@ -537,11 +634,12 @@ impl CoreEncoderSession for MacCoreEncoderSession {
     }
 
     fn handle_input(&self, ev: CoreInputEvent) -> bool {
-        if let CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } = ev {
+        if let CoreInputEvent::MouseMoveAbs { .. } = ev {
             let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-            unsafe {
-                fd_host_mac_mouse_move_abs_for_display(did, x, y, ref_w as i16, ref_h as i16);
-            }
+            let _ = self.input_tx.send(MacInputCmd {
+                display_id: Some(did),
+                event: ev,
+            });
             return true;
         }
         false
@@ -726,6 +824,8 @@ impl Drop for MacCoreEncoderSession {
 pub struct MacCoreBackend {
     hostname: String,
     supports_444: bool,
+    #[cfg(target_os = "macos")]
+    input_tx: std::sync::mpsc::Sender<MacInputCmd>,
 }
 
 impl MacCoreBackend {
@@ -737,6 +837,8 @@ impl MacCoreBackend {
         Self {
             hostname,
             supports_444,
+            #[cfg(target_os = "macos")]
+            input_tx: spawn_mac_input_worker(),
         }
     }
 }
@@ -759,6 +861,8 @@ impl CoreMediaBackend for MacCoreBackend {
             supports_privacy_screen: false,
             supports_dynamic_bitrate: true,
             supports_vfr: true,
+            supports_input_seq: true,
+            supports_clipboard: true,
         }
     }
 
@@ -903,6 +1007,7 @@ impl CoreMediaBackend for MacCoreBackend {
                     active_cg_id: Mutex::new(resolved_cg),
                     cur_dims: Mutex::new((enc_w, enc_h, enc_fps)),
                     capture_audio,
+                    input_tx: self.input_tx.clone(),
                 }),
             ))
         }
@@ -915,33 +1020,11 @@ impl CoreMediaBackend for MacCoreBackend {
 
     fn handle_input(&self, event: CoreInputEvent) {
         #[cfg(target_os = "macos")]
-        unsafe {
-            match event {
-                CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                    fd_host_mac_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
-                }
-                CoreInputEvent::MouseMoveRel { dx, dy } => {
-                    fd_host_mac_mouse_move_rel(dx, dy);
-                }
-                CoreInputEvent::MouseButton { button, down } => {
-                    fd_host_mac_mouse_button(button, down);
-                }
-                CoreInputEvent::MouseScroll {
-                    vertical,
-                    horizontal,
-                } => {
-                    fd_host_mac_scroll(vertical, horizontal);
-                }
-                CoreInputEvent::Key { vk, down, mods, .. } => {
-                    fd_host_mac_key(vk, down, mods);
-                }
-                CoreInputEvent::SpecialCombo { combo_id } => {
-                    send_mac_special_combo(combo_id);
-                }
-                CoreInputEvent::ResetInput => {
-                    fd_host_mac_reset_input();
-                }
-            }
+        {
+            let _ = self.input_tx.send(MacInputCmd {
+                display_id: None,
+                event,
+            });
         }
         #[cfg(not(target_os = "macos"))]
         let _ = event;
@@ -958,6 +1041,24 @@ impl CoreMediaBackend for MacCoreBackend {
                     .status();
             }
         }
+    }
+
+    fn host_clipboard_seq(&self) -> Option<u64> {
+        fastdesk_clipboard::clipboard_change_seq()
+    }
+
+    fn read_host_clipboard(&self) -> Option<(u8, [u8; 32], Vec<u8>, Option<u64>)> {
+        fastdesk_clipboard::read_clipboard_raw()
+            .map(|raw| (raw.kind, raw.sha256, raw.bytes, raw.change_seq))
+    }
+
+    fn write_host_clipboard(
+        &self,
+        kind: u8,
+        data: &[u8],
+    ) -> Result<([u8; 32], Option<u64>), String> {
+        let receipt = fastdesk_clipboard::write_clipboard_raw(kind, data)?;
+        Ok((receipt.sha256_bytes, receipt.change_seq))
     }
 }
 

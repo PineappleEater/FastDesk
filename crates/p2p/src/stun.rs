@@ -33,6 +33,17 @@ pub struct StunPrebindResult {
     pub external_addr: Option<SocketAddrV4>,
     pub public_ip: Option<Ipv4Addr>,
     pub is_symmetric: bool,
+    pub predicted_addrs: Vec<SocketAddrV4>,
+    pub port_delta: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StunPrediction {
+    pub external_addr: Option<SocketAddrV4>,
+    pub public_ip: Option<Ipv4Addr>,
+    pub is_symmetric: bool,
+    pub predicted_addrs: Vec<SocketAddrV4>,
+    pub port_delta: Option<i32>,
 }
 
 pub fn build_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
@@ -112,26 +123,81 @@ pub fn parse_binding_response(packet: &[u8], expected_tx: &[u8; 12]) -> Option<S
     xor_mapped.or(plain_mapped)
 }
 
-pub fn classify_stun_observations(
-    observations: &[SocketAddrV4],
-) -> (Option<SocketAddrV4>, Option<Ipv4Addr>, bool) {
+pub fn classify_stun_with_prediction(observations: &[SocketAddrV4]) -> StunPrediction {
     let Some(first) = observations.first().copied() else {
-        return (None, None, false);
+        return StunPrediction {
+            external_addr: None,
+            public_ip: None,
+            is_symmetric: false,
+            predicted_addrs: Vec::new(),
+            port_delta: None,
+        };
     };
-    if observations.len() == 1 {
-        return (Some(first), Some(*first.ip()), false);
+    if observations.len() == 1 || observations.iter().all(|a| *a == first) {
+        return StunPrediction {
+            external_addr: Some(first),
+            public_ip: Some(*first.ip()),
+            is_symmetric: false,
+            predicted_addrs: Vec::new(),
+            port_delta: None,
+        };
     }
-    if observations.iter().all(|a| *a == first) {
-        (Some(first), Some(*first.ip()), false)
-    } else {
-        // Different STUN servers observed different external ports from the same local socket -> Symmetric NAT
-        // Still advertise one observed public IP:port so Address-Restricted Cone peers send a UDP disco ping
-        // to our public IP and open their firewall for our outbound hole-punch packets.
-        (Some(first), Some(*first.ip()), true)
+
+    let same_public_ip = observations.iter().all(|a| a.ip() == first.ip());
+    let mut port_delta = None;
+    let mut predicted_addrs = Vec::new();
+    if same_public_ip && observations.len() >= 2 {
+        let d1 = observations[1].port() as i32 - observations[0].port() as i32;
+        let consistent = if (1..=32).contains(&d1.abs()) {
+            if observations.len() >= 3 {
+                let d2 = observations[2].port() as i32 - observations[1].port() as i32;
+                d2.signum() == d1.signum() && (1..=32).contains(&d2.abs())
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        if consistent {
+            port_delta = Some(d1);
+            let last = observations.last().copied().unwrap_or(first);
+            let step = if observations.len() >= 3 {
+                observations[2].port() as i32 - observations[1].port() as i32
+            } else {
+                d1
+            };
+            for k in 1..=4i32 {
+                let candidate_port = last.port() as i32 + k * step;
+                if (1024..=65535).contains(&candidate_port) {
+                    let cand = SocketAddrV4::new(*last.ip(), candidate_port as u16);
+                    if !observations.contains(&cand) && !predicted_addrs.contains(&cand) {
+                        predicted_addrs.push(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    // Different STUN servers observed different external ports from the same local socket -> Symmetric NAT
+    // Still advertise one observed public IP:port so Address-Restricted Cone peers send a UDP disco ping
+    // to our public IP and open their firewall for our outbound hole-punch packets.
+    StunPrediction {
+        external_addr: Some(first),
+        public_ip: Some(*first.ip()),
+        is_symmetric: true,
+        predicted_addrs,
+        port_delta,
     }
 }
 
-async fn resolve_stun_targets() -> Vec<SocketAddrV4> {
+pub fn classify_stun_observations(
+    observations: &[SocketAddrV4],
+) -> (Option<SocketAddrV4>, Option<Ipv4Addr>, bool) {
+    let pred = classify_stun_with_prediction(observations);
+    (pred.external_addr, pred.public_ip, pred.is_symmetric)
+}
+
+pub async fn resolve_stun_targets() -> Vec<SocketAddrV4> {
     let mut set = tokio::task::JoinSet::new();
     for &srv in STUN_SERVERS {
         set.spawn(async move {
@@ -167,17 +233,12 @@ async fn resolve_stun_targets() -> Vec<SocketAddrV4> {
     out
 }
 
-pub async fn probe_stun_for_bind(
-    bind_ip: Ipv4Addr,
-    nic: Option<&PhysicalNic>,
-) -> Option<StunPrebindResult> {
+pub async fn probe_stun_on_socket(sock: &tokio::net::UdpSocket) -> Option<StunPrebindResult> {
     let targets = resolve_stun_targets().await;
     if targets.is_empty() {
         return None;
     }
 
-    let std_sock = bind_udp_with_physical_bypass(bind_ip, nic).ok()?;
-    let sock = tokio::net::UdpSocket::from_std(std_sock).ok()?;
     let local_port = sock.local_addr().ok()?.port();
     if local_port == 0 {
         return None;
@@ -198,13 +259,18 @@ pub async fn probe_stun_for_bind(
     let retry_at = tokio::time::Instant::now() + Duration::from_millis(200);
     let mut retried = false;
     let mut first_reply_at: Option<Instant> = None;
+    let mut second_reply_at: Option<Instant> = None;
     let mut buf = [0u8; 1024];
 
     loop {
-        if obs_by_target.len() >= targets.len().min(2) {
+        if obs_by_target.len() >= targets.len() {
             break;
         }
-        if let Some(t1) = first_reply_at {
+        if let Some(t2) = second_reply_at {
+            if t2.elapsed() >= Duration::from_millis(50) {
+                break;
+            }
+        } else if let Some(t1) = first_reply_at {
             if t1.elapsed() >= Duration::from_millis(250) {
                 break;
             }
@@ -214,14 +280,16 @@ pub async fn probe_stun_for_bind(
             break;
         }
 
-        let grace_deadline = first_reply_at
-            .map(|t1| {
-                let elapsed = t1.elapsed();
-                let rem = Duration::from_millis(250).saturating_sub(elapsed);
-                tokio::time::Instant::now() + rem
-            })
-            .unwrap_or(deadline)
-            .min(deadline);
+        let grace_deadline = if let Some(t2) = second_reply_at {
+            let rem = Duration::from_millis(50).saturating_sub(t2.elapsed());
+            now + rem
+        } else if let Some(t1) = first_reply_at {
+            let rem = Duration::from_millis(250).saturating_sub(t1.elapsed());
+            now + rem
+        } else {
+            deadline
+        }
+        .min(deadline);
 
         tokio::select! {
             recv_res = sock.recv_from(&mut buf) => {
@@ -236,6 +304,9 @@ pub async fn probe_stun_for_bind(
                                     first_reply_at = Some(Instant::now());
                                 }
                                 obs_by_target.insert(target, mapped);
+                                if obs_by_target.len() >= 2 && second_reply_at.is_none() {
+                                    second_reply_at = Some(Instant::now());
+                                }
                             }
                         }
                     }
@@ -257,16 +328,28 @@ pub async fn probe_stun_for_bind(
         }
     }
 
-    drop(sock);
-
-    let observations: Vec<SocketAddrV4> = obs_by_target.into_values().collect();
-    let (external_addr, public_ip, is_symmetric) = classify_stun_observations(&observations);
+    let observations: Vec<SocketAddrV4> = targets
+        .iter()
+        .filter_map(|t| obs_by_target.get(t).copied())
+        .collect();
+    let pred = classify_stun_with_prediction(&observations);
     Some(StunPrebindResult {
         local_port,
-        external_addr,
-        public_ip,
-        is_symmetric,
+        external_addr: pred.external_addr,
+        public_ip: pred.public_ip,
+        is_symmetric: pred.is_symmetric,
+        predicted_addrs: pred.predicted_addrs,
+        port_delta: pred.port_delta,
     })
+}
+
+pub async fn probe_stun_for_bind(
+    bind_ip: Ipv4Addr,
+    nic: Option<&PhysicalNic>,
+) -> Option<StunPrebindResult> {
+    let std_sock = bind_udp_with_physical_bypass(bind_ip, nic).ok()?;
+    let sock = tokio::net::UdpSocket::from_std(std_sock).ok()?;
+    probe_stun_on_socket(&sock).await
 }
 
 #[cfg(test)]
@@ -365,5 +448,60 @@ mod tests {
         for fb in STUN_FALLBACK_ADDRS {
             assert!(is_routable_public_ipv4(*fb.ip()));
         }
+    }
+
+    #[test]
+    fn predicts_sequential_symmetric_nat_ports_with_bounds() {
+        let ip = Ipv4Addr::new(175, 159, 122, 177);
+        // Delta +1 symmetric NAT
+        let p1 = classify_stun_with_prediction(&[
+            SocketAddrV4::new(ip, 30000),
+            SocketAddrV4::new(ip, 30001),
+            SocketAddrV4::new(ip, 30002),
+        ]);
+        assert!(p1.is_symmetric);
+        assert_eq!(p1.port_delta, Some(1));
+        assert_eq!(
+            p1.predicted_addrs,
+            vec![
+                SocketAddrV4::new(ip, 30003),
+                SocketAddrV4::new(ip, 30004),
+                SocketAddrV4::new(ip, 30005),
+                SocketAddrV4::new(ip, 30006),
+            ]
+        );
+
+        // Delta +2 symmetric NAT
+        let p2 = classify_stun_with_prediction(&[
+            SocketAddrV4::new(ip, 40000),
+            SocketAddrV4::new(ip, 40002),
+        ]);
+        assert_eq!(p2.port_delta, Some(2));
+        assert_eq!(
+            p2.predicted_addrs,
+            vec![
+                SocketAddrV4::new(ip, 40004),
+                SocketAddrV4::new(ip, 40006),
+                SocketAddrV4::new(ip, 40008),
+                SocketAddrV4::new(ip, 40010),
+            ]
+        );
+
+        // Delta -1 symmetric NAT with lower bound clamp (<1024 omitted)
+        let p_neg = classify_stun_with_prediction(&[
+            SocketAddrV4::new(ip, 1026),
+            SocketAddrV4::new(ip, 1025),
+        ]);
+        assert_eq!(p_neg.port_delta, Some(-1));
+        assert_eq!(p_neg.predicted_addrs, vec![SocketAddrV4::new(ip, 1024)]);
+
+        // Random jump > 32 -> no prediction
+        let p_rand = classify_stun_with_prediction(&[
+            SocketAddrV4::new(ip, 15860),
+            SocketAddrV4::new(ip, 33345),
+        ]);
+        assert!(p_rand.is_symmetric);
+        assert_eq!(p_rand.port_delta, None);
+        assert!(p_rand.predicted_addrs.is_empty());
     }
 }

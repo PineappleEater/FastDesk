@@ -509,6 +509,21 @@ struct AppliedWinDisplay {
     dpi_percent: Option<u32>,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn fit_aspect_even(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let sw = src_w.max(640);
+    let sh = src_h.max(480);
+    let mw = (max_w & !1).max(640);
+    let mh = (max_h & !1).max(480);
+    if sw <= mw && sh <= mh {
+        return (sw & !1, sh & !1);
+    }
+    let scale = (mw as f64 / sw as f64).min(mh as f64 / sh as f64);
+    let tw = (((sw as f64 * scale).round() as u32) & !1).clamp(640, mw);
+    let th = (((sh as f64 * scale).round() as u32) & !1).clamp(480, mh);
+    (tw, th)
+}
+
 #[cfg(target_os = "windows")]
 fn apply_windows_display_mode(
     requested_mode: DisplayMode,
@@ -558,10 +573,21 @@ fn apply_windows_display_mode(
                 0
             });
         }
-        // Always encode physical monitors at their exact native rw x rh (never independently clamp
-        // width/height to a different aspect ratio).
-        let eff_w = (rw.max(640) as u32) & !1;
-        let eff_h = (rh.max(480) as u32) & !1;
+        // Encode Physical monitors capped proportionally to client's requested resolution so
+        // 4K physical panels still run at full 120 FPS instead of stalling NVENC at 4K.
+        let (eff_w, eff_h) = if matches!(
+            requested_mode,
+            DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+        ) {
+            fit_aspect_even(
+                rw.max(640) as u32,
+                rh.max(480) as u32,
+                req_w.max(640),
+                req_h.max(480),
+            )
+        } else {
+            ((rw.max(640) as u32) & !1, (rh.max(480) as u32) & !1)
+        };
         return AppliedWinDisplay {
             mode: requested_mode,
             device_name: dev_name,
@@ -592,7 +618,7 @@ fn apply_windows_display_mode(
     let mut ph = 0i32;
     unsafe { fd_host_win_primary_display_size(&mut pw, &mut ph) };
     let (eff_w, eff_h) = if pw >= 640 && ph >= 480 {
-        ((pw as u32) & !1, (ph as u32) & !1)
+        fit_aspect_even(pw as u32, ph as u32, req_w.max(640), req_h.max(480))
     } else {
         (req_w.max(640) & !1, req_h.max(480) & !1)
     };
@@ -608,6 +634,129 @@ fn apply_windows_display_mode(
 }
 
 #[cfg(target_os = "windows")]
+struct WinInputCmd {
+    rect: Option<(i32, i32, i32, i32)>,
+    event: CoreInputEvent,
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn inject_win_input_cmd(cmd: &WinInputCmd) {
+    match cmd.event {
+        CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
+            if let Some((ml, mt, mw, mh)) = cmd.rect {
+                fd_host_win_mouse_move_abs_in_rect(x, y, ref_w as i16, ref_h as i16, ml, mt, mw, mh);
+            } else {
+                fd_host_win_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
+            }
+        }
+        CoreInputEvent::MouseMoveRel { dx, dy } => {
+            fd_host_win_mouse_move_rel(dx, dy);
+        }
+        CoreInputEvent::MouseButton { button, down } => {
+            fd_host_win_mouse_button(button, down);
+        }
+        CoreInputEvent::MouseScroll { vertical, horizontal } => {
+            fd_host_win_scroll(vertical, horizontal);
+        }
+        CoreInputEvent::Key { vk, down, mods, .. } => {
+            fd_host_win_key(vk, down, mods);
+        }
+        CoreInputEvent::SpecialCombo { combo_id } => match combo_id {
+            3 => fd_host_win_lock_workstation(),
+            0 => {
+                fd_host_win_key(0xA2, true, 0x02);
+                fd_host_win_key(0xA4, true, 0x06);
+                fd_host_win_key(0x2E, true, 0x06);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                fd_host_win_key(0x2E, false, 0x06);
+                fd_host_win_key(0xA4, false, 0x02);
+                fd_host_win_key(0xA2, false, 0);
+            }
+            1 => {
+                fd_host_win_key(0xA2, true, 0x02);
+                fd_host_win_key(0xA0, true, 0x03);
+                fd_host_win_key(0x1B, true, 0x03);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                fd_host_win_key(0x1B, false, 0x03);
+                fd_host_win_key(0xA0, false, 0x02);
+                fd_host_win_key(0xA2, false, 0);
+            }
+            2 => {
+                fd_host_win_key(0x5B, true, 0x08);
+                fd_host_win_key(0x44, true, 0x08);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                fd_host_win_key(0x44, false, 0x08);
+                fd_host_win_key(0x5B, false, 0);
+            }
+            _ => fd_host_win_reset_input(),
+        },
+        CoreInputEvent::ResetInput => {
+            fd_host_win_reset_input();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_win_input_worker() -> std::sync::mpsc::Sender<WinInputCmd> {
+    let (tx, rx) = std::sync::mpsc::channel::<WinInputCmd>();
+    let _ = std::thread::Builder::new()
+        .name("fastdesk-win-input".into())
+        .spawn(move || {
+            use fastdesk_core_proto::input_queue::{coalesce_host_queue, HostInputPacer};
+            use std::collections::VecDeque;
+            use std::time::Instant;
+
+            let mut queue: VecDeque<WinInputCmd> = VecDeque::with_capacity(64);
+            let mut pacer = HostInputPacer::default();
+
+            let coalesce_win = |q: &mut VecDeque<WinInputCmd>| {
+                coalesce_host_queue(
+                    q,
+                    |cmd| match cmd.event {
+                        CoreInputEvent::MouseMoveAbs { .. } if cmd.rect.is_some() => {
+                            // Preserve distinct monitor rects by keeping rect-scoped moves intact
+                            CoreInputEvent::ResetInput
+                        }
+                        other => other,
+                    },
+                    |dst, ev| {
+                        dst.event = ev;
+                    },
+                );
+            };
+
+            while let Ok(first) = rx.recv() {
+                queue.push_back(first);
+                while let Ok(more) = rx.try_recv() {
+                    queue.push_back(more);
+                    if queue.len() >= 256 {
+                        break;
+                    }
+                }
+                coalesce_win(&mut queue);
+
+                while let Some(cmd) = queue.pop_front() {
+                    let delay = pacer.delay_before_event(&cmd.event, queue.len(), Instant::now());
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                        while let Ok(more) = rx.try_recv() {
+                            queue.push_back(more);
+                            if queue.len() >= 256 {
+                                break;
+                            }
+                        }
+                        coalesce_win(&mut queue);
+                    }
+                    let now = Instant::now();
+                    unsafe { inject_win_input_cmd(&cmd) };
+                    pacer.record_injected(&cmd.event, now);
+                }
+            }
+        });
+    tx
+}
+
+#[cfg(target_os = "windows")]
 struct WinCoreEncoderSession {
     raw: Mutex<*mut c_void>,
     _ctx_keepalive: Arc<CoreWinCallbackCtx>,
@@ -616,6 +765,7 @@ struct WinCoreEncoderSession {
     cur_dpi: Mutex<Option<u32>>,
     active_display_id: Mutex<String>,
     input_rect: Mutex<(i32, i32, i32, i32)>,
+    input_tx: std::sync::mpsc::Sender<WinInputCmd>,
     deferred_display: Mutex<Option<(DisplayMode, u32, u32, u32, Option<u32>)>>,
     secondary_display: bool,
 }
@@ -652,24 +802,16 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     }
 
     fn handle_input(&self, ev: CoreInputEvent) -> bool {
-        if let CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } = ev {
-            let (ml, mt, mw, mh) = self
+        if let CoreInputEvent::MouseMoveAbs { .. } = ev {
+            let rect = self
                 .input_rect
                 .lock()
                 .map(|g| *g)
                 .unwrap_or((0, 0, 0, 0));
-            unsafe {
-                fd_host_win_mouse_move_abs_in_rect(
-                    x,
-                    y,
-                    ref_w as i16,
-                    ref_h as i16,
-                    ml,
-                    mt,
-                    mw,
-                    mh,
-                );
-            }
+            let _ = self.input_tx.send(WinInputCmd {
+                rect: Some(rect),
+                event: ev,
+            });
             return true;
         }
         false
@@ -767,9 +909,11 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                     );
                 }
                 if let Some((rl, rt, rw, rh, _rfps)) = query_win_display_rect(tid) {
-                    // Always encode the target monitor at its exact native resolution (no aspect squish)
-                    let nat_w = (rw.max(640) as u32) & !1;
-                    let nat_h = (rh.max(480) as u32) & !1;
+                    let (nat_w, nat_h) = if !self.secondary_display && width >= 640 && height >= 480 {
+                        fit_aspect_even(rw.max(640) as u32, rh.max(480) as u32, width, height)
+                    } else {
+                        ((rw.max(640) as u32) & !1, (rh.max(480) as u32) & !1)
+                    };
                     let keep_mode = if self.secondary_display {
                         cur_mode
                     } else if cur_mode == DisplayMode::VirtualExtended
@@ -1111,6 +1255,8 @@ pub struct WinCoreBackend {
     hostname: String,
     codec_mask: u32,
     vdd_available: bool,
+    #[cfg(target_os = "windows")]
+    input_tx: std::sync::mpsc::Sender<WinInputCmd>,
 }
 
 impl WinCoreBackend {
@@ -1136,6 +1282,8 @@ impl WinCoreBackend {
             hostname,
             codec_mask,
             vdd_available,
+            #[cfg(target_os = "windows")]
+            input_tx: spawn_win_input_worker(),
         }
     }
 }
@@ -1163,6 +1311,8 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_privacy_screen: true,
             supports_dynamic_bitrate: true,
             supports_vfr: false,
+            supports_input_seq: true,
+            supports_clipboard: true,
         }
     }
 
@@ -1315,6 +1465,7 @@ impl CoreMediaBackend for WinCoreBackend {
                         cur_dpi: Mutex::new(None),
                         active_display_id: Mutex::new(target_id),
                         input_rect: Mutex::new((rl, rt, rw, rh)),
+                        input_tx: self.input_tx.clone(),
                         deferred_display: Mutex::new(None),
                         secondary_display: true,
                     }),
@@ -1366,10 +1517,16 @@ impl CoreMediaBackend for WinCoreBackend {
                 if let Some(ref tid) = spec.target_display_id {
                     if !tid.trim().is_empty() {
                         if let Some((rl, rt, rw, rh, _)) = query_win_display_rect(tid.trim()) {
+                            let (fit_w, fit_h) = fit_aspect_even(
+                                rw.max(640) as u32,
+                                rh.max(480) as u32,
+                                spec.width.max(640),
+                                spec.height.max(480),
+                            );
                             applied.device_name = tid.trim().to_string();
                             applied.rect = (rl, rt, rw, rh);
-                            applied.width = (rw.max(640) as u32) & !1;
-                            applied.height = (rh.max(480) as u32) & !1;
+                            applied.width = fit_w;
+                            applied.height = fit_h;
                             unsafe { fd_host_win_set_input_monitor_rect(rl, rt, rw, rh) };
                         }
                     }
@@ -1450,6 +1607,7 @@ impl CoreMediaBackend for WinCoreBackend {
                     cur_dpi: Mutex::new(applied.dpi_percent),
                     active_display_id: Mutex::new(resolved_active_id),
                     input_rect: Mutex::new(applied.rect),
+                    input_tx: self.input_tx.clone(),
                     deferred_display: Mutex::new(deferred_display),
                     secondary_display: false,
                 }),
@@ -1464,66 +1622,8 @@ impl CoreMediaBackend for WinCoreBackend {
 
     fn handle_input(&self, event: CoreInputEvent) {
         #[cfg(target_os = "windows")]
-        unsafe {
-            match event {
-                CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                    fd_host_win_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
-                }
-                CoreInputEvent::MouseMoveRel { dx, dy } => {
-                    fd_host_win_mouse_move_rel(dx, dy);
-                }
-                CoreInputEvent::MouseButton { button, down } => {
-                    fd_host_win_mouse_button(button, down);
-                }
-                CoreInputEvent::MouseScroll {
-                    vertical,
-                    horizontal,
-                } => {
-                    fd_host_win_scroll(vertical, horizontal);
-                }
-                CoreInputEvent::Key { vk, down, mods, .. } => {
-                    fd_host_win_key(vk, down, mods);
-                }
-                CoreInputEvent::SpecialCombo { combo_id } => match combo_id {
-                    3 => fd_host_win_lock_workstation(),
-                    0 | 1 | 2 => {
-                        std::thread::spawn(move || {
-                            match combo_id {
-                                0 => {
-                                    fd_host_win_key(0xA2, true, 0x02);
-                                    fd_host_win_key(0xA4, true, 0x06);
-                                    fd_host_win_key(0x2E, true, 0x06);
-                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                    fd_host_win_key(0x2E, false, 0x06);
-                                    fd_host_win_key(0xA4, false, 0x02);
-                                    fd_host_win_key(0xA2, false, 0);
-                                }
-                                1 => {
-                                    fd_host_win_key(0xA2, true, 0x02);
-                                    fd_host_win_key(0xA0, true, 0x03);
-                                    fd_host_win_key(0x1B, true, 0x03);
-                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                    fd_host_win_key(0x1B, false, 0x03);
-                                    fd_host_win_key(0xA0, false, 0x02);
-                                    fd_host_win_key(0xA2, false, 0);
-                                }
-                                2 => {
-                                    fd_host_win_key(0x5B, true, 0x08);
-                                    fd_host_win_key(0x44, true, 0x08);
-                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                    fd_host_win_key(0x44, false, 0x08);
-                                    fd_host_win_key(0x5B, false, 0);
-                                }
-                                _ => {}
-                            }
-                        });
-                    }
-                    _ => fd_host_win_reset_input(),
-                },
-                CoreInputEvent::ResetInput => {
-                    fd_host_win_reset_input();
-                }
-            }
+        {
+            let _ = self.input_tx.send(WinInputCmd { rect: None, event });
         }
         #[cfg(not(target_os = "windows"))]
         let _ = event;
@@ -1538,6 +1638,24 @@ impl CoreMediaBackend for WinCoreBackend {
 
     fn unlock_host_desktop(&self, password: &str) -> Result<(), String> {
         unlock_windows_desktop(password)
+    }
+
+    fn host_clipboard_seq(&self) -> Option<u64> {
+        fastdesk_clipboard::clipboard_change_seq()
+    }
+
+    fn read_host_clipboard(&self) -> Option<(u8, [u8; 32], Vec<u8>, Option<u64>)> {
+        fastdesk_clipboard::read_clipboard_raw()
+            .map(|raw| (raw.kind, raw.sha256, raw.bytes, raw.change_seq))
+    }
+
+    fn write_host_clipboard(
+        &self,
+        kind: u8,
+        data: &[u8],
+    ) -> Result<([u8; 32], Option<u64>), String> {
+        let receipt = fastdesk_clipboard::write_clipboard_raw(kind, data)?;
+        Ok((receipt.sha256_bytes, receipt.change_seq))
     }
 }
 
@@ -1625,6 +1743,19 @@ pub fn test_capture_encoded_frames(
         .map(|g| g.clone())
         .unwrap_or_default();
     Ok(frames)
+}
+
+#[cfg(test)]
+mod aspect_tests {
+    use super::fit_aspect_even;
+
+    #[test]
+    fn fit_aspect_even_preserves_aspect_and_caps_4k_fallback() {
+        assert_eq!(fit_aspect_even(3840, 2160, 2560, 1600), (2560, 1440));
+        assert_eq!(fit_aspect_even(3840, 2160, 3840, 2400), (3840, 2160));
+        assert_eq!(fit_aspect_even(2160, 3840, 2560, 1600), (900, 1600));
+        assert_eq!(fit_aspect_even(1920, 1080, 2560, 1600), (1920, 1080));
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]

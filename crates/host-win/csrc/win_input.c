@@ -46,8 +46,16 @@ void fd_host_win_set_input_monitor_rect(int left, int top, int width, int height
 
 // Keep input thread attached to whichever Windows desktop is currently receiving input
 // (Default user desktop, Winlogon lock/PIN screen, or UAC secure desktop).
-static void sync_input_desktop(void) {
+// Caches desktop checks for 40ms per thread unless `force` is true (e.g. after a 0-return SendInput).
+static void sync_input_desktop_impl(bool force) {
     static __declspec(thread) HDESK tls_held_desk = NULL;
+    static __declspec(thread) ULONGLONG tls_last_sync_ms = 0;
+    ULONGLONG now_ms = GetTickCount64();
+    if (!force && tls_held_desk != NULL && (now_ms - tls_last_sync_ms) < 40) {
+        return;
+    }
+    tls_last_sync_ms = now_ms;
+
     HDESK cur = GetThreadDesktop(GetCurrentThreadId());
     HDESK inp = OpenInputDesktop(
         0, FALSE,
@@ -75,6 +83,10 @@ static void sync_input_desktop(void) {
         }
     }
     CloseDesktop(inp);
+}
+
+static void sync_input_desktop(void) {
+    sync_input_desktop_impl(false);
 }
 
 static bool is_extended_vk(uint16_t vk) {
@@ -140,7 +152,10 @@ static void send_mouse_rel_raw(int16_t dx, int16_t dy) {
     inp.mi.dx = (LONG)dx;
     inp.mi.dy = (LONG)dy;
     inp.mi.dwFlags = MOUSEEVENTF_MOVE;
-    SendInput(1, &inp, sizeof(INPUT));
+    if (SendInput(1, &inp, sizeof(INPUT)) == 0) {
+        sync_input_desktop_impl(true);
+        SendInput(1, &inp, sizeof(INPUT));
+    }
 }
 
 static void send_key_raw(uint16_t vk, bool down) {
@@ -162,7 +177,10 @@ static void send_key_raw(uint16_t vk, bool down) {
     }
     inp.ki.dwFlags = flags;
     g_held_vks[clean_vk] = down;
-    SendInput(1, &inp, sizeof(INPUT));
+    if (SendInput(1, &inp, sizeof(INPUT)) == 0) {
+        sync_input_desktop_impl(true);
+        SendInput(1, &inp, sizeof(INPUT));
+    }
 }
 
 void fd_host_win_mouse_move_abs_in_rect(
@@ -276,7 +294,10 @@ void fd_host_win_mouse_button(uint8_t ml_button, bool down) {
         if (down) g_held_mouse_mask |= bit;
         else g_held_mouse_mask &= ~bit;
     }
-    SendInput(1, &inp, sizeof(INPUT));
+    if (SendInput(1, &inp, sizeof(INPUT)) == 0) {
+        sync_input_desktop_impl(true);
+        SendInput(1, &inp, sizeof(INPUT));
+    }
 }
 
 void fd_host_win_scroll(int16_t vertical, int16_t horizontal) {

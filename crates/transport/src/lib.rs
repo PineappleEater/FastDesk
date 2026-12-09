@@ -98,6 +98,51 @@ pub fn probe_fast_lan_candidate(
     probe_fast_lan_candidate_verified(direct_addrs, media_port, sidecar_port, None, &[])
 }
 
+fn extract_json_string_field(json_str: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = json_str.find(&needle)?;
+    let rest = &json_str[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after_colon = rest[colon + 1..].trim_start();
+    let quote_start = after_colon.strip_prefix('"')?;
+    let end = quote_start.find('"')?;
+    Some(quote_start[..end].to_string())
+}
+
+fn probe_tcp_http_endpoint(
+    ip: Ipv4Addr,
+    port: u16,
+    path: &str,
+    timeout_ms: u64,
+) -> Option<(u32, String)> {
+    let sa = SocketAddr::from((ip, port));
+    let t0 = Instant::now();
+    // Must probe using the OS default routing table (same path as moonlight-common-c).
+    // Bypassing an active VPN/Clash TUN here creates a false positive for raw LanDirect
+    // that steals Auto selection from FastDesk P2P (which DOES bypass VPN TUN end-to-end).
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&sa, Duration::from_millis(timeout_ms)).ok()?;
+    let ms = (t0.elapsed().as_millis() as u32).max(1);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(220)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(220)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut resp = String::new();
+    let _ = stream.take(16 * 1024).read_to_string(&mut resp);
+    Some((ms, resp))
+}
+
+fn hostname_matches_expected(actual: Option<String>, expected: Option<&str>) -> bool {
+    let Some(exp) = expected else {
+        return true;
+    };
+    let Some(raw) = actual else {
+        return true;
+    };
+    let norm = normalize_host_label(&raw);
+    norm.is_empty() || norm == exp
+}
+
 pub fn probe_fast_lan_candidate_verified(
     direct_addrs: &[String],
     media_port: u16,
@@ -150,50 +195,43 @@ pub fn probe_fast_lan_candidate_verified(
         .map(|ip| {
             let exp_clone = expected_norm.clone();
             std::thread::spawn(move || {
-                let sa = SocketAddr::from((ip, media_port));
-                let t0 = Instant::now();
-                // Must probe using the OS default routing table (same path as moonlight-common-c).
-                // Bypassing an active VPN/Clash TUN here creates a false positive for raw LanDirect
-                // that steals Auto selection from FastDesk P2P (which DOES bypass VPN TUN end-to-end).
-                let Ok(mut stream) =
-                    std::net::TcpStream::connect_timeout(&sa, Duration::from_millis(240))
-                else {
-                    return None;
-                };
-                let ms = (t0.elapsed().as_millis() as u32).max(1);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(220)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(220)));
-                let req = format!(
-                    "GET /serverinfo HTTP/1.1\r\nHost: {ip}:{media_port}\r\nConnection: close\r\n\r\n"
-                );
-                if stream.write_all(req.as_bytes()).is_err() {
-                    return None;
+                if let Some((ms, resp)) = probe_tcp_http_endpoint(ip, media_port, "/serverinfo", 240)
+                {
+                    if resp.contains("status_code=\"200\"")
+                        && hostname_matches_expected(
+                            extract_xml_tag_value(&resp, "hostname"),
+                            exp_clone.as_deref(),
+                        )
+                    {
+                        return Some((ip, ms, media_port));
+                    }
                 }
-                let mut resp = String::new();
-                let _ = stream.take(16 * 1024).read_to_string(&mut resp);
-                if !resp.contains("status_code=\"200\"") {
-                    return None;
-                }
-                if let Some(ref exp) = exp_clone {
-                    if let Some(actual_host) = extract_xml_tag_value(&resp, "hostname") {
-                        let actual_norm = normalize_host_label(&actual_host);
-                        if !actual_norm.is_empty() && &actual_norm != exp {
-                            return None;
+                if sidecar_port > 0 && sidecar_port != media_port {
+                    if let Some((ms, resp)) =
+                        probe_tcp_http_endpoint(ip, sidecar_port, "/v1/health", 200)
+                    {
+                        if resp.contains("\"ok\":true")
+                            && hostname_matches_expected(
+                                extract_json_string_field(&resp, "hostname"),
+                                exp_clone.as_deref(),
+                            )
+                        {
+                            return Some((ip, ms, sidecar_port));
                         }
                     }
                 }
-                Some((ip, ms))
+                None
             })
         })
         .collect();
 
-    let mut best: Option<(Ipv4Addr, u32)> = None;
+    let mut best: Option<(Ipv4Addr, u32, u16)> = None;
     let mut saw_slow_vpn = false;
     for h in handles {
-        if let Ok(Some((ip, ms))) = h.join() {
+        if let Ok(Some((ip, ms, probe_port))) = h.join() {
             if ms <= 45 {
-                if best.map(|(_, bms)| ms < bms).unwrap_or(true) {
-                    best = Some((ip, ms));
+                if best.map(|(_, bms, _)| ms < bms).unwrap_or(true) {
+                    best = Some((ip, ms, probe_port));
                 }
             } else {
                 saw_slow_vpn = true;
@@ -201,13 +239,13 @@ pub fn probe_fast_lan_candidate_verified(
         }
     }
 
-    if let Some((ip, ms)) = best {
+    if let Some((ip, ms, probe_port)) = best {
         RouteCandidate {
             id: "lan_direct".into(),
             kind: RouteKind::LanDirect,
             label: "局域网直连".into(),
             target: ip.to_string(),
-            detail: format!("{ip}:{media_port} · 裸直连零隧道开销"),
+            detail: format!("{ip}:{probe_port} · 裸直连零隧道开销"),
             link_mode: "lan".into(),
             available: true,
             rtt_ms: Some(ms),
@@ -763,13 +801,20 @@ pub fn route_auto_score(r: &RouteCandidate) -> (u8, u32) {
     }
     match r.kind {
         RouteKind::LanDirect => (0, r.rtt_ms.unwrap_or(2)),
-        RouteKind::P2pDirect | RouteKind::Tailscale => {
+        RouteKind::P2pDirect => {
             if r.link_mode == "relay" {
                 (2, r.rtt_ms.unwrap_or(120))
             } else {
-                // Direct P2P / Tailscale direct: prefer whichever has lower measured RTT;
-                // an unmeasured candidate gets a fair neutral score of 22ms so a measured 4ms link wins.
                 (1, r.rtt_ms.unwrap_or(22))
+            }
+        }
+        RouteKind::Tailscale => {
+            if r.link_mode == "relay" {
+                (2, r.rtt_ms.unwrap_or(120))
+            } else {
+                // Native FastDesk P2P gets a 3ms tie-break edge over Tailscale when direct RTTs match;
+                // an unmeasured candidate gets a neutral score of 22ms so a measured 4ms link wins.
+                (1, r.rtt_ms.unwrap_or(22).saturating_add(3))
             }
         }
         RouteKind::P2pRelay => (3, r.rtt_ms.unwrap_or(150)),
@@ -1321,5 +1366,66 @@ mod tests {
         assert!(m3[0].online);
         assert!(m3[0].host_ready);
         assert_eq!(m3[0].link_mode, "direct");
+    }
+
+    #[test]
+    fn route_auto_score_prefers_native_p2p_over_comparable_tailscale() {
+        let mk_cand = |kind: RouteKind, mode: &str, rtt: Option<u32>| RouteCandidate {
+            id: kind.as_str().into(),
+            kind,
+            label: String::new(),
+            target: String::new(),
+            detail: String::new(),
+            link_mode: mode.into(),
+            available: true,
+            rtt_ms: rtt,
+            media_port: 37989,
+            sidecar_port: 27995,
+            relay_url: None,
+            relay_region: String::new(),
+            direct_addrs: Vec::new(),
+        };
+        let p2p_4ms = mk_cand(RouteKind::P2pDirect, "direct", Some(4));
+        let ts_4ms = mk_cand(RouteKind::Tailscale, "direct", Some(4));
+        let p2p_6ms = mk_cand(RouteKind::P2pDirect, "direct", Some(6));
+        let p2p_25ms = mk_cand(RouteKind::P2pDirect, "direct", Some(25));
+        assert!(route_auto_score(&p2p_4ms) < route_auto_score(&ts_4ms));
+        assert!(route_auto_score(&p2p_6ms) < route_auto_score(&ts_4ms));
+        assert!(route_auto_score(&ts_4ms) < route_auto_score(&p2p_25ms));
+    }
+
+    #[test]
+    fn lan_probe_falls_back_to_sidecar_health_for_core_hosts() {
+        use std::net::TcpListener;
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_media_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let health_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sidecar_port = health_srv.local_addr().unwrap().port();
+        let jh = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = health_srv.accept() {
+                let mut req = [0u8; 512];
+                let _ = s.read(&mut req);
+                let body = r#"{"ok":true,"hostname":"CORE-HOST"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let got = probe_tcp_http_endpoint(Ipv4Addr::LOCALHOST, dead_media_port, "/serverinfo", 120);
+        assert!(got.is_none());
+        let h_got =
+            probe_tcp_http_endpoint(Ipv4Addr::LOCALHOST, sidecar_port, "/v1/health", 200).unwrap();
+        assert!(h_got.1.contains("\"ok\":true"));
+        assert_eq!(
+            extract_json_string_field(&h_got.1, "hostname").as_deref(),
+            Some("CORE-HOST")
+        );
+        let _ = jh.join();
     }
 }

@@ -1,16 +1,23 @@
 use crate::crypto::{compute_tunnel_hmac, verify_tunnel_hmac};
+use crate::phys_transport::{decode_phys_addr, encode_phys_addr, FastDeskPhysTransport};
+use crate::portmap::{map_udp_port, release_udp_port, PortMapLease};
+use crate::punch::{
+    handle_incoming_punch, initiate_birthday_punch, LocalNatSummary, PunchContext, PUNCH_ALPN,
+};
 use bytes::Bytes;
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
+use iroh::endpoint::transports::CustomTransport;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
-use iroh_base::{RelayUrl, TransportAddr};
+use iroh_base::{CustomAddr, RelayUrl, TransportAddr};
 use iroh_relay::tls::CaTlsConfig;
 use iroh_relay::{RelayConfig, RelayMap, RelayQuicConfig};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
@@ -201,6 +208,132 @@ impl Default for NodeOptions {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct NatRouteDiagnostics {
+    pub nat_type: String,
+    pub is_symmetric: bool,
+    pub portmap_protocol: Option<String>,
+    pub mapped_addr: Option<String>,
+    pub stun_addr: Option<String>,
+    pub predicted_addrs: Vec<String>,
+    pub phys_udp_addr: Option<String>,
+    pub ipv6_addrs: Vec<String>,
+    pub relay_selected: Option<String>,
+    pub last_refresh_unix: u64,
+}
+
+struct WatcherAbortGuard(tokio::task::JoinHandle<()>);
+impl Drop for WatcherAbortGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn is_loopback_relay_url(url: &RelayUrl) -> bool {
+    url.host_str()
+        .map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1")
+        .unwrap_or(false)
+}
+
+fn is_insecure_relay_url(url: &RelayUrl, force_insecure: bool) -> bool {
+    let host_is_ip = url
+        .host_str()
+        .map(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().is_ok())
+        .unwrap_or(false);
+    force_insecure || url.as_str().to_ascii_lowercase().starts_with("http://") || host_is_ip
+}
+
+async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) -> Option<u32> {
+    let mut b = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .danger_accept_invalid_certs(true);
+    if let Some(pu) = proxy_url {
+        if let Ok(p) = reqwest::Proxy::all(pu.as_str()) {
+            b = b.proxy(p);
+        }
+    } else {
+        b = b.no_proxy();
+    }
+    let client = b.build().ok()?;
+    let t0 = Instant::now();
+    let resp = client.get(url.as_str()).send().await.ok()?;
+    let status = resp.status().as_u16();
+    if status < 500 {
+        Some((t0.elapsed().as_millis() as u32).max(1))
+    } else {
+        None
+    }
+}
+
+async fn select_custom_or_default_relay(
+    candidates: &[RelayUrl],
+    invite_code: Option<&str>,
+    force_insecure: bool,
+    proxy_url: Option<&reqwest::Url>,
+) -> (RelayMode, Option<RelayUrl>, Option<String>, bool) {
+    if candidates.is_empty() {
+        return (
+            RelayMode::Default,
+            None,
+            Some("iroh-default".to_string()),
+            false,
+        );
+    }
+    if candidates.len() == 1 && is_loopback_relay_url(&candidates[0]) {
+        let u = candidates[0].clone();
+        let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
+        if let Some(code) = invite_code {
+            rcfg = rcfg.with_auth_token(code);
+        }
+        let insecure = is_insecure_relay_url(&u, force_insecure);
+        let label = Some(u.to_string());
+        return (RelayMode::Custom(rcfg.into()), Some(u), label, insecure);
+    }
+
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, u) in candidates.iter().enumerate() {
+        let uc = u.clone();
+        let pc = proxy_url.cloned();
+        set.spawn(async move {
+            if is_loopback_relay_url(&uc) {
+                return Some((idx, uc, 1u32));
+            }
+            let rtt = probe_relay_http_rtt(&uc, pc.as_ref()).await?;
+            Some((idx, uc, rtt))
+        });
+    }
+    let mut best: Option<(usize, RelayUrl, u32)> = None;
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((idx, u, rtt))) = res {
+            let better = best
+                .as_ref()
+                .map(|(_, _, b_rtt)| rtt < *b_rtt)
+                .unwrap_or(true);
+            if better {
+                best = Some((idx, u, rtt));
+            }
+        }
+    }
+
+    if let Some((_, u, rtt)) = best {
+        let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
+        if let Some(code) = invite_code {
+            rcfg = rcfg.with_auth_token(code);
+        }
+        let insecure = is_insecure_relay_url(&u, force_insecure);
+        let label = Some(format!("{u} ({rtt}ms)"));
+        (RelayMode::Custom(rcfg.into()), Some(u), label, insecure)
+    } else {
+        tracing::warn!("custom relay candidate(s) unreachable within 800ms; falling back to default iroh relays");
+        (
+            RelayMode::Default,
+            None,
+            Some("iroh-default (failover)".to_string()),
+            false,
+        )
+    }
+}
+
 pub struct P2pNode {
     pub endpoint: Endpoint,
     pub relay_url: Option<RelayUrl>,
@@ -209,7 +342,34 @@ pub struct P2pNode {
     pub direct_only: bool,
     pub bound_physical_nic: Option<String>,
     pub bound_physical_ip: Option<Ipv4Addr>,
+    pub phys_transport: Option<Arc<FastDeskPhysTransport>>,
+    memory_lookup: MemoryLookup,
+    nat_state: Arc<Mutex<LocalNatSummary>>,
+    diagnostics: Arc<Mutex<NatRouteDiagnostics>>,
+    punch_cooldowns: Arc<AsyncMutex<HashMap<[u8; 32], Instant>>>,
+    portmap_leases: Arc<AsyncMutex<Vec<PortMapLease>>>,
     relay_proxy: Option<crate::relay_proxy::PhysicalBypassProxy>,
+    _watcher_task: Option<WatcherAbortGuard>,
+}
+
+impl Drop for P2pNode {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.portmap_leases.try_lock() {
+            if guard.is_empty() {
+                return;
+            }
+            let leases: Vec<PortMapLease> = guard.drain(..).collect();
+            if let Some(nic) = fastdesk_transport::net_bypass::inspect_network_bypass().primary_nic {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        for l in leases {
+                            release_udp_port(&l, &nic).await;
+                        }
+                    });
+                }
+            }
+        }
+    }
 }
 
 impl P2pNode {
@@ -241,47 +401,70 @@ impl P2pNode {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let (relay_mode, custom_relay_url, use_insecure_relay_tls) = if opts.direct_only {
-            (RelayMode::Disabled, None, false)
-        } else if let Some(raw_url) = opts
-            .relay_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let parsed: RelayUrl = raw_url
-                .parse()
-                .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
-            let host_is_ip = parsed
-                .host_str()
-                .map(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().is_ok())
-                .unwrap_or(false);
-            let insecure = opts.insecure_relay_tls
-                || raw_url.to_ascii_lowercase().starts_with("http://")
-                || host_is_ip;
-            let mut rcfg = RelayConfig::new(parsed.clone(), Some(RelayQuicConfig::default()));
-            if let Some(ref code) = clean_invite {
-                rcfg = rcfg.with_auth_token(code);
+
+        let parsed_candidates: Vec<RelayUrl> = if opts.direct_only {
+            Vec::new()
+        } else if let Some(raw_list) = opts.relay_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut urls = Vec::new();
+            for item in raw_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                match item.parse::<RelayUrl>() {
+                    Ok(u) => urls.push(u),
+                    Err(e) => {
+                        if urls.is_empty() && !raw_list.contains(',') {
+                            return Err(format!("invalid relay url {item}: {e}"));
+                        }
+                        tracing::warn!(url = item, error = %e, "ignoring invalid relay URL candidate");
+                    }
+                }
             }
-            let rmap: RelayMap = rcfg.into();
-            (RelayMode::Custom(rmap), Some(parsed), insecure)
+            if urls.is_empty() {
+                return Err(format!("invalid relay url {raw_list}"));
+            }
+            urls
         } else {
-            (RelayMode::Default, None, false)
+            Vec::new()
         };
 
+        let all_loopback_relays = !parsed_candidates.is_empty()
+            && parsed_candidates.iter().all(is_loopback_relay_url);
+
         // Bypass active VPN/TUN route hijacking (e.g. CorpLink utun5 / MihomoTun) by:
-        // 1. Probing STUN over the physical NIC before iroh binds so external WAN IP:port is known immediately.
-        // 2. Binding iroh's IPv4 UDP transport directly to the active physical NIC's IPv4 address.
-        // 3. Starting a local authenticated HTTP CONNECT bypass proxy so iroh-relay HTTPS/WebSocket
-        //    connections & net_report latency probes ALSO bypass VPN/Clash TUN (e.g. 350ms -> 36-80ms)!
+        // 1. Starting a local authenticated HTTP CONNECT bypass proxy so iroh-relay HTTPS/WebSocket
+        //    connections & relay probes bypass VPN/Clash TUN.
+        // 2. Probing STUN over the physical NIC before iroh binds so external WAN IP:port is known immediately.
+        // 3. Attaching a physical-NIC CustomTransport (`IP_UNICAST_IF` / `IP_BOUND_IF` / `SO_BINDTODEVICE`)
+        //    plus physical-NIC NAT-PMP / PCP / UPnP port mapping and IPv6 global-unicast preservation.
         let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
         let mut bound_physical_nic = None;
         let mut bound_physical_ip = None;
 
+        let relay_proxy = if bypass.vpn_active && !opts.direct_only && !all_loopback_relays {
+            if let Some(ref primary) = bypass.primary_nic {
+                crate::relay_proxy::start_physical_bypass_proxy(primary.clone()).await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let relay_proxy_url = relay_proxy.as_ref().map(|p| p.url.clone());
+
+        let (relay_mode, custom_relay_url, relay_selected_label, use_insecure_relay_tls) =
+            if opts.direct_only {
+                (RelayMode::Disabled, None, None, false)
+            } else {
+                select_custom_or_default_relay(
+                    &parsed_candidates,
+                    clean_invite.as_deref(),
+                    opts.insecure_relay_tls,
+                    relay_proxy_url.as_ref(),
+                )
+                .await
+            };
+
         let relay_is_loopback = custom_relay_url
             .as_ref()
-            .and_then(|u| u.host_str())
-            .map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1")
+            .map(is_loopback_relay_url)
             .unwrap_or(false);
         let stun_res = if !relay_is_loopback && !opts.ephemeral_key {
             let (stun_ip, stun_nic) = if bypass.vpn_active {
@@ -300,6 +483,7 @@ impl P2pNode {
                     external_addr = ?r.external_addr,
                     public_ip = ?r.public_ip,
                     is_symmetric = r.is_symmetric,
+                    predicted = ?r.predicted_addrs,
                     vpn_active = bypass.vpn_active,
                     "STUN pre-bind probe complete"
                 );
@@ -310,24 +494,36 @@ impl P2pNode {
         };
         let prebind_port = stun_res.as_ref().map(|r| r.local_port).unwrap_or(0);
         let prebind_ext_addr = stun_res.as_ref().and_then(|r| r.external_addr);
+        let prebind_predicted = stun_res
+            .as_ref()
+            .map(|r| r.predicted_addrs.clone())
+            .unwrap_or_default();
 
-        let relay_proxy = if bypass.vpn_active && !opts.direct_only && !relay_is_loopback {
-            if let Some(ref primary) = bypass.primary_nic {
-                crate::relay_proxy::start_physical_bypass_proxy(primary.clone()).await
-            } else {
-                None
-            }
+        let phys_transport = if !opts.ephemeral_key && !relay_is_loopback {
+            bypass
+                .primary_nic
+                .as_ref()
+                .and_then(|nic| FastDeskPhysTransport::bind_on_nic(nic.clone()).ok())
+                .map(Arc::new)
         } else {
             None
         };
-        let relay_proxy_url = relay_proxy.as_ref().map(|p| p.url.clone());
+        let memory_lookup = MemoryLookup::with_provenance("fastdesk-punch");
 
         let make_default_builder = || {
             let mut b = Endpoint::builder(presets::N0)
                 .secret_key(secret_key.clone())
-                .alpns(vec![TUNNEL_ALPN.to_vec(), CORE_ALPN.to_vec()])
+                .alpns(vec![
+                    TUNNEL_ALPN.to_vec(),
+                    CORE_ALPN.to_vec(),
+                    PUNCH_ALPN.to_vec(),
+                ])
                 .relay_mode(relay_mode.clone())
-                .transport_config(make_transport_cfg());
+                .transport_config(make_transport_cfg())
+                .address_lookup(memory_lookup.clone());
+            if let Some(ref pt) = phys_transport {
+                b = b.add_custom_transport(Arc::clone(pt) as Arc<dyn CustomTransport>);
+            }
             if use_insecure_relay_tls {
                 b = b.ca_tls_config(insecure_qad_tls_config());
             }
@@ -337,9 +533,24 @@ impl P2pNode {
             b
         };
 
+        let inject_ext_and_predicted =
+            |mut b: iroh::endpoint::Builder,
+             ext_addr: Option<SocketAddrV4>,
+             predicted: &[SocketAddrV4]| {
+                if let Some(ext) = ext_addr {
+                    b = b.external_addr(SocketAddr::V4(ext));
+                }
+                for &p in predicted.iter().take(4) {
+                    b = b.external_addr(SocketAddr::V4(p));
+                }
+                b
+            };
+
         let endpoint = if bypass.vpn_active {
             if let Some(ref primary) = bypass.primary_nic {
-                let build_vpn_bypass = |v4_port: u16, ext_addr: Option<std::net::SocketAddrV4>| {
+                let build_vpn_bypass = |v4_port: u16,
+                                        ext_addr: Option<SocketAddrV4>,
+                                        predicted: &[SocketAddrV4]| {
                     let mut configured_primary = false;
                     let mut builder = match make_default_builder()
                         .clear_ip_transports()
@@ -350,12 +561,9 @@ impl P2pNode {
                                 .set_is_default_route(true)
                                 .set_is_required(true),
                         ) {
-                        Ok(mut b) => {
+                        Ok(b) => {
                             configured_primary = true;
-                            if let Some(ext) = ext_addr {
-                                b = b.external_addr(SocketAddr::V4(ext));
-                            }
-                            b
+                            inject_ext_and_predicted(b, ext_addr, predicted)
                         }
                         Err(_) => make_default_builder(),
                     };
@@ -381,12 +589,7 @@ impl P2pNode {
                                                     .set_is_default_route(true)
                                                     .set_is_required(true),
                                             )
-                                            .map(|mut b| {
-                                                if let Some(ext) = ext_addr {
-                                                    b = b.external_addr(SocketAddr::V4(ext));
-                                                }
-                                                b
-                                            })
+                                            .map(|b| inject_ext_and_predicted(b, ext_addr, predicted))
                                             .unwrap_or_else(|_| {
                                                 configured_primary = false;
                                                 make_default_builder()
@@ -396,11 +599,62 @@ impl P2pNode {
                                 }
                             }
                         }
+
+                        // Preserve global unicast IPv6 addresses on physical NICs while excluding VPN IPv6s
+                        let mut seen_v6: HashSet<Ipv6Addr> = HashSet::new();
+                        let mut builder_slot = Some(builder);
+                        for &(v6, pfx) in primary
+                            .ipv6_addrs
+                            .iter()
+                            .chain(bypass.all_nics.iter().flat_map(|n| n.ipv6_addrs.iter()))
+                        {
+                            if pfx > 0 && pfx <= 128 && seen_v6.insert(v6) {
+                                let Some(cur_b) = builder_slot.take() else {
+                                    break;
+                                };
+                                match cur_b.bind_addr_with_opts(
+                                    (v6, 0u16),
+                                    iroh::endpoint::BindOpts::default()
+                                        .set_prefix_len(pfx)
+                                        .set_is_default_route(false)
+                                        .set_is_required(false),
+                                ) {
+                                    Ok(b2) => builder_slot = Some(b2),
+                                    Err(e) => {
+                                        tracing::debug!(%v6, error = %e, "skipping physical IPv6 bind");
+                                        let fallback_v4 = make_default_builder()
+                                            .clear_ip_transports()
+                                            .bind_addr_with_opts(
+                                                (primary.ip, v4_port),
+                                                iroh::endpoint::BindOpts::default()
+                                                    .set_prefix_len(0)
+                                                    .set_is_default_route(true)
+                                                    .set_is_required(true),
+                                            )
+                                            .map(|b| inject_ext_and_predicted(b, ext_addr, predicted))
+                                            .unwrap_or_else(|_| {
+                                                configured_primary = false;
+                                                make_default_builder()
+                                            });
+                                        builder_slot = Some(fallback_v4);
+                                        break;
+                                    }
+                                }
+                                if seen_v6.len() >= 4 {
+                                    break;
+                                }
+                            }
+                        }
+                        builder = builder_slot.unwrap_or_else(|| {
+                            configured_primary = false;
+                            make_default_builder()
+                        });
                     }
                     (builder, configured_primary)
                 };
 
-                let (b1, ok1) = build_vpn_bypass(prebind_port, prebind_ext_addr);
+                let (b1, ok1) =
+                    build_vpn_bypass(prebind_port, prebind_ext_addr, &prebind_predicted);
                 match b1.bind().await {
                     Ok(ep) => {
                         if ok1 {
@@ -410,6 +664,7 @@ impl P2pNode {
                                 nic = %primary.friendly_name,
                                 ip = %primary.ip,
                                 port = prebind_port,
+                                ipv6 = ?primary.ipv6_addrs,
                                 vpn = ?bypass.vpn_ifaces,
                                 "iroh bound to physical NIC to bypass VPN hijack"
                             );
@@ -425,7 +680,7 @@ impl P2pNode {
                             "physical NIC iroh bind failed; retrying ephemeral physical bind"
                         );
                         let (b2, ok2) = if prebind_port != 0 {
-                            build_vpn_bypass(0, None)
+                            build_vpn_bypass(0, None, &[])
                         } else {
                             (make_default_builder(), false)
                         };
@@ -467,10 +722,9 @@ impl P2pNode {
                     )
                 });
             match b_res {
-                Ok(mut configured) => {
-                    if let Some(ext) = prebind_ext_addr {
-                        configured = configured.external_addr(SocketAddr::V4(ext));
-                    }
+                Ok(configured) => {
+                    let configured =
+                        inject_ext_and_predicted(configured, prebind_ext_addr, &prebind_predicted);
                     match configured.bind().await {
                         Ok(ep) => ep,
                         Err(e) => {
@@ -500,6 +754,401 @@ impl P2pNode {
 
         let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.online()).await;
 
+        let ep_v4_port = endpoint
+            .bound_sockets()
+            .into_iter()
+            .find_map(|sa| match sa {
+                SocketAddr::V4(v4) if !v4.ip().is_loopback() && v4.port() != 0 => Some(v4.port()),
+                _ => None,
+            })
+            .or_else(|| {
+                endpoint.bound_sockets().into_iter().find_map(|sa| match sa {
+                    SocketAddr::V4(v4) if v4.port() != 0 => Some(v4.port()),
+                    _ => None,
+                })
+            })
+            .unwrap_or(prebind_port);
+
+        let initial_nat_summary = LocalNatSummary {
+            is_symmetric: stun_res.as_ref().map(|r| r.is_symmetric).unwrap_or(false),
+            public_ip: stun_res.as_ref().and_then(|r| r.public_ip),
+            phys_port: phys_transport
+                .as_ref()
+                .map(|p| p.local_port())
+                .unwrap_or(ep_v4_port),
+            predicted_ports: prebind_predicted.iter().map(|a| a.port()).collect(),
+        };
+        let initial_diag = NatRouteDiagnostics {
+            nat_type: if stun_res.as_ref().map(|r| r.is_symmetric).unwrap_or(false) {
+                "Symmetric NAT".to_string()
+            } else if prebind_ext_addr.is_some() {
+                "Cone NAT".to_string()
+            } else {
+                "Unknown".to_string()
+            },
+            is_symmetric: initial_nat_summary.is_symmetric,
+            portmap_protocol: None,
+            mapped_addr: None,
+            stun_addr: prebind_ext_addr.map(|a| a.to_string()),
+            predicted_addrs: prebind_predicted.iter().map(|a| a.to_string()).collect(),
+            phys_udp_addr: phys_transport.as_ref().map(|p| p.local_addr().to_string()),
+            ipv6_addrs: endpoint
+                .bound_sockets()
+                .into_iter()
+                .filter_map(|sa| match sa {
+                    SocketAddr::V6(v6)
+                        if fastdesk_transport::net_bypass::is_global_unicast_ipv6(*v6.ip()) =>
+                    {
+                        Some(v6.to_string())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            relay_selected: relay_selected_label,
+            last_refresh_unix: now_unix_secs(),
+        };
+
+        let nat_state = Arc::new(Mutex::new(initial_nat_summary));
+        let diagnostics = Arc::new(Mutex::new(initial_diag));
+        let portmap_leases = Arc::new(AsyncMutex::new(Vec::<PortMapLease>::new()));
+
+        let mut injected_ep_ext: Vec<SocketAddr> = prebind_ext_addr
+            .into_iter()
+            .map(SocketAddr::V4)
+            .chain(prebind_predicted.iter().copied().map(SocketAddr::V4))
+            .collect();
+
+        if !opts.ephemeral_key && !relay_is_loopback {
+            if let Some(ref primary) = bypass.primary_nic {
+                let pt_opt = phys_transport.clone();
+                let prim_c = primary.clone();
+                let lease_ep_fut = async {
+                    if ep_v4_port != 0 {
+                        tokio::time::timeout(
+                            Duration::from_millis(350),
+                            map_udp_port(ep_v4_port, &prim_c, 1800),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    }
+                };
+                let lease_pt_fut = async {
+                    if let Some(ref pt) = pt_opt {
+                        tokio::time::timeout(
+                            Duration::from_millis(350),
+                            map_udp_port(pt.local_port(), &prim_c, 1800),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    }
+                };
+                let pt_stun_fut = async {
+                    if let Some(ref pt) = pt_opt {
+                        tokio::time::timeout(Duration::from_millis(500), pt.probe_stun_inband())
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    }
+                };
+                let (lease_ep, lease_pt, phys_stun) =
+                    tokio::join!(lease_ep_fut, lease_pt_fut, pt_stun_fut);
+
+                let mut new_leases = Vec::new();
+                if let Some(ref l) = lease_ep {
+                    let sa = SocketAddr::V4(l.external_addr);
+                    if !injected_ep_ext.contains(&sa) {
+                        endpoint.add_external_addr(sa).await;
+                        injected_ep_ext.push(sa);
+                    }
+                    new_leases.push(l.clone());
+                }
+
+                let mut pt_ext = Vec::new();
+                if let Some(ref l) = lease_pt {
+                    pt_ext.push(l.external_addr);
+                    new_leases.push(l.clone());
+                }
+                if let Some(ref psr) = phys_stun {
+                    if let Some(ext) = psr.external_addr {
+                        if !pt_ext.contains(&ext) {
+                            pt_ext.push(ext);
+                        }
+                    }
+                    for p in &psr.predicted_addrs {
+                        if !pt_ext.contains(p) {
+                            pt_ext.push(*p);
+                        }
+                    }
+                }
+                if let Some(ref pt) = phys_transport {
+                    if !pt_ext.is_empty() {
+                        pt.set_external_addrs(pt_ext);
+                    }
+                }
+
+                if let Ok(mut ns) = nat_state.lock() {
+                    if let Some(ref l) = lease_pt {
+                        ns.is_symmetric = false;
+                        ns.public_ip = Some(*l.external_addr.ip());
+                        ns.phys_port = l.external_addr.port();
+                    } else if let Some(ref psr) = phys_stun {
+                        ns.is_symmetric = psr.is_symmetric;
+                        ns.public_ip = psr.public_ip.or(ns.public_ip);
+                        ns.phys_port = psr
+                            .external_addr
+                            .map(|a| a.port())
+                            .unwrap_or(ns.phys_port);
+                        ns.predicted_ports = psr.predicted_addrs.iter().map(|a| a.port()).collect();
+                    }
+                }
+
+                if let Ok(mut d) = diagnostics.lock() {
+                    if let Some(ref l) = lease_pt.as_ref().or(lease_ep.as_ref()) {
+                        d.nat_type = "PortMapped NAT".to_string();
+                        d.is_symmetric = false;
+                        d.portmap_protocol = Some(l.protocol.as_str().to_string());
+                        d.mapped_addr = Some(l.external_addr.to_string());
+                    }
+                    if let Some(ref psr) = phys_stun {
+                        if let Some(ext) = psr.external_addr {
+                            d.phys_udp_addr = Some(ext.to_string());
+                            if d.stun_addr.is_none() {
+                                d.stun_addr = Some(ext.to_string());
+                            }
+                        }
+                        if !psr.predicted_addrs.is_empty() {
+                            d.predicted_addrs =
+                                psr.predicted_addrs.iter().map(|a| a.to_string()).collect();
+                        }
+                    }
+                    d.last_refresh_unix = now_unix_secs();
+                }
+
+                if !new_leases.is_empty() {
+                    *portmap_leases.lock().await = new_leases;
+                }
+            }
+        }
+
+        let watcher_task = if !opts.ephemeral_key && !relay_is_loopback {
+            let ep_w = endpoint.clone();
+            let pt_w = phys_transport.clone();
+            let nat_w = Arc::clone(&nat_state);
+            let diag_w = Arc::clone(&diagnostics);
+            let leases_w = Arc::clone(&portmap_leases);
+            let mut last_primary_ip = bypass.primary_nic.as_ref().map(|n| n.ip);
+            let mut last_gateway_ip = bypass.primary_nic.as_ref().and_then(|n| n.gateway_ip);
+            let mut last_v6 = bypass
+                .primary_nic
+                .as_ref()
+                .map(|n| n.ipv6_addrs.clone())
+                .unwrap_or_default();
+            let mut active_ep_exts = injected_ep_ext;
+
+            Some(WatcherAbortGuard(tokio::spawn(async move {
+                let mut last_refresh = Instant::now();
+                let mut initial_catchup_done = !leases_w.lock().await.is_empty();
+                loop {
+                    let wait_dur = if !initial_catchup_done {
+                        Duration::from_millis(450)
+                    } else {
+                        Duration::from_secs(15)
+                    };
+                    tokio::time::sleep(wait_dur).await;
+
+                    let cur_bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
+                    let cur_ip = cur_bypass.primary_nic.as_ref().map(|n| n.ip);
+                    let cur_gw = cur_bypass.primary_nic.as_ref().and_then(|n| n.gateway_ip);
+                    let cur_v6 = cur_bypass
+                        .primary_nic
+                        .as_ref()
+                        .map(|n| n.ipv6_addrs.clone())
+                        .unwrap_or_default();
+
+                    let net_changed =
+                        cur_ip != last_primary_ip || cur_gw != last_gateway_ip || cur_v6 != last_v6;
+                    let needs_catchup = !initial_catchup_done && cur_gw.is_some();
+                    let needs_renew = last_refresh.elapsed() >= Duration::from_secs(900);
+
+                    if !net_changed && !needs_catchup && !needs_renew {
+                        continue;
+                    }
+                    initial_catchup_done = true;
+                    last_primary_ip = cur_ip;
+                    last_gateway_ip = cur_gw;
+                    last_v6 = cur_v6.clone();
+                    last_refresh = Instant::now();
+
+                    let Some(ref nic) = cur_bypass.primary_nic else {
+                        continue;
+                    };
+
+                    if net_changed {
+                        let old_leases: Vec<PortMapLease> =
+                            leases_w.lock().await.drain(..).collect();
+                        for ol in old_leases {
+                            release_udp_port(&ol, nic).await;
+                        }
+                    }
+
+                    let (lease_ep, lease_pt, ep_stun, phys_stun) = tokio::join!(
+                        async {
+                            if ep_v4_port != 0 {
+                                map_udp_port(ep_v4_port, nic, 1800).await
+                            } else {
+                                None
+                            }
+                        },
+                        async {
+                            if let Some(ref pt) = pt_w {
+                                map_udp_port(pt.local_port(), nic, 1800).await
+                            } else {
+                                None
+                            }
+                        },
+                        async {
+                            let bind_ip = if cur_bypass.vpn_active {
+                                nic.ip
+                            } else {
+                                Ipv4Addr::UNSPECIFIED
+                            };
+                            let stun_nic = cur_bypass.vpn_active.then_some(nic);
+                            crate::stun::probe_stun_for_bind(bind_ip, stun_nic).await
+                        },
+                        async {
+                            if let Some(ref pt) = pt_w {
+                                pt.probe_stun_inband().await
+                            } else {
+                                None
+                            }
+                        }
+                    );
+
+                    let mut desired_ep_exts: Vec<SocketAddr> = Vec::new();
+                    let mut new_leases = Vec::new();
+                    if let Some(ref l) = lease_ep {
+                        desired_ep_exts.push(SocketAddr::V4(l.external_addr));
+                        new_leases.push(l.clone());
+                    }
+                    if let Some(ref es) = ep_stun {
+                        if let Some(ext) = es.external_addr {
+                            let sa = SocketAddr::V4(ext);
+                            if !desired_ep_exts.contains(&sa) {
+                                desired_ep_exts.push(sa);
+                            }
+                        }
+                        for p in &es.predicted_addrs {
+                            let sa = SocketAddr::V4(*p);
+                            if !desired_ep_exts.contains(&sa) {
+                                desired_ep_exts.push(sa);
+                            }
+                        }
+                    }
+
+                    for old_sa in active_ep_exts.drain(..) {
+                        if !desired_ep_exts.contains(&old_sa) {
+                            let _ = ep_w.remove_external_addr(&old_sa).await;
+                        }
+                    }
+                    for &new_sa in &desired_ep_exts {
+                        ep_w.add_external_addr(new_sa).await;
+                    }
+                    active_ep_exts = desired_ep_exts;
+
+                    let mut pt_ext = Vec::new();
+                    if let Some(ref l) = lease_pt {
+                        pt_ext.push(l.external_addr);
+                        new_leases.push(l.clone());
+                    }
+                    if let Some(ref ps) = phys_stun {
+                        if let Some(ext) = ps.external_addr {
+                            if !pt_ext.contains(&ext) {
+                                pt_ext.push(ext);
+                            }
+                        }
+                        for p in &ps.predicted_addrs {
+                            if !pt_ext.contains(p) {
+                                pt_ext.push(*p);
+                            }
+                        }
+                    }
+                    if let Some(ref pt) = pt_w {
+                        pt.set_external_addrs(pt_ext);
+                    }
+                    *leases_w.lock().await = new_leases;
+
+                    if let Ok(mut ns) = nat_w.lock() {
+                        if let Some(ref l) = lease_pt {
+                            ns.is_symmetric = false;
+                            ns.public_ip = Some(*l.external_addr.ip());
+                            ns.phys_port = l.external_addr.port();
+                            ns.predicted_ports.clear();
+                        } else if let Some(ref ps) = phys_stun {
+                            ns.is_symmetric = ps.is_symmetric;
+                            ns.public_ip = ps.public_ip;
+                            ns.phys_port = ps
+                                .external_addr
+                                .map(|a| a.port())
+                                .unwrap_or(pt_w.as_ref().map(|p| p.local_port()).unwrap_or(0));
+                            ns.predicted_ports =
+                                ps.predicted_addrs.iter().map(|a| a.port()).collect();
+                        }
+                    }
+
+                    if let Ok(mut d) = diag_w.lock() {
+                        let any_lease = lease_pt.as_ref().or(lease_ep.as_ref());
+                        d.portmap_protocol = any_lease.map(|l| l.protocol.as_str().to_string());
+                        d.mapped_addr = any_lease.map(|l| l.external_addr.to_string());
+                        d.is_symmetric = any_lease.is_none()
+                            && phys_stun
+                                .as_ref()
+                                .or(ep_stun.as_ref())
+                                .map(|r| r.is_symmetric)
+                                .unwrap_or(d.is_symmetric);
+                        d.nat_type = if any_lease.is_some() {
+                            "PortMapped NAT".to_string()
+                        } else if d.is_symmetric {
+                            "Symmetric NAT".to_string()
+                        } else if phys_stun
+                            .as_ref()
+                            .or(ep_stun.as_ref())
+                            .and_then(|r| r.external_addr)
+                            .is_some()
+                        {
+                            "Cone NAT".to_string()
+                        } else {
+                            "Unknown".to_string()
+                        };
+                        if let Some(ext) = ep_stun.as_ref().and_then(|r| r.external_addr) {
+                            d.stun_addr = Some(ext.to_string());
+                        }
+                        if let Some(ref ps) = phys_stun {
+                            if let Some(ext) = ps.external_addr {
+                                d.phys_udp_addr = Some(ext.to_string());
+                            }
+                            d.predicted_addrs =
+                                ps.predicted_addrs.iter().map(|a| a.to_string()).collect();
+                        }
+                        d.ipv6_addrs = cur_v6
+                            .iter()
+                            .map(|(v6, _)| format!("[{v6}]:{ep_v4_port}"))
+                            .collect();
+                        d.last_refresh_unix = now_unix_secs();
+                    }
+                }
+            })))
+        } else {
+            None
+        };
+
         Ok(Self {
             endpoint,
             relay_url: custom_relay_url,
@@ -508,8 +1157,105 @@ impl P2pNode {
             direct_only: opts.direct_only,
             bound_physical_nic,
             bound_physical_ip,
+            phys_transport,
+            memory_lookup,
+            nat_state,
+            diagnostics,
+            punch_cooldowns: Arc::new(AsyncMutex::new(HashMap::new())),
+            portmap_leases,
             relay_proxy,
+            _watcher_task: watcher_task,
         })
+    }
+
+    pub fn route_diagnostics(&self) -> NatRouteDiagnostics {
+        self.diagnostics
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn punch_context(
+        &self,
+        auth_key: [u8; 32],
+        allowed_endpoint_ids: Option<HashSet<String>>,
+    ) -> Option<PunchContext> {
+        let pt = self.phys_transport.as_ref()?;
+        Some(PunchContext {
+            local_endpoint_id: *self.endpoint.id().as_bytes(),
+            auth_key,
+            allowed_endpoint_ids,
+            phys_transport: Arc::clone(pt),
+            nat_state: Arc::clone(&self.nat_state),
+            cooldowns: Arc::clone(&self.punch_cooldowns),
+        })
+    }
+
+    pub(crate) fn build_target_addrs(
+        &self,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+    ) -> Vec<TransportAddr> {
+        let use_phys = self.phys_transport.is_some();
+        let mut addrs: Vec<TransportAddr> = Vec::new();
+        for s in direct_addrs {
+            if let Ok(sa) = s.parse::<SocketAddr>() {
+                if sa.port() != 0 {
+                    addrs.push(TransportAddr::Ip(sa));
+                    if use_phys {
+                        if let SocketAddr::V4(v4) = sa {
+                            addrs.push(TransportAddr::Custom(encode_phys_addr(v4)));
+                        }
+                    }
+                }
+            }
+        }
+        if !self.direct_only {
+            if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+                for item in r_str.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Ok(r_url) = item.parse::<RelayUrl>() {
+                        addrs.push(TransportAddr::Relay(r_url));
+                    }
+                }
+            } else if let Some(ref own_relay) = self.relay_url {
+                addrs.push(TransportAddr::Relay(own_relay.clone()));
+            }
+        }
+        addrs
+    }
+
+    pub async fn attempt_birthday_punch(
+        &self,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        auth_key: &[u8; 32],
+    ) -> Option<CustomAddr> {
+        let ctx = self.punch_context(*auth_key, None)?;
+        let host_ep: EndpointId = host_endpoint_id_str.trim().parse().ok()?;
+        let addrs = self.build_target_addrs(direct_addrs, relay_url);
+        let target_addr = EndpointAddr::from_parts(host_ep, addrs);
+        let conn = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.endpoint.connect(target_addr, PUNCH_ALPN),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let won = initiate_birthday_punch(conn, ctx, *host_ep.as_bytes()).await?;
+        self.memory_lookup.add_endpoint_info(EndpointAddr::from_parts(
+            host_ep,
+            [TransportAddr::Custom(won.clone())],
+        ));
+        let _ = tokio::time::timeout(
+            Duration::from_millis(800),
+            self.endpoint.connect(
+                EndpointAddr::from_parts(host_ep, [TransportAddr::Custom(won.clone())]),
+                PUNCH_ALPN,
+            ),
+        )
+        .await;
+        Some(won)
     }
 
     pub fn bypass_proxy_url(&self) -> Option<&reqwest::Url> {
@@ -580,7 +1326,8 @@ impl P2pNode {
     }
 
     pub fn direct_addrs(&self) -> Vec<String> {
-        self.endpoint
+        let mut out: Vec<String> = self
+            .endpoint
             .addr()
             .ip_addrs()
             .filter(|sa| match sa.ip() {
@@ -592,7 +1339,16 @@ impl P2pNode {
                 IpAddr::V6(v6) => !v6.is_unspecified(),
             })
             .map(|a| a.to_string())
-            .collect()
+            .collect();
+        if let Some(ref pt) = self.phys_transport {
+            for v4 in pt.advertised_addrs() {
+                let s = v4.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -843,17 +1599,38 @@ pub fn spawn_host_acceptor_with_core(
     active_conns: Arc<Mutex<Vec<iroh::endpoint::Connection>>>,
     core_dispatcher: Arc<Mutex<Option<CoreConnDispatcher>>>,
 ) -> tokio::task::JoinHandle<()> {
+    let empty_punch = Arc::new(Mutex::new(None));
+    spawn_host_acceptor_full(endpoint, cfg, active_conns, core_dispatcher, empty_punch)
+}
+
+pub fn spawn_host_acceptor_full(
+    endpoint: Endpoint,
+    cfg: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
+    active_conns: Arc<Mutex<Vec<iroh::endpoint::Connection>>>,
+    core_dispatcher: Arc<Mutex<Option<CoreConnDispatcher>>>,
+    punch_ctx: Arc<Mutex<Option<PunchContext>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let local_ep = endpoint.id();
             let cfg_clone = Arc::clone(&cfg);
             let conns_clone = Arc::clone(&active_conns);
             let core_clone = Arc::clone(&core_dispatcher);
+            let punch_clone = Arc::clone(&punch_ctx);
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(8), incoming).await
                 else {
                     return;
                 };
+                if conn.alpn() == PUNCH_ALPN {
+                    let pctx = punch_clone.lock().ok().and_then(|g| g.clone());
+                    if let Some(ctx) = pctx {
+                        handle_incoming_punch(conn, ctx).await;
+                    } else {
+                        conn.close(1u32.into(), b"punch_unavailable");
+                    }
+                    return;
+                }
                 if conn.alpn() == CORE_ALPN {
                     let dispatcher = core_clone.lock().ok().and_then(|g| g.clone());
                     if let Some(dispatch) = dispatcher {
@@ -1190,6 +1967,21 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
                 return st;
             }
             best_fallback = Some(st);
+        } else if let TransportAddr::Custom(ca) = p.remote_addr() {
+            if let Some(v4) = decode_phys_addr(ca) {
+                let sa = SocketAddr::V4(v4);
+                let mode = classify_ip_addr_with_rtt(&sa, rtt).to_string();
+                let st = TunnelPathStatus {
+                    link_mode: mode,
+                    rtt_ms: rtt,
+                    remote_addr: Some(format!("{sa} (phys)")),
+                    is_relay: false,
+                };
+                if selected {
+                    return st;
+                }
+                best_fallback = Some(st);
+            }
         } else if p.is_relay() && (selected || best_fallback.is_none()) {
             let st = TunnelPathStatus {
                 link_mode: "relay".into(),
@@ -1280,23 +2072,7 @@ impl P2pNode {
                 (conn, guard)
             }
             TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
-                let mut addrs: Vec<TransportAddr> = direct_addrs
-                    .iter()
-                    .filter_map(|s| s.parse::<SocketAddr>().ok())
-                    .filter(|sa| sa.port() != 0)
-                    .map(TransportAddr::Ip)
-                    .collect();
-
-                if !self.direct_only {
-                    if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
-                        if let Ok(r_url) = r_str.parse::<RelayUrl>() {
-                            addrs.push(TransportAddr::Relay(r_url));
-                        }
-                    } else if let Some(ref own_relay) = self.relay_url {
-                        addrs.push(TransportAddr::Relay(own_relay.clone()));
-                    }
-                }
-
+                let addrs = self.build_target_addrs(direct_addrs, relay_url);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
@@ -1604,23 +2380,7 @@ impl TunnelBridge {
                 (conn, guard)
             }
             TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
-                let mut addrs: Vec<TransportAddr> = direct_addrs
-                    .iter()
-                    .filter_map(|s| s.parse::<SocketAddr>().ok())
-                    .filter(|sa| sa.port() != 0)
-                    .map(TransportAddr::Ip)
-                    .collect();
-
-                if !node.direct_only {
-                    if let Some(r_str) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
-                        if let Ok(r_url) = r_str.parse::<RelayUrl>() {
-                            addrs.push(TransportAddr::Relay(r_url));
-                        }
-                    } else if let Some(ref own_relay) = node.relay_url {
-                        addrs.push(TransportAddr::Relay(own_relay.clone()));
-                    }
-                }
-
+                let addrs = node.build_target_addrs(direct_addrs, relay_url);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
