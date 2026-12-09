@@ -2,6 +2,16 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.6] - 2026-12-10
+
+### Added
+- **Customizable Window Background Colors (`surface_color` + `set_app_surface`)**:
+  - Extended Appearance settings with **Window Background (`窗口背景色`)**, providing 7 Light/Dark surface presets (`Default`, `Warm Paper`, `Glacier Mist`, `Sage Leaf`, `Soft Lavender`, `Rose Quartz`, `Deep Slate`) plus a custom `#RRGGBB` color picker (`applySurfaceTokens`).
+  - Derived harmonious sidebar, main canvas, card surface, glass pill, drawer, and border tokens with automatic luminance-based text contrast (`relativeLuminance < 0.34`), persisted in `workspace.json` (`surface_color`) and synced across Console & Stream Control Center windows via `fastdesk-surface-changed`.
+- **Live Bilingual Chinese / English Switching (`language` + `set_app_language` + `i18n.ts`)**:
+  - Added instant `中文` / `English` language toggle in **Settings → Appearance**, persisted in `workspace.json` (`language`) and synchronized across all open windows (`fastdesk-language-changed`).
+  - Localized the entire desktop Console (`ConsoleView.tsx`), Stream Control Center (`OrbView.tsx`), theme swatches (`theme.ts`), and backend diagnostic/route/display strings (`localizeBackendText`).
+
 ## [0.3.5] - 2026-12-10
 
 ### Added

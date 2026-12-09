@@ -280,6 +280,12 @@ pub struct WorkspaceConfig {
     /// Personalized UI accent preset ID (`"blue"`, `"indigo"`, etc.) or `#RRGGBB` hex.
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
+    /// Personalized window surface/background preset ID (`"default"`, `"paper"`, `"mist"`, `"sage"`, `"lavender"`, `"blush"`, `"obsidian"`) or `#RRGGBB` hex.
+    #[serde(default = "default_surface_color")]
+    pub surface_color: String,
+    /// Preferred desktop UI language (`"zh-CN"` or `"en"`).
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for WorkspaceConfig {
@@ -311,12 +317,22 @@ impl Default for WorkspaceConfig {
             fec_group_size: default_fec_group_size(),
             vfr_enabled: false,
             accent_color: default_accent_color(),
+            surface_color: default_surface_color(),
+            language: default_language(),
         }
     }
 }
 
 fn default_accent_color() -> String {
     "blue".into()
+}
+
+fn default_surface_color() -> String {
+    "default".into()
+}
+
+fn default_language() -> String {
+    "zh-CN".into()
 }
 
 fn default_auto_string() -> String {
@@ -627,6 +643,8 @@ mod tests {
         assert!(!ws.vfr_enabled);
         assert!(ws.peer_aliases.is_empty());
         assert_eq!(ws.accent_color, "blue");
+        assert_eq!(ws.surface_color, "default");
+        assert_eq!(ws.language, "zh-CN");
 
         let ws_alias: WorkspaceConfig = serde_json::from_str(
             r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,

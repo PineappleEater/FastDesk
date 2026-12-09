@@ -3,13 +3,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ConsoleView from "./ConsoleView";
 import OrbView from "./OrbView";
-import type { ThemeMode, WorkspaceConfig } from "./types";
+import type { AppLang, ThemeMode, WorkspaceConfig } from "./types";
 import {
   applyAccentTokens,
+  applySurfaceTokens,
   loadSavedAccent,
+  loadSavedSurface,
   normalizeAccent,
+  normalizeSurface,
   saveAccentLocal,
+  saveSurfaceLocal,
 } from "./theme";
+import {
+  I18nProvider,
+  loadSavedLanguage,
+  normalizeLanguage,
+  saveLanguageLocal,
+} from "./i18n";
 
 const THEME_STORAGE_KEY = "fastdesk_theme";
 
@@ -45,6 +55,8 @@ export default function App() {
     resolveTheme(loadSavedTheme())
   );
   const [accentColor, setAccentColor] = useState<string>(loadSavedAccent);
+  const [surfaceColor, setSurfaceColor] = useState<string>(loadSavedSurface);
+  const [language, setLanguage] = useState<AppLang>(loadSavedLanguage);
 
   useEffect(() => {
     invoke<string>("local_os")
@@ -93,7 +105,15 @@ export default function App() {
     applyAccentTokens(accentColor, resolvedTheme);
   }, [accentColor, resolvedTheme]);
 
-  // Sync theme & accent on startup and subscribe across main/orb windows
+  useEffect(() => {
+    applySurfaceTokens(surfaceColor, resolvedTheme);
+  }, [surfaceColor, resolvedTheme]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  // Sync theme, accent, surface & language on startup and subscribe across main/orb windows
   useEffect(() => {
     if (!isOrb) {
       invoke("set_app_theme", { theme: themeMode }).catch(() => {});
@@ -103,6 +123,14 @@ export default function App() {
         if (cfg?.accent_color) {
           const norm = saveAccentLocal(cfg.accent_color);
           setAccentColor(norm);
+        }
+        if (cfg?.surface_color) {
+          const norm = saveSurfaceLocal(cfg.surface_color);
+          setSurfaceColor(norm);
+        }
+        if (cfg?.language) {
+          const norm = saveLanguageLocal(cfg.language);
+          setLanguage(norm);
         }
       })
       .catch(() => {});
@@ -117,9 +145,19 @@ export default function App() {
       const norm = saveAccentLocal(ev.payload);
       setAccentColor(norm);
     });
+    const unlistenSurfacePromise = listen<string>("fastdesk-surface-changed", (ev) => {
+      const norm = saveSurfaceLocal(ev.payload);
+      setSurfaceColor(norm);
+    });
+    const unlistenLangPromise = listen<string>("fastdesk-language-changed", (ev) => {
+      const norm = saveLanguageLocal(ev.payload);
+      setLanguage(norm);
+    });
     return () => {
       unlistenThemePromise.then((u) => u()).catch(() => {});
       unlistenAccentPromise.then((u) => u()).catch(() => {});
+      unlistenSurfacePromise.then((u) => u()).catch(() => {});
+      unlistenLangPromise.then((u) => u()).catch(() => {});
     };
   }, [isOrb]);
 
@@ -144,16 +182,46 @@ export default function App() {
       .catch(() => {});
   }
 
-  return isOrb ? (
-    <OrbView />
-  ) : (
-    <ConsoleView
-      localOs={localOs}
-      themeMode={themeMode}
-      resolvedTheme={resolvedTheme}
-      onChangeTheme={handleChangeTheme}
-      accentColor={accentColor}
-      onChangeAccent={handleChangeAccent}
-    />
+  function handleChangeSurface(next: string) {
+    const norm = saveSurfaceLocal(normalizeSurface(next));
+    setSurfaceColor(norm);
+    invoke<string>("set_app_surface", { surface: norm })
+      .then((saved) => {
+        const clean = saveSurfaceLocal(saved);
+        setSurfaceColor(clean);
+      })
+      .catch(() => {});
+  }
+
+  function handleChangeLanguage(next: AppLang) {
+    const norm = saveLanguageLocal(normalizeLanguage(next));
+    setLanguage(norm);
+    invoke<string>("set_app_language", { language: norm })
+      .then((saved) => {
+        const clean = saveLanguageLocal(saved);
+        setLanguage(clean);
+      })
+      .catch(() => {});
+  }
+
+  return (
+    <I18nProvider lang={language}>
+      {isOrb ? (
+        <OrbView />
+      ) : (
+        <ConsoleView
+          localOs={localOs}
+          themeMode={themeMode}
+          resolvedTheme={resolvedTheme}
+          onChangeTheme={handleChangeTheme}
+          accentColor={accentColor}
+          onChangeAccent={handleChangeAccent}
+          surfaceColor={surfaceColor}
+          onChangeSurface={handleChangeSurface}
+          language={language}
+          onChangeLanguage={handleChangeLanguage}
+        />
+      )}
+    </I18nProvider>
   );
 }

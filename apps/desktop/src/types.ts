@@ -3,6 +3,7 @@ export type QualityPreset = "true_color_office" | "smooth_low_bandwidth" | "low_
 export type MouseMode = "free_absolute" | "locked_relative";
 export type KeymapMode = "office_smart" | "passthrough";
 export type ThemeMode = "system" | "light" | "dark";
+export type AppLang = "zh-CN" | "en";
 export type ScaleMode = "fit" | "actual" | "fill";
 export type RouteKind =
   | "auto"
@@ -122,6 +123,8 @@ export interface WorkspaceConfig {
   fec_group_size?: number;
   vfr_enabled?: boolean;
   accent_color?: string;
+  surface_color?: string;
+  language?: AppLang | string;
 }
 
 export interface PassphraseStrength {
@@ -173,6 +176,8 @@ export interface StreamConfig {
   fec_group_size?: number;
   vfr_enabled?: boolean;
   accent_color?: string;
+  surface_color?: string;
+  language?: AppLang | string;
 }
 
 export interface RemoteDisplayInfo {
@@ -240,6 +245,8 @@ export interface StreamTelemetry {
   fec_group_size?: number;
   vfr_enabled?: boolean;
   accent_color?: string;
+  surface_color?: string;
+  language?: AppLang | string;
 }
 
 export interface RemoteFileEntry {

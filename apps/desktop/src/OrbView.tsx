@@ -39,6 +39,7 @@ import type {
   WorkspaceConfig,
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
+import { useI18n } from "./i18n";
 
 type SubmenuKey =
   | null
@@ -70,15 +71,15 @@ function hidesPhysicalDisplays(mode: DisplayMode): boolean {
   return mode === "super_screen" || mode === "physical_privacy";
 }
 
-function displayModeLabel(mode: DisplayMode): string {
+function displayModeLabel(mode: DisplayMode, isEn = false): string {
   switch (mode) {
     case "super_screen":
-      return "超级屏";
+      return isEn ? "Super Screen" : "超级屏";
     case "virtual_extended":
-      return "虚拟扩展屏";
+      return isEn ? "Extended Virtual" : "虚拟扩展屏";
     case "physical":
     case "physical_privacy":
-      return "物理屏";
+      return isEn ? "Physical" : "物理屏";
   }
 }
 
@@ -106,6 +107,7 @@ function SignalBarsIcon({ relay = false }: { relay?: boolean }) {
 }
 
 export default function OrbView() {
+  const { isEn, tr, loc } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
@@ -130,7 +132,6 @@ export default function OrbView() {
   const [shieldLockedPulse, setShieldLockedPulse] = useState(false);
 
   const [displayMode, setDisplayMode] = useState<DisplayMode>("super_screen");
-  const [screenLabel, setScreenLabel] = useState("超级屏");
   const [resKey, setResKey] = useState<string>("2560x1600");
   const [dpiPct, setDpiPct] = useState<number>(150);
   const [dpiAvailable, setDpiAvailable] = useState<number[]>([
@@ -286,7 +287,7 @@ export default function OrbView() {
     if (!menuOpenRef.current) {
       await syncOverlayBounds(false, false);
     }
-    flashNotice(`正在预热并切换至 ${label || kind}...`);
+    flashNotice(tr(`正在预热并切换至 ${loc(label || kind)}...`, `Switching to ${loc(label || kind)}...`));
     try {
       const res = await invoke<{
         route_label: string;
@@ -301,20 +302,21 @@ export default function OrbView() {
         res?.bitrate_kbps && res.bitrate_kbps > 0
           ? ` · ${Math.round(res.bitrate_kbps / 1000)}M`
           : "";
+      const rl = loc(res?.route_label || label || kind);
       flashNotice(
         res?.seamless
-          ? `已无感切换至 ${res.route_label}${rttTxt}`
-          : `已平滑切换至 ${res?.route_label || label || kind}${rttTxt}${mbpsTxt}`
+          ? tr(`已无感切换至 ${rl}${rttTxt}`, `Seamlessly switched to ${rl}${rttTxt}`)
+          : tr(`已平滑切换至 ${rl}${rttTxt}${mbpsTxt}`, `Switched to ${rl}${rttTxt}${mbpsTxt}`)
       );
       refreshSessionRoutes(false);
     } catch (e) {
       const msg = String(e);
       if (msg.includes("当前已在使用该链路")) {
         setActiveRouteKind(kind);
-        flashNotice(`当前已处于 ${label || kind}`);
+        flashNotice(tr(`当前已处于 ${loc(label || kind)}`, `Already on ${loc(label || kind)}`));
         refreshSessionRoutes(false);
       } else {
-        flashNotice(`切换失败（原链路保持）：${msg}`);
+        flashNotice(tr(`切换失败（原链路保持）：${msg}`, `Switch failed (kept current): ${msg}`));
       }
     } finally {
       setSwitchingRoute(null);
@@ -331,14 +333,14 @@ export default function OrbView() {
       } else {
         flashNotice(
           enabled
-            ? "已开启：发现更优链路时自动热切换"
-            : "已关闭自动切换：发现更优链路时弹出提示"
+            ? tr("已开启：发现更优链路时自动热切换", "Auto-upgrade enabled for faster routes")
+            : tr("已关闭自动切换：发现更优链路时弹出提示", "Auto-upgrade off: will prompt instead")
         );
       }
     } catch (e) {
       clearPending("route");
       setAutoSwitchBetter(!enabled);
-      flashNotice(`设置失败: ${String(e)}`);
+      flashNotice(tr(`设置失败: ${String(e)}`, `Update failed: ${String(e)}`));
     }
   }
 
@@ -438,7 +440,6 @@ export default function OrbView() {
             setDisplayMode(effMode);
             setPrivacyScreen(res.privacy_screen);
             setVirtualDisplay(res.virtual_display);
-            setScreenLabel(displayModeLabel(effMode));
             if (res.target_fps > 0) setFps(res.target_fps);
           }
           if (!isPending("window")) {
@@ -613,10 +614,11 @@ export default function OrbView() {
       }
       if (info.auto_triggered) {
         const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms}ms)` : "";
+        const rl = loc(info.route_label);
         flashNotice(
           info.seamless
-            ? `已无感升级至 ${info.route_label}${rttTxt}`
-            : `已自动切换至 ${info.route_label}${rttTxt}`
+            ? tr(`已无感升级至 ${rl}${rttTxt}`, `Upgraded route to ${rl}${rttTxt}`)
+            : tr(`已自动切换至 ${rl}${rttTxt}`, `Switched route to ${rl}${rttTxt}`)
         );
       }
       refreshSessionRoutes(false);
@@ -659,9 +661,9 @@ export default function OrbView() {
         const p = ev.payload;
         if (!p) return;
         if (p.phase === "unlocking") {
-          flashNotice("正在免密解锁...");
+          flashNotice(tr("正在免密解锁...", "Unlocking remote session..."));
         } else if (!p.ok) {
-          flashNotice("自动解锁未成功，请手动输入或核对密码");
+          flashNotice(tr("自动解锁未成功，请手动输入或核对密码", "Auto-unlock failed; check password"));
         } else {
           setNotice("");
         }
@@ -741,7 +743,7 @@ export default function OrbView() {
           e.preventDefault();
           const target = list[idx];
           if (target && target.id !== tel.active_display_id) {
-            handleSwitchDisplay(target.id, target.name || `屏 ${idx + 1}`);
+            handleSwitchDisplay(target.id, target.name || tr(`屏 ${idx + 1}`, `Display ${idx + 1}`));
           }
         }
       }
@@ -1012,7 +1014,7 @@ export default function OrbView() {
       setMouseMode(prev.mouseMode);
       setKeymapMode(prev.keymapMode);
       setHideLocalCursor(prev.hideLocalCursor);
-      flashNotice(`设置失败: ${String(e)}`);
+      flashNotice(tr(`设置失败: ${String(e)}`, `Update failed: ${String(e)}`));
     }
   }
 
@@ -1073,7 +1075,7 @@ export default function OrbView() {
       setFsPinTopbar(prev.fsPinTopbar);
       setHostMuted(prev.hostMuted);
       setAutoLock(prev.autoLock);
-      flashNotice(`操作失败: ${String(e)}`);
+      flashNotice(tr(`操作失败: ${String(e)}`, `Action failed: ${String(e)}`));
     }
   }
 
@@ -1099,7 +1101,6 @@ export default function OrbView() {
       virtualDisplay,
       privacyScreen,
       displayMode,
-      screenLabel,
       fecGroupSize,
       preferredCodec,
       chromaProfile,
@@ -1142,7 +1143,6 @@ export default function OrbView() {
     setDisplayMode(targetMode);
     setVirtualDisplay(targetVirt);
     setPrivacyScreen(targetPriv);
-    setScreenLabel(displayModeLabel(targetMode));
     setFecGroupSize(targetFec);
     setPreferredCodec(targetCodec);
     setChromaProfile(targetChromaProfile);
@@ -1203,7 +1203,6 @@ export default function OrbView() {
       setDisplayMode(appliedMode);
       setVirtualDisplay(usesVirtualDisplay(appliedMode));
       setPrivacyScreen(hidesPhysicalDisplays(appliedMode));
-      setScreenLabel(displayModeLabel(appliedMode));
       if (typeof result?.fec_group_size === "number") {
         setFecGroupSize(result.fec_group_size);
       }
@@ -1225,38 +1224,50 @@ export default function OrbView() {
         refreshRemoteDpi();
       }
       if (result?.requires_reconnect === true) {
-        flashNotice("已保存，重连后生效");
+        flashNotice(tr("已保存，重连后生效", "Saved, applies on reconnect"));
       } else if (patch.fecGroupSizeVal !== undefined) {
         const fecLbl =
           targetFec === 0
-            ? "关闭"
+            ? tr("关闭", "Off")
             : targetFec === 8
-            ? "轻度"
+            ? tr("轻度", "Light")
             : targetFec === 2
-            ? "强"
-            : "均衡";
-        flashNotice(`抗丢包 FEC：${fecLbl}`);
+            ? tr("强", "Strong")
+            : tr("均衡", "Balanced");
+        flashNotice(tr(`抗丢包 FEC：${fecLbl}`, `FEC: ${fecLbl}`));
       } else if (patch.vfrEnabledVal !== undefined) {
-        flashNotice(targetVfr ? "已开启静止降帧 (VFR)" : "已关闭静止降帧 (VFR)");
+        flashNotice(
+          targetVfr
+            ? tr("已开启静止降帧 (VFR)", "Idle VFR enabled")
+            : tr("已关闭静止降帧 (VFR)", "Idle VFR disabled")
+        );
       } else if (
         patch.preferredCodecVal !== undefined ||
         patch.chromaProfileVal !== undefined ||
         patch.colorFullRangeVal !== undefined
       ) {
-        flashNotice("编解码偏好已更新");
+        flashNotice(tr("编解码偏好已更新", "Codec preferences updated"));
       } else if (patch.displayModeVal) {
         if (appliedMode === "physical_privacy" && prev.displayMode === "physical") {
-          flashNotice("已开启远端物理屏防窥黑幕");
+          flashNotice(tr("已开启远端物理屏防窥黑幕", "Privacy blackout enabled"));
         } else if (appliedMode === "physical" && prev.displayMode === "physical_privacy") {
-          flashNotice("已关闭远端防窥黑幕（物理屏亮屏）");
+          flashNotice(tr("已关闭远端防窥黑幕（物理屏亮屏）", "Privacy blackout off (screen lit)"));
         } else if (appliedMode === "physical_privacy") {
-          flashNotice("已切换至 物理屏（防窥黑幕已开启）");
+          flashNotice(tr("已切换至 物理屏（防窥黑幕已开启）", "Switched to Physical (Privacy on)"));
         } else {
-          flashNotice(`已切换至 ${displayModeLabel(appliedMode)}`);
+          flashNotice(
+            tr(
+              `已切换至 ${displayModeLabel(appliedMode, false)}`,
+              `Switched to ${displayModeLabel(appliedMode, true)}`
+            )
+          );
         }
       } else {
         flashNotice(
-          `已切换 ${targetRes === "match" ? "匹配本机" : targetRes} · ${targetFps}Hz`
+          tr(
+            `已切换 ${targetRes === "match" ? "匹配本机" : targetRes} · ${targetFps}Hz`,
+            `Applied ${targetRes === "match" ? "Match Host" : targetRes} · ${targetFps}Hz`
+          )
         );
       }
     } catch (e) {
@@ -1269,13 +1280,12 @@ export default function OrbView() {
       setDisplayMode(prev.displayMode);
       setVirtualDisplay(prev.virtualDisplay);
       setPrivacyScreen(prev.privacyScreen);
-      setScreenLabel(prev.screenLabel);
       setFecGroupSize(prev.fecGroupSize);
       setPreferredCodec(prev.preferredCodec);
       setChromaProfile(prev.chromaProfile);
       setColorFullRange(prev.colorFullRange);
       setVfrEnabled(prev.vfrEnabled);
-      flashNotice(`切换失败: ${String(e)}`);
+      flashNotice(tr(`切换失败: ${String(e)}`, `Apply failed: ${String(e)}`));
     } finally {
       setReconfiguring(false);
     }
@@ -1291,7 +1301,7 @@ export default function OrbView() {
     } catch (e) {
       clearPending("activeDisplay");
       setOptimisticDisplayId(null);
-      flashNotice(`切换显示器失败: ${String(e)}`);
+      flashNotice(tr(`切换显示器失败: ${String(e)}`, `Display switch failed: ${String(e)}`));
     } finally {
       setSwitchingDisplayId(null);
     }
@@ -1302,15 +1312,16 @@ export default function OrbView() {
     const alreadyOpen = (tel?.open_aux_display_ids ?? []).includes(displayId);
     setOpeningAuxId(displayId);
     try {
+      const dispTxt = loc(label || displayId);
       if (alreadyOpen) {
         await invoke("close_aux_display_window", { displayId });
-        flashNotice(`已关闭独立窗口 · ${label || displayId}`);
+        flashNotice(tr(`已关闭独立窗口 · ${dispTxt}`, `Closed window · ${dispTxt}`));
       } else {
         await invoke("open_aux_display_window", { displayId });
-        flashNotice(`已在新窗口同步打开 · ${label || displayId}`);
+        flashNotice(tr(`已在新窗口同步打开 · ${dispTxt}`, `Opened in new window · ${dispTxt}`));
       }
     } catch (e) {
-      flashNotice(`独立窗口操作失败: ${String(e)}`);
+      flashNotice(tr(`独立窗口操作失败: ${String(e)}`, `Window action failed: ${String(e)}`));
     } finally {
       setOpeningAuxId(null);
     }
@@ -1324,17 +1335,22 @@ export default function OrbView() {
     if (togglingDisplayId || reconfiguring) return;
     setTogglingDisplayId(displayId);
     markPending("display", 3500);
+    const dispTxt = loc(label || displayId);
     try {
       await invoke("set_remote_display_enabled", { displayId, enabled });
       markPending("display", 800);
       flashNotice(
         enabled
-          ? `已开启显示器 · ${label || displayId}`
-          : `已关闭显示器 · ${label || displayId}`
+          ? tr(`已开启显示器 · ${dispTxt}`, `Enabled display · ${dispTxt}`)
+          : tr(`已关闭显示器 · ${dispTxt}`, `Disabled display · ${dispTxt}`)
       );
     } catch (e) {
       clearPending("display");
-      flashNotice(`${enabled ? "开启" : "关闭"}失败: ${String(e)}`);
+      flashNotice(
+        enabled
+          ? tr(`开启失败: ${String(e)}`, `Enable failed: ${String(e)}`)
+          : tr(`关闭失败: ${String(e)}`, `Disable failed: ${String(e)}`)
+      );
     } finally {
       setTogglingDisplayId(null);
     }
@@ -1349,10 +1365,10 @@ export default function OrbView() {
         { percent }
       );
       if (res?.percent) setDpiPct(res.percent);
-      flashNotice(`远端缩放已设为 ${percent}%`);
+      flashNotice(tr(`远端缩放已设为 ${percent}%`, `Remote scale set to ${percent}%`));
     } catch (e) {
       setDpiPct(prev);
-      flashNotice(`缩放修改失败: ${String(e)}`);
+      flashNotice(tr(`缩放修改失败: ${String(e)}`, `Scale update failed: ${String(e)}`));
     }
   }
 
@@ -1424,6 +1440,7 @@ export default function OrbView() {
     isSuperMode ||
     (isPhysicalMode && displayMode === "physical_privacy") ||
     (!canVirtualDisplay && privacyScreen);
+  const screenLabel = displayModeLabel(displayMode, isEn);
   const activeResDisplay =
     tel?.width && tel?.height ? `${tel.width}×${tel.height}` : resKey;
   const isRelayLink = tel?.link_mode === "relay" || activeRouteKind === "p2p_relay";
@@ -1431,24 +1448,24 @@ export default function OrbView() {
     const rk = tel?.active_route_kind || activeRouteKind;
     const lm = tel?.link_mode || "";
     if (rk === "lan_direct") {
-      return "局域网";
+      return tr("局域网", "LAN");
     }
     if (rk === "p2p_direct") {
-      if (lm === "relay") return "加密中继";
-      if (lm === "lan") return "局域网";
-      return "P2P 直连";
+      if (lm === "relay") return tr("加密中继", "Relay");
+      if (lm === "lan") return tr("局域网", "LAN");
+      return tr("P2P 直连", "P2P Direct");
     }
     if (rk === "tailscale") {
-      if (lm === "relay") return "Tailscale 中继";
+      if (lm === "relay") return tr("Tailscale 中继", "Tailscale Relay");
       return "Tailscale";
     }
     if (rk === "p2p_relay" || lm === "relay") {
-      return "加密中继";
+      return tr("加密中继", "Relay");
     }
     if (tel?.active_route_label && tel.active_route_label.trim().length > 0) {
-      return tel.active_route_label.trim();
+      return loc(tel.active_route_label.trim());
     }
-    return lm === "lan" ? "局域网" : "P2P 直连";
+    return lm === "lan" ? tr("局域网", "LAN") : tr("P2P 直连", "P2P Direct");
   })();
   const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms}ms` : "--ms";
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
@@ -1527,7 +1544,7 @@ export default function OrbView() {
         {!isCoreEngine && (
           <span
             className="topbar-link-pill fd-mono"
-            title="Apollo 兼容内核"
+            title={tr("Apollo 兼容内核", "Apollo Compatible Engine")}
           >
             Apollo
           </span>
@@ -1541,8 +1558,8 @@ export default function OrbView() {
             }`}
             title={
               isWindowsHost
-                ? "调整远端分辨率、缩放百分比与输出屏"
-                : "调整远端显示分辨率"
+                ? tr("调整远端分辨率、缩放百分比与输出屏", "Adjust resolution, DPI scaling & display mode")
+                : tr("调整远端显示分辨率", "Adjust remote display resolution")
             }
             onClick={() =>
               menuOpen && submenu === "screen"
@@ -1574,25 +1591,30 @@ export default function OrbView() {
               ? remoteDisplays.findIndex((d) => d.id === popTarget.id)
               : -1;
             const popTargetLabel = popTarget
-              ? popTarget.name || `显示器 ${popTargetIdx + 1}`
-              : "另一屏幕";
+              ? loc(popTarget.name) || tr(`显示器 ${popTargetIdx + 1}`, `Display ${popTargetIdx + 1}`)
+              : tr("另一屏幕", "Other Display");
             return (
               <div className="topbar-mon-strip">
                 <LiquidTabs
                   size="xs"
                   className="topbar-mon-lg-tabs"
-                  ariaLabel="远端显示器切换"
+                  ariaLabel={tr("远端显示器切换", "Switch Remote Display")}
                   activeId={activeDisplayId}
                   items={shownDisplays.map((disp, idx) => {
-                    const shortLbl = disp.is_virtual ? "虚拟" : `屏${idx + 1}`;
-                    const fullLbl = disp.name || `显示器 ${idx + 1}`;
+                    const shortLbl = disp.is_virtual
+                      ? tr("虚拟", "Virt")
+                      : tr(`屏${idx + 1}`, `D${idx + 1}`);
+                    const fullLbl = loc(disp.name) || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`);
                     const shortcutHint = isMacClient
                       ? `⌃⌘${idx + 1}`
                       : `Ctrl+Alt+${idx + 1}`;
                     return {
                       id: disp.id,
                       label: shortLbl,
-                      title: `${fullLbl} (${disp.width}×${disp.height}) · 切换快捷键 ${shortcutHint}`,
+                      title: tr(
+                        `${fullLbl} (${disp.width}×${disp.height}) · 切换快捷键 ${shortcutHint}`,
+                        `${fullLbl} (${disp.width}×${disp.height}) · Shortcut ${shortcutHint}`
+                      ),
                       disabled: Boolean(switchingDisplayId) || reconfiguring,
                     };
                   })}
@@ -1600,7 +1622,10 @@ export default function OrbView() {
                     if (id === activeDisplayId) return;
                     const idx = shownDisplays.findIndex((d) => d.id === id);
                     const disp = shownDisplays[idx];
-                    handleSwitchDisplay(id, disp?.name || `显示器 ${idx + 1}`);
+                    handleSwitchDisplay(
+                      id,
+                      (disp?.name ? loc(disp.name) : "") || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`)
+                    );
                   }}
                 />
                 {popTarget && (
@@ -1610,8 +1635,8 @@ export default function OrbView() {
                     disabled={Boolean(openingAuxId)}
                     title={
                       hasAuxOpen
-                        ? `关闭 ${popTargetLabel} 的独立同步窗口`
-                        : `在新窗口同时打开 ${popTargetLabel}（双窗口看多屏）`
+                        ? tr(`关闭 ${popTargetLabel} 的独立同步窗口`, `Close separate window for ${popTargetLabel}`)
+                        : tr(`在新窗口同时打开 ${popTargetLabel}（双窗口看多屏）`, `Open ${popTargetLabel} in a second window`)
                     }
                     onClick={() => handleToggleAuxWindow(popTarget.id, popTargetLabel)}
                   >
@@ -1626,10 +1651,10 @@ export default function OrbView() {
             <button
               className="topbar-link-pill readonly"
               style={{ border: "none", cursor: "pointer" }}
-              title="点击关闭只读模式"
+              title={tr("点击关闭只读模式", "Click to exit View Only mode")}
               onClick={() => pushWindowOptions({ readOnly: false })}
             >
-              只读
+              {tr("只读", "View Only")}
             </button>
           )}
         </div>
@@ -1638,9 +1663,9 @@ export default function OrbView() {
           {notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {switchingRoute
-                ? "正在后台预热并切换链路..."
+                ? tr("正在后台预热并切换链路...", "Prewarming & switching route...")
                 : reconfiguring
-                ? "正在重协商画面..."
+                ? tr("正在重协商画面...", "Reconfiguring stream...")
                 : notice || tel?.last_shortcut}
             </span>
           ) : (
@@ -1648,7 +1673,7 @@ export default function OrbView() {
               className={`topbar-status-mid topbar-route-trigger ${
                 isRelayLink ? "relay" : ""
               } ${menuOpen && submenu === "network" ? "active" : ""}`}
-              title="点击查看全部链路延迟并实时切换"
+              title={tr("点击查看全部链路延迟并实时切换", "View all route latencies and switch live")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() =>
                 menuOpen && submenu === "network"
@@ -1674,16 +1699,16 @@ export default function OrbView() {
               } ${shieldLockedPulse ? "shield-pulse" : ""}`}
               title={
                 isSuperMode
-                  ? "超级屏已自带远端物理屏防窥熄灭"
+                  ? tr("超级屏已自带远端物理屏防窥熄灭", "Super Screen dims host physical monitors automatically")
                   : isPhysicalMode
                   ? displayMode === "physical_privacy"
-                    ? "物理屏防窥黑幕已开启（点击恢复远端屏幕亮屏）"
-                    : "点击开启远端物理屏防窥黑幕"
+                    ? tr("物理屏防窥黑幕已开启（点击恢复远端屏幕亮屏）", "Privacy blackout active (click to wake host screens)")
+                    : tr("点击开启远端物理屏防窥黑幕", "Enable host privacy blackout")
                   : isVirtualExtMode
-                  ? "虚拟扩展屏下物理屏保持亮屏（点击切换至超级屏并开启防窥）"
+                  ? tr("虚拟扩展屏下物理屏保持亮屏（点击切换至超级屏并开启防窥）", "Physical monitors lit in Extended mode (click for Super Screen privacy)")
                   : privacyScreen
-                  ? "防窥隐私屏已开启"
-                  : "开启防窥隐私屏"
+                  ? tr("防窥隐私屏已开启", "Privacy screen active")
+                  : tr("开启防窥隐私屏", "Enable privacy screen")
               }
               onClick={() => {
                 if (isSuperMode) {
@@ -1713,7 +1738,7 @@ export default function OrbView() {
 
           <button
             className={`topbar-icon-btn ${muted ? "active" : ""}`}
-            title={muted ? "取消本地声音静音" : "静音远端输出声音"}
+            title={muted ? tr("取消本地声音静音", "Unmute local audio") : tr("静音远端输出声音", "Mute local audio")}
             onClick={() => pushStreamOptions({ audioMuted: !muted })}
           >
             {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
@@ -1722,7 +1747,7 @@ export default function OrbView() {
           {(tel?.mini_mode || miniMode) ? (
             <button
               className="topbar-icon-btn active"
-              title="退出小窗模式，恢复标准窗口"
+              title={tr("退出小窗模式，恢复标准窗口", "Exit mini mode")}
               onClick={() => pushWindowOptions({ miniMode: false })}
             >
               <Maximize2 size={14} />
@@ -1732,8 +1757,8 @@ export default function OrbView() {
               className="topbar-icon-btn"
               title={
                 isFs
-                  ? `退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
-                  : `进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`
+                  ? tr(`退出全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`, `Exit Fullscreen (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`)
+                  : tr(`进入全屏 (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`, `Enter Fullscreen (${isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"})`)
               }
               onClick={() => invoke("toggle_fullscreen")}
             >
@@ -1746,13 +1771,13 @@ export default function OrbView() {
             onClick={() => setControlCenter(!menuOpen)}
           >
             <SlidersHorizontal size={13} />
-            <span className="topbar-cc-label">控制中心</span>
+            <span className="topbar-cc-label">{tr("控制中心", "Controls")}</span>
           </button>
 
           {isFs && (
             <button
               className="topbar-icon-btn"
-              title="退出远控"
+              title={tr("退出远控", "Disconnect")}
               onClick={disconnect}
             >
               <X size={14} />
@@ -1799,16 +1824,16 @@ export default function OrbView() {
               <span className="route-upgrade-dot" />
               <div className="route-upgrade-copy">
                 <span className="route-upgrade-title">
-                  发现更优链路：
+                  {tr("发现更优链路：", "Faster Route Available: ")}
                   <strong>
-                    {betterRouteOffer.route_label}
+                    {loc(betterRouteOffer.route_label)}
                     {betterRouteOffer.rtt_ms != null
                       ? ` · ${betterRouteOffer.rtt_ms}ms`
                       : ""}
                   </strong>
                 </span>
                 <span className="route-upgrade-sub fd-mono">
-                  当前 {betterRouteOffer.current_label}
+                  {tr("当前", "Current")} {loc(betterRouteOffer.current_label)}
                   {betterRouteOffer.current_rtt_ms != null
                     ? ` ${betterRouteOffer.current_rtt_ms}ms`
                     : ""}
@@ -1827,19 +1852,19 @@ export default function OrbView() {
                 }
               >
                 <Zap size={11.5} />
-                <span>立即切换</span>
+                <span>{tr("立即切换", "Switch Now")}</span>
               </button>
               <button
                 className="route-upgrade-btn"
                 disabled={Boolean(switchingRoute)}
-                title="开启自动切换并立即升级到该链路"
+                title={tr("开启自动切换并立即升级到该链路", "Enable auto-upgrade and switch now")}
                 onClick={() => handleToggleAutoSwitch(true, betterRouteOffer)}
               >
-                <span>自动切换</span>
+                <span>{tr("自动切换", "Auto")}</span>
               </button>
               <button
                 className="route-upgrade-close"
-                title="本次会话暂不提示该链路"
+                title={tr("本次会话暂不提示该链路", "Dismiss for this session")}
                 onClick={dismissBetterRouteOffer}
               >
                 <X size={12.5} />
@@ -1876,7 +1901,7 @@ export default function OrbView() {
               >
                 <div className="cc-section-head-row">
                   <span className="cc-section-label" style={{ padding: 0 }}>
-                    网络链路
+                    {tr("网络链路", "Network Routes")}
                   </span>
                   <button
                     className="cc-inline-refresh"
@@ -1887,12 +1912,12 @@ export default function OrbView() {
                       size={11}
                       className={probingRoutes ? "fd-spin" : ""}
                     />
-                    <span>{probingRoutes ? "测速中" : "测速"}</span>
+                    <span>{probingRoutes ? tr("测速中", "Probing") : tr("测速", "Probe")}</span>
                   </button>
                 </div>
 
                 {sessionRoutes.length === 0 ? (
-                  <div className="cc-route-empty">正在检测可用链路...</div>
+                  <div className="cc-route-empty">{tr("正在检测可用链路...", "Probing available routes...")}</div>
                 ) : (
                   sessionRoutes.map((r) => {
                     const isCurrent = activeRouteKind === r.kind;
@@ -1922,19 +1947,19 @@ export default function OrbView() {
                             }`}
                           />
                           <div className="cc-route-copy">
-                            <span className="cc-route-name">{r.label}</span>
-                            <span className="cc-route-detail">{r.detail}</span>
+                            <span className="cc-route-name">{loc(r.label)}</span>
+                            <span className="cc-route-detail">{loc(r.detail)}</span>
                           </div>
                         </div>
                         <div className="cc-route-right">
                           <span className="fd-mono cc-route-rtt">
                             {isBusy
-                              ? "切换中"
+                              ? tr("切换中", "Switching")
                               : !r.available
-                              ? "不可用"
+                              ? tr("不可用", "N/A")
                               : r.rtt_ms != null
                               ? `${r.rtt_ms}ms`
-                              : "可用"}
+                              : tr("可用", "Ready")}
                           </span>
                           {isCurrent && <Check size={13.5} />}
                         </div>
@@ -1948,7 +1973,7 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => handleToggleAutoSwitch(!autoSwitchBetter)}
                 >
-                  <span>更优链路自动切换</span>
+                  <span>{tr("更优链路自动切换", "Auto Switch Better Route")}</span>
                   {autoSwitchBetter && <Check size={13.5} />}
                 </button>
               </div>
@@ -1967,7 +1992,7 @@ export default function OrbView() {
                   <>
                     <div className="cc-section-head-row">
                       <span className="cc-section-label" style={{ padding: 0 }}>
-                        显示器（{remoteDisplays.length} 屏）
+                        {tr(`显示器（${remoteDisplays.length} 屏）`, `Displays (${remoteDisplays.length})`)}
                       </span>
                       {canVirtualDisplay &&
                         displayMode !== "super_screen" &&
@@ -1976,7 +2001,7 @@ export default function OrbView() {
                             type="button"
                             className="cc-inline-refresh"
                             disabled={reconfiguring || Boolean(togglingDisplayId)}
-                            title="关闭多屏并切回单个超级屏"
+                            title={tr("关闭多屏并切回单个超级屏", "Collapse to single Super Screen")}
                             onClick={() => {
                               applyStreamReconfigure({
                                 displayModeVal: "super_screen",
@@ -1984,14 +2009,14 @@ export default function OrbView() {
                               setControlCenter(false);
                             }}
                           >
-                            <span>单超级屏</span>
+                            <span>{tr("单超级屏", "Single Virt")}</span>
                           </button>
                         )}
                     </div>
                     {remoteDisplays.map((disp, idx) => {
                       const isAct = disp.id === activeDisplayId;
                       const isAuxOpen = openAuxSet.has(disp.id);
-                      const dispTitle = disp.name || `显示器 ${idx + 1}`;
+                      const dispTitle = loc(disp.name) || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`);
                       const canDisable = isWindowsHost && remoteDisplays.length > 1;
                       const isToggling = togglingDisplayId === disp.id;
                       return (
@@ -2015,14 +2040,14 @@ export default function OrbView() {
                           >
                             <div className="cc-route-copy">
                               <span className="cc-route-name">
-                                {disp.is_virtual ? "虚拟" : `屏 ${idx + 1}`} ·{" "}
+                                {disp.is_virtual ? tr("虚拟", "Virt") : tr(`屏 ${idx + 1}`, `D${idx + 1}`)} ·{" "}
                                 {dispTitle}
-                                {disp.is_primary ? " (主)" : ""}
+                                {disp.is_primary ? tr(" (主)", " (Main)") : ""}
                               </span>
                               <span className="cc-route-detail fd-mono">
                                 {disp.width}×{disp.height}
                                 {disp.fps ? ` @${disp.fps}Hz` : ""}
-                                {isAct ? " · 当前" : ""}
+                                {isAct ? tr(" · 当前", " · Active") : ""}
                               </span>
                             </div>
                             {isAct && <Check size={13} />}
@@ -2037,8 +2062,8 @@ export default function OrbView() {
                                 }
                                 title={
                                   isAuxOpen
-                                    ? "关闭该屏的独立窗口"
-                                    : "在新窗口同时打开此屏幕"
+                                    ? tr("关闭该屏的独立窗口", "Close separate window")
+                                    : tr("在新窗口同时打开此屏幕", "Open in new window")
                                 }
                                 onClick={() => {
                                   handleToggleAuxWindow(disp.id, dispTitle);
@@ -2047,7 +2072,7 @@ export default function OrbView() {
                               >
                                 <AppWindow size={11.5} />
                                 {!canDisable && (
-                                  <span>{isAuxOpen ? "关窗" : "分窗"}</span>
+                                  <span>{isAuxOpen ? tr("关窗", "Close") : tr("分窗", "Popout")}</span>
                                 )}
                               </button>
                             )}
@@ -2056,13 +2081,13 @@ export default function OrbView() {
                                 type="button"
                                 className="cc-disp-pop-btn danger"
                                 disabled={Boolean(togglingDisplayId) || reconfiguring}
-                                title={`关闭显示器「${dispTitle}」`}
+                                title={tr(`关闭显示器「${dispTitle}」`, `Disable display "${dispTitle}"`)}
                                 onClick={() =>
                                   handleSetDisplayEnabled(disp.id, false, dispTitle)
                                 }
                               >
                                 <Power size={11} />
-                                <span>{isToggling ? "..." : "关闭"}</span>
+                                <span>{isToggling ? "..." : tr("关闭", "Off")}</span>
                               </button>
                             )}
                           </div>
@@ -2074,10 +2099,10 @@ export default function OrbView() {
                       inactiveDisplays.length > 0 && (
                         <>
                           <div className="cc-disp-subhead">
-                            已关闭（{inactiveDisplays.length}）
+                            {tr(`已关闭（${inactiveDisplays.length}）`, `Disabled (${inactiveDisplays.length})`)}
                           </div>
                           {inactiveDisplays.map((disp, idx) => {
-                            const dispTitle = disp.name || `显示器 ${idx + 1}`;
+                            const dispTitle = loc(disp.name) || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`);
                             const isToggling = togglingDisplayId === disp.id;
                             return (
                               <div
@@ -2090,7 +2115,9 @@ export default function OrbView() {
                                       {dispTitle}
                                     </span>
                                     <span className="cc-route-detail">
-                                      {disp.is_virtual ? "外部虚拟屏 · 已关闭" : "已关闭"}
+                                      {disp.is_virtual
+                                        ? tr("外部虚拟屏 · 已关闭", "Virtual Display · Off")
+                                        : tr("已关闭", "Disabled")}
                                     </span>
                                   </div>
                                 </div>
@@ -2101,13 +2128,13 @@ export default function OrbView() {
                                     disabled={
                                       Boolean(togglingDisplayId) || reconfiguring
                                     }
-                                    title={`重新开启显示器「${dispTitle}」`}
+                                    title={tr(`重新开启显示器「${dispTitle}」`, `Re-enable display "${dispTitle}"`)}
                                     onClick={() =>
                                       handleSetDisplayEnabled(disp.id, true, dispTitle)
                                     }
                                   >
                                     <Power size={11} />
-                                    <span>{isToggling ? "..." : "开启"}</span>
+                                    <span>{isToggling ? "..." : tr("开启", "On")}</span>
                                   </button>
                                 </div>
                               </div>
@@ -2121,7 +2148,7 @@ export default function OrbView() {
 
                 {canVirtualDisplay && (
                   <>
-                    <div className="cc-section-label">显示模式</div>
+                    <div className="cc-section-label">{tr("显示模式", "Display Mode")}</div>
                     <button
                       className={`cc-route-item ${
                         displayMode === "super_screen" ? "active" : ""
@@ -2135,9 +2162,9 @@ export default function OrbView() {
                       }}
                     >
                       <div className="cc-route-copy">
-                        <span className="cc-route-name">超级屏</span>
+                        <span className="cc-route-name">{tr("超级屏", "Super Screen")}</span>
                         <span className="cc-route-detail">
-                          独享虚拟屏 · 远端物理屏熄灭防窥
+                          {tr("独享虚拟屏 · 远端物理屏熄灭防窥", "Dedicated virtual display · Host privacy on")}
                         </span>
                       </div>
                       {displayMode === "super_screen" && <Check size={13.5} />}
@@ -2156,9 +2183,9 @@ export default function OrbView() {
                       }}
                     >
                       <div className="cc-route-copy">
-                        <span className="cc-route-name">物理屏</span>
+                        <span className="cc-route-name">{tr("物理屏", "Physical Display")}</span>
                         <span className="cc-route-detail">
-                          同步物理显示器 · 顶栏盾牌可开关防窥
+                          {tr("同步物理显示器 · 顶栏盾牌可开关防窥", "Mirror monitors · Shield toggles blackout")}
                         </span>
                       </div>
                       {isPhysicalMode && <Check size={13.5} />}
@@ -2169,7 +2196,7 @@ export default function OrbView() {
                       className="cc-more-toggle"
                       onClick={() => setMoreModesOpen((v) => !v)}
                     >
-                      <span>更多模式</span>
+                      <span>{tr("更多模式", "More Modes")}</span>
                       <ChevronDown
                         size={12.5}
                         className={`cc-more-chev ${moreModesOpen ? "open" : ""}`}
@@ -2192,9 +2219,9 @@ export default function OrbView() {
                           }}
                         >
                           <div className="cc-route-copy">
-                            <span className="cc-route-name">虚拟扩展屏</span>
+                            <span className="cc-route-name">{tr("虚拟扩展屏", "Extended Virtual")}</span>
                             <span className="cc-route-detail">
-                              物理屏亮屏 · 新增独立虚拟屏
+                              {tr("物理屏亮屏 · 新增独立虚拟屏", "Monitors lit · Extra virtual display")}
                             </span>
                           </div>
                           {displayMode === "virtual_extended" && <Check size={13.5} />}
@@ -2205,7 +2232,7 @@ export default function OrbView() {
                   </>
                 )}
 
-                <div className="cc-section-label">远端分辨率</div>
+                <div className="cc-section-label">{tr("远端分辨率", "Remote Resolution")}</div>
                 <button
                   className={`cc-item ${resKey === "match" ? "active" : ""}`}
                   disabled={reconfiguring}
@@ -2215,7 +2242,7 @@ export default function OrbView() {
                   }}
                 >
                   <span>
-                    匹配本机{" "}
+                    {tr("匹配本机", "Match Client")}{" "}
                     <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
                       {screenPx[0]}×{screenPx[1]}
                     </span>
@@ -2248,13 +2275,13 @@ export default function OrbView() {
                 {isWindowsHost && (
                   <>
                     <div className="cc-divider" />
-                    <div className="cc-section-label">系统缩放 (DPI)</div>
+                    <div className="cc-section-label">{tr("系统缩放 (DPI)", "System Scale (DPI)")}</div>
                     <div className="cc-lg-wrap">
                       <LiquidTabs
                         size="xs"
                         fullWidth
                         className="cc-lg-tabs fd-mono"
-                        ariaLabel="Windows DPI 缩放"
+                        ariaLabel={tr("Windows DPI 缩放", "Windows DPI Scale")}
                         activeId={String(dpiPct)}
                         items={scalePills.map((pct) => ({
                           id: String(pct),
@@ -2277,7 +2304,7 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="quality"
               >
-                <div className="cc-section-label">色彩采样</div>
+                <div className="cc-section-label">{tr("色彩采样", "Chroma Subsampling")}</div>
                 <button
                   className="cc-item"
                   onClick={() =>
@@ -2287,7 +2314,7 @@ export default function OrbView() {
                     })
                   }
                 >
-                  <span>4:4:4 原生锐利</span>
+                  <span>{tr("4:4:4 原生锐利", "4:4:4 Crisp Text")}</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
@@ -2299,20 +2326,20 @@ export default function OrbView() {
                     })
                   }
                 >
-                  <span>4:2:0 标准流畅</span>
+                  <span>{tr("4:2:0 标准流畅", "4:2:0 Smooth Video")}</span>
                   {!chroma444 && <Check size={13.5} />}
                 </button>
 
-                <div className="cc-section-label">色深位深</div>
+                <div className="cc-section-label">{tr("色深位深", "Bit Depth")}</div>
                 <div className="cc-lg-wrap">
                   <LiquidTabs
                     size="xs"
                     fullWidth
                     className="cc-lg-tabs"
-                    ariaLabel="色深位深"
+                    ariaLabel={tr("色深位深", "Color Bit Depth")}
                     activeId={activeBitDepth}
                     items={[
-                      { id: "auto", label: "自动", disabled: reconfiguring },
+                      { id: "auto", label: tr("自动", "Auto"), disabled: reconfiguring },
                       { id: "10", label: "10-bit", disabled: reconfiguring },
                       { id: "8", label: "8-bit", disabled: reconfiguring },
                     ]}
@@ -2329,13 +2356,13 @@ export default function OrbView() {
                 </div>
 
                 <div className="cc-divider" />
-                <div className="cc-section-label">刷新率 (Hz)</div>
+                <div className="cc-section-label">{tr("刷新率 (Hz)", "Refresh Rate (Hz)")}</div>
                 <div className="cc-lg-wrap">
                   <LiquidTabs
                     size="xs"
                     fullWidth
                     className="cc-lg-tabs fd-mono"
-                    ariaLabel="刷新率"
+                    ariaLabel={tr("刷新率", "Refresh Rate")}
                     activeId={String(fps)}
                     items={[30, 60, 90, 120, 144].map((hz) => ({
                       id: String(hz),
@@ -2348,10 +2375,10 @@ export default function OrbView() {
                 </div>
 
                 <div className="cc-divider" />
-                <div className="cc-section-label">码率上限</div>
+                <div className="cc-section-label">{tr("码率上限", "Max Bitrate")}</div>
                 <div className="cc-bitrate-grid fd-mono">
                   {[
-                    { id: 0, label: "自动" },
+                    { id: 0, label: tr("自动", "Auto") },
                     { id: 20000, label: "20M" },
                     { id: 40000, label: "40M" },
                     { id: 60000, label: "60M" },
@@ -2389,7 +2416,7 @@ export default function OrbView() {
                     }
                   }}
                 >
-                  <span>专业编解码</span>
+                  <span>{tr("专业编解码", "Pro Codec")}</span>
                   <span className="cc-pro-toggle-right">
                     <span className="cc-pro-tag fd-mono">{proCodecTag}</span>
                     <ChevronDown
@@ -2403,18 +2430,18 @@ export default function OrbView() {
                   <div className="cc-collapse-inner">
                     <div className="cc-pro-panel">
                       <div className="cc-pro-block">
-                        <span className="cc-pro-label">抗丢包 FEC</span>
+                        <span className="cc-pro-label">{tr("抗丢包 FEC", "FEC Protection")}</span>
                         <LiquidTabs
                           size="xs"
                           fullWidth
                           className="cc-lg-tabs"
-                          ariaLabel="抗丢包 FEC"
+                          ariaLabel={tr("抗丢包 FEC", "FEC Protection")}
                           activeId={String(fecGroupSize)}
                           items={[
-                            { id: "0", label: "关闭", disabled: reconfiguring },
-                            { id: "8", label: "轻度", disabled: reconfiguring },
-                            { id: "4", label: "均衡", disabled: reconfiguring },
-                            { id: "2", label: "强", disabled: reconfiguring },
+                            { id: "0", label: tr("关闭", "Off"), disabled: reconfiguring },
+                            { id: "8", label: tr("轻度", "Light"), disabled: reconfiguring },
+                            { id: "4", label: tr("均衡", "Bal"), disabled: reconfiguring },
+                            { id: "2", label: tr("强", "Strong"), disabled: reconfiguring },
                           ]}
                           onSelect={(id) =>
                             applyStreamReconfigure({ fecGroupSizeVal: Number(id) })
@@ -2423,7 +2450,7 @@ export default function OrbView() {
                       </div>
 
                       <div className="cc-pro-row">
-                        <span className="cc-pro-label">静止降帧 (VFR)</span>
+                        <span className="cc-pro-label">{tr("静止降帧 (VFR)", "Idle VFR")}</span>
                         <button
                           type="button"
                           className={`fd-switch cc-mini-switch ${
@@ -2437,15 +2464,15 @@ export default function OrbView() {
                       </div>
 
                       <div className="cc-pro-block">
-                        <span className="cc-pro-label">视频编码</span>
+                        <span className="cc-pro-label">{tr("视频编码", "Video Codec")}</span>
                         <LiquidTabs
                           size="xs"
                           fullWidth
                           className="cc-lg-tabs"
-                          ariaLabel="视频编码"
+                          ariaLabel={tr("视频编码", "Video Codec")}
                           activeId={preferredCodec}
                           items={[
-                            { id: "auto", label: "自动", disabled: reconfiguring },
+                            { id: "auto", label: tr("自动", "Auto"), disabled: reconfiguring },
                             { id: "hevc", label: "HEVC", disabled: reconfiguring },
                             { id: "h264", label: "H.264", disabled: reconfiguring },
                             { id: "av1", label: "AV1", disabled: reconfiguring },
@@ -2457,15 +2484,15 @@ export default function OrbView() {
                       </div>
 
                       <div className="cc-pro-row">
-                        <span className="cc-pro-label">色彩范围</span>
+                        <span className="cc-pro-label">{tr("色彩范围", "Color Range")}</span>
                         <LiquidTabs
                           size="xs"
                           className="cc-lg-tabs"
-                          ariaLabel="色彩范围"
+                          ariaLabel={tr("色彩范围", "Color Range")}
                           activeId={colorFullRange ? "full" : "limited"}
                           items={[
-                            { id: "full", label: "全范围", disabled: reconfiguring },
-                            { id: "limited", label: "标准", disabled: reconfiguring },
+                            { id: "full", label: tr("全范围", "Full"), disabled: reconfiguring },
+                            { id: "limited", label: tr("标准", "Limited"), disabled: reconfiguring },
                           ]}
                           onSelect={(id) =>
                             applyStreamReconfigure({
@@ -2489,18 +2516,18 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="window"
               >
-                <div className="cc-section-label">画面比例</div>
+                <div className="cc-section-label">{tr("画面比例", "Aspect Scaling")}</div>
                 <div className="cc-lg-wrap">
                   <LiquidTabs
                     size="sm"
                     fullWidth
                     className="cc-lg-tabs"
-                    ariaLabel="画面比例"
+                    ariaLabel={tr("画面比例", "Aspect Scaling")}
                     activeId={scaleMode}
                     items={[
-                      { id: "fit", label: "适应", title: "等比完整适应窗口" },
-                      { id: "actual", label: "原比例", title: "1:1 原始像素不缩放" },
-                      { id: "fill", label: "铺满", title: "铺满窗口裁剪黑边" },
+                      { id: "fit", label: tr("适应", "Fit"), title: tr("等比完整适应窗口", "Fit proportionally inside window") },
+                      { id: "actual", label: tr("原比例", "1:1"), title: tr("1:1 原始像素不缩放", "1:1 native pixel mapping") },
+                      { id: "fill", label: tr("铺满", "Fill"), title: tr("铺满窗口裁剪黑边", "Fill window cropping bars") },
                     ]}
                     onSelect={(id) =>
                       pushWindowOptions({ scaleMode: id as ScaleMode })
@@ -2509,14 +2536,14 @@ export default function OrbView() {
                 </div>
 
                 <div className="cc-divider" />
-                <div className="cc-section-label">窗口行为</div>
+                <div className="cc-section-label">{tr("窗口行为", "Window Behavior")}</div>
                 <button
                   className="cc-item"
                   onClick={() =>
                     pushWindowOptions({ fsPinTopbar: !fsPinTopbar })
                   }
                 >
-                  <span>全屏触顶显示顶栏</span>
+                  <span>{tr("全屏触顶显示顶栏", "Show Bar on Top Hover")}</span>
                   {!fsPinTopbar && <Check size={13.5} />}
                 </button>
                 <button
@@ -2525,14 +2552,14 @@ export default function OrbView() {
                     pushWindowOptions({ alwaysOnTop: !alwaysOnTop })
                   }
                 >
-                  <span>窗口置顶</span>
+                  <span>{tr("窗口置顶", "Always on Top")}</span>
                   {alwaysOnTop && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushWindowOptions({ miniMode: !miniMode })}
                 >
-                  <span>小窗模式</span>
+                  <span>{tr("小窗模式", "Mini Window")}</span>
                   {miniMode && <Check size={13.5} />}
                 </button>
                 {isMacClient && (
@@ -2541,12 +2568,12 @@ export default function OrbView() {
                       className="cc-item"
                       onClick={toggleShowHud}
                     >
-                      <span>性能浮窗 (HUD)</span>
+                      <span>{tr("性能浮窗 (HUD)", "Stats Overlay (HUD)")}</span>
                       {showHud && <Check size={13.5} />}
                     </button>
                     <div className={`cc-slider-row ${showHud ? "" : "dimmed"}`}>
                       <div className="cc-slider-head">
-                        <span>浮窗透明度</span>
+                        <span>{tr("浮窗透明度", "HUD Opacity")}</span>
                         <span className="cc-slider-val">{hudOpacity}%</span>
                       </div>
                       <input
@@ -2577,14 +2604,14 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => pushStreamOptions({ audioMuted: !muted })}
                 >
-                  <span>本地静音</span>
+                  <span>{tr("本地静音", "Mute Local Audio")}</span>
                   {muted && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushWindowOptions({ hostMuted: !hostMuted })}
                 >
-                  <span>远端静音</span>
+                  <span>{tr("远端静音", "Mute Host Audio")}</span>
                   {hostMuted && <Check size={13.5} />}
                 </button>
               </div>
@@ -2604,9 +2631,9 @@ export default function OrbView() {
                     className={`cc-item ${isSuperMode ? "steady" : ""}`}
                     title={
                       isSuperMode
-                        ? "超级屏已自带远端物理屏防窥熄灭"
+                        ? tr("超级屏已自带远端物理屏防窥熄灭", "Super Screen dims host monitors automatically")
                         : isPhysicalMode
-                        ? "开关远端物理屏防窥黑幕"
+                        ? tr("开关远端物理屏防窥黑幕", "Toggle host privacy blackout")
                         : undefined
                     }
                     onClick={() => {
@@ -2631,12 +2658,12 @@ export default function OrbView() {
                   >
                     <span>
                       {isSuperMode
-                        ? "防窥黑屏（超级屏常开）"
+                        ? tr("防窥黑屏（超级屏常开）", "Privacy Screen (Always On)")
                         : isPhysicalMode
-                        ? "物理屏防窥黑幕"
+                        ? tr("物理屏防窥黑幕", "Physical Privacy Blackout")
                         : isVirtualExtMode
-                        ? "防窥黑屏（切换超级屏）"
-                        : "远端屏幕防窥"}
+                        ? tr("防窥黑屏（切换超级屏）", "Privacy (Switch Super)")
+                        : tr("远端屏幕防窥", "Remote Privacy Screen")}
                     </span>
                     {shieldLit && <Check size={13.5} />}
                   </button>
@@ -2645,14 +2672,14 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => pushWindowOptions({ autoLock: !autoLock })}
                 >
-                  <span>断开自动锁屏</span>
+                  <span>{tr("断开自动锁屏", "Lock on Disconnect")}</span>
                   {autoLock && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"
                   onClick={() => pushWindowOptions({ readOnly: !readOnly })}
                 >
-                  <span>只读模式</span>
+                  <span>{tr("只读模式", "View Only Mode")}</span>
                   {readOnly && <Check size={13.5} />}
                 </button>
               </div>
@@ -2667,14 +2694,14 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="peripheral"
               >
-                <div className="cc-section-label">鼠标模式</div>
+                <div className="cc-section-label">{tr("鼠标模式", "Mouse Mode")}</div>
                 <button
                   className="cc-item"
                   onClick={() =>
                     pushStreamOptions({ mouseMode: "free_absolute" })
                   }
                 >
-                  <span>自由绝对鼠标</span>
+                  <span>{tr("自由绝对鼠标", "Free Absolute")}</span>
                   {mouseMode === "free_absolute" && <Check size={13.5} />}
                 </button>
                 <button
@@ -2683,7 +2710,7 @@ export default function OrbView() {
                     pushStreamOptions({ mouseMode: "locked_relative" })
                   }
                 >
-                  <span>相对锁定（3D 视角）</span>
+                  <span>{tr("相对锁定（3D 视角）", "Relative Lock (3D)")}</span>
                   {mouseMode === "locked_relative" && <Check size={13.5} />}
                 </button>
                 <button
@@ -2692,19 +2719,19 @@ export default function OrbView() {
                     pushStreamOptions({ hideLocalCursor: !hideLocalCursor })
                   }
                 >
-                  <span>隐藏本机指针</span>
+                  <span>{tr("隐藏本机指针", "Hide Local Cursor")}</span>
                   {hideLocalCursor && <Check size={13.5} />}
                 </button>
 
                 <div className="cc-divider" />
-                <div className="cc-section-label">快捷键映射</div>
+                <div className="cc-section-label">{tr("快捷键映射", "Key Mapping")}</div>
                 <button
                   className="cc-item"
                   onClick={() =>
                     pushStreamOptions({ keymapMode: "office_smart" })
                   }
                 >
-                  <span>办公智能 (Cmd↔Ctrl)</span>
+                  <span>{tr("办公智能 (Cmd↔Ctrl)", "Smart (Cmd↔Ctrl)")}</span>
                   {keymapMode === "office_smart" && <Check size={13.5} />}
                 </button>
                 <button
@@ -2713,7 +2740,7 @@ export default function OrbView() {
                     pushStreamOptions({ keymapMode: "passthrough" })
                   }
                 >
-                  <span>物理键位直通</span>
+                  <span>{tr("物理键位直通", "Raw Key Passthrough")}</span>
                   {keymapMode === "passthrough" && <Check size={13.5} />}
                 </button>
               </div>
@@ -2735,15 +2762,15 @@ export default function OrbView() {
                       setControlCenter(false);
                       try {
                         const msg = await invoke<string>("unlock_remote_desktop", {});
-                        flashNotice(`免密解锁成功：${msg}`);
+                        flashNotice(tr(`免密解锁成功：${msg}`, `Unlocked: ${loc(msg)}`));
                       } catch (e) {
-                        flashNotice(`解锁失败：${String(e)}`);
+                        flashNotice(tr(`解锁失败：${String(e)}`, `Unlock failed: ${String(e)}`));
                       }
                     }}
                   >
                     <span className="cc-item-left">
                       <KeyRound size={13.5} />
-                      <span>免密解锁</span>
+                      <span>{tr("免密解锁", "Auto-Unlock Host")}</span>
                     </span>
                   </button>
                 )}
@@ -2753,12 +2780,12 @@ export default function OrbView() {
                     onClick={async () => {
                       await invoke("send_special_combo", { combo: "cad" });
                       setControlCenter(false);
-                      flashNotice("已发送 Ctrl+Alt+Del");
+                      flashNotice(tr("已发送 Ctrl+Alt+Del", "Sent Ctrl+Alt+Del"));
                     }}
                   >
                     <span className="cc-item-left">
                       <Shield size={13.5} />
-                      <span>发送 Ctrl+Alt+Del</span>
+                      <span>{tr("发送 Ctrl+Alt+Del", "Send Ctrl+Alt+Del")}</span>
                     </span>
                   </button>
                 )}
@@ -2768,13 +2795,15 @@ export default function OrbView() {
                     await invoke("send_special_combo", { combo: "taskmgr" });
                     setControlCenter(false);
                     flashNotice(
-                      isWindowsHost ? "已打开任务管理器" : "已打开活动监视器"
+                      isWindowsHost
+                        ? tr("已打开任务管理器", "Opened Task Manager")
+                        : tr("已打开活动监视器", "Opened Activity Monitor")
                     );
                   }}
                 >
                   <span className="cc-item-left">
                     <SlidersHorizontal size={13.5} />
-                    <span>{isWindowsHost ? "任务管理器" : "活动监视器"}</span>
+                    <span>{isWindowsHost ? tr("任务管理器", "Task Manager") : tr("活动监视器", "Activity Monitor")}</span>
                   </span>
                 </button>
                 {isWindowsHost && (
@@ -2787,7 +2816,7 @@ export default function OrbView() {
                   >
                     <span className="cc-item-left">
                       <Monitor size={13.5} />
-                      <span>返回桌面 (Win+D)</span>
+                      <span>{tr("返回桌面 (Win+D)", "Show Desktop (Win+D)")}</span>
                     </span>
                   </button>
                 )}
@@ -2798,15 +2827,20 @@ export default function OrbView() {
                     setControlCenter(false);
                     try {
                       const path = await invoke<string>("capture_remote_screenshot");
-                      flashNotice(`已截屏并复制：${path.split(/[/\\]/).pop()}`);
+                      flashNotice(
+                        tr(
+                          `已截屏并复制：${path.split(/[/\\]/).pop()}`,
+                          `Captured: ${path.split(/[/\\]/).pop()}`
+                        )
+                      );
                     } catch (e) {
-                      flashNotice(`截屏失败: ${String(e)}`);
+                      flashNotice(tr(`截屏失败: ${String(e)}`, `Capture failed: ${String(e)}`));
                     }
                   }}
                 >
                   <span className="cc-item-left">
                     <Camera size={13.5} />
-                    <span>截屏到桌面</span>
+                    <span>{tr("截屏到桌面", "Capture Screenshot")}</span>
                   </span>
                 </button>
                 <button
@@ -2814,12 +2848,12 @@ export default function OrbView() {
                   onClick={async () => {
                     await invoke("send_special_combo", { combo: "lock" });
                     setControlCenter(false);
-                    flashNotice("已锁定远端系统");
+                    flashNotice(tr("已锁定远端系统", "Locked remote host"));
                   }}
                 >
                   <span className="cc-item-left">
                     <Lock size={13.5} />
-                    <span>锁定远端</span>
+                    <span>{tr("锁定远端", "Lock Remote")}</span>
                   </span>
                 </button>
               </div>
@@ -2841,7 +2875,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Network size={14.5} strokeWidth={1.7} />
-                  <span>网络链路</span>
+                  <span>{tr("网络链路", "Network Route")}</span>
                 </span>
                 <span className="cc-item-right">
                   <span className={`cc-mini-tag ${isRelayLink ? "relay" : ""}`}>
@@ -2860,10 +2894,10 @@ export default function OrbView() {
                   <Monitor size={14.5} strokeWidth={1.7} />
                   <span>
                     {canVirtualDisplay
-                      ? "显示与分辨率"
+                      ? tr("显示与分辨率", "Display & Res")
                       : isWindowsHost
-                      ? `分辨率与缩放 (${dpiPct}%)`
-                      : "分辨率与显示"}
+                      ? tr(`分辨率与缩放 (${dpiPct}%)`, `Res & Scale (${dpiPct}%)`)
+                      : tr("分辨率与显示", "Display & Res")}
                   </span>
                 </span>
                 <span className="cc-item-right">
@@ -2881,7 +2915,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Image size={14.5} strokeWidth={1.7} />
-                  <span>画质与编码</span>
+                  <span>{tr("画质与编码", "Quality & Codec")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2893,7 +2927,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <AppWindow size={14.5} strokeWidth={1.7} />
-                  <span>窗口与比例</span>
+                  <span>{tr("窗口与比例", "Window & Scale")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2907,7 +2941,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Volume2 size={14.5} strokeWidth={1.7} />
-                  <span>声音控制</span>
+                  <span>{tr("声音控制", "Audio")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2919,7 +2953,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Shield size={14.5} strokeWidth={1.7} />
-                  <span>安全与防窥</span>
+                  <span>{tr("安全与防窥", "Security & Privacy")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2933,7 +2967,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Gamepad2 size={14.5} strokeWidth={1.7} />
-                  <span>键鼠与外设</span>
+                  <span>{tr("键鼠与外设", "Input & Keys")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2945,7 +2979,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Wrench size={14.5} strokeWidth={1.7} />
-                  <span>快捷工具</span>
+                  <span>{tr("快捷工具", "Quick Actions")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
               </button>
@@ -2966,7 +3000,7 @@ export default function OrbView() {
                   ) : (
                     <Maximize2 size={14.5} strokeWidth={1.7} />
                   )}
-                  <span>{isFs ? "退出全屏" : "进入全屏"}</span>
+                  <span>{isFs ? tr("退出全屏", "Exit Fullscreen") : tr("进入全屏", "Fullscreen")}</span>
                 </span>
                 <span className="cc-hint">{isMacClient ? "⌃⌘F" : "Ctrl+Alt+F"}</span>
               </button>
@@ -2980,7 +3014,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <LogOut size={14.5} strokeWidth={1.8} />
-                  <span>退出远控</span>
+                  <span>{tr("退出远控", "Disconnect")}</span>
                 </span>
               </button>
             </div>

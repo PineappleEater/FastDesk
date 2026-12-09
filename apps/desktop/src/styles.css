@@ -4647,6 +4647,52 @@ select {
   border: 1px solid var(--accent-border);
 }
 
+.fd-surface-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.fd-surface-swatch {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 120ms var(--ease-spring), box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.fd-surface-swatch:hover {
+  transform: scale(1.08);
+}
+
+.fd-surface-swatch:active {
+  transform: scale(0.95);
+}
+
+.fd-surface-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
+
+.fd-surface-hex-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-1);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+}
+
 .fd-accent-preview-strip {
   display: flex;
   align-items: center;

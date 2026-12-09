@@ -1405,6 +1405,8 @@ async fn save_workspace_config(
     config.fec_group_size =
         fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(config.fec_group_size);
     config.accent_color = normalize_accent_color(&config.accent_color);
+    config.surface_color = normalize_surface_color(&config.surface_color);
+    config.language = normalize_language(&config.language);
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
         // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
@@ -3667,6 +3669,64 @@ fn set_app_accent(
         persist_workspace_config(&cfg)?;
     }
     let _ = app.emit("fastdesk-accent-changed", clean.clone());
+    Ok(clean)
+}
+
+fn normalize_surface_color(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    match clean.as_str() {
+        "default" | "paper" | "mist" | "sage" | "lavender" | "blush" | "obsidian" => clean,
+        _ => {
+            if clean.len() == 7
+                && clean.starts_with('#')
+                && clean[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                clean
+            } else {
+                "default".to_string()
+            }
+        }
+    }
+}
+
+fn normalize_language(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean == "en" || clean.starts_with("en-") || clean.starts_with("en_") {
+        "en".to_string()
+    } else {
+        "zh-CN".to_string()
+    }
+}
+
+#[tauri::command]
+fn set_app_surface(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    surface: String,
+) -> Result<String, String> {
+    let clean = normalize_surface_color(&surface);
+    {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.surface_color = clean.clone();
+        persist_workspace_config(&cfg)?;
+    }
+    let _ = app.emit("fastdesk-surface-changed", clean.clone());
+    Ok(clean)
+}
+
+#[tauri::command]
+fn set_app_language(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    language: String,
+) -> Result<String, String> {
+    let clean = normalize_language(&language);
+    {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.language = clean.clone();
+        persist_workspace_config(&cfg)?;
+    }
+    let _ = app.emit("fastdesk-language-changed", clean.clone());
     Ok(clean)
 }
 
@@ -10403,6 +10463,8 @@ fn main() {
             pair_host,
             set_app_theme,
             set_app_accent,
+            set_app_surface,
+            set_app_language,
             get_screen_resolution,
             get_network_status,
             fetch_host_preview,
@@ -10607,5 +10669,24 @@ mod tests {
         st.on_local_sent(sha_b, Some(13), true);
         assert_eq!(st.last_written_sha, None);
         assert!(!st.should_skip_local_payload(sha_r, false));
+    }
+
+    #[test]
+    fn appearance_and_language_normalizers_enforce_valid_values() {
+        assert_eq!(normalize_accent_color("Rose"), "rose");
+        assert_eq!(normalize_accent_color("#A1B2C3"), "#a1b2c3");
+        assert_eq!(normalize_accent_color("not-a-color"), "blue");
+
+        assert_eq!(normalize_surface_color("Paper"), "paper");
+        assert_eq!(normalize_surface_color("  #FAF6EE "), "#faf6ee");
+        assert_eq!(normalize_surface_color("#123"), "default");
+        assert_eq!(normalize_surface_color("invalid"), "default");
+
+        assert_eq!(normalize_language("en"), "en");
+        assert_eq!(normalize_language("en-US"), "en");
+        assert_eq!(normalize_language("en_GB"), "en");
+        assert_eq!(normalize_language("zh-CN"), "zh-CN");
+        assert_eq!(normalize_language(""), "zh-CN");
+        assert_eq!(normalize_language("fr"), "zh-CN");
     }
 }
