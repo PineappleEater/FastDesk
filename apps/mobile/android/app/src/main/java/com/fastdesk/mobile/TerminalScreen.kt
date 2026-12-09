@@ -35,7 +35,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -952,12 +954,68 @@ fun TerminalScreen(
                         .focusRequester(inputFocusRequester)
                         .onPreviewKeyEvent { ev ->
                             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            if (ev.isCtrlPressed) {
+                            if (ev.isCtrlPressed || stickyCtrl) {
                                 val ctrlByte = hardwareCtrlKeyToByte(ev.key)
                                 if (ctrlByte != null) {
                                     stickyCtrl = false
                                     sendRawData(ctrlByte)
                                     return@onPreviewKeyEvent true
+                                }
+                                if (ev.isCtrlPressed) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> {
+                                            sendRawData("\u001B[1;5A")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        Key.DirectionDown -> {
+                                            sendRawData("\u001B[1;5B")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        Key.DirectionRight -> {
+                                            sendRawData("\u001B[1;5C")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        Key.DirectionLeft -> {
+                                            sendRawData("\u001B[1;5D")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        Key.Backspace -> {
+                                            sendRawData("\u0017")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                            if (ev.isAltPressed && !ev.isCtrlPressed) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> {
+                                        sendRawData("\u001B[1;3A")
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.DirectionDown -> {
+                                        sendRawData("\u001B[1;3B")
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.DirectionRight -> {
+                                        sendRawData("\u001B[1;3C")
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.DirectionLeft -> {
+                                        sendRawData("\u001B[1;3D")
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.Backspace -> {
+                                        sendRawData("\u001B\u007F")
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    else -> {
+                                        val uc = ev.nativeKeyEvent.unicodeChar
+                                        if (uc in 0x20..0x7E) {
+                                            sendRawData("\u001B${uc.toChar()}")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
                                 }
                             }
                             when (ev.key) {
@@ -966,7 +1024,7 @@ fun TerminalScreen(
                                     true
                                 }
                                 Key.Tab -> {
-                                    sendRawData("\t")
+                                    sendRawData(if (ev.isShiftPressed) "\u001B[Z" else "\t")
                                     true
                                 }
                                 Key.Enter, Key.NumPadEnter -> {
@@ -983,6 +1041,14 @@ fun TerminalScreen(
                                         false
                                     }
                                 }
+                                Key.Delete -> {
+                                    sendRawData("\u001B[3~")
+                                    true
+                                }
+                                Key.Insert -> {
+                                    sendRawData("\u001B[2~")
+                                    true
+                                }
                                 Key.DirectionUp -> {
                                     sendRawData("\u001B[A")
                                     true
@@ -997,6 +1063,70 @@ fun TerminalScreen(
                                 }
                                 Key.DirectionLeft -> {
                                     sendRawData("\u001B[D")
+                                    true
+                                }
+                                Key.MoveHome -> {
+                                    sendRawData("\u001B[H")
+                                    true
+                                }
+                                Key.MoveEnd -> {
+                                    sendRawData("\u001B[F")
+                                    true
+                                }
+                                Key.PageUp -> {
+                                    sendRawData("\u001B[5~")
+                                    true
+                                }
+                                Key.PageDown -> {
+                                    sendRawData("\u001B[6~")
+                                    true
+                                }
+                                Key.F1 -> {
+                                    sendRawData("\u001BOP")
+                                    true
+                                }
+                                Key.F2 -> {
+                                    sendRawData("\u001BOQ")
+                                    true
+                                }
+                                Key.F3 -> {
+                                    sendRawData("\u001BOR")
+                                    true
+                                }
+                                Key.F4 -> {
+                                    sendRawData("\u001BOS")
+                                    true
+                                }
+                                Key.F5 -> {
+                                    sendRawData("\u001B[15~")
+                                    true
+                                }
+                                Key.F6 -> {
+                                    sendRawData("\u001B[17~")
+                                    true
+                                }
+                                Key.F7 -> {
+                                    sendRawData("\u001B[18~")
+                                    true
+                                }
+                                Key.F8 -> {
+                                    sendRawData("\u001B[19~")
+                                    true
+                                }
+                                Key.F9 -> {
+                                    sendRawData("\u001B[20~")
+                                    true
+                                }
+                                Key.F10 -> {
+                                    sendRawData("\u001B[21~")
+                                    true
+                                }
+                                Key.F11 -> {
+                                    sendRawData("\u001B[23~")
+                                    true
+                                }
+                                Key.F12 -> {
+                                    sendRawData("\u001B[24~")
                                     true
                                 }
                                 else -> false
@@ -1251,6 +1381,7 @@ private fun TerminalKeyButton(
 }
 
 private fun hardwareCtrlKeyToByte(key: Key): String? = when (key) {
+    Key.Spacebar -> "\u0000"
     Key.A -> "\u0001"
     Key.B -> "\u0002"
     Key.C -> "\u0003"
@@ -1278,6 +1409,10 @@ private fun hardwareCtrlKeyToByte(key: Key): String? = when (key) {
     Key.Y -> "\u0019"
     Key.Z -> "\u001A"
     Key.LeftBracket -> "\u001B"
+    Key.Backslash -> "\u001C"
+    Key.RightBracket -> "\u001D"
+    Key.Six -> "\u001E"
+    Key.Minus -> "\u001F"
     else -> null
 }
 

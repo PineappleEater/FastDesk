@@ -483,7 +483,10 @@ data class StreamSessionOptions(
     val hostAudioMuted: Boolean = false,
     val dpiPercent: Int = 150,
     val touchMode: TouchControlMode = TouchControlMode.DIRECT_TOUCH,
-    val dragLock: Boolean = false
+    val dragLock: Boolean = false,
+    val capsLockAsEsc: Boolean = false,
+    val swapMetaCtrlOnWindows: Boolean = true,
+    val showTopHud: Boolean = false
 ) {
     fun bitrateKbps(): Int = when (preset) {
         StreamPreset.TRUE_COLOR_OFFICE -> 60000

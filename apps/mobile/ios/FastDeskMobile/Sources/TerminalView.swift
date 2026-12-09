@@ -1386,25 +1386,53 @@ private final class TerminalController: ObservableObject {
     }
 }
 
-// MARK: - Hidden UIKeyInput Bridge (English ASCII + Chinese/Unicode IME + Ctrl Combos)
+// MARK: - Native UITextField IME + iPad Hardware Keyboard Bridge (Marked-Text Safe)
 
-private final class TerminalKeyCaptureView: UIView, UIKeyInput {
+private final class TerminalKeyCaptureView: UITextField, UITextFieldDelegate {
     var stickyCtrl: Bool = false
     var shouldBeFocused: Bool = false
     var onText: ((_ data: String, _ consumedCtrl: Bool) -> Void)?
     var onResign: (() -> Void)?
 
-    var hasText: Bool { true }
-    override var canBecomeFirstResponder: Bool { true }
+    private var isResettingSentinel: Bool = false
+    private var interceptedUsages: Set<UIKeyboardHIDUsage> = []
 
-    var autocorrectionType: UITextAutocorrectionType = .no
-    var autocapitalizationType: UITextAutocapitalizationType = .none
-    var spellCheckingType: UITextSpellCheckingType = .no
-    var smartQuotesType: UITextSmartQuotesType = .no
-    var smartDashesType: UITextSmartDashesType = .no
-    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var keyboardAppearance: UIKeyboardAppearance = .dark
-    var keyboardType: UIKeyboardType = .default
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        autocorrectionType = .no
+        autocapitalizationType = .none
+        spellCheckingType = .no
+        smartQuotesType = .no
+        smartDashesType = .no
+        smartInsertDeleteType = .no
+        keyboardAppearance = .dark
+        keyboardType = .default
+        returnKeyType = .default
+        enablesReturnKeyAutomatically = false
+        tintColor = .clear
+        textColor = .clear
+        backgroundColor = .clear
+        addTarget(self, action: #selector(editingDidChange), for: .editingChanged)
+        resetSentinel()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func resetSentinel() {
+        isResettingSentinel = true
+        text = " "
+        moveCaretToEnd()
+        isResettingSentinel = false
+    }
+
+    private func moveCaretToEnd() {
+        let end = endOfDocument
+        selectedTextRange = textRange(from: end, to: end)
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -1416,7 +1444,16 @@ private final class TerminalKeyCaptureView: UIView, UIKeyInput {
         }
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            resetSentinel()
+        }
+        return ok
+    }
+
     override func resignFirstResponder() -> Bool {
+        interceptedUsages.removeAll()
         let ok = super.resignFirstResponder()
         if ok {
             onResign?()
@@ -1424,8 +1461,49 @@ private final class TerminalKeyCaptureView: UIView, UIKeyInput {
         return ok
     }
 
-    func insertText(_ text: String) {
-        guard !text.isEmpty else { return }
+    override func deleteBackward() {
+        // Let native Chinese/Japanese IME delete syllables while composing.
+        if markedTextRange != nil {
+            super.deleteBackward()
+            return
+        }
+        let current = text ?? ""
+        if current.isEmpty {
+            onText?("\u{7F}", false)
+            resetSentinel()
+            return
+        }
+        if let sel = selectedTextRange, sel.isEmpty, sel.start == beginningOfDocument {
+            onText?("\u{7F}", false)
+            moveCaretToEnd()
+            return
+        }
+        super.deleteBackward()
+    }
+
+    @objc private func editingDidChange() {
+        guard !isResettingSentinel else { return }
+        // Wait for native IME composition (Pinyin / Shuangpin / Japanese / etc.) to commit.
+        if markedTextRange != nil {
+            return
+        }
+        let current = text ?? ""
+        if current.isEmpty {
+            onText?("\u{7F}", false)
+            resetSentinel()
+            return
+        }
+        if current == " " {
+            moveCaretToEnd()
+            return
+        }
+        let committed: String = current.hasPrefix(" ") ? String(current.dropFirst()) : current
+        resetSentinel()
+        guard !committed.isEmpty else { return }
+        emitCommittedText(committed)
+    }
+
+    private func emitCommittedText(_ text: String) {
         if stickyCtrl, text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first {
             let v = scalar.value
             if (65...90).contains(v) {
@@ -1450,8 +1528,169 @@ private final class TerminalKeyCaptureView: UIView, UIKeyInput {
         }
     }
 
-    func deleteBackward() {
-        onText?("\u{7F}", false)
+    // MARK: UITextFieldDelegate
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if textField.markedTextRange != nil {
+            return true
+        }
+        onText?("\r", false)
+        return false
+    }
+
+    // MARK: iPad / Bluetooth Hardware Keyboard ANSI Translation
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // When composing in Pinyin/Japanese IME, let UIKit handle navigation/confirmation.
+        guard markedTextRange == nil else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
+            }
+            if let (seq, consumedCtrl) = translateHardwareKey(key) {
+                interceptedUsages.insert(key.keyCode)
+                onText?(seq, consumedCtrl)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesBegan(unhandled, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let code = press.key?.keyCode, interceptedUsages.remove(code) != nil {
+                continue
+            }
+            unhandled.insert(press)
+        }
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let code = press.key?.keyCode, interceptedUsages.remove(code) != nil {
+                continue
+            }
+            unhandled.insert(press)
+        }
+        if !unhandled.isEmpty {
+            super.pressesCancelled(unhandled, with: event)
+        }
+    }
+
+    private func translateHardwareKey(_ key: UIKey) -> (seq: String, consumedCtrl: Bool)? {
+        let flags = key.modifierFlags
+        let usage = key.keyCode
+
+        // Cmd+V pastes clipboard directly into the PTY
+        if flags.contains(.command) {
+            if usage == .keyboardV, let paste = UIPasteboard.general.string, !paste.isEmpty {
+                let normalized = paste
+                    .replacingOccurrences(of: "\r\n", with: "\r")
+                    .replacingOccurrences(of: "\n", with: "\r")
+                return (normalized, false)
+            }
+            return nil
+        }
+
+        // Hardware Ctrl+A..Z (or sticky Ctrl latched)
+        let ctrlActive = flags.contains(.control) || stickyCtrl
+        if ctrlActive {
+            if let ctrlByte = Self.ctrlByte(for: usage) {
+                return (String(UnicodeScalar(ctrlByte)!), stickyCtrl && !flags.contains(.control))
+            }
+        }
+
+        // Hardware Option/Alt + printable ASCII -> ESC + char (readline/bash word nav)
+        if flags.contains(.alternate) && !flags.contains(.control) {
+            let chars = key.charactersIgnoringModifiers
+            if chars.unicodeScalars.count == 1, let sc = chars.unicodeScalars.first, sc.isASCII, sc.value >= 0x20 {
+                return ("\u{1B}" + chars, false)
+            }
+        }
+
+        // Standard terminal control & navigation keys
+        switch usage {
+        case .keyboardEscape, .keyboardCapsLock:
+            return ("\u{1B}", false)
+        case .keyboardTab:
+            return (flags.contains(.shift) ? "\u{1B}[Z" : "\t", false)
+        case .keyboardUpArrow:
+            return ("\u{1B}[A", false)
+        case .keyboardDownArrow:
+            return ("\u{1B}[B", false)
+        case .keyboardRightArrow:
+            return ("\u{1B}[C", false)
+        case .keyboardLeftArrow:
+            return ("\u{1B}[D", false)
+        case .keyboardHome:
+            return ("\u{1B}[H", false)
+        case .keyboardEnd:
+            return ("\u{1B}[F", false)
+        case .keyboardPageUp:
+            return ("\u{1B}[5~", false)
+        case .keyboardPageDown:
+            return ("\u{1B}[6~", false)
+        case .keyboardDeleteForward:
+            return ("\u{1B}[3~", false)
+        case .keyboardDeleteOrBackspace:
+            return ("\u{7F}", false)
+        case .keyboardReturnOrEnter, .keypadEnter:
+            return ("\r", false)
+        default:
+            return nil
+        }
+    }
+
+    private static func ctrlByte(for usage: UIKeyboardHIDUsage) -> UInt32? {
+        switch usage {
+        case .keyboardA: return 0x01
+        case .keyboardB: return 0x02
+        case .keyboardC: return 0x03
+        case .keyboardD: return 0x04
+        case .keyboardE: return 0x05
+        case .keyboardF: return 0x06
+        case .keyboardG: return 0x07
+        case .keyboardH: return 0x08
+        case .keyboardI: return 0x09
+        case .keyboardJ: return 0x0A
+        case .keyboardK: return 0x0B
+        case .keyboardL: return 0x0C
+        case .keyboardM: return 0x0D
+        case .keyboardN: return 0x0E
+        case .keyboardO: return 0x0F
+        case .keyboardP: return 0x10
+        case .keyboardQ: return 0x11
+        case .keyboardR: return 0x12
+        case .keyboardS: return 0x13
+        case .keyboardT: return 0x14
+        case .keyboardU: return 0x15
+        case .keyboardV: return 0x16
+        case .keyboardW: return 0x17
+        case .keyboardX: return 0x18
+        case .keyboardY: return 0x19
+        case .keyboardZ: return 0x1A
+        case .keyboardOpenBracket: return 0x1B
+        case .keyboardBackslash: return 0x1C
+        case .keyboardCloseBracket: return 0x1D
+        case .keyboard6: return 0x1E
+        case .keyboardHyphen: return 0x1F
+        case .keyboardSpacebar: return 0x00
+        default: return nil
+        }
     }
 }
 
@@ -1461,7 +1700,7 @@ private struct TerminalKeyboardProxy: UIViewRepresentable {
     var onText: (_ data: String, _ consumedCtrl: Bool) -> Void
 
     func makeUIView(context: Context) -> TerminalKeyCaptureView {
-        let view = TerminalKeyCaptureView(frame: .zero)
+        let view = TerminalKeyCaptureView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         view.stickyCtrl = stickyCtrl
         view.shouldBeFocused = isFocused
         view.onText = onText

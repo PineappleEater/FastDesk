@@ -3040,6 +3040,19 @@ html[lang="zh-CN"] .hero-title {
   padding-bottom: 18px;
 }
 
+.mob-stream-view.has-syskbd {
+  padding-bottom: 0;
+}
+
+.mob-stream-view ~ .mob-home-on-syskbd {
+  background: rgba(29, 29, 31, 0.34);
+  opacity: 1;
+}
+
+:root[data-theme="dark"] .mob-stream-view ~ .mob-home-on-syskbd {
+  background: rgba(255, 255, 255, 0.36);
+}
+
 .mob-glass-hud {
   margin: 4px 8px 0;
   padding: 5px 8px;
@@ -3306,91 +3319,552 @@ html[lang="zh-CN"] .hero-title {
   border-color: rgba(255, 255, 255, 0.35);
 }
 
-/* Interactive Apple Liquid Glass Virtual Keyboard */
-.mob-glass-keyboard {
-  margin: 0 6px 6px;
-  padding: 7px 6px;
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(44, 48, 60, 0.84) 0%, rgba(24, 27, 34, 0.78) 100%);
-  backdrop-filter: blur(32px) saturate(195%);
-  -webkit-backdrop-filter: blur(32px) saturate(195%);
-  border: 0.5px solid rgba(255, 255, 255, 0.24);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+/* Native iOS / iPadOS System Keyboard + Slim FastDesk PC Shortcut Accessory Strip */
+.mob-syskbd-sheet-portrait {
   flex-shrink: 0;
+  width: 100%;
+  z-index: 22;
 }
 
-.mob-kbd-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.mob-syskbd-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.32);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mob-accessory-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px;
+  background: #e4e6eb;
+  border-top: 0.5px solid rgba(0, 0, 0, 0.16);
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.10);
+}
+
+:root[data-theme="dark"] .mob-accessory-bar {
+  background: #242426;
+  border-top-color: rgba(255, 255, 255, 0.12);
+  border-bottom-color: rgba(0, 0, 0, 0.42);
+}
+
+.mob-syskbd-landscape .mob-accessory-bar {
+  height: 24px;
+  padding: 0 8px;
+}
+
+.mob-syskbd-ipad .mob-accessory-bar {
+  height: 27px;
+  padding: 0 8px;
+}
+
+.mob-accessory-keys {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.mob-accessory-keys::-webkit-scrollbar {
+  display: none;
+}
+
+.mob-acc-key {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: none;
+  background: #ffffff;
+  color: #1d1d1f;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.20);
+  font-size: 8.5px;
+  font-weight: 580;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease, transform 70ms ease;
+}
+
+:root[data-theme="dark"] .mob-acc-key {
+  background: #3a3a3c;
+  color: #f5f5f7;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.52);
+}
+
+.mob-acc-key:active {
+  transform: translateY(0.5px);
+}
+
+.mob-acc-key.mob-acc-arrow {
+  padding: 0 4.5px;
+  font-size: 9px;
+}
+
+.mob-acc-key.mob-acc-mod.is-sticky {
+  background: #007aff;
+  color: #ffffff;
+  box-shadow: 0 1px 0 rgba(0, 56, 130, 0.38);
+}
+
+:root[data-theme="dark"] .mob-acc-key.mob-acc-mod.is-sticky {
+  background: #0a84ff;
+  color: #ffffff;
+}
+
+.mob-acc-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(0, 0, 0, 0.14);
+  flex-shrink: 0;
+  margin: 0 1px;
+}
+
+:root[data-theme="dark"] .mob-acc-sep {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mob-acc-dismiss {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: none;
+  background: #ced2da;
+  color: #1d1d1f;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
+  font-size: 8.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:root[data-theme="dark"] .mob-acc-dismiss {
+  background: #2c2c2e;
+  color: #e5e5ea;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.52);
+}
+
+.mob-syskbd-landscape .mob-acc-key,
+.mob-syskbd-landscape .mob-acc-dismiss {
+  height: 18px;
+  font-size: 8px;
+}
+
+.mob-syskbd-body {
+  background: #d1d4db;
+  padding: 3px 4px 16px;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
 }
 
-.mob-kbd-shortcuts button {
-  height: 22px;
-  border-radius: 7px;
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.10);
-  color: #f3f5f8;
-  font-size: 9.5px;
+:root[data-theme="dark"] .mob-syskbd-body {
+  background: #1c1c1e;
+}
+
+.mob-syskbd-landscape .mob-syskbd-body {
+  padding: 2.5px 18px 6px;
+  gap: 3px;
+}
+
+.mob-syskbd-ipad .mob-syskbd-body {
+  padding: 4px 10px 8px;
+  gap: 4px;
+}
+
+.mob-syskbd-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 3px 2px;
+  font-size: 8.5px;
+  color: #545a66;
+}
+
+:root[data-theme="dark"] .mob-syskbd-caption {
+  color: #98989f;
+}
+
+.mob-syskbd-ime-tag {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mob-syskbd-ime-pill {
+  flex-shrink: 0;
+  height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.65);
+  color: #2c3038;
+  font-size: 8px;
   font-weight: 550;
   cursor: pointer;
 }
 
-.mob-kbd-shortcuts button.active {
-  background: #2563eb;
-  border-color: rgba(255, 255, 255, 0.35);
+:root[data-theme="dark"] .mob-syskbd-ime-pill {
+  background: rgba(255, 255, 255, 0.10);
+  color: #d1d1d6;
 }
 
-.mob-kbd-rows {
+.mob-syskbd-rows {
   display: flex;
   flex-direction: column;
+  gap: 5px;
+}
+
+.mob-syskbd-landscape .mob-syskbd-rows {
+  gap: 3px;
+}
+
+.mob-syskbd-ipad .mob-syskbd-rows {
   gap: 4px;
 }
 
-.mob-kbd-row {
+.mob-syskbd-row {
   display: flex;
   justify-content: center;
   gap: 3px;
 }
 
-.mob-key {
+.mob-syskbd-landscape .mob-syskbd-row,
+.mob-syskbd-ipad .mob-syskbd-row {
+  gap: 4px;
+}
+
+.mob-syskbd-row-inset {
+  padding: 0 11px;
+}
+
+.mob-syskbd-landscape .mob-syskbd-row-inset,
+.mob-syskbd-ipad .mob-syskbd-row-inset {
+  padding: 0 22px;
+}
+
+.mob-syskey {
   flex: 1;
   min-width: 0;
-  height: 24px;
+  height: 25px;
   border-radius: 5px;
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25), inset 0 0.5px 0 rgba(255, 255, 255, 0.26);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 500;
+  border: none;
+  background: #ffffff;
+  color: #111214;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.30);
+  font-size: 12px;
+  font-weight: 450;
   cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 65ms ease, transform 65ms ease;
+}
+
+:root[data-theme="dark"] .mob-syskey {
+  background: #48484a;
+  color: #ffffff;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.66);
+}
+
+.mob-syskbd-landscape .mob-syskey {
+  height: 19px;
+  font-size: 10.5px;
+  border-radius: 4px;
+}
+
+.mob-syskbd-ipad .mob-syskey {
+  height: 23px;
+  font-size: 11.5px;
+}
+
+.mob-syskey:active,
+.mob-syskey.is-pressed {
+  background: #d8dce4;
+  transform: translateY(0.5px);
+}
+
+:root[data-theme="dark"] .mob-syskey:active,
+:root[data-theme="dark"] .mob-syskey.is-pressed {
+  background: #636366;
+}
+
+.mob-syskey-fn {
+  background: #acb2be;
+  color: #1d1d1f;
+  font-size: 10px;
+  font-weight: 500;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.26);
+}
+
+:root[data-theme="dark"] .mob-syskey-fn {
+  background: #2e2e30;
+  color: #f2f2f7;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.64);
+}
+
+.mob-syskey-shift,
+.mob-syskey-del {
+  flex: 1.38;
+}
+
+.mob-syskey-shift.is-shift-on {
+  background: #ffffff;
+  color: #111214;
+}
+
+:root[data-theme="dark"] .mob-syskey-shift.is-shift-on {
+  background: #f5f5f7;
+  color: #1c1c1e;
+}
+
+.mob-syskey-num {
+  flex: 1.32;
+  font-size: 9.5px;
+}
+
+.mob-syskey-globe {
+  flex: 1.05;
+}
+
+.mob-syskey-space {
+  flex: 4.2;
+  font-size: 9.5px;
+  color: #3a3f4a;
+}
+
+:root[data-theme="dark"] .mob-syskey-space {
+  color: #e5e5ea;
+}
+
+.mob-syskey-return {
+  flex: 1.75;
+  font-size: 9.5px;
+  font-weight: 550;
+  background: #007aff;
+  color: #ffffff;
+  box-shadow: 0 1px 0 rgba(0, 56, 130, 0.42);
+}
+
+:root[data-theme="dark"] .mob-syskey-return {
+  background: #0a84ff;
+  color: #ffffff;
+}
+
+/* UU-Style Edge-Snapping Floating Orb & Quick Menu */
+.mob-uu-orb-anchor {
+  position: absolute;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  transition: top 220ms var(--ease-out), left 220ms var(--ease-out), right 220ms var(--ease-out);
+}
+
+.mob-uu-orb-anchor.is-dragging {
+  transition: none;
+}
+
+.mob-uu-orb {
+  pointer-events: auto;
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 0.5px solid rgba(255, 255, 255, 0.32);
+  background: linear-gradient(180deg, rgba(32, 37, 48, 0.84) 0%, rgba(18, 21, 28, 0.78) 100%);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  color: #f5f7fa;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  opacity: 0.9;
+  transition: transform 180ms var(--ease-out), background 150ms ease, opacity 150ms ease, box-shadow 150ms ease;
+}
+
+.mob-uu-orb.snapped-right {
+  transform: translateX(6px);
+}
+
+.mob-uu-orb.snapped-left {
+  transform: translateX(-6px);
+}
+
+.mob-uu-orb:hover {
+  transform: translateX(0);
+  opacity: 1;
+}
+
+.mob-uu-orb.is-open {
+  opacity: 1;
+  background: #0071e3;
+  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow: 0 8px 22px rgba(0, 113, 227, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.mob-uu-orb.is-open.snapped-right {
+  transform: translateX(-6px);
+}
+
+.mob-uu-orb.is-open.snapped-left {
+  transform: translateX(6px);
+}
+
+.mob-uu-orb:active {
+  cursor: grabbing;
+}
+
+.mob-uu-orb-core {
+  position: relative;
+  width: 14px;
+  height: 14px;
   display: grid;
   place-items: center;
 }
 
-.mob-key:active {
-  background: rgba(255, 255, 255, 0.32);
+.mob-uu-orb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.62);
 }
 
-.mob-key.action {
-  flex: 1.45;
-  font-size: 9.5px;
+.mob-uu-orb-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #60a5fa;
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.85);
+}
+
+.mob-uu-menu {
+  pointer-events: auto;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(66px, auto));
+  gap: 4px;
+  padding: 5px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(34, 38, 48, 0.90) 0%, rgba(18, 21, 28, 0.88) 100%);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.mob-uu-menu.open-left {
+  right: 42px;
+}
+
+.mob-uu-menu.open-right {
+  left: 42px;
+}
+
+.mob-uu-action {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.08);
+  color: #f3f5f8;
+  font-size: 9.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
 }
 
-.mob-key.space {
-  flex: 2.6;
-  font-size: 9.5px;
+.mob-uu-action:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 
-.mob-key.return {
-  flex: 1.4;
-  font-size: 9.5px;
-  background: #2563eb;
+.mob-uu-action.is-active {
+  background: #0071e3;
+  border-color: rgba(255, 255, 255, 0.36);
+  color: #ffffff;
+}
+
+/* iPad Magic Keyboard / Trackpad Passthrough & Top Bar Active Pills */
+.mob-ipad-passthrough {
+  cursor: default;
+}
+
+.mob-bar-btn.is-on {
+  background: rgba(37, 99, 235, 0.86);
+  border-color: rgba(147, 197, 253, 0.65);
+  color: #ffffff;
+}
+
+.mob-bar-btn.mob-magic-pill {
+  gap: 4px;
+  font-weight: 550;
+}
+
+.mob-bar-btn.mob-magic-pill.is-on {
+  background: rgba(22, 163, 74, 0.30);
+  border-color: rgba(74, 222, 128, 0.56);
+  color: #dcfce7;
+}
+
+.mob-ipad-magic-hint,
+.mob-stage-status-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 21;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(15, 18, 26, 0.78);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  color: rgba(243, 245, 248, 0.92);
+  font-size: 9px;
+  white-space: nowrap;
+  max-width: calc(100% - 28px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mob-stage-status-pill {
+  transform: translateX(-50%);
+}
+
+.mob-magic-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.75);
+  flex-shrink: 0;
 }
 
 /* Bottom Liquid Glass Dock */
@@ -3438,19 +3912,25 @@ html[lang="zh-CN"] .hero-title {
 
 .mob-land-kbd-overlay {
   position: absolute;
-  right: 10px;
-  bottom: 8px;
-  width: min(296px, 72%);
-  z-index: 22;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  z-index: 23;
 }
 
-/* Slide-up Liquid Glass Sheet inside iPhone */
+.mob-ipad-kbd-overlay {
+  z-index: 23;
+}
+
+/* Slide-up Liquid Glass Sheet inside iPhone / Landscape / iPad */
 .mob-sheet-backdrop {
   position: absolute;
   inset: 0;
   background: rgba(0, 0, 0, 0.48);
   display: flex;
   align-items: flex-end;
+  justify-content: center;
   z-index: 28;
 }
 
@@ -3465,6 +3945,13 @@ html[lang="zh-CN"] .hero-title {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.mob-sheet-panel.is-compact {
+  max-width: 284px;
+  border-radius: 16px 16px 0 0;
+  padding: 8px 13px 13px;
+  gap: 8px;
 }
 
 :root[data-theme="dark"] .mob-sheet-panel {

@@ -54,6 +54,11 @@ struct ControlCenterSheet: View {
         hostOS.lowercased().contains("win")
     }
 
+    private var isMacHost: Bool {
+        let lower = hostOS.lowercased()
+        return lower.contains("mac") || lower.contains("darwin")
+    }
+
     private let resolutions: [(label: String, w: Int, h: Int)] = [
         ("2560×1600", 2560, 1600),
         ("1920×1200", 1920, 1200),
@@ -71,6 +76,7 @@ struct ControlCenterSheet: View {
                 }
                 qualitySection
                 displaySecuritySection
+                peripheralsAndInteractionSection
                 systemPowerSection
                 statusNoticeSection
             }
@@ -431,6 +437,23 @@ struct ControlCenterSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    private var peripheralsAndInteractionSection: some View {
+        Section("外设与交互（iPad / 蓝牙）") {
+            Toggle("Caps Lock 映射为 Esc", isOn: $options.capsLockAsEsc)
+
+            if !isMacHost {
+                Toggle("Windows 主机 Cmd→Ctrl", isOn: $options.swapCmdCtrlOnWindows)
+            }
+
+            Toggle("显示顶部状态胶囊", isOn: $options.showTopHUD)
+
+            Text("单击左键 · 长按/双指轻点右键 · 双指滑滚轮\n双指捏合缩放 · 三指轻点呼出原生键盘")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

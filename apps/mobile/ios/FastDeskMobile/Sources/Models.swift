@@ -389,6 +389,9 @@ struct StreamSessionOptions: Equatable {
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
     var dragLock: Bool = false
+    var capsLockAsEsc: Bool = true
+    var swapCmdCtrlOnWindows: Bool = true
+    var showTopHUD: Bool = false
 
     var bitrateKbps: UInt32 { preset.bitrateKbps }
 }

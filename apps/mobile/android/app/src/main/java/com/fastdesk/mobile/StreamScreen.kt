@@ -5,13 +5,33 @@ import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,17 +46,27 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -49,9 +79,18 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import kotlin.math.hypot
+import kotlin.math.round
+import kotlin.math.roundToInt
 
 private const val FD_FRAME_FLAG_CONFIG = 0x01
 private const val FD_FRAME_FLAG_HEVC = 0x04
+
+private const val BUTTON_ACTION_PRESS = 0x07
+private const val BUTTON_ACTION_RELEASE = 0x08
+private const val BUTTON_LEFT = 0x01
+private const val BUTTON_MIDDLE = 0x02
+private const val BUTTON_RIGHT = 0x03
 
 private const val MOD_SHIFT = 0x01
 private const val MOD_CTRL = 0x02
@@ -59,7 +98,18 @@ private const val MOD_ALT = 0x04
 private const val MOD_META = 0x08
 private const val MOD_EXTENDED = 0x10
 
+private const val VK_LSHIFT = 0xA0
+private const val VK_LCONTROL = 0xA2
+private const val VK_LMENU = 0xA4
+private const val VK_LWIN = 0x5B
+
 private const val PREF_STREAM_CUSTOM_MACROS = "stream_custom_macros_json"
+
+private enum class StickyModState {
+    OFF,
+    ONE_SHOT,
+    LOCKED
+}
 
 /**
  * Thread-safe hardware low-latency HEVC / H.264 MediaCodec wrapper bound to an Android Surface.
@@ -210,6 +260,7 @@ class MoonlightInputDispatcher {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StreamScreen(
     config: WorkspaceConfig,
@@ -218,6 +269,7 @@ fun StreamScreen(
     onDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
@@ -225,15 +277,22 @@ fun StreamScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
-    var showHud by remember { mutableStateOf(true) }
-    var showKeyboardBar by remember { mutableStateOf(false) }
     var systemKeyboardActive by remember { mutableStateOf(false) }
+    var imeWasVisibleDuringSession by remember { mutableStateOf(false) }
+    var showFnRow by remember { mutableStateOf(false) }
+    var showMacroRow by remember { mutableStateOf(false) }
     var kbdFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
     val kbdFocusRequester = remember { FocusRequester() }
+    val canvasFocusRequester = remember { FocusRequester() }
     val softwareKeyboard = LocalSoftwareKeyboardController.current
-    var stickyCtrl by remember { mutableStateOf(false) }
-    var stickyAlt by remember { mutableStateOf(false) }
-    var stickyWin by remember { mutableStateOf(false) }
+
+    var stickyCtrl by remember { mutableStateOf(StickyModState.OFF) }
+    var stickyAlt by remember { mutableStateOf(StickyModState.OFF) }
+    var stickyMeta by remember { mutableStateOf(StickyModState.OFF) }
+    var stickyShift by remember { mutableStateOf(StickyModState.OFF) }
+    val stickyLastTapMs = remember { HashMap<Int, Long>() }
+
+    var showQuickMenu by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
@@ -244,6 +303,20 @@ fun StreamScreen(
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
+
+    // Edge-snapping Floating Ball state
+    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var ballSnappedRight by remember { mutableStateOf(true) }
+    var ballYFraction by remember { mutableFloatStateOf(0.56f) }
+    var isDraggingBall by remember { mutableStateOf(false) }
+    var dragBallX by remember { mutableFloatStateOf(0f) }
+    var dragBallY by remember { mutableFloatStateOf(0f) }
+    var lastDragEndMs by remember { mutableLongStateOf(0L) }
+    var ballInteractionNonce by remember { mutableIntStateOf(0) }
+    var ballDimmed by remember { mutableStateOf(false) }
+
+    var touchOverlayView by remember { mutableStateOf<android.view.View?>(null) }
+    val interceptedHardwareKeys = remember { HashMap<Int, Pair<Int, Int>>() }
 
     var customMacros by remember {
         val raw = prefs.getString(PREF_STREAM_CUSTOM_MACROS, null)
@@ -279,6 +352,112 @@ fun StreamScreen(
         )
     }
 
+    fun activeStickyMask(): Int =
+        (if (stickyCtrl != StickyModState.OFF) MOD_CTRL else 0) or
+            (if (stickyAlt != StickyModState.OFF) MOD_ALT else 0) or
+            (if (stickyMeta != StickyModState.OFF) MOD_META else 0) or
+            (if (stickyShift != StickyModState.OFF) MOD_SHIFT else 0)
+
+    fun lockedStickyMask(): Int =
+        (if (stickyCtrl == StickyModState.LOCKED) MOD_CTRL else 0) or
+            (if (stickyAlt == StickyModState.LOCKED) MOD_ALT else 0) or
+            (if (stickyMeta == StickyModState.LOCKED) MOD_META else 0) or
+            (if (stickyShift == StickyModState.LOCKED) MOD_SHIFT else 0)
+
+    fun consumeOneShotStickyModifiers() {
+        if (stickyCtrl == StickyModState.ONE_SHOT) stickyCtrl = StickyModState.OFF
+        if (stickyAlt == StickyModState.ONE_SHOT) stickyAlt = StickyModState.OFF
+        if (stickyMeta == StickyModState.ONE_SHOT) stickyMeta = StickyModState.OFF
+        if (stickyShift == StickyModState.ONE_SHOT) stickyShift = StickyModState.OFF
+    }
+
+    fun releaseAllStickyModifiers() {
+        val toRelease = mutableListOf<MoonlightInputEventDto>()
+        if (stickyShift == StickyModState.LOCKED) {
+            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LSHIFT.toShort(), down = false, modifiers = 0))
+        }
+        if (stickyMeta == StickyModState.LOCKED) {
+            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LWIN.toShort(), down = false, modifiers = 0))
+        }
+        if (stickyAlt == StickyModState.LOCKED) {
+            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LMENU.toShort(), down = false, modifiers = 0))
+        }
+        if (stickyCtrl == StickyModState.LOCKED) {
+            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LCONTROL.toShort(), down = false, modifiers = 0))
+        }
+        if (toRelease.isNotEmpty()) {
+            inputDispatcher.sendEvents(toRelease)
+        }
+        stickyCtrl = StickyModState.OFF
+        stickyAlt = StickyModState.OFF
+        stickyMeta = StickyModState.OFF
+        stickyShift = StickyModState.OFF
+    }
+
+    fun setStickyModifierState(
+        modFlag: Int,
+        modVk: Int,
+        current: StickyModState,
+        next: StickyModState,
+        setter: (StickyModState) -> Unit
+    ) {
+        if (current == next) return
+        setter(next)
+        if (current != StickyModState.LOCKED && next == StickyModState.LOCKED) {
+            val mods = lockedStickyMask() or modFlag
+            inputDispatcher.sendEvents(
+                listOf(
+                    MoonlightInputEventDto(
+                        kind = "keyboard",
+                        vk = modVk.toShort(),
+                        down = true,
+                        modifiers = mods
+                    )
+                )
+            )
+        } else if (current == StickyModState.LOCKED && next != StickyModState.LOCKED) {
+            val mods = lockedStickyMask() and modFlag.inv()
+            inputDispatcher.sendEvents(
+                listOf(
+                    MoonlightInputEventDto(
+                        kind = "keyboard",
+                        vk = modVk.toShort(),
+                        down = false,
+                        modifiers = mods
+                    )
+                )
+            )
+        }
+    }
+
+    fun handleStickyTap(
+        modFlag: Int,
+        modVk: Int,
+        current: StickyModState,
+        setter: (StickyModState) -> Unit
+    ) {
+        val now = System.currentTimeMillis()
+        val prevTap = stickyLastTapMs[modFlag] ?: 0L
+        stickyLastTapMs[modFlag] = now
+        val next = when (current) {
+            StickyModState.OFF -> StickyModState.ONE_SHOT
+            StickyModState.ONE_SHOT -> if (now - prevTap <= 450L) StickyModState.LOCKED else StickyModState.OFF
+            StickyModState.LOCKED -> StickyModState.OFF
+        }
+        setStickyModifierState(modFlag, modVk, current, next, setter)
+    }
+
+    fun handleStickyLongPress(
+        modFlag: Int,
+        modVk: Int,
+        current: StickyModState,
+        setter: (StickyModState) -> Unit
+    ) {
+        val next = if (current == StickyModState.LOCKED) StickyModState.OFF else StickyModState.LOCKED
+        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setStickyModifierState(modFlag, modVk, current, next, setter)
+    }
+
     DisposableEffect(touchHandle) {
         onDispose {
             NativeCore.touchDestroy(touchHandle)
@@ -287,6 +466,15 @@ fun StreamScreen(
 
     DisposableEffect(inputDispatcher, videoDecoder) {
         onDispose {
+            releaseAllStickyModifiers()
+            if (interceptedHardwareKeys.isNotEmpty()) {
+                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
+                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+                }
+                interceptedHardwareKeys.clear()
+                inputDispatcher.sendEvents(upEvs)
+            }
+            touchOverlayView = null
             NativeCore.streamStop()
             videoDecoder.release()
             inputDispatcher.close()
@@ -404,6 +592,9 @@ fun StreamScreen(
     val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
     val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: options.height
     val latestStreamSize by rememberUpdatedState(effectiveStreamW to effectiveStreamH)
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestPanX by rememberUpdatedState(panX)
+    val latestPanY by rememberUpdatedState(panY)
 
     LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
@@ -415,7 +606,7 @@ fun StreamScreen(
         )
     }
 
-    // Long-press ticker for 480ms right-click recognition
+    // Long-press ticker for 480ms right-click recognition with haptic confirmation
     LaunchedEffect(touchHandle) {
         while (true) {
             delay(85)
@@ -425,16 +616,135 @@ fun StreamScreen(
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
                 if (evs.isNotEmpty()) {
+                    touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     inputDispatcher.sendEvents(evs)
                 }
             }
         }
     }
 
-    fun activeStickyMask(): Int =
-        (if (stickyCtrl) MOD_CTRL else 0) or
-            (if (stickyAlt) MOD_ALT else 0) or
-            (if (stickyWin) MOD_META else 0)
+    // Detect when user closes the native soft keyboard via Android's own keyboard-dismiss / Back button
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    LaunchedEffect(systemKeyboardActive, imeBottomPx) {
+        if (systemKeyboardActive) {
+            if (imeBottomPx > 0) {
+                imeWasVisibleDuringSession = true
+            } else if (imeWasVisibleDuringSession) {
+                systemKeyboardActive = false
+            }
+        } else {
+            imeWasVisibleDuringSession = false
+        }
+    }
+
+    // Keep hardware keyboard focus active on canvas whenever no modal/terminal/IME is open
+    LaunchedEffect(
+        systemKeyboardActive,
+        showTerminal,
+        showControlCenter,
+        showFiles,
+        showClipboard,
+        showQuickUnlock,
+        showAddMacroDialog
+    ) {
+        if (systemKeyboardActive) {
+            showQuickMenu = false
+            runCatching { kbdFocusRequester.requestFocus() }
+            softwareKeyboard?.show()
+            delay(60)
+            if (systemKeyboardActive) {
+                runCatching { kbdFocusRequester.requestFocus() }
+                softwareKeyboard?.show()
+            }
+        } else {
+            showFnRow = false
+            showMacroRow = false
+            releaseAllStickyModifiers()
+            softwareKeyboard?.hide()
+            if (!showTerminal && !showControlCenter && !showFiles && !showClipboard && !showQuickUnlock && !showAddMacroDialog) {
+                runCatching { canvasFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Auto-dim the floating ball after 3s idle so the remote canvas stays unobstructed
+    LaunchedEffect(ballInteractionNonce, showQuickMenu, isDraggingBall, systemKeyboardActive) {
+        if (showQuickMenu || isDraggingBall || systemKeyboardActive) {
+            ballDimmed = false
+        } else {
+            ballDimmed = false
+            delay(3_000L)
+            ballDimmed = true
+        }
+    }
+
+    // Back dismisses native keyboard strip or quick-action bar before leaving stream
+    BackHandler(enabled = !showTerminal && (systemKeyboardActive || showQuickMenu)) {
+        if (systemKeyboardActive) {
+            systemKeyboardActive = false
+        } else if (showQuickMenu) {
+            showQuickMenu = false
+        }
+    }
+
+    fun sendKeyTap(vk: Int, extraMods: Int = 0) {
+        val sticky = activeStickyMask()
+        val locked = lockedStickyMask()
+        val totalMods = extraMods or sticky
+        val transientMods = (totalMods and (MOD_CTRL or MOD_ALT or MOD_META or MOD_SHIFT)) and locked.inv()
+        val events = mutableListOf<MoonlightInputEventDto>()
+        var held = locked
+        val modOrder = listOf(
+            MOD_CTRL to VK_LCONTROL,
+            MOD_ALT to VK_LMENU,
+            MOD_META to VK_LWIN,
+            MOD_SHIFT to VK_LSHIFT
+        )
+        for ((flag, modVk) in modOrder) {
+            if ((transientMods and flag) != 0) {
+                held = held or flag
+                events.add(
+                    MoonlightInputEventDto(
+                        kind = "keyboard",
+                        vk = modVk.toShort(),
+                        down = true,
+                        modifiers = held
+                    )
+                )
+            }
+        }
+        events.add(
+            MoonlightInputEventDto(
+                kind = "keyboard",
+                vk = vk.toShort(),
+                down = true,
+                modifiers = totalMods
+            )
+        )
+        events.add(
+            MoonlightInputEventDto(
+                kind = "keyboard",
+                vk = vk.toShort(),
+                down = false,
+                modifiers = totalMods
+            )
+        )
+        for ((flag, modVk) in modOrder.reversed()) {
+            if ((transientMods and flag) != 0) {
+                held = held and flag.inv()
+                events.add(
+                    MoonlightInputEventDto(
+                        kind = "keyboard",
+                        vk = modVk.toShort(),
+                        down = false,
+                        modifiers = held
+                    )
+                )
+            }
+        }
+        inputDispatcher.sendEvents(events)
+        consumeOneShotStickyModifiers()
+    }
 
     fun sendShortcut(name: String, label: String) {
         val raw = NativeCore.shortcutEventsJson(name)
@@ -449,6 +759,7 @@ fun StreamScreen(
             }
         }
         inputDispatcher.sendEvents(evs)
+        consumeOneShotStickyModifiers()
         toastMsg = "已发送 $label"
     }
 
@@ -481,19 +792,10 @@ fun StreamScreen(
             heldMods = heldMods and modFlag.inv()
         }
         inputDispatcher.sendEvents(events)
+        consumeOneShotStickyModifiers()
         if (!label.isNullOrBlank()) {
             toastMsg = "已发送 $label"
         }
-    }
-
-    fun sendArrowKey(vk: Int) {
-        val mods = MOD_EXTENDED or activeStickyMask()
-        inputDispatcher.sendEvents(
-            listOf(
-                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
-                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = MOD_EXTENDED)
-            )
-        )
     }
 
     fun sendUnicodeTextViaSidecar(text: String) {
@@ -554,75 +856,280 @@ fun StreamScreen(
             else -> null
         }
         if (pair == null) {
+            consumeOneShotStickyModifiers()
             sendUnicodeTextViaSidecar(ch.toString())
             return
         }
         val (vk, shift) = pair
-        val mods = shift or activeStickyMask()
-        val evs = listOf(
-            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
-            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = 0)
-        )
-        inputDispatcher.sendEvents(evs)
-    }
-
-    LaunchedEffect(systemKeyboardActive) {
-        if (systemKeyboardActive) {
-            kbdFocusRequester.requestFocus()
-            softwareKeyboard?.show()
-        } else {
-            softwareKeyboard?.hide()
-        }
+        sendKeyTap(vk, shift)
     }
 
     val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
     val isCoreEngine = streamStatus?.isCoreEngine() ?: true
-    val liveLinkBadge = remember(streamStatus?.linkMode, streamStatus?.rtt_ms, peer) {
-        val lm = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
+    val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
+    val liveLinkBadge = remember(liveLinkMode, streamStatus?.rtt_ms, tunnel.rtt_ms) {
         val rtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
-        when (lm) {
+        when (liveLinkMode) {
             "lan" -> if (rtt != null) "局域网直连 ${rtt}ms" else "局域网直连"
             "campus" -> if (rtt != null) "校园网直连 ${rtt}ms" else "校园网直连"
             "relay" -> if (rtt != null) "加密中继 ${rtt}ms" else "加密中继"
             else -> if (rtt != null) "P2P 直连 ${rtt}ms" else "P2P 直连"
         }
     }
+    val linkDotColor = when (liveLinkMode) {
+        "lan", "campus" -> Color(0xFF22C55E)
+        "relay" -> Color(0xFFF59E0B)
+        else -> Color(0xFF3B82F6)
+    }
+
+    fun togglePrivacyScreen() {
+        val prev = options.privacyScreen
+        val next = !prev
+        options = options.copy(privacyScreen = next)
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val coreRes = if (isCoreEngine) {
+                    runCatching {
+                        NativeCore.json.decodeFromString(
+                            GenericOkResp.serializer(),
+                            NativeCore.coreSetPrivacy(next)
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                if (coreRes?.ok == true) {
+                    coreRes
+                } else {
+                    runCatching {
+                        NativeCore.json.decodeFromString(
+                            GenericOkResp.serializer(),
+                            NativeCore.sidecarSetPrivacy(tunnel.sidecarBaseUrl(), config.trustToken, next)
+                        )
+                    }.getOrNull()
+                }
+            }
+            if (res?.ok == true) {
+                toastMsg = if (next) "远端隐私屏已开启" else "远端显示器已恢复"
+            } else {
+                options = options.copy(privacyScreen = prev)
+                toastMsg = res?.error ?: "远端隐私屏切换失败"
+            }
+        }
+    }
+
+    fun resetViewportZoom() {
+        val raw = NativeCore.touchResetZoomJson(touchHandle)
+        val ev = runCatching {
+            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+        }.getOrNull()
+        if (ev != null) {
+            zoom = ev.zoom
+            panX = ev.pan_x
+            panY = ev.pan_y
+        }
+    }
+
+    val latestToggleSystemKeyboard by rememberUpdatedState(newValue = {
+        showQuickMenu = false
+        systemKeyboardActive = !systemKeyboardActive
+        ballInteractionNonce++
+    })
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { rootSizePx = it }
+            .focusRequester(canvasFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (showTerminal || showControlCenter || showFiles || showClipboard || showQuickUnlock || showAddMacroDialog) {
+                    return@onPreviewKeyEvent false
+                }
+                val native = keyEvent.nativeKeyEvent
+                val action = native.action
+                if (action != AndroidKeyEvent.ACTION_DOWN && action != AndroidKeyEvent.ACTION_UP) {
+                    return@onPreviewKeyEvent false
+                }
+                val keyCode = native.keyCode
+                // Never hijack Android system / volume / navigation hardware keys
+                when (keyCode) {
+                    AndroidKeyEvent.KEYCODE_BACK,
+                    AndroidKeyEvent.KEYCODE_HOME,
+                    AndroidKeyEvent.KEYCODE_VOLUME_UP,
+                    AndroidKeyEvent.KEYCODE_VOLUME_DOWN,
+                    AndroidKeyEvent.KEYCODE_VOLUME_MUTE,
+                    AndroidKeyEvent.KEYCODE_POWER,
+                    AndroidKeyEvent.KEYCODE_APP_SWITCH,
+                    AndroidKeyEvent.KEYCODE_BRIGHTNESS_UP,
+                    AndroidKeyEvent.KEYCODE_BRIGHTNESS_DOWN -> return@onPreviewKeyEvent false
+                }
+
+                val isDown = action == AndroidKeyEvent.ACTION_DOWN
+                val swapMetaToCtrl = !peer.isMacOs() && options.swapMetaCtrlOnWindows
+                val isVirtualImeKey = native.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD ||
+                    (InputDevice.getDevice(native.deviceId)?.isVirtual == true)
+
+                // Always release a key that we intercepted on ACTION_DOWN so host keys never stick
+                if (!isDown) {
+                    val prevMapped = interceptedHardwareKeys.remove(keyCode)
+                    if (prevMapped != null) {
+                        val (vk, extBit) = prevMapped
+                        val mods = buildHardwareKeyMods(
+                            native = native,
+                            vk = vk,
+                            extBit = extBit,
+                            isDown = false,
+                            swapMetaToCtrl = swapMetaToCtrl,
+                            stickyMask = activeStickyMask()
+                        )
+                        inputDispatcher.sendEvents(
+                            listOf(
+                                MoonlightInputEventDto(
+                                    kind = "keyboard",
+                                    vk = vk.toShort(),
+                                    down = false,
+                                    modifiers = mods
+                                )
+                            )
+                        )
+                        if (!isModifierVk(vk)) {
+                            consumeOneShotStickyModifiers()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+
+                val mapped = mapAndroidKeyCodeToVk(
+                    keyCode = keyCode,
+                    capsLockAsEsc = options.capsLockAsEsc,
+                    swapMetaToCtrl = swapMetaToCtrl
+                ) ?: return@onPreviewKeyEvent false
+
+                val (vk, extBit) = mapped
+                val isModKey = isModifierVk(vk)
+                val isSpecialPcKey = isSpecialPcKeyCode(keyCode, options.capsLockAsEsc)
+                val nonShiftSticky = activeStickyMask() and MOD_SHIFT.inv()
+                val hasChordModifier = native.isCtrlPressed ||
+                    native.isAltPressed ||
+                    native.isMetaPressed ||
+                    nonShiftSticky != 0
+
+                if (systemKeyboardActive) {
+                    if (isVirtualImeKey) {
+                        // Let soft IME BasicTextField handle normal text, Enter, and Backspace
+                        if (!isSpecialPcKey && !hasChordModifier) {
+                            return@onPreviewKeyEvent false
+                        }
+                        if ((keyCode == AndroidKeyEvent.KEYCODE_DEL || keyCode == AndroidKeyEvent.KEYCODE_ENTER) && !hasChordModifier) {
+                            return@onPreviewKeyEvent false
+                        }
+                    } else {
+                        // Physical keyboard while IME strip is open: let plain typing go through Android IME
+                        // while cleanly intercepting special PC keys, modifiers, and Ctrl/Alt/Meta chords
+                        if (!isSpecialPcKey && !isModKey && !hasChordModifier) {
+                            return@onPreviewKeyEvent false
+                        }
+                    }
+                } else {
+                    if (isVirtualImeKey) {
+                        return@onPreviewKeyEvent false
+                    }
+                }
+
+                val sticky = activeStickyMask()
+                val locked = lockedStickyMask()
+                val mods = buildHardwareKeyMods(
+                    native = native,
+                    vk = vk,
+                    extBit = extBit,
+                    isDown = true,
+                    swapMetaToCtrl = swapMetaToCtrl,
+                    stickyMask = sticky
+                )
+
+                // If a one-shot virtual sticky modifier is latched when a hardware key is pressed, send full wrapped tap
+                val oneShotOnly = (sticky and locked.inv())
+                if (!isModKey && oneShotOnly != 0) {
+                    sendKeyTap(vk, mods and sticky.inv())
+                    return@onPreviewKeyEvent true
+                }
+
+                interceptedHardwareKeys[keyCode] = mapped
+                inputDispatcher.sendEvents(
+                    listOf(
+                        MoonlightInputEventDto(
+                            kind = "keyboard",
+                            vk = vk.toShort(),
+                            down = true,
+                            modifiers = mods
+                        )
+                    )
+                )
+                true
+            }
     ) {
-        // Composition-aware hidden IME bridge supporting Chinese/Japanese/Emoji via Sidecar /v1/input/text
+        // Composition-aware hidden native Android IME bridge (Gboard / Sogou / WeType / Baidu / Samsung / Voice / Emoji)
         BasicTextField(
             value = kbdFieldValue,
             onValueChange = { next ->
-                // Preserve IME Pinyin/CJK composing session until the user commits a candidate
+                val committed = when {
+                    next.text.startsWith(" ") -> next.text.substring(1)
+                    next.text.endsWith(" ") && next.text.length > 1 -> next.text.dropLast(1)
+                    else -> next.text
+                }
+
+                // When a sticky modifier (e.g. Ctrl) is active, intercept a single ASCII key immediately
+                // even if a Chinese Pinyin IME puts it into pre-edit composition (e.g. Ctrl+C in Pinyin mode)
+                if (activeStickyMask() != 0 && committed.length == 1 && committed[0].code in 0x20..0x7E) {
+                    sendTypedChar(committed[0])
+                    kbdFieldValue = TextFieldValue(" ", TextRange(1))
+                    return@BasicTextField
+                }
+
+                // Preserve IME Pinyin / CJK composing session until the user commits a candidate
                 if (next.composition != null) {
                     kbdFieldValue = next
                     return@BasicTextField
                 }
+
                 if (next.text.isEmpty()) {
-                    val bs = listOf(
-                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = true, modifiers = activeStickyMask()),
-                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = false, modifiers = 0)
-                    )
-                    inputDispatcher.sendEvents(bs)
-                } else {
-                    val committed = if (next.text.startsWith(" ")) next.text.substring(1) else next.text
-                    if (committed.isNotEmpty()) {
-                        val hasNonAscii = committed.any { it.code > 0x7E }
-                        if (hasNonAscii || (committed.length > 1 && activeStickyMask() == 0)) {
-                            sendUnicodeTextViaSidecar(committed)
-                        } else {
-                            committed.forEach { sendTypedChar(it) }
-                        }
+                    sendKeyTap(0x08)
+                } else if (committed.isNotEmpty()) {
+                    val hasNonAscii = committed.any { it.code > 0x7E }
+                    if (hasNonAscii || (committed.length > 1 && activeStickyMask() == 0)) {
+                        consumeOneShotStickyModifiers()
+                        sendUnicodeTextViaSidecar(committed)
+                    } else {
+                        committed.forEach { sendTypedChar(it) }
                     }
                 }
                 kbdFieldValue = TextFieldValue(" ", TextRange(1))
             },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { sendTypedChar('\n') }),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Send
+            ),
+            keyboardActions = KeyboardActions(
+                onSend = {
+                    val pending = kbdFieldValue.text.removePrefix(" ")
+                    kbdFieldValue = TextFieldValue(" ", TextRange(1))
+                    if (pending.isNotEmpty()) {
+                        val hasNonAscii = pending.any { it.code > 0x7E }
+                        if (hasNonAscii) {
+                            sendUnicodeTextViaSidecar(pending)
+                        } else {
+                            pending.forEach { sendTypedChar(it) }
+                        }
+                    }
+                    sendKeyTap(0x0D)
+                }
+            ),
             modifier = Modifier
                 .size(1.dp)
                 .alpha(0f)
@@ -691,16 +1198,192 @@ fun StreamScreen(
                 }
         )
 
-        // Untransformed raw multi-touch overlay so zoom/pan graphicsLayer never distorts touch coordinates
+        // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
         AndroidView(
             factory = { ctx ->
                 android.view.View(ctx).apply {
+                    touchOverlayView = this
+                    var heldMouseButtons = 0
+
+                    var gestureStartMs = 0L
+                    var maxPointersInGesture = 0
+                    var threeFingerCandidate = false
+                    var threeFingerMoved = false
+                    val threeFingerDownPos = HashMap<Int, Pair<Float, Float>>()
+                    val threeFingerSlopPx = ctx.resources.displayMetrics.density * 24f
+
+                    fun mapAndroidMouseButton(androidButton: Int): Int? = when (androidButton) {
+                        MotionEvent.BUTTON_PRIMARY -> BUTTON_LEFT
+                        MotionEvent.BUTTON_SECONDARY -> BUTTON_RIGHT
+                        MotionEvent.BUTTON_TERTIARY -> BUTTON_MIDDLE
+                        MotionEvent.BUTTON_BACK -> 4
+                        MotionEvent.BUTTON_FORWARD -> 5
+                        else -> null
+                    }
+
+                    fun buildMouseAbsEvent(v: android.view.View, x: Float, y: Float): MoonlightInputEventDto {
+                        val vw = v.width.toFloat().coerceAtLeast(1f)
+                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        val (sw, sh) = latestStreamSize
+                        val (sx, sy) = viewToStreamCoords(
+                            viewX = x,
+                            viewY = y,
+                            viewW = vw,
+                            viewH = vh,
+                            streamW = sw,
+                            streamH = sh,
+                            curZoom = latestZoom,
+                            curPanX = latestPanX,
+                            curPanY = latestPanY
+                        )
+                        return MoonlightInputEventDto(
+                            kind = "mouse_move_abs",
+                            x = sx,
+                            y = sy,
+                            ref_w = sw.toShort(),
+                            ref_h = sh.toShort()
+                        )
+                    }
+
+                    setOnGenericMotionListener { v, event ->
+                        val isPointerSource = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+                            event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
+                        if (!isPointerSource) return@setOnGenericMotionListener false
+
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_HOVER_MOVE,
+                            MotionEvent.ACTION_HOVER_ENTER -> {
+                                inputDispatcher.sendEvents(listOf(buildMouseAbsEvent(v, event.x, event.y)))
+                                true
+                            }
+                            MotionEvent.ACTION_SCROLL -> {
+                                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                                val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                                val dv = round(vScroll * 120f).toInt()
+                                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                                    .toShort()
+                                val dh = round(hScroll * 120f).toInt()
+                                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                                    .toShort()
+                                if (dv.toInt() != 0 || dh.toInt() != 0) {
+                                    inputDispatcher.sendEvents(
+                                        listOf(
+                                            MoonlightInputEventDto(
+                                                kind = "high_res_scroll",
+                                                delta_v = dv,
+                                                delta_h = dh
+                                            )
+                                        )
+                                    )
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_BUTTON_PRESS -> {
+                                val actBtn = event.actionButton
+                                val mlBtn = mapAndroidMouseButton(actBtn)
+                                if (mlBtn != null) {
+                                    val evs = mutableListOf(buildMouseAbsEvent(v, event.x, event.y))
+                                    if ((heldMouseButtons and actBtn) == 0) {
+                                        heldMouseButtons = heldMouseButtons or actBtn
+                                        evs.add(
+                                            MoonlightInputEventDto(
+                                                kind = "mouse_button",
+                                                action = BUTTON_ACTION_PRESS,
+                                                button = mlBtn
+                                            )
+                                        )
+                                    }
+                                    inputDispatcher.sendEvents(evs)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                                val actBtn = event.actionButton
+                                val mlBtn = mapAndroidMouseButton(actBtn)
+                                if (mlBtn != null) {
+                                    if ((heldMouseButtons and actBtn) != 0) {
+                                        heldMouseButtons = heldMouseButtons and actBtn.inv()
+                                        inputDispatcher.sendEvents(
+                                            listOf(
+                                                MoonlightInputEventDto(
+                                                    kind = "mouse_button",
+                                                    action = BUTTON_ACTION_RELEASE,
+                                                    button = mlBtn
+                                                )
+                                            )
+                                        )
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+
                     setOnTouchListener { v, event ->
                         val vw = v.width.toFloat().coerceAtLeast(1f)
                         val vh = v.height.toFloat().coerceAtLeast(1f)
                         if (surfaceSize.first != vw || surfaceSize.second != vh) {
                             surfaceSize = vw to vh
                         }
+
+                        // External Bluetooth / USB mouse clicks & drags bypass finger gesture translator
+                        val isExternalMouse = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+                            (event.pointerCount > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+                        if (isExternalMouse) {
+                            val evs = mutableListOf(buildMouseAbsEvent(v, event.x, event.y))
+                            val actionMasked = event.actionMasked
+                            val isEnding = actionMasked == MotionEvent.ACTION_UP ||
+                                actionMasked == MotionEvent.ACTION_CANCEL
+                            val desiredButtons = when {
+                                isEnding -> 0
+                                actionMasked == MotionEvent.ACTION_MOVE ->
+                                    if (event.buttonState != 0) event.buttonState else heldMouseButtons
+                                event.buttonState != 0 -> event.buttonState
+                                actionMasked == MotionEvent.ACTION_DOWN -> MotionEvent.BUTTON_PRIMARY
+                                else -> heldMouseButtons
+                            }
+                            val trackedButtons = intArrayOf(
+                                MotionEvent.BUTTON_PRIMARY,
+                                MotionEvent.BUTTON_SECONDARY,
+                                MotionEvent.BUTTON_TERTIARY,
+                                MotionEvent.BUTTON_BACK,
+                                MotionEvent.BUTTON_FORWARD
+                            )
+                            for (androidBtn in trackedButtons) {
+                                val mlBtn = mapAndroidMouseButton(androidBtn) ?: continue
+                                val wasDown = (heldMouseButtons and androidBtn) != 0
+                                val nowDown = (desiredButtons and androidBtn) != 0
+                                if (nowDown && !wasDown) {
+                                    heldMouseButtons = heldMouseButtons or androidBtn
+                                    evs.add(
+                                        MoonlightInputEventDto(
+                                            kind = "mouse_button",
+                                            action = BUTTON_ACTION_PRESS,
+                                            button = mlBtn
+                                        )
+                                    )
+                                } else if (!nowDown && wasDown) {
+                                    heldMouseButtons = heldMouseButtons and androidBtn.inv()
+                                    evs.add(
+                                        MoonlightInputEventDto(
+                                            kind = "mouse_button",
+                                            action = BUTTON_ACTION_RELEASE,
+                                            button = mlBtn
+                                        )
+                                    )
+                                }
+                            }
+                            inputDispatcher.sendEvents(evs)
+                            return@setOnTouchListener true
+                        }
+
                         NativeCore.touchSetViewport(
                             touchHandle,
                             vw,
@@ -708,9 +1391,100 @@ fun StreamScreen(
                             latestStreamSize.first,
                             latestStreamSize.second
                         )
-                        val pts = mutableListOf<TouchPointDto>()
+
                         val actionMasked = event.actionMasked
                         val actionIndex = event.actionIndex
+
+                        // 3-finger quick tap (within 300ms, minimal movement) toggles native Android keyboard
+                        when (actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                gestureStartMs = System.currentTimeMillis()
+                                maxPointersInGesture = 1
+                                threeFingerCandidate = false
+                                threeFingerMoved = false
+                                threeFingerDownPos.clear()
+                                threeFingerDownPos[event.getPointerId(0)] = event.getX(0) to event.getY(0)
+                            }
+                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                val pid = event.getPointerId(actionIndex)
+                                threeFingerDownPos[pid] = event.getX(actionIndex) to event.getY(actionIndex)
+                                if (event.pointerCount > maxPointersInGesture) {
+                                    maxPointersInGesture = event.pointerCount
+                                }
+                                if (event.pointerCount == 3 && maxPointersInGesture == 3) {
+                                    threeFingerCandidate = true
+                                    for (i in 0 until event.pointerCount) {
+                                        threeFingerDownPos[event.getPointerId(i)] = event.getX(i) to event.getY(i)
+                                    }
+                                    // Cancel partial 1/2-finger state in Rust touch translator so no stray click fires
+                                    val cancelPts = (0 until event.pointerCount).map { i ->
+                                        TouchPointDto(
+                                            id = event.getPointerId(i),
+                                            x = event.getX(i),
+                                            y = event.getY(i),
+                                            phase = "Cancelled"
+                                        )
+                                    }
+                                    NativeCore.touchProcessJson(
+                                        touchHandle,
+                                        NativeCore.json.encodeToString(
+                                            ListSerializer(TouchPointDto.serializer()),
+                                            cancelPts
+                                        ),
+                                        System.currentTimeMillis()
+                                    )
+                                    return@setOnTouchListener true
+                                } else if (event.pointerCount > 3) {
+                                    threeFingerCandidate = false
+                                    return@setOnTouchListener true
+                                }
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                if (maxPointersInGesture >= 3) {
+                                    if (threeFingerCandidate && !threeFingerMoved) {
+                                        for (i in 0 until event.pointerCount) {
+                                            val start = threeFingerDownPos[event.getPointerId(i)] ?: continue
+                                            val dist = hypot(
+                                                event.getX(i) - start.first,
+                                                event.getY(i) - start.second
+                                            )
+                                            if (dist > threeFingerSlopPx) {
+                                                threeFingerMoved = true
+                                                break
+                                            }
+                                        }
+                                    }
+                                    return@setOnTouchListener true
+                                }
+                            }
+                            MotionEvent.ACTION_POINTER_UP -> {
+                                if (maxPointersInGesture >= 3) {
+                                    return@setOnTouchListener true
+                                }
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                if (maxPointersInGesture >= 3) {
+                                    val elapsed = System.currentTimeMillis() - gestureStartMs
+                                    if (threeFingerCandidate && !threeFingerMoved && elapsed <= 300L) {
+                                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        latestToggleSystemKeyboard()
+                                    }
+                                    maxPointersInGesture = 0
+                                    threeFingerCandidate = false
+                                    threeFingerMoved = false
+                                    threeFingerDownPos.clear()
+                                    return@setOnTouchListener true
+                                }
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                maxPointersInGesture = 0
+                                threeFingerCandidate = false
+                                threeFingerMoved = false
+                                threeFingerDownPos.clear()
+                            }
+                        }
+
+                        val pts = mutableListOf<TouchPointDto>()
                         for (i in 0 until event.pointerCount) {
                             val phase = when {
                                 actionMasked == MotionEvent.ACTION_DOWN ||
@@ -823,8 +1597,8 @@ fun StreamScreen(
             }
         }
 
-        // Top HUD Liquid Glass capsule
-        if (showHud) {
+        // Optional Top HUD Liquid Glass telemetry bar (hidden by default for UU-style unobstructed canvas)
+        if (options.showTopHud) {
             Surface(
                 color = Color(0xBD1A1D24),
                 shape = RoundedCornerShape(999.dp),
@@ -917,17 +1691,7 @@ fun StreamScreen(
 
                     if (zoom > 1.02f) {
                         TextButton(
-                            onClick = {
-                                val raw = NativeCore.touchResetZoomJson(touchHandle)
-                                val ev = runCatching {
-                                    NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
-                                }.getOrNull()
-                                if (ev != null) {
-                                    zoom = ev.zoom
-                                    panX = ev.pan_x
-                                    panY = ev.pan_y
-                                }
-                            },
+                            onClick = { resetViewportZoom() },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 28.dp)
                         ) {
@@ -935,7 +1699,6 @@ fun StreamScreen(
                         }
                     }
 
-                    // Built-in shared persistent terminal (>_) toggle
                     IconButton(onClick = { showTerminal = true }, modifier = Modifier.size(30.dp)) {
                         Icon(
                             Icons.Outlined.Terminal,
@@ -953,32 +1716,68 @@ fun StreamScreen(
                     IconButton(onClick = { showControlCenter = true }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Outlined.Tune, contentDescription = "控制中心", tint = Color(0xFF60A5FA), modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = { showHud = false }, modifier = Modifier.size(26.dp)) {
-                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "隐藏", tint = Color.White, modifier = Modifier.size(18.dp))
+                    IconButton(
+                        onClick = { options = options.copy(showTopHud = false) },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "收起顶栏", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
-        } else {
-            IconButton(
-                onClick = { showHud = true },
+        } else if (zoom > 1.02f || streamStatus?.desktopState == "lock_screen") {
+            // Minimal contextual top pill only when zoomed or host is on lock screen
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(12.dp)
-                    .background(Color(0x99181A20), CircleShape)
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "展开", tint = Color.White)
+                if (streamStatus?.desktopState == "lock_screen") {
+                    Surface(
+                        color = Color(0xD92563EB),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable { showQuickUnlock = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            Text("解锁桌面", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                if (zoom > 1.02f) {
+                    Surface(
+                        color = Color(0xBD161922),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier.clickable { resetViewportZoom() }
+                    ) {
+                        Text(
+                            String.format("%.1f× 重置", zoom),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
         }
 
         if (toastMsg != null) {
             Surface(
-                color = Color(0xCC111318),
+                color = Color(0xD9111318),
                 shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 68.dp)
+                    .padding(top = if (options.showTopHud) 68.dp else 14.dp)
             ) {
                 Text(
                     toastMsg ?: "",
@@ -993,176 +1792,503 @@ fun StreamScreen(
             }
         }
 
-        // Bottom touch mode pill & customizable coder shortcut bar (automatically lifts above IME)
-        Column(
+        // Single slim PC-key accessory strip docked directly on top of the native Android IME
+        AnimatedVisibility(
+            visible = systemKeyboardActive && !showTerminal,
+            enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 2 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(bottom = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Subtle Chinese / IME composing preview pill when user is composing Pinyin/CJK
-            val composingText = kbdFieldValue.text.removePrefix(" ")
-            if (systemKeyboardActive && composingText.isNotEmpty()) {
-                Surface(
-                    color = Color(0xCC1A1D24),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(0.75.dp, Color(0xFF3B82F6).copy(alpha = 0.6f))
-                ) {
-                    Text(
-                        text = "中文输入: $composingText",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            Surface(
-                color = Color(0xBD1A1D24),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val darkGlassChipColors = FilterChipDefaults.filterChipColors(
-                    containerColor = Color.White.copy(alpha = 0.12f),
-                    labelColor = Color.White,
-                    iconColor = Color.White,
-                    selectedContainerColor = Color(0xFF2563EB),
-                    selectedLabelColor = Color.White,
-                    selectedLeadingIconColor = Color.White
-                )
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = showKeyboardBar || systemKeyboardActive,
-                        onClick = {
-                            val next = !(showKeyboardBar || systemKeyboardActive)
-                            showKeyboardBar = next
-                            systemKeyboardActive = next
-                        },
-                        colors = darkGlassChipColors,
-                        border = null,
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("键盘", fontSize = 12.sp) }
-                    )
-                    FilterChip(
-                        selected = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE,
-                        onClick = {
-                            val nextMode = if (options.touchMode == TouchControlMode.DIRECT_TOUCH) {
-                                TouchControlMode.TRACKPAD_RELATIVE
-                            } else {
-                                TouchControlMode.DIRECT_TOUCH
-                            }
-                            options = options.copy(
-                                touchMode = nextMode,
-                                dragLock = if (nextMode == TouchControlMode.DIRECT_TOUCH) false else options.dragLock
-                            )
-                        },
-                        colors = darkGlassChipColors,
-                        border = null,
-                        label = { Text(options.touchMode.title, fontSize = 12.sp) }
-                    )
-                    if (options.touchMode == TouchControlMode.TRACKPAD_RELATIVE) {
-                        FilterChip(
-                            selected = options.dragLock,
-                            onClick = {
-                                val next = !options.dragLock
-                                options = options.copy(dragLock = next)
-                                val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
-                                val evs = runCatching {
-                                    NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-                                }.getOrDefault(emptyList())
-                                inputDispatcher.sendEvents(evs)
-                            },
-                            colors = darkGlassChipColors,
-                            border = null,
-                            label = { Text("拖拽", fontSize = 12.sp) }
+                val composingText = kbdFieldValue.text.removePrefix(" ")
+                if (composingText.isNotEmpty() && kbdFieldValue.composition != null) {
+                    Surface(
+                        color = Color(0xDC161922),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.75.dp, Color(0xFF3B82F6).copy(alpha = 0.65f)),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = composingText,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                         )
                     }
                 }
-            }
 
-            if (showKeyboardBar) {
-                Surface(
-                    color = Color(0xBD1A1D24),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                    modifier = Modifier
-                        .padding(horizontal = 10.dp)
-                        .fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // Expandable F1–F12 row (keeps Ctrl/Alt/Win/Shift simultaneously accessible below)
+                AnimatedVisibility(visible = showFnRow) {
+                    Surface(
+                        color = Color(0xE614171F),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        ModifierKeyChip(
-                            if (systemKeyboardActive) "收起键盘" else "中英键盘",
-                            systemKeyboardActive
-                        ) { systemKeyboardActive = !systemKeyboardActive }
-                        ModifierKeyChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl }
-                        ModifierKeyChip("Alt", stickyAlt) { stickyAlt = !stickyAlt }
-                        ModifierKeyChip("Win", stickyWin) { stickyWin = !stickyWin }
-                        ShortcutKeyChip("Esc") { sendShortcut("esc", "Esc") }
-                        ShortcutKeyChip("Tab") { sendShortcut("tab", "Tab") }
-                        ShortcutKeyChip("Ctrl+C") { sendShortcut("copy", "Ctrl+C") }
-                        ShortcutKeyChip("Ctrl+V") { sendShortcut("paste", "Ctrl+V") }
-                        ShortcutKeyChip("Alt+Tab") {
-                            sendKeyChord(listOf(0xA4 to MOD_ALT, 0x09 to 0), "Alt+Tab")
-                        }
-                        ShortcutKeyChip("Win+D") { sendShortcut("win_d", "Win+D") }
-                        ShortcutKeyChip("Ctrl+Shift+P") {
-                            sendKeyChord(
-                                listOf(0xA2 to MOD_CTRL, 0xA0 to MOD_SHIFT, 0x50 to 0),
-                                "Ctrl+Shift+P"
-                            )
-                        }
-                        ShortcutKeyChip("←") { sendArrowKey(0x25) }
-                        ShortcutKeyChip("↑") { sendArrowKey(0x26) }
-                        ShortcutKeyChip("↓") { sendArrowKey(0x28) }
-                        ShortcutKeyChip("→") { sendArrowKey(0x27) }
-                        ShortcutKeyChip("Del") { sendShortcut("del", "Del") }
-                        ShortcutKeyChip("任务管理器") { sendShortcut("taskmgr", "任务管理器") }
-                        customMacros.forEach { macro ->
-                            AssistChip(
-                                onClick = {
-                                    if (macro.command.isNotEmpty()) {
-                                        sendUnicodeTextViaSidecar(macro.command)
-                                        toastMsg = "已输入 ${macro.label}"
+                        Column {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                for (fn in 1..12) {
+                                    AccessoryKeyButton(label = "F$fn") {
+                                        sendKeyTap(0x70 + (fn - 1))
                                     }
-                                },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Outlined.Close,
-                                        contentDescription = "删除宏",
-                                        tint = Color.White.copy(alpha = 0.65f),
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable {
-                                                persistCustomMacros(customMacros.filterNot { it.id == macro.id })
-                                            }
-                                    )
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = Color(0xFF2563EB).copy(alpha = 0.28f),
-                                    labelColor = Color.White
-                                ),
-                                border = null,
-                                label = { Text(macro.label, fontSize = 12.sp, color = Color.White) }
-                            )
+                                }
+                            }
                         }
-                        ShortcutKeyChip("+ 自定义") { showAddMacroDialog = true }
                     }
                 }
+
+                // Optional clean user-macro sub-row (only visible when toggled)
+                AnimatedVisibility(visible = showMacroRow) {
+                    Surface(
+                        color = Color(0xE614171F),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                customMacros.forEach { macro ->
+                                    Surface(
+                                        color = Color(0xFF2563EB).copy(alpha = 0.28f),
+                                        shape = RoundedCornerShape(7.dp),
+                                        border = BorderStroke(0.5.dp, Color(0xFF60A5FA).copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .clickable {
+                                                if (macro.command.isNotEmpty()) {
+                                                    sendUnicodeTextViaSidecar(macro.command)
+                                                    toastMsg = "已输入 ${macro.label}"
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 9.dp, end = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = macro.label,
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "删除宏",
+                                                tint = Color.White.copy(alpha = 0.65f),
+                                                modifier = Modifier
+                                                    .size(13.dp)
+                                                    .clickable {
+                                                        persistCustomMacros(customMacros.filterNot { it.id == macro.id })
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                                AccessoryKeyButton(label = "+ 添加宏") {
+                                    showAddMacroDialog = true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Single slim docked PC-key accessory strip
+                Surface(
+                    color = Color(0xEC12151C),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f), thickness = 0.5.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .padding(start = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AccessoryKeyButton("Esc") { sendKeyTap(0x1B) }
+                                AccessoryKeyButton("Tab") { sendKeyTap(0x09) }
+                                StickyModifierKeyButton(
+                                    label = "Ctrl",
+                                    state = stickyCtrl,
+                                    onTap = {
+                                        handleStickyTap(MOD_CTRL, VK_LCONTROL, stickyCtrl) { stickyCtrl = it }
+                                    },
+                                    onLongPress = {
+                                        handleStickyLongPress(MOD_CTRL, VK_LCONTROL, stickyCtrl) { stickyCtrl = it }
+                                    }
+                                )
+                                StickyModifierKeyButton(
+                                    label = "Alt",
+                                    state = stickyAlt,
+                                    onTap = {
+                                        handleStickyTap(MOD_ALT, VK_LMENU, stickyAlt) { stickyAlt = it }
+                                    },
+                                    onLongPress = {
+                                        handleStickyLongPress(MOD_ALT, VK_LMENU, stickyAlt) { stickyAlt = it }
+                                    }
+                                )
+                                StickyModifierKeyButton(
+                                    label = if (peer.isMacOs()) "⌘" else "Win",
+                                    state = stickyMeta,
+                                    onTap = {
+                                        handleStickyTap(MOD_META, VK_LWIN, stickyMeta) { stickyMeta = it }
+                                    },
+                                    onLongPress = {
+                                        handleStickyLongPress(MOD_META, VK_LWIN, stickyMeta) { stickyMeta = it }
+                                    }
+                                )
+                                StickyModifierKeyButton(
+                                    label = "Shift",
+                                    state = stickyShift,
+                                    onTap = {
+                                        handleStickyTap(MOD_SHIFT, VK_LSHIFT, stickyShift) { stickyShift = it }
+                                    },
+                                    onLongPress = {
+                                        handleStickyLongPress(MOD_SHIFT, VK_LSHIFT, stickyShift) { stickyShift = it }
+                                    }
+                                )
+                                AccessoryKeyButton("←") { sendKeyTap(0x25, MOD_EXTENDED) }
+                                AccessoryKeyButton("↑") { sendKeyTap(0x26, MOD_EXTENDED) }
+                                AccessoryKeyButton("↓") { sendKeyTap(0x28, MOD_EXTENDED) }
+                                AccessoryKeyButton("→") { sendKeyTap(0x27, MOD_EXTENDED) }
+                                AccessoryKeyButton("Del") { sendKeyTap(0x2E, MOD_EXTENDED) }
+                                AccessoryKeyButton("Fn", active = showFnRow) {
+                                    showFnRow = !showFnRow
+                                    if (showFnRow) showMacroRow = false
+                                }
+                                AccessoryKeyButton("宏", active = showMacroRow) {
+                                    showMacroRow = !showMacroRow
+                                    if (showMacroRow) showFnRow = false
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(0.75.dp)
+                                    .height(22.dp)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            )
+
+                            IconButton(
+                                onClick = { systemKeyboardActive = false },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardHide,
+                                    contentDescription = "收起键盘",
+                                    tint = Color.White.copy(alpha = 0.90f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // UU-style Draggable Edge-Snapping Floating Ball & Expandable Frosted Quick-Action Bar
+        if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
+            val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+            val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+            val ballSizeDp = 46.dp
+            val ballSizePx = with(density) { ballSizeDp.toPx() }
+            val edgeMarginDp = 10.dp
+            val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
+            val minX = edgeMarginPx
+            val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
+            val minY = statusTopPx + with(density) { 12.dp.toPx() }
+            val maxY = (rootSizePx.height - navBottomPx - ballSizePx - with(density) { 12.dp.toPx() }).coerceAtLeast(minY)
+            val snappedX = if (ballSnappedRight) maxX else minX
+            val snappedY = (minY + (maxY - minY) * ballYFraction).coerceIn(minY, maxY)
+
+            val latestRootW by rememberUpdatedState(rootSizePx.width.toFloat())
+            val latestSnappedX by rememberUpdatedState(snappedX)
+            val latestSnappedY by rememberUpdatedState(snappedY)
+            val latestMinX by rememberUpdatedState(minX)
+            val latestMaxX by rememberUpdatedState(maxX)
+            val latestMinY by rememberUpdatedState(minY)
+            val latestMaxY by rememberUpdatedState(maxY)
+
+            val animBallX by animateFloatAsState(
+                targetValue = if (isDraggingBall) dragBallX else snappedX,
+                animationSpec = if (isDraggingBall) snap() else spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "floatingBallX"
+            )
+            val animBallY by animateFloatAsState(
+                targetValue = if (isDraggingBall) dragBallY else snappedY,
+                animationSpec = if (isDraggingBall) snap() else spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "floatingBallY"
+            )
+            val ballAlpha by animateFloatAsState(
+                targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.48f else 0.96f,
+                animationSpec = tween(durationMillis = 320),
+                label = "floatingBallAlpha"
+            )
+
+            // Tap outside scrim to collapse quick-action bar cleanly
+            if (showQuickMenu) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showQuickMenu = false
+                            ballInteractionNonce++
+                        }
+                )
+
+                val barHeightPx = with(density) { 58.dp.toPx() }
+                val barMaxY = (rootSizePx.height - navBottomPx - barHeightPx - with(density) { 10.dp.toPx() }).coerceAtLeast(minY)
+                val barY = (animBallY + (ballSizePx - barHeightPx) * 0.5f).coerceIn(minY, barMaxY)
+                val sideClearanceDp = edgeMarginDp + ballSizeDp + 8.dp
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, barY.roundToInt()) }
+                        .padding(
+                            start = if (ballSnappedRight) 10.dp else sideClearanceDp,
+                            end = if (ballSnappedRight) sideClearanceDp else 10.dp
+                        ),
+                    contentAlignment = if (ballSnappedRight) Alignment.CenterEnd else Alignment.CenterStart
+                ) {
+                    Surface(
+                        color = Color(0xDC151821),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                        shadowElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.Keyboard,
+                                label = "键盘",
+                                onClick = {
+                                    showQuickMenu = false
+                                    systemKeyboardActive = true
+                                    ballInteractionNonce++
+                                }
+                            )
+                            val isPointerMode = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
+                            QuickBarActionItem(
+                                icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
+                                label = if (isPointerMode) "指针" else "触控",
+                                active = isPointerMode,
+                                onClick = {
+                                    val nextMode = if (isPointerMode) {
+                                        TouchControlMode.DIRECT_TOUCH
+                                    } else {
+                                        TouchControlMode.TRACKPAD_RELATIVE
+                                    }
+                                    options = options.copy(
+                                        touchMode = nextMode,
+                                        dragLock = if (nextMode == TouchControlMode.DIRECT_TOUCH) false else options.dragLock
+                                    )
+                                    toastMsg = if (nextMode == TouchControlMode.TRACKPAD_RELATIVE) "已切换为指针模式" else "已切换为触控模式"
+                                    ballInteractionNonce++
+                                }
+                            )
+                            if (isPointerMode) {
+                                QuickBarActionItem(
+                                    icon = Icons.Outlined.DragIndicator,
+                                    label = "拖拽",
+                                    active = options.dragLock,
+                                    onClick = {
+                                        val next = !options.dragLock
+                                        options = options.copy(dragLock = next)
+                                        val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
+                                        val evs = runCatching {
+                                            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
+                                        }.getOrDefault(emptyList())
+                                        inputDispatcher.sendEvents(evs)
+                                        ballInteractionNonce++
+                                    }
+                                )
+                            }
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.Terminal,
+                                label = "终端",
+                                iconTint = Color(0xFF4ADE80),
+                                onClick = {
+                                    showQuickMenu = false
+                                    showTerminal = true
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = if (options.privacyScreen) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                label = "防窥",
+                                active = options.privacyScreen,
+                                onClick = {
+                                    togglePrivacyScreen()
+                                    ballInteractionNonce++
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.Folder,
+                                label = "文件",
+                                onClick = {
+                                    showQuickMenu = false
+                                    showFiles = true
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.ContentPaste,
+                                label = "剪贴板",
+                                onClick = {
+                                    showQuickMenu = false
+                                    showClipboard = true
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.Tune,
+                                label = "控制",
+                                iconTint = Color(0xFF60A5FA),
+                                onClick = {
+                                    showQuickMenu = false
+                                    showControlCenter = true
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.Info,
+                                label = "顶栏",
+                                active = options.showTopHud,
+                                onClick = {
+                                    options = options.copy(showTopHud = !options.showTopHud)
+                                    ballInteractionNonce++
+                                }
+                            )
+                            QuickBarActionItem(
+                                icon = Icons.Outlined.PowerSettingsNew,
+                                label = "断开",
+                                iconTint = Color(0xFFF87171),
+                                onClick = {
+                                    showQuickMenu = false
+                                    onDisconnect()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 46dp frosted dark-glass floating ball with live link status dot
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(animBallX.roundToInt(), animBallY.roundToInt()) }
+                    .size(ballSizeDp)
+                    .alpha(ballAlpha)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                showQuickMenu = false
+                                isDraggingBall = true
+                                dragBallX = latestSnappedX
+                                dragBallY = latestSnappedY
+                                ballInteractionNonce++
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragBallX = (dragBallX + dragAmount.x).coerceIn(latestMinX, latestMaxX)
+                                dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
+                            },
+                            onDragEnd = {
+                                val centerX = dragBallX + ballSizePx * 0.5f
+                                ballSnappedRight = centerX >= (latestRootW * 0.5f)
+                                val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
+                                ballYFraction = ((dragBallY - latestMinY) / spanY).coerceIn(0f, 1f)
+                                isDraggingBall = false
+                                lastDragEndMs = System.currentTimeMillis()
+                                ballInteractionNonce++
+                            },
+                            onDragCancel = {
+                                isDraggingBall = false
+                                lastDragEndMs = System.currentTimeMillis()
+                                ballInteractionNonce++
+                            }
+                        )
+                    }
+            ) {
+                Surface(
+                    color = Color(0xD9161922),
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (showQuickMenu) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.26f)
+                    ),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            if (!isDraggingBall && System.currentTimeMillis() - lastDragEndMs > 180L) {
+                                showQuickMenu = !showQuickMenu
+                                ballInteractionNonce++
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Apps,
+                            contentDescription = "快捷浮球",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+                // Live connection status dot (Green LAN / Blue P2P / Amber Relay)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF12151C))
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(linkDotColor)
+                )
             }
         }
 
@@ -1190,7 +2316,23 @@ fun StreamScreen(
             trustToken = config.trustToken,
             options = options,
             onOptionsChange = { options = it },
-            onSendShortcut = { name -> sendShortcut(name, name.uppercase()) },
+            onSendShortcut = { name ->
+                when (name) {
+                    "alt_tab" -> if (peer.isMacOs()) {
+                        sendKeyChord(listOf(VK_LWIN to MOD_META, 0x09 to 0), "⌘+Tab")
+                    } else {
+                        sendKeyChord(listOf(VK_LMENU to MOD_ALT, 0x09 to 0), "Alt+Tab")
+                    }
+                    "cmd_palette" -> if (peer.isMacOs()) {
+                        sendKeyChord(listOf(VK_LWIN to MOD_META, VK_LSHIFT to MOD_SHIFT, 0x50 to 0), "⌘+Shift+P")
+                    } else {
+                        sendKeyChord(listOf(VK_LCONTROL to MOD_CTRL, VK_LSHIFT to MOD_SHIFT, 0x50 to 0), "Ctrl+Shift+P")
+                    }
+                    "win_d" -> sendShortcut("win_d", "Win+D")
+                    "ctrl_alt_del" -> sendShortcut("ctrl_alt_del", "Ctrl+Alt+Del")
+                    else -> sendShortcut(name, name.uppercase())
+                }
+            },
             onDisconnect = onDisconnect,
             onDismiss = { showControlCenter = false }
         )
@@ -1315,31 +2457,274 @@ fun StreamScreen(
     }
 }
 
-@Composable
-private fun ModifierKeyChip(title: String, active: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = active,
-        onClick = onClick,
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color.White.copy(alpha = 0.14f),
-            labelColor = Color.White,
-            selectedContainerColor = Color(0xFF2563EB),
-            selectedLabelColor = Color.White
-        ),
-        border = null,
-        label = { Text(title, fontSize = 12.sp, color = Color.White) }
-    )
+private fun viewToStreamCoords(
+    viewX: Float,
+    viewY: Float,
+    viewW: Float,
+    viewH: Float,
+    streamW: Int,
+    streamH: Int,
+    curZoom: Float,
+    curPanX: Float,
+    curPanY: Float
+): Pair<Short, Short> {
+    val sw = streamW.coerceAtLeast(1).toFloat()
+    val sh = streamH.coerceAtLeast(1).toFloat()
+    val vw = viewW.coerceAtLeast(1f)
+    val vh = viewH.coerceAtLeast(1f)
+    val scale = minOf(vw / sw, vh / sh)
+    val fitW = (sw * scale).coerceAtLeast(1f)
+    val fitH = (sh * scale).coerceAtLeast(1f)
+    val fitX = (vw - fitW) * 0.5f
+    val fitY = (vh - fitH) * 0.5f
+    val cx = vw * 0.5f
+    val cy = vh * 0.5f
+    val safeZoom = curZoom.coerceAtLeast(1f)
+    val ux = cx + (viewX - curPanX - cx) / safeZoom
+    val uy = cy + (viewY - curPanY - cy) / safeZoom
+    val u = ((ux - fitX) / fitW).coerceIn(0f, 1f)
+    val v = ((uy - fitY) / fitH).coerceIn(0f, 1f)
+    val rx = round(u * sw).toInt().coerceIn(0, streamW.coerceAtLeast(1)).toShort()
+    val ry = round(v * sh).toInt().coerceIn(0, streamH.coerceAtLeast(1)).toShort()
+    return rx to ry
+}
+
+private fun isModifierVk(vk: Int): Boolean =
+    vk == 0xA0 || vk == 0xA1 || vk == 0xA2 || vk == 0xA3 ||
+        vk == 0xA4 || vk == 0xA5 || vk == 0x5B || vk == 0x5C
+
+private fun isSpecialPcKeyCode(keyCode: Int, capsLockAsEsc: Boolean): Boolean = when (keyCode) {
+    AndroidKeyEvent.KEYCODE_ESCAPE,
+    AndroidKeyEvent.KEYCODE_TAB,
+    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+    AndroidKeyEvent.KEYCODE_DPAD_UP,
+    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+    AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+    AndroidKeyEvent.KEYCODE_FORWARD_DEL,
+    AndroidKeyEvent.KEYCODE_MOVE_HOME,
+    AndroidKeyEvent.KEYCODE_MOVE_END,
+    AndroidKeyEvent.KEYCODE_PAGE_UP,
+    AndroidKeyEvent.KEYCODE_PAGE_DOWN,
+    AndroidKeyEvent.KEYCODE_INSERT -> true
+    AndroidKeyEvent.KEYCODE_CAPS_LOCK -> capsLockAsEsc
+    in AndroidKeyEvent.KEYCODE_F1..AndroidKeyEvent.KEYCODE_F12 -> true
+    else -> false
+}
+
+private fun mapAndroidKeyCodeToVk(
+    keyCode: Int,
+    capsLockAsEsc: Boolean,
+    swapMetaToCtrl: Boolean
+): Pair<Int, Int>? = when (keyCode) {
+    in AndroidKeyEvent.KEYCODE_A..AndroidKeyEvent.KEYCODE_Z ->
+        (0x41 + (keyCode - AndroidKeyEvent.KEYCODE_A)) to 0
+    in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 ->
+        (0x30 + (keyCode - AndroidKeyEvent.KEYCODE_0)) to 0
+    in AndroidKeyEvent.KEYCODE_F1..AndroidKeyEvent.KEYCODE_F12 ->
+        (0x70 + (keyCode - AndroidKeyEvent.KEYCODE_F1)) to 0
+    in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 ->
+        (0x60 + (keyCode - AndroidKeyEvent.KEYCODE_NUMPAD_0)) to 0
+    AndroidKeyEvent.KEYCODE_SPACE -> 0x20 to 0
+    AndroidKeyEvent.KEYCODE_ENTER -> 0x0D to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> 0x0D to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_ESCAPE -> 0x1B to 0
+    AndroidKeyEvent.KEYCODE_DEL -> 0x08 to 0
+    AndroidKeyEvent.KEYCODE_FORWARD_DEL -> 0x2E to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_TAB -> 0x09 to 0
+    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> 0x25 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_DPAD_UP -> 0x26 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> 0x27 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> 0x28 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_MOVE_HOME -> 0x24 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_MOVE_END -> 0x23 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_PAGE_UP -> 0x21 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_PAGE_DOWN -> 0x22 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_INSERT -> 0x2D to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_MINUS -> 0xBD to 0
+    AndroidKeyEvent.KEYCODE_EQUALS -> 0xBB to 0
+    AndroidKeyEvent.KEYCODE_LEFT_BRACKET -> 0xDB to 0
+    AndroidKeyEvent.KEYCODE_RIGHT_BRACKET -> 0xDD to 0
+    AndroidKeyEvent.KEYCODE_BACKSLASH -> 0xDC to 0
+    AndroidKeyEvent.KEYCODE_SEMICOLON -> 0xBA to 0
+    AndroidKeyEvent.KEYCODE_APOSTROPHE -> 0xDE to 0
+    AndroidKeyEvent.KEYCODE_GRAVE -> 0xC0 to 0
+    AndroidKeyEvent.KEYCODE_COMMA -> 0xBC to 0
+    AndroidKeyEvent.KEYCODE_PERIOD -> 0xBE to 0
+    AndroidKeyEvent.KEYCODE_SLASH -> 0xBF to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 0x6A to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_ADD -> 0x6B to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x6D to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E to 0
+    AndroidKeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0x6F to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_SHIFT_LEFT -> 0xA0 to 0
+    AndroidKeyEvent.KEYCODE_SHIFT_RIGHT -> 0xA1 to 0
+    AndroidKeyEvent.KEYCODE_CTRL_LEFT -> 0xA2 to 0
+    AndroidKeyEvent.KEYCODE_CTRL_RIGHT -> 0xA3 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_ALT_LEFT -> 0xA4 to 0
+    AndroidKeyEvent.KEYCODE_ALT_RIGHT -> 0xA5 to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_META_LEFT ->
+        if (swapMetaToCtrl) 0xA2 to 0 else 0x5B to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_META_RIGHT ->
+        if (swapMetaToCtrl) 0xA3 to MOD_EXTENDED else 0x5C to MOD_EXTENDED
+    AndroidKeyEvent.KEYCODE_CAPS_LOCK ->
+        if (capsLockAsEsc) 0x1B to 0 else 0x14 to 0
+    else -> null
+}
+
+private fun buildHardwareKeyMods(
+    native: AndroidKeyEvent,
+    vk: Int,
+    extBit: Int,
+    isDown: Boolean,
+    swapMetaToCtrl: Boolean,
+    stickyMask: Int
+): Int {
+    var mods = extBit or stickyMask
+    if (native.isShiftPressed) mods = mods or MOD_SHIFT
+    if (native.isCtrlPressed) mods = mods or MOD_CTRL
+    if (native.isAltPressed) mods = mods or MOD_ALT
+    if (native.isMetaPressed) {
+        mods = mods or (if (swapMetaToCtrl) MOD_CTRL else MOD_META)
+    }
+    val selfFlag = when (vk) {
+        0xA0, 0xA1 -> MOD_SHIFT
+        0xA2, 0xA3 -> MOD_CTRL
+        0xA4, 0xA5 -> MOD_ALT
+        0x5B, 0x5C -> MOD_META
+        else -> 0
+    }
+    if (selfFlag != 0) {
+        mods = if (isDown) (mods or selfFlag) else (mods and selfFlag.inv())
+    }
+    return mods
 }
 
 @Composable
-private fun ShortcutKeyChip(title: String, onClick: () -> Unit) {
-    AssistChip(
-        onClick = onClick,
-        colors = AssistChipDefaults.assistChipColors(
-            containerColor = Color.White.copy(alpha = 0.12f),
-            labelColor = Color.White
+private fun AccessoryKeyButton(
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.11f),
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = if (active) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.14f)
         ),
-        border = null,
-        label = { Text(title, fontSize = 12.sp, color = Color.White) }
-    )
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 9.dp)
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun StickyModifierKeyButton(
+    label: String,
+    state: StickyModState,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    val bgColor = when (state) {
+        StickyModState.OFF -> Color.White.copy(alpha = 0.11f)
+        StickyModState.ONE_SHOT -> Color(0xFF2563EB)
+        StickyModState.LOCKED -> Color(0xFF1D4ED8)
+    }
+    val borderColor = when (state) {
+        StickyModState.OFF -> Color.White.copy(alpha = 0.14f)
+        StickyModState.ONE_SHOT -> Color(0xFF60A5FA)
+        StickyModState.LOCKED -> Color(0xFFFBBF24)
+    }
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(
+            width = if (state == StickyModState.LOCKED) 1.dp else 0.5.dp,
+            color = borderColor
+        ),
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .combinedClickable(
+                onClick = onTap,
+                onLongClick = onLongPress
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = if (state != StickyModState.OFF) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+            if (state == StickyModState.LOCKED) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFBBF24))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickBarActionItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    iconTint: Color? = null,
+    onClick: () -> Unit
+) {
+    val bg = if (active) Color(0xFF2563EB).copy(alpha = 0.34f) else Color.Transparent
+    val tint = when {
+        iconTint != null -> iconTint
+        active -> Color(0xFF93C5FD)
+        else -> Color.White
+    }
+    Column(
+        modifier = Modifier
+            .widthIn(min = 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) Color.White else Color.White.copy(alpha = 0.88f),
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
 }

@@ -195,6 +195,27 @@ export interface SiteCopy {
     sheetHudLabel: string;
     hideBar: string;
     showBar: string;
+    nativeKbdCaptionIos: string;
+    nativeKbdCaptionIpados: string;
+    imePrimary: string;
+    imeSecondary: string;
+    imeSwitched: (name: string) => string;
+    stickyActive: (mod: string) => string;
+    comboSent: (combo: string) => string;
+    ipadMagicPill: string;
+    ipadMagicShort: string;
+    ipadTouchMode: string;
+    ipadMagicHint: string;
+    ipadMagicHintWin: string;
+    ipadMagicScrollNote: string;
+    ipadMagicRightClickNote: string;
+    orbLabel: string;
+    orbSnappedLeft: string;
+    orbSnappedRight: string;
+    orbPrivacy: string;
+    orbControlCenter: string;
+    orbTouchDirect: string;
+    orbTouchPointer: string;
   };
   chroma: {
     heading: string;
@@ -557,7 +578,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "手机和平板，一样好用",
-      lead: "默认触摸直控，键盘与触控板按需展开。",
+      lead: "直接调用系统原生输入法，配合吸边悬浮球与 iPad 外接键鼠直通。",
       formIphonePortrait: "iPhone 竖屏",
       formIphoneLandscape: "iPhone 横屏",
       formIpad: "iPad Pro",
@@ -566,22 +587,22 @@ export const COPY: Record<Lang, SiteCopy> = {
       screenDevices: "设备列表",
       screenStream: "实景远控",
       pointerMode: "操作方式",
-      modeTrackpad: "触控板鼠标",
-      modeDirect: "触摸控制",
-      keyboardBtn: "键盘",
+      modeTrackpad: "指针模式",
+      modeDirect: "触控模式",
+      keyboardBtn: "系统键盘",
       keyboardHide: "收起",
-      trackpadToggle: "触控板",
+      trackpadToggle: "指针",
       spaceKey: "空格",
       enterKey: "换行",
-      clearKey: "退格",
-      touchTip: "直接轻触屏幕任意位置完成点击，不占画面",
+      clearKey: "⌫",
+      touchTip: "单指轻触即可点击 · 点右侧悬浮球切输入法或指针",
       trackpadTip: "单指滑动光标，双键点击与拖拽锁定",
-      spec1Title: "触摸直达，不遮挡画面",
-      spec1Desc: "画面铺满视口，点按即可触发远端点击。",
-      spec2Title: "随时调出键盘与组合键",
-      spec2Desc: "支持常用修饰键，可一键触发任务管理器。",
-      spec3Title: "触控板模式按需切换",
-      spec3Desc: "适合小按钮点选，自适应手机竖横屏与 iPad。",
+      spec1Title: "触控 / 指针双模式与吸边悬浮球",
+      spec1Desc: "支持单指点击、长按或双指右键、双指滚动与捏合缩放；悬浮球自动吸附屏幕边缘，不遮挡远端画面。",
+      spec2Title: "调用设备原生系统输入法",
+      spec2Desc: "手机与 iPad 直接使用系统自带中英文、语音及第三方输入法，顶部仅贴合一行 Esc/Ctrl/Alt/Win/方向键快捷条，不强行替换键盘。",
+      spec3Title: "iPad / 平板外接键鼠原生直通",
+      spec3Desc: "支持妙控键盘与蓝牙鼠标原生悬停、双指滚动与右键，支持 Caps Lock 映射 Esc 以及 Windows ⌘ ↔ Ctrl 自动适配。",
       myDesktops: "我的桌面",
       roomReady: "P2P 房间就绪",
       lanBadge: "局域网 1ms",
@@ -592,7 +613,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       draggingMsg: "拖拽锁定中",
       trackpadMoveMsg: "触控板移动中",
       trackpadHintTrackpad: "按住此处滑动以移动远端光标",
-      trackpadHintDirect: "已切为画面直触 · 点击上方画面直达坐标",
+      trackpadHintDirect: "已切为触控模式 · 点击上方画面直达坐标",
       leftClick: "左键点击",
       dragLock: "拖拽锁",
       dragLocked: "拖拽已锁定",
@@ -611,8 +632,8 @@ export const COPY: Record<Lang, SiteCopy> = {
       sheetClipboardNote: "已与工作区双向实时同步",
       landscapeSwitch420: "切 4:2:0",
       landscapeSwitch444: "切 4:4:4",
-      landscapePrivacyOff: "防窥屏",
-      landscapePrivacyOn: "关防窥屏",
+      landscapePrivacyOff: "隐私屏",
+      landscapePrivacyOn: "关隐私屏",
       restoreDisplay: "恢复显示",
       connectingTitle: "正在建立直连...",
       connectingSub: "校验公钥 · 请求 HEVC 4:4:4 首帧",
@@ -620,6 +641,27 @@ export const COPY: Record<Lang, SiteCopy> = {
       sheetHudLabel: "右下角实时性能浮窗 (HUD)",
       hideBar: "收起顶栏",
       showBar: "展开顶栏",
+      nativeKbdCaptionIos: "iOS 系统键盘 · 拼音 / 英文 / 语音",
+      nativeKbdCaptionIpados: "iPadOS 系统键盘 · 拼音 / 英文 / 语音",
+      imePrimary: "简体拼音",
+      imeSecondary: "English",
+      imeSwitched: (name) => `系统输入法：${name}`,
+      stickyActive: (mod) => `${mod} 已锁定，按任意键组合触发`,
+      comboSent: (combo) => `已发送 ${combo}`,
+      ipadMagicPill: "妙控键盘直通 · Caps→Esc",
+      ipadMagicShort: "妙控键盘直通",
+      ipadTouchMode: "纯触控模式",
+      ipadMagicHint: "妙控键盘已连接 · Caps Lock → Esc · 触控板原生双指滚动",
+      ipadMagicHintWin: "妙控键盘已连接 · Caps Lock → Esc · 触控板双指滚动 · ⌘↔Ctrl",
+      ipadMagicScrollNote: "触控板原生双指滚动",
+      ipadMagicRightClickNote: "触控板原生右键",
+      orbLabel: "悬浮球快捷菜单",
+      orbSnappedLeft: "悬浮球已吸附左侧",
+      orbSnappedRight: "悬浮球已吸附右侧",
+      orbPrivacy: "隐私屏",
+      orbControlCenter: "控制中心",
+      orbTouchDirect: "触控",
+      orbTouchPointer: "指针",
     },
     chroma: {
       heading: "红字、小字和代码，不再发虚",
@@ -1186,7 +1228,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     mobile: {
       heading: "Built for Phone and iPad Too",
-      lead: "Direct tap-to-click by default. Keyboard and trackpad on demand.",
+      lead: "Calls your device's native system keyboard, with an edge-snapping floating orb and iPad hardware input passthrough.",
       formIphonePortrait: "iPhone Portrait",
       formIphoneLandscape: "iPhone Landscape",
       formIpad: "iPad Pro",
@@ -1195,22 +1237,22 @@ export const COPY: Record<Lang, SiteCopy> = {
       screenDevices: "Device List",
       screenStream: "Remote Screen",
       pointerMode: "Control Mode",
-      modeTrackpad: "Trackpad Mouse",
-      modeDirect: "Direct Touch",
+      modeTrackpad: "Pointer",
+      modeDirect: "Touch",
       keyboardBtn: "Keyboard",
       keyboardHide: "Hide",
-      trackpadToggle: "Trackpad",
+      trackpadToggle: "Pointer",
       spaceKey: "space",
       enterKey: "return",
       clearKey: "⌫",
-      touchTip: "Tap anywhere on the remote desktop directly",
+      touchTip: "Tap screen directly · Open edge orb for system keyboard or pointer",
       trackpadTip: "Drag to aim cursor, click or lock drag below",
-      spec1Title: "Direct touch first",
-      spec1Desc: "Tap any window, button, or code line right on screen.",
-      spec2Title: "Keyboard and shortcut strip",
-      spec2Desc: "Type live or trigger Win, Ctrl, and Task Manager anytime.",
-      spec3Title: "Trackpad mode when needed",
-      spec3Desc: "Switch to a precision pointer across phone or iPad layouts.",
+      spec1Title: "Touch / pointer modes and edge-snapped orb",
+      spec1Desc: "Single-finger click, long-press or two-finger right-click, two-finger scroll, and pinch zoom. The floating orb snaps to the edge to keep the desktop unobstructed.",
+      spec2Title: "Native system keyboard and IME",
+      spec2Desc: "Uses the phone or iPad's built-in IME, voice dictation, and third-party keyboards, docking only a single row of Esc/Ctrl/Alt/Win/arrow keys on top.",
+      spec3Title: "iPad Magic Keyboard and mouse passthrough",
+      spec3Desc: "Native pointer hover, two-finger trackpad scroll, and right-click on iPadOS, with Caps Lock to Esc and automatic ⌘ ↔ Ctrl mapping on Windows.",
       myDesktops: "My Desktops",
       roomReady: "P2P Room Ready",
       lanBadge: "LAN 1ms",
@@ -1249,6 +1291,27 @@ export const COPY: Record<Lang, SiteCopy> = {
       sheetHudLabel: "Performance HUD Overlay",
       hideBar: "Hide Bar",
       showBar: "Show Bar",
+      nativeKbdCaptionIos: "iOS System Keyboard · IME / Dictation",
+      nativeKbdCaptionIpados: "iPadOS System Keyboard · IME / Dictation",
+      imePrimary: "English (US)",
+      imeSecondary: "Pinyin · 中文",
+      imeSwitched: (name) => `System IME: ${name}`,
+      stickyActive: (mod) => `${mod} latched — press a key`,
+      comboSent: (combo) => `Sent ${combo}`,
+      ipadMagicPill: "Magic Keyboard · Caps→Esc",
+      ipadMagicShort: "Magic Keyboard",
+      ipadTouchMode: "Touch Only",
+      ipadMagicHint: "Magic Keyboard connected · Caps Lock → Esc · Native 2-finger scroll",
+      ipadMagicHintWin: "Magic Keyboard connected · Caps Lock → Esc · 2-finger scroll · ⌘↔Ctrl",
+      ipadMagicScrollNote: "Native 2-finger trackpad scroll",
+      ipadMagicRightClickNote: "Native trackpad right-click",
+      orbLabel: "Floating orb menu",
+      orbSnappedLeft: "Floating orb snapped left",
+      orbSnappedRight: "Floating orb snapped right",
+      orbPrivacy: "Privacy",
+      orbControlCenter: "Controls",
+      orbTouchDirect: "Touch",
+      orbTouchPointer: "Pointer",
     },
     chroma: {
       heading: "Sharp Code and Fine Text",

@@ -236,8 +236,18 @@ final class VideoCanvasUIView: UIView {
             }
         }
     }
+    var keyboardHeight: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - keyboardHeight) > 0.5 {
+                layoutDisplayLayer(animated: true)
+                updateViewportIfNeeded()
+            }
+        }
+    }
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
+    var onThreeFingerTap: (() -> Void)?
+    var onCanvasInteraction: (() -> Void)?
 
     private var translator: TouchTranslatorWrapper
     private var touchIds: [ObjectIdentifier: UInt32] = [:]
@@ -247,6 +257,11 @@ final class VideoCanvasUIView: UIView {
     private var currentPan: CGPoint = .zero
     private var lastViewportViewSize: CGSize = .zero
     private var lastViewportStreamSize: CGSize = .zero
+
+    private let rightClickHaptic = UIImpactFeedbackGenerator(style: .light)
+    private var indirectButtonMap: [ObjectIdentifier: UInt8] = [:]
+    private var indirectScrollAccumV: CGFloat = 0
+    private var indirectScrollAccumH: CGFloat = 0
 
     override init(frame: CGRect) {
         self.translator = TouchTranslatorWrapper(
@@ -263,8 +278,33 @@ final class VideoCanvasUIView: UIView {
         displayLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(displayLayer)
 
+        setupPeripheralAndGestureRecognizers()
+
         let rawSelf = Unmanaged.passUnretained(self).toOpaque()
         RustCoreBridge.setVideoFrameCallback(rustVideoFrameTrampoline, userData: rawSelf)
+    }
+
+    private func setupPeripheralAndGestureRecognizers() {
+        // iPadOS Magic Keyboard trackpad & Bluetooth mouse hover tracking
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+
+        // iPadOS 2-finger trackpad scroll & Bluetooth mouse wheel -> HighResScroll
+        let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleIndirectScroll(_:)))
+        scrollPan.allowedScrollTypesMask = .all
+        scrollPan.allowedTouchTypes = []
+        scrollPan.cancelsTouchesInView = false
+        addGestureRecognizer(scrollPan)
+
+        // 3-finger quick tap anywhere on canvas toggles the native system keyboard
+        let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
+        threeFingerTap.numberOfTouchesRequired = 3
+        threeFingerTap.numberOfTapsRequired = 1
+        threeFingerTap.cancelsTouchesInView = false
+        threeFingerTap.delaysTouchesBegan = false
+        threeFingerTap.delaysTouchesEnded = false
+        threeFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(threeFingerTap)
     }
 
     @available(*, unavailable)
@@ -286,11 +326,117 @@ final class VideoCanvasUIView: UIView {
         )
     }
 
+    private var effectiveCanvasSize: CGSize {
+        let w = max(bounds.width, 1)
+        let clampedKb = min(max(keyboardHeight, 0), max(0, bounds.height - 140))
+        let h = max(bounds.height - clampedKb, 1)
+        return CGSize(width: w, height: h)
+    }
+
+    private func layoutDisplayLayer(animated: Bool) {
+        let eff = effectiveCanvasSize
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.24)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        displayLayer.bounds = CGRect(origin: .zero, size: eff)
+        displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
+        applyViewportTransform()
+        CATransaction.commit()
+    }
+
     private func updateViewportIfNeeded() {
-        guard bounds.size != lastViewportViewSize || streamSize != lastViewportStreamSize else { return }
-        lastViewportViewSize = bounds.size
+        let eff = effectiveCanvasSize
+        guard eff != lastViewportViewSize || streamSize != lastViewportStreamSize else { return }
+        lastViewportViewSize = eff
         lastViewportStreamSize = streamSize
-        translator.setViewport(viewSize: bounds.size, streamSize: streamSize)
+        translator.setViewport(viewSize: eff, streamSize: streamSize)
+    }
+
+    private func viewToStreamCoords(_ point: CGPoint) -> (x: Int16, y: Int16, refW: Int16, refH: Int16) {
+        let eff = effectiveCanvasSize
+        let sw = max(streamSize.width, 1)
+        let sh = max(streamSize.height, 1)
+        let scale = min(eff.width / sw, eff.height / sh)
+        let fitW = max(sw * scale, 1)
+        let fitH = max(sh * scale, 1)
+        let fitX = (eff.width - fitW) * 0.5
+        let fitY = (eff.height - fitH) * 0.5
+
+        let cx = eff.width * 0.5
+        let cy = eff.height * 0.5
+        let zoom = max(currentZoom, 0.01)
+        let ux = cx + (point.x - currentPan.x - cx) / zoom
+        let uy = cy + (point.y - currentPan.y - cy) / zoom
+        let u = min(max((ux - fitX) / fitW, 0), 1)
+        let v = min(max((uy - fitY) / fitH, 0), 1)
+
+        let maxRefW = min(sw, CGFloat(Int16.max))
+        let maxRefH = min(sh, CGFloat(Int16.max))
+        let rx = Int16(min(max((u * maxRefW).rounded(), 0), maxRefW))
+        let ry = Int16(min(max((v * maxRefH).rounded(), 0), maxRefH))
+        return (rx, ry, Int16(maxRefW), Int16(maxRefH))
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        guard recognizer.state == .began || recognizer.state == .changed else { return }
+        let loc = recognizer.location(in: self)
+        let (sx, sy, refW, refH) = viewToStreamCoords(loc)
+        onInputEvents?([.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH)])
+    }
+
+    @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            indirectScrollAccumV = 0
+            indirectScrollAccumH = 0
+            emitIndirectScrollDelta(from: recognizer)
+        case .changed:
+            emitIndirectScrollDelta(from: recognizer)
+        case .ended, .cancelled, .failed:
+            emitIndirectScrollDelta(from: recognizer)
+            indirectScrollAccumV = 0
+            indirectScrollAccumH = 0
+        default:
+            break
+        }
+    }
+
+    private func emitIndirectScrollDelta(from recognizer: UIPanGestureRecognizer) {
+        let delta = recognizer.translation(in: self)
+        recognizer.setTranslation(.zero, in: self)
+        guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
+
+        let sensitivity: CGFloat = 2.6
+        indirectScrollAccumV += delta.y * sensitivity
+        indirectScrollAccumH += delta.x * sensitivity
+        let sv = Int(indirectScrollAccumV.rounded(.towardZero))
+        let sh = Int(indirectScrollAccumH.rounded(.towardZero))
+        guard sv != 0 || sh != 0 else { return }
+
+        indirectScrollAccumV -= CGFloat(sv)
+        indirectScrollAccumH -= CGFloat(sh)
+        let clampedV = Int16(min(max(sv, Int(Int16.min)), Int(Int16.max)))
+        let clampedH = Int16(min(max(sh, Int(Int16.min)), Int(Int16.max)))
+        onInputEvents?([.highResScroll(deltaV: clampedV, deltaH: clampedH)])
+    }
+
+    @objc private func handleThreeFingerTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        rightClickHaptic.impactOccurred()
+        onThreeFingerTap?()
+    }
+
+    private func containsRightClickPress(_ events: [DecodedInputEvent]) -> Bool {
+        events.contains { ev in
+            if case .mouseButton(pressed: true, button: 3) = ev {
+                return true
+            }
+            return false
+        }
     }
 
     private func startLongPressTimerIfNeeded() {
@@ -304,6 +450,9 @@ final class VideoCanvasUIView: UIView {
             let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
             if !evs.isEmpty {
+                if self.containsRightClickPress(evs) {
+                    self.rightClickHaptic.impactOccurred()
+                }
                 self.dispatchEvents(evs)
             }
         }
@@ -316,12 +465,7 @@ final class VideoCanvasUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer.bounds = bounds
-        displayLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        applyViewportTransform()
-        CATransaction.commit()
+        layoutDisplayLayer(animated: false)
         updateViewportIfNeeded()
     }
 
@@ -354,7 +498,44 @@ final class VideoCanvasUIView: UIView {
         return assigned
     }
 
-    private func handleTouches(_ touches: Set<UITouch>, phase: UInt8) {
+    private func handleIndirectPointerTouches(_ touches: [UITouch], phase: UInt8, event: UIEvent?) {
+        var events: [DecodedInputEvent] = []
+        events.reserveCapacity(touches.count * 2)
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            let (sx, sy, refW, refH) = viewToStreamCoords(touch.location(in: self))
+            switch phase {
+            case UInt8(FD_TOUCH_PHASE_BEGAN):
+                let button: UInt8
+                if let mask = event?.buttonMask {
+                    if mask.contains(.secondary) {
+                        button = 3 // Right button
+                    } else if (mask.rawValue & (1 << 2)) != 0 {
+                        button = 2 // Middle button
+                    } else {
+                        button = 1 // Primary / Left button
+                    }
+                } else {
+                    button = 1
+                }
+                indirectButtonMap[key] = button
+                events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
+                events.append(.mouseButton(pressed: true, button: button))
+            case UInt8(FD_TOUCH_PHASE_MOVED):
+                events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
+            default:
+                let button = indirectButtonMap.removeValue(forKey: key) ?? 1
+                events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
+                events.append(.mouseButton(pressed: false, button: button))
+            }
+        }
+        if !events.isEmpty {
+            onInputEvents?(events)
+        }
+    }
+
+    private func handleDirectTouches(_ touches: [UITouch], phase: UInt8) {
+        guard !touches.isEmpty else { return }
         let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
         var pts: [FdTouchPoint] = []
         pts.reserveCapacity(touches.count)
@@ -372,7 +553,28 @@ final class VideoCanvasUIView: UIView {
         } else {
             startLongPressTimerIfNeeded()
         }
+        if containsRightClickPress(events) {
+            rightClickHaptic.impactOccurred()
+        }
         dispatchEvents(events)
+    }
+
+    private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
+        var indirect: [UITouch] = []
+        var direct: [UITouch] = []
+        for t in touches {
+            if t.type == .indirectPointer {
+                indirect.append(t)
+            } else {
+                direct.append(t)
+            }
+        }
+        if !indirect.isEmpty {
+            handleIndirectPointerTouches(indirect, phase: phase, event: event)
+        }
+        if !direct.isEmpty {
+            handleDirectTouches(direct, phase: phase)
+        }
     }
 
     private func dispatchEvents(_ events: [DecodedInputEvent]) {
@@ -397,19 +599,21 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouches(touches, phase: UInt8(FD_TOUCH_PHASE_BEGAN))
+        onCanvasInteraction?()
+        rightClickHaptic.prepare()
+        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_BEGAN), event: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouches(touches, phase: UInt8(FD_TOUCH_PHASE_MOVED))
+        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouches(touches, phase: UInt8(FD_TOUCH_PHASE_ENDED))
+        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouches(touches, phase: UInt8(FD_TOUCH_PHASE_CANCELLED))
+        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
     }
 }
 
@@ -418,8 +622,11 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var streamSize: CGSize
     var dragLock: Bool
     var resetZoomToken: Int
+    var keyboardHeight: CGFloat = 0
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
+    var onThreeFingerTap: (() -> Void)? = nil
+    var onCanvasInteraction: (() -> Void)? = nil
 
     final class Coordinator {
         var lastResetToken: Int = 0
@@ -434,16 +641,22 @@ struct MetalVideoCanvas: UIViewRepresentable {
         let v = VideoCanvasUIView(frame: .zero)
         v.touchMode = touchMode
         v.streamSize = streamSize
+        v.keyboardHeight = keyboardHeight
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
+        v.onThreeFingerTap = onThreeFingerTap
+        v.onCanvasInteraction = onCanvasInteraction
         return v
     }
 
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
+        uiView.keyboardHeight = keyboardHeight
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
+        uiView.onThreeFingerTap = onThreeFingerTap
+        uiView.onCanvasInteraction = onCanvasInteraction
         if context.coordinator.lastDragLock != dragLock {
             context.coordinator.lastDragLock = dragLock
             uiView.setDragLock(dragLock)

@@ -91,6 +91,7 @@ fun ControlCenterSheet(
     }
 
     val coreActive = isCoreEngine || (displaysSnapshot?.active == true)
+    val isMacHost = hostOs.contains("mac", ignoreCase = true) || hostOs.contains("darwin", ignoreCase = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -561,6 +562,91 @@ fun ControlCenterSheet(
 
             HorizontalDivider()
 
+            // Peripheral & Interaction card (tablet / Bluetooth keyboard & gesture guide)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 1.dp,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("外设与交互（平板 / 蓝牙）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Caps Lock 映射为 Esc", fontSize = 14.sp)
+                            Text(
+                                "适配无独立 Esc 键的平板磁吸或蓝牙键盘",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = options.capsLockAsEsc,
+                            onCheckedChange = { onOptionsChange(options.copy(capsLockAsEsc = it)) }
+                        )
+                    }
+
+                    if (!isMacHost) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Windows 主机 Meta→Ctrl", fontSize = 14.sp)
+                                Text(
+                                    "外接键盘 ⌘/Meta 快捷键按 Ctrl 发送",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = options.swapMetaCtrlOnWindows,
+                                onCheckedChange = { onOptionsChange(options.copy(swapMetaCtrlOnWindows = it)) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("显示顶部状态栏", fontSize = 14.sp)
+                            Text(
+                                "默认隐藏保持满屏，可随时展开帧率与延迟胶囊",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = options.showTopHud,
+                            onCheckedChange = { onOptionsChange(options.copy(showTopHud = it)) }
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    Text(
+                        "单击左键 · 长按/双指轻点右键 · 双指滑滚轮 · 双指捏合缩放 · 三指轻点呼出原生键盘",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
             Text("远端解锁与系统快捷操作", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 
             Row(
@@ -603,6 +689,35 @@ fun ControlCenterSheet(
                 ) {
                     Text("任务管理器", fontSize = 12.sp)
                 }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (!isMacHost) {
+                    AssistChip(
+                        onClick = {
+                            onSendShortcut("win_d")
+                            onDismiss()
+                        },
+                        label = { Text("Win+D 显示桌面", fontSize = 12.sp) }
+                    )
+                }
+                AssistChip(
+                    onClick = {
+                        onSendShortcut("alt_tab")
+                        onDismiss()
+                    },
+                    label = { Text(if (isMacHost) "⌘+Tab 切换窗口" else "Alt+Tab 切换窗口", fontSize = 12.sp) }
+                )
+                AssistChip(
+                    onClick = {
+                        onSendShortcut("cmd_palette")
+                        onDismiss()
+                    },
+                    label = { Text(if (isMacHost) "⌘+Shift+P" else "Ctrl+Shift+P", fontSize = 12.sp) }
+                )
             }
 
             Row(
