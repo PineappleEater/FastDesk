@@ -126,6 +126,7 @@ export interface WorkspaceConfig {
   accent_color?: string;
   surface_color?: string;
   language?: AppLang | string;
+  ui_zoom?: number;
 }
 
 export interface PassphraseStrength {
@@ -183,6 +184,7 @@ export interface StreamConfig {
   accent_color?: string;
   surface_color?: string;
   language?: AppLang | string;
+  ui_zoom?: number;
 }
 
 export interface RemoteDisplayInfo {
@@ -256,6 +258,7 @@ export interface StreamTelemetry {
   accent_color?: string;
   surface_color?: string;
   language?: AppLang | string;
+  ui_zoom?: number;
 }
 
 export interface RemoteFileEntry {

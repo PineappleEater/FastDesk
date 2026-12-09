@@ -22,6 +22,33 @@ import {
 } from "./i18n";
 
 const THEME_STORAGE_KEY = "fastdesk_theme";
+const UI_ZOOM_STORAGE_KEY = "fastdesk_ui_zoom";
+
+function normalizeUiZoom(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 1.0;
+  const clamped = Math.min(1.5, Math.max(0.8, raw));
+  return Math.round(clamped * 20) / 20;
+}
+
+function loadSavedZoom(): number {
+  try {
+    const raw = Number(localStorage.getItem(UI_ZOOM_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw > 0) return normalizeUiZoom(raw);
+  } catch {
+    // ignore
+  }
+  return 1.0;
+}
+
+function saveZoomLocal(raw: number): number {
+  const clean = normalizeUiZoom(raw);
+  try {
+    localStorage.setItem(UI_ZOOM_STORAGE_KEY, String(clean));
+  } catch {
+    // ignore
+  }
+  return clean;
+}
 
 function loadSavedTheme(): ThemeMode {
   try {
@@ -57,6 +84,7 @@ export default function App() {
   const [accentColor, setAccentColor] = useState<string>(loadSavedAccent);
   const [surfaceColor, setSurfaceColor] = useState<string>(loadSavedSurface);
   const [language, setLanguage] = useState<AppLang>(loadSavedLanguage);
+  const [uiZoom, setUiZoom] = useState<number>(loadSavedZoom);
 
   useEffect(() => {
     invoke<string>("local_os")
@@ -132,6 +160,14 @@ export default function App() {
           const norm = saveLanguageLocal(cfg.language);
           setLanguage(norm);
         }
+        if (!isOrb) {
+          const targetZoom =
+            typeof cfg?.ui_zoom === "number" && Number.isFinite(cfg.ui_zoom)
+              ? saveZoomLocal(cfg.ui_zoom)
+              : loadSavedZoom();
+          setUiZoom(targetZoom);
+          invoke<number>("set_app_zoom", { zoom: targetZoom }).catch(() => {});
+        }
       })
       .catch(() => {});
 
@@ -204,6 +240,19 @@ export default function App() {
       .catch(() => {});
   }
 
+  function handleChangeZoom(next: number): number {
+    const clean = saveZoomLocal(next);
+    setUiZoom(clean);
+    invoke<number>("set_app_zoom", { zoom: clean })
+      .then((saved) => {
+        if (typeof saved === "number" && Number.isFinite(saved)) {
+          setUiZoom(saveZoomLocal(saved));
+        }
+      })
+      .catch(() => {});
+    return clean;
+  }
+
   return (
     <I18nProvider lang={language}>
       {isOrb ? (
@@ -220,6 +269,8 @@ export default function App() {
           onChangeSurface={handleChangeSurface}
           language={language}
           onChangeLanguage={handleChangeLanguage}
+          uiZoom={uiZoom}
+          onChangeZoom={handleChangeZoom}
         />
       )}
     </I18nProvider>

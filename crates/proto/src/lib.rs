@@ -289,6 +289,9 @@ pub struct WorkspaceConfig {
     /// Preferred desktop UI language (`"zh-CN"` or `"en"`).
     #[serde(default = "default_language")]
     pub language: String,
+    /// Desktop console overall zoom scale factor (`0.8..=1.5`, default `1.0`).
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f64,
 }
 
 impl Default for WorkspaceConfig {
@@ -323,6 +326,7 @@ impl Default for WorkspaceConfig {
             accent_color: default_accent_color(),
             surface_color: default_surface_color(),
             language: default_language(),
+            ui_zoom: default_ui_zoom(),
         }
     }
 }
@@ -333,6 +337,10 @@ fn default_accent_color() -> String {
 
 fn default_surface_color() -> String {
     "default".into()
+}
+
+fn default_ui_zoom() -> f64 {
+    1.0
 }
 
 fn default_language() -> String {
@@ -666,6 +674,7 @@ mod tests {
         assert_eq!(ws.surface_color, "default");
         assert_eq!(ws.language, "zh-CN");
         assert!(ws.mute_host_on_connect);
+        assert!((ws.ui_zoom - 1.0).abs() < 1e-9);
 
         let ws_alias: WorkspaceConfig = serde_json::from_str(
             r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,

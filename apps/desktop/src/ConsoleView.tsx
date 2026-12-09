@@ -41,6 +41,7 @@ import {
   Pencil,
   WifiOff,
   Minus,
+  Plus,
 } from "lucide-react";
 import type {
   AppLang,
@@ -90,6 +91,8 @@ interface ConsoleViewProps {
   onChangeSurface: (next: string) => void;
   language: AppLang;
   onChangeLanguage: (next: AppLang) => void;
+  uiZoom: number;
+  onChangeZoom: (next: number) => number;
 }
 
 type DrawerKind = null | "settings" | "files" | "clipboard" | "ports" | "workspace" | "update";
@@ -359,6 +362,8 @@ export default function ConsoleView({
   onChangeSurface,
   language,
   onChangeLanguage,
+  uiZoom,
+  onChangeZoom,
 }: ConsoleViewProps) {
   const { isEn, tr, loc } = useI18n();
   const [devices, setDevices] = useState<PeerDevice[]>([]);
@@ -729,6 +734,62 @@ export default function ConsoleView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const savedWsRef = useRef<WorkspaceConfig | null>(null);
+  const uiZoomRef = useRef(uiZoom);
+  uiZoomRef.current = uiZoom;
+  const lastWheelZoomTsRef = useRef(0);
+
+  function applyZoomStep(target: number) {
+    const clean = Math.round(Math.min(1.5, Math.max(0.8, target)) * 10) / 10;
+    const saved = onChangeZoom(clean);
+    showToast(tr(`界面缩放 ${Math.round(saved * 100)}%`, `UI Zoom ${Math.round(saved * 100)}%`));
+  }
+
+  const applyZoomStepRef = useRef(applyZoomStep);
+  applyZoomStepRef.current = applyZoomStep;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (
+        e.key === "+" ||
+        e.key === "=" ||
+        e.code === "Equal" ||
+        e.code === "NumpadAdd"
+      ) {
+        e.preventDefault();
+        applyZoomStepRef.current(uiZoomRef.current + 0.1);
+      } else if (
+        e.key === "-" ||
+        e.key === "_" ||
+        e.code === "Minus" ||
+        e.code === "NumpadSubtract"
+      ) {
+        e.preventDefault();
+        applyZoomStepRef.current(uiZoomRef.current - 0.1);
+      } else if (
+        e.key === "0" ||
+        e.code === "Digit0" ||
+        e.code === "Numpad0"
+      ) {
+        e.preventDefault();
+        applyZoomStepRef.current(1.0);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || Math.abs(e.deltaY) < 1) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelZoomTsRef.current < 110) return;
+      lastWheelZoomTsRef.current = now;
+      applyZoomStepRef.current(uiZoomRef.current + (e.deltaY < 0 ? 0.1 : -0.1));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, []);
 
   // Clipboard drawer state
   const [clipPaused, setClipPaused] = useState(false);
@@ -769,6 +830,7 @@ export default function ConsoleView({
     color_full_range: true,
     fec_group_size: 4,
     vfr_enabled: false,
+    ui_zoom: 1.0,
   });
   const [unlockModalPeer, setUnlockModalPeer] = useState<PeerDevice | null>(null);
   const [unlockPwdInput, setUnlockPwdInput] = useState("");
@@ -1453,6 +1515,7 @@ export default function ConsoleView({
           accent_color: accentColor,
           surface_color: surfaceColor,
           language,
+          ui_zoom: uiZoom,
         },
       });
       savedWsRef.current = saved;
@@ -1481,6 +1544,7 @@ export default function ConsoleView({
       accent_color: accentColor,
       surface_color: surfaceColor,
       language,
+      ui_zoom: uiZoom,
       ...patch,
     };
     setWsSaving(true);
@@ -4878,6 +4942,54 @@ export default function ConsoleView({
                       </div>
 
                       <div className="fd-settings-group">
+                        <span className="fd-settings-group-title">{tr("界面缩放", "Interface Scale")}</span>
+                        <div className="fd-settings-card">
+                          <div className="fd-settings-item" data-testid="setting-ui-zoom">
+                            <div className="fd-settings-copy">
+                              <span>{tr("整体缩放比例", "Overall UI Zoom")}</span>
+                              <span className="fd-settings-sub">
+                                {tr(
+                                  "支持 Ctrl/⌘ 加减号、Ctrl/⌘ 滚轮缩放，Ctrl/⌘ + 0 还原",
+                                  "Use Ctrl/⌘ +/-, Ctrl/⌘ + wheel, or Ctrl/⌘ + 0 to reset"
+                                )}
+                              </span>
+                            </div>
+                            <div className="fd-zoom-stepper">
+                              <button
+                                type="button"
+                                className="fd-zoom-btn"
+                                disabled={uiZoom <= 0.801}
+                                aria-label={tr("缩小界面", "Zoom Out")}
+                                title={tr("缩小界面 (Ctrl/⌘ -)", "Zoom Out (Ctrl/⌘ -)")}
+                                onClick={() => applyZoomStep(uiZoom - 0.1)}
+                              >
+                                <Minus size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="fd-zoom-val fd-mono"
+                                aria-label={tr("点击恢复 100%", "Click to reset to 100%")}
+                                title={tr("点击恢复 100% (Ctrl/⌘ 0)", "Click to reset to 100% (Ctrl/⌘ 0)")}
+                                onClick={() => applyZoomStep(1.0)}
+                              >
+                                {Math.round(uiZoom * 100)}%
+                              </button>
+                              <button
+                                type="button"
+                                className="fd-zoom-btn"
+                                disabled={uiZoom >= 1.499}
+                                aria-label={tr("放大界面", "Zoom In")}
+                                title={tr("放大界面 (Ctrl/⌘ +)", "Zoom In (Ctrl/⌘ +)")}
+                                onClick={() => applyZoomStep(uiZoom + 0.1)}
+                              >
+                                <Plus size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("窗口背景色", "Window Background")}</span>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col">
@@ -5891,7 +6003,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.7"}
+                                FastDesk v{appVer?.version || "0.3.8"}
                               </span>
                             </div>
                             <button
@@ -6484,7 +6596,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.7"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.8"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6586,8 +6698,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.7"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.7"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.8"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.8"})`
                           )}
                         </span>
                       </div>

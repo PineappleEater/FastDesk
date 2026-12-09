@@ -2,6 +2,16 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.8] - 2026-12-10
+
+### Added
+- **Overall Desktop Console Zoom (`ui_zoom` + `set_app_zoom`)**:
+  - Added persisted `WorkspaceConfig.ui_zoom` (`0.8..=1.5`, rounded to `0.05`, default `1.0`), `set_app_zoom` command using `WebviewWindow::set_zoom` strictly on `"main"`, startup application in `setup()`, `Ctrl/Cmd + +/-/0` and throttled `Ctrl/Cmd + Wheel` shortcuts in `ConsoleView.tsx`, and **Interface Scale (`界面缩放`)** stepper under **Settings → Appearance**.
+
+### Improved
+- **Widescreen Responsive Console Layout**:
+  - Expanded `.fd-stage` max-width to `1440px`, matched `.fd-content` padding to `.fd-header` left/right insets, increased `.fd-hero-banner` max-height on tall windows, and added `1280px` and `1680px` breakpoints (`styles.css`) to eliminate large blank side margins on maximized Windows/Mac screens.
+
 ## [0.3.7] - 2026-12-10
 
 ### Added

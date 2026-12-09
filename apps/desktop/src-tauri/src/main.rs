@@ -1492,6 +1492,7 @@ async fn save_workspace_config(
     config.accent_color = normalize_accent_color(&config.accent_color);
     config.surface_color = normalize_surface_color(&config.surface_color);
     config.language = normalize_language(&config.language);
+    config.ui_zoom = normalize_ui_zoom(config.ui_zoom);
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
         // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
@@ -3781,6 +3782,32 @@ fn normalize_language(raw: &str) -> String {
     } else {
         "zh-CN".to_string()
     }
+}
+
+fn normalize_ui_zoom(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        1.0
+    } else {
+        ((raw * 20.0).round() / 20.0).clamp(0.8, 1.5)
+    }
+}
+
+#[tauri::command]
+fn set_app_zoom(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    zoom: f64,
+) -> Result<f64, String> {
+    let clean = normalize_ui_zoom(zoom);
+    {
+        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        cfg.ui_zoom = clean;
+        persist_workspace_config(&cfg)?;
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_zoom(clean);
+    }
+    Ok(clean)
 }
 
 #[tauri::command]
@@ -10478,10 +10505,20 @@ fn main() {
             let _ = tray_builder.build(app)?;
 
             // 2. Use borderless integrated chrome on Windows for macOS UI parity,
+            // apply persisted console zoom factor to the main window (never Orb),
             // then show window on normal launch (stay in tray on --background autostart).
-            #[cfg(target_os = "windows")]
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
                 let _ = main_win.set_decorations(false);
+                let initial_zoom = app
+                    .state::<AppState>()
+                    .workspace_cfg
+                    .lock()
+                    .map(|c| normalize_ui_zoom(c.ui_zoom))
+                    .unwrap_or(1.0);
+                if (initial_zoom - 1.0).abs() > 0.001 {
+                    let _ = main_win.set_zoom(initial_zoom);
+                }
             }
             if !start_bg {
                 show_main_window(app.handle());
@@ -10563,6 +10600,7 @@ fn main() {
             set_app_accent,
             set_app_surface,
             set_app_language,
+            set_app_zoom,
             get_screen_resolution,
             get_network_status,
             fetch_host_preview,
@@ -10786,5 +10824,12 @@ mod tests {
         assert_eq!(normalize_language("zh-CN"), "zh-CN");
         assert_eq!(normalize_language(""), "zh-CN");
         assert_eq!(normalize_language("fr"), "zh-CN");
+
+        assert!((normalize_ui_zoom(0.0) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_zoom(f64::NAN) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_zoom(0.5) - 0.8).abs() < 1e-9);
+        assert!((normalize_ui_zoom(2.2) - 1.5).abs() < 1e-9);
+        assert!((normalize_ui_zoom(1.124) - 1.1).abs() < 1e-9);
+        assert!((normalize_ui_zoom(1.251) - 1.25).abs() < 1e-9);
     }
 }
