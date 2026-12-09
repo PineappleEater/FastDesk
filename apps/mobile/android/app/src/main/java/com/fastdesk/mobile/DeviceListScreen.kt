@@ -1,7 +1,9 @@
 package com.fastdesk.mobile
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
@@ -25,12 +27,19 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,26 +50,34 @@ fun DeviceListScreen(
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
     onEditWorkspace: () -> Unit,
-    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit
+    onPeersDiscovered: (List<PeerDevice>) -> Unit,
+    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit,
+    onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val selfDeviceId = remember {
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-mobile"
     }
+    val latestKnownPeers by rememberUpdatedState(knownPeers)
 
     var peers by remember { mutableStateOf<List<PeerDevice>>(knownPeers) }
     var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshing by remember { mutableStateOf(false) }
     var connectingId by remember { mutableStateOf<String?>(null) }
+    var wakingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lanFoundCount by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
 
     var utilityPeer by remember { mutableStateOf<PeerDevice?>(null) }
     var utilityTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
     var showFilesSheet by remember { mutableStateOf(false) }
     var showClipboardSheet by remember { mutableStateOf(false) }
+    var unlockTargetPeer by remember { mutableStateOf<PeerDevice?>(null) }
+    var unlocking by remember { mutableStateOf(false) }
 
     fun cleanupUtilityTunnelIfIdle(filesOpen: Boolean, clipOpen: Boolean) {
         if (!filesOpen && !clipOpen) {
@@ -78,32 +95,51 @@ fun DeviceListScreen(
     fun refreshPeers() {
         scope.launch {
             refreshing = true
-            if (config.rendezvousUrl.isBlank()) {
-                peers = knownPeers
-                errorMsg = null
-                refreshing = false
-                return@launch
-            }
-            val raw = withContext(Dispatchers.IO) {
-                NativeCore.rendezvousPeers(
-                    config.rendezvousUrl,
-                    config.inviteCode,
-                    config.passphrase,
-                    selfDeviceId
-                )
-            }
-            val parsed = runCatching {
-                NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
-            }.getOrNull()
-            if (parsed?.ok == true) {
-                val existingEps = parsed.peers.map { it.endpoint_id }.toSet()
-                peers = parsed.peers + knownPeers.filter { it.endpoint_id !in existingEps }
-                errorMsg = null
-            } else {
-                if (knownPeers.isNotEmpty()) {
-                    peers = knownPeers
+            val (lanResp, rvResp) = coroutineScope {
+                val lanDeferred = async(Dispatchers.IO) {
+                    discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
                 }
-                errorMsg = parsed?.error ?: "发现设备失败"
+                val rvDeferred = async(Dispatchers.IO) {
+                    if (config.rendezvousUrl.isBlank()) {
+                        null
+                    } else {
+                        val raw = NativeCore.rendezvousPeers(
+                            config.rendezvousUrl,
+                            config.inviteCode,
+                            config.passphrase,
+                            selfDeviceId
+                        )
+                        runCatching {
+                            NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
+                        }.getOrNull()
+                    }
+                }
+                lanDeferred.await() to rvDeferred.await()
+            }
+
+            val lanPeers = if (lanResp?.ok == true) lanResp.peers else emptyList()
+            val rvPeers = if (rvResp?.ok == true) rvResp.peers else emptyList()
+            lanFoundCount = lanPeers.size
+
+            val merged = mergeDiscoveredPeers(
+                lanPeers = lanPeers,
+                rvPeers = rvPeers,
+                knownPeers = latestKnownPeers,
+                hasRendezvous = config.rendezvousUrl.isNotBlank() && rvResp?.ok == true
+            )
+            peers = merged
+
+            val freshlySeen = merged.filter { it.online }
+            if (freshlySeen.isNotEmpty()) {
+                onPeersDiscovered(freshlySeen)
+            }
+
+            errorMsg = when {
+                merged.any { it.online } -> null
+                config.rendezvousUrl.isNotBlank() && rvResp != null && !rvResp.ok -> {
+                    rvResp.error ?: "云端发现失败（已同时扫描局域网 mDNS）"
+                }
+                else -> null
             }
             refreshing = false
         }
@@ -122,7 +158,7 @@ fun DeviceListScreen(
         }
     }
 
-    LaunchedEffect(namespaceId, knownPeers, config.rendezvousUrl) {
+    LaunchedEffect(namespaceId, config.rendezvousUrl, config.passphrase) {
         refreshPeers()
     }
 
@@ -186,8 +222,14 @@ fun DeviceListScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp
                             )
+                            val discoveryHint = buildString {
+                                append("局域网 mDNS")
+                                if (lanFoundCount > 0) append(" ($lanFoundCount)")
+                                append(" · ")
+                                append(config.relayUrl.ifBlank { "无中继 / 默认直连" })
+                            }
                             Text(
-                                config.relayUrl.ifBlank { "iroh 默认中继" },
+                                discoveryHint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -200,6 +242,35 @@ fun DeviceListScreen(
                 }
             }
 
+            if (infoMsg != null) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                infoMsg ?: "",
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { infoMsg = null },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
             if (errorMsg != null) {
                 item {
                     Surface(
@@ -207,12 +278,24 @@ fun DeviceListScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            errorMsg ?: "",
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                errorMsg ?: "",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { errorMsg = null },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -237,7 +320,7 @@ fun DeviceListScreen(
                             )
                             Text("暂未发现同工作区在线桌面", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "请确保被控桌面已使用相同密语加入同一房间。",
+                                "同局域网 Wi-Fi 设备将通过 mDNS 自动发现，跨网设备需使用相同密语连接同一房间。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -249,16 +332,18 @@ fun DeviceListScreen(
                 }
             }
 
-            items(peers, key = { it.device_id }) { peer ->
+            items(peers, key = { it.endpoint_id.ifBlank { it.device_id } }) { peer ->
                 PeerCard(
                     peer = peer,
                     previewBitmap = previews[peer.device_id],
                     connecting = connectingId == peer.device_id,
+                    waking = peer.device_id in wakingIds,
                     previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
                     onConnect = {
                         scope.launch {
                             connectingId = peer.device_id
+                            errorMsg = null
                             val envJson = NativeCore.json.encodeToString(
                                 ConnectPeerEnvelopeDto.serializer(),
                                 ConnectPeerEnvelopeDto.from(peer, config)
@@ -276,17 +361,12 @@ fun DeviceListScreen(
                                         NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
                                     }.getOrNull()
                                 }
-                                if (health?.ok == true && health.media_ready == false) {
+                                if (health?.ok == true && health.media_engine.equals("paused", ignoreCase = true)) {
                                     withContext(Dispatchers.IO) {
                                         NativeCore.disconnectPeer(res.session_id)
                                     }
                                     connectingId = null
-                                    val hint = if (peer.os.contains("mac", ignoreCase = true)) {
-                                        "Sunshine (:47989)"
-                                    } else {
-                                        "Apollo / Sunshine"
-                                    }
-                                    errorMsg = "${peer.hostname} 尚未启动桌面画面服务（需安装并运行 $hint），当前仅可使用文件传输与剪贴板。"
+                                    errorMsg = "${peer.hostname} 已暂停远程桌面画面服务，当前可使用终端、文件传输与剪贴板。"
                                 } else {
                                     connectingId = null
                                     onConnectPeer(peer, res)
@@ -294,6 +374,28 @@ fun DeviceListScreen(
                             } else {
                                 connectingId = null
                                 errorMsg = res?.error ?: "连接失败"
+                            }
+                        }
+                    },
+                    onOpenTerminal = {
+                        scope.launch {
+                            connectingId = peer.device_id
+                            errorMsg = null
+                            val envJson = NativeCore.json.encodeToString(
+                                ConnectPeerEnvelopeDto.serializer(),
+                                ConnectPeerEnvelopeDto.from(peer, config)
+                            )
+                            val raw = withContext(Dispatchers.IO) {
+                                NativeCore.connectPeer(config.passphrase, envJson)
+                            }
+                            val res = runCatching {
+                                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+                            }.getOrNull()
+                            connectingId = null
+                            if (res?.ok == true) {
+                                onOpenTerminal(peer, res)
+                            } else {
+                                errorMsg = res?.error ?: "终端侧通道握手失败"
                             }
                         }
                     },
@@ -322,6 +424,81 @@ fun DeviceListScreen(
                                 showClipboardSheet = true
                             } else {
                                 errorMsg = "剪贴板侧通道握手失败"
+                            }
+                        }
+                    },
+                    onOpenUnlock = {
+                        unlockTargetPeer = peer
+                    },
+                    onWakeWol = {
+                        if (peer.device_id in wakingIds) return@PeerCard
+                        scope.launch {
+                            wakingIds = wakingIds + peer.device_id
+                            errorMsg = null
+                            try {
+                                val macs = peer.macAddrs.filter { it.isNotBlank() }
+                                var localOkCount = 0
+                                withContext(Dispatchers.IO) {
+                                    for (mac in macs) {
+                                        val raw = NativeCore.sendWol(mac, "")
+                                        val ok = runCatching {
+                                            NativeCore.json.decodeFromString(WolResp.serializer(), raw).ok
+                                        }.getOrDefault(false)
+                                        if (ok) localOkCount++
+                                    }
+                                }
+
+                                // Also relay WoL through an online peer in the workspace (works even over cellular!)
+                                val onlineRelays = peers
+                                    .filter { it.online && it.endpoint_id != peer.endpoint_id }
+                                    .sortedByDescending { it.link_mode == "lan" }
+                                var relayedBy: String? = null
+                                if (onlineRelays.isNotEmpty() && macs.isNotEmpty()) {
+                                    val macsJson = NativeCore.json.encodeToString(
+                                        ListSerializer(String.serializer()),
+                                        macs
+                                    )
+                                    val helper = onlineRelays.first()
+                                    val helperOk = withContext(Dispatchers.IO) {
+                                        val envJson = NativeCore.json.encodeToString(
+                                            ConnectPeerEnvelopeDto.serializer(),
+                                            ConnectPeerEnvelopeDto.from(helper, config)
+                                        )
+                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                                        val tun = runCatching {
+                                            NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
+                                        }.getOrNull()?.takeIf { it.ok } ?: return@withContext false
+                                        try {
+                                            val wolRaw = NativeCore.sidecarWol(
+                                                tun.sidecarBaseUrl(),
+                                                config.trustToken,
+                                                macsJson
+                                            )
+                                            runCatching {
+                                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), wolRaw).ok
+                                            }.getOrDefault(false)
+                                        } finally {
+                                            NativeCore.disconnectPeer(tun.session_id)
+                                        }
+                                    }
+                                    if (helperOk) {
+                                        relayedBy = helper.hostname
+                                    }
+                                }
+
+                                if (localOkCount > 0 || relayedBy != null) {
+                                    val parts = buildList {
+                                        if (localOkCount > 0) add("本机局域网广播 ($localOkCount 个网卡)")
+                                        if (relayedBy != null) add("经 $relayedBy 代理转发")
+                                    }
+                                    infoMsg = "已向 ${peer.hostname} 发送唤醒魔术包（${parts.joinToString(" + ")}），正在等待主机上线..."
+                                    delay(3500)
+                                    refreshPeers()
+                                } else {
+                                    errorMsg = "发送唤醒魔术包失败，请检查 Wi-Fi 连接或网卡 MAC 地址"
+                                }
+                            } finally {
+                                wakingIds = wakingIds - peer.device_id
                             }
                         }
                     },
@@ -380,6 +557,59 @@ fun DeviceListScreen(
         QrGeneratorDialog(config = config, onDismiss = { showQrDialog = false })
     }
 
+    unlockTargetPeer?.let { target ->
+        UnlockDesktopDialog(
+            hostName = target.hostname,
+            peerKey = target.endpoint_id.ifBlank { target.device_id },
+            unlocking = unlocking,
+            onDismiss = { if (!unlocking) unlockTargetPeer = null },
+            onUnlock = { password, rememberLocally ->
+                scope.launch {
+                    unlocking = true
+                    errorMsg = null
+                    val peerKey = target.endpoint_id.ifBlank { target.device_id }
+                    if (rememberLocally) {
+                        SecurePasswordStore.savePassword(context, peerKey, password)
+                    }
+                    val reused = if (utilityPeer?.device_id == target.device_id) utilityTunnel else null
+                    val envJson = NativeCore.json.encodeToString(
+                        ConnectPeerEnvelopeDto.serializer(),
+                        ConnectPeerEnvelopeDto.from(target, config)
+                    )
+                    val res = withContext(Dispatchers.IO) {
+                        val tun = reused ?: run {
+                            val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                            runCatching {
+                                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
+                            }.getOrNull()?.takeIf { it.ok }
+                        } ?: return@withContext UnlockDesktopResp(ok = false, error = "侧通道连接失败")
+                        try {
+                            val raw = NativeCore.sidecarUnlockDesktop(
+                                tun.sidecarBaseUrl(),
+                                config.trustToken,
+                                password
+                            )
+                            runCatching {
+                                NativeCore.json.decodeFromString(UnlockDesktopResp.serializer(), raw)
+                            }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁响应解析失败") }
+                        } finally {
+                            if (reused == null) {
+                                NativeCore.disconnectPeer(tun.session_id)
+                            }
+                        }
+                    }
+                    unlocking = false
+                    if (res.ok) {
+                        unlockTargetPeer = null
+                        infoMsg = "${target.hostname}：${res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"}"
+                    } else {
+                        errorMsg = res.error ?: res.message ?: "解锁失败"
+                    }
+                }
+            }
+        )
+    }
+
     if (showFilesSheet && utilityPeer != null && utilityTunnel != null) {
         FileTransferSheet(
             hostName = utilityPeer!!.hostname,
@@ -403,6 +633,197 @@ fun DeviceListScreen(
             }
         )
     }
+}
+
+private fun discoverLanWithMulticastLock(
+    context: Context,
+    passphrase: String,
+    selfDeviceId: String,
+    timeoutMs: Long
+): PeersResp? {
+    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val multicastLock = runCatching {
+        wifiManager?.createMulticastLock("fastdesk-mdns")?.apply {
+            setReferenceCounted(true)
+            acquire()
+        }
+    }.getOrNull()
+    return try {
+        val raw = NativeCore.discoverLanPeers(passphrase, selfDeviceId, timeoutMs)
+        runCatching {
+            NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
+        }.getOrNull()
+    } finally {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock.release()
+            }
+        }
+    }
+}
+
+private fun mergeDiscoveredPeers(
+    lanPeers: List<PeerDevice>,
+    rvPeers: List<PeerDevice>,
+    knownPeers: List<PeerDevice>,
+    hasRendezvous: Boolean
+): List<PeerDevice> {
+    val knownByEp = knownPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
+    val rvByEp = rvPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
+    val lanByEp = lanPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
+
+    val allKeys = linkedSetOf<String>()
+    allKeys.addAll(lanByEp.keys)
+    allKeys.addAll(rvByEp.keys)
+    allKeys.addAll(knownByEp.keys)
+
+    val merged = allKeys.mapNotNull { key ->
+        val lan = lanByEp[key]
+        val rv = rvByEp[key]
+        val prev = knownByEp[key]
+        val base = lan ?: rv ?: prev ?: return@mapNotNull null
+
+        val combinedMacs = linkedSetOf<String>().apply {
+            lan?.macAddrs?.filter { it.isNotBlank() }?.let(::addAll)
+            rv?.macAddrs?.filter { it.isNotBlank() }?.let(::addAll)
+            prev?.macAddrs?.filter { it.isNotBlank() }?.let(::addAll)
+        }.toList()
+
+        val combinedAddrs = linkedSetOf<String>().apply {
+            lan?.direct_addrs?.filter { it.isNotBlank() }?.let(::addAll)
+            rv?.direct_addrs?.filter { it.isNotBlank() }?.let(::addAll)
+            if (lan == null && rv == null) {
+                prev?.direct_addrs?.filter { it.isNotBlank() }?.let(::addAll)
+            }
+        }.toList()
+
+        val qrOnlyReachable = !hasRendezvous && lan == null && rv == null &&
+            prev != null && prev.device_id.startsWith("qr-")
+        val isOnline = (lan?.online == true) || (rv?.online == true) || qrOnlyReachable
+        val linkMode = when {
+            lan != null && lan.online -> "lan"
+            rv != null && rv.online -> rv.link_mode
+            qrOnlyReachable -> prev?.link_mode?.ifBlank { "direct" } ?: "direct"
+            else -> "offline"
+        }
+
+        base.copy(
+            direct_addrs = combinedAddrs,
+            relay_url = rv?.relay_url?.ifBlank { null }
+                ?: lan?.relay_url?.ifBlank { null }
+                ?: prev?.relay_url.orEmpty(),
+            macAddrs = combinedMacs,
+            online = isOnline,
+            link_mode = linkMode,
+            rtt_ms = lan?.rtt_ms ?: rv?.rtt_ms,
+            updated_at = maxOf(lan?.updated_at ?: 0L, rv?.updated_at ?: 0L, prev?.updated_at ?: 0L)
+        )
+    }
+
+    return merged.sortedWith(
+        compareByDescending<PeerDevice> { it.online }
+            .thenByDescending { it.link_mode == "lan" }
+            .thenBy { it.hostname.lowercase() }
+    )
+}
+
+@Composable
+fun UnlockDesktopDialog(
+    hostName: String,
+    peerKey: String,
+    unlocking: Boolean,
+    onDismiss: () -> Unit,
+    onUnlock: (password: String, rememberLocally: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val saved = remember(peerKey) { SecurePasswordStore.getPassword(context, peerKey).orEmpty() }
+    var password by remember(peerKey) { mutableStateOf(saved) }
+    var rememberPw by remember(peerKey) { mutableStateOf(saved.isNotEmpty()) }
+    var reveal by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.LockOpen, contentDescription = null)
+                Text("解锁 $hostName")
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "向 Windows 11 / 宿主机发送加密凭据以快速解锁锁屏（约 0.7s 完成）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("系统登录密码 / PIN") },
+                    singleLine = true,
+                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { reveal = !reveal }) {
+                            Icon(
+                                if (reveal) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = "显示密码"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Checkbox(
+                        checked = rememberPw,
+                        onCheckedChange = { rememberPw = it }
+                    )
+                    Text(
+                        "仅在本机加密保存（用于一键解锁）",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (saved.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            SecurePasswordStore.clearPassword(context, peerKey)
+                            password = ""
+                            rememberPw = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("清除已保存的本机密码", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onUnlock(password, rememberPw) },
+                enabled = password.isNotEmpty() && !unlocking
+            ) {
+                if (unlocking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Text("立即解锁")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !unlocking) {
+                Text("取消")
+            }
+        }
+    )
 }
 
 private suspend fun ensureUtilityTunnel(
@@ -436,11 +857,15 @@ private fun PeerCard(
     peer: PeerDevice,
     previewBitmap: Bitmap?,
     connecting: Boolean,
+    waking: Boolean,
     previewing: Boolean,
     busy: Boolean,
     onConnect: () -> Unit,
+    onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenClipboard: () -> Unit,
+    onOpenUnlock: () -> Unit,
+    onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit
 ) {
     val badgeColor = when {
@@ -487,7 +912,7 @@ private fun PeerCard(
                             modifier = Modifier.size(30.dp)
                         )
                         Text(
-                            if (peer.online) peer.codec_summary.ifBlank { "HEVC 10-bit 4:4:4" } else "主机离线",
+                            if (peer.online) peer.codec_summary.ifBlank { "FastDesk Core · HEVC 10-bit 4:4:4" } else "主机离线",
                             color = Color.White.copy(alpha = 0.55f),
                             fontSize = 11.sp
                         )
@@ -541,72 +966,126 @@ private fun PeerCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text(
-                        "${peer.os} · ${peer.codec_summary.ifBlank { "H.264 / HEVC" }}",
+                        "${peer.os} · ${peer.codec_summary.ifBlank { "FastDesk Core / HEVC" }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (peer.media_ready == false) {
+                    if (!peer.online && peer.macAddrs.isNotEmpty()) {
                         Text(
-                            "远端未启用媒体服务（仅支持文件与剪贴板）",
+                            "支持网络唤醒 · ${peer.macAddrs.first()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (peer.media_engine.equals("paused", ignoreCase = true)) {
+                        Text(
+                            "桌面画面已暂停（可使用终端、文件与剪贴板）",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFD97706)
                         )
                     }
                 }
-                Button(
-                    onClick = onConnect,
-                    enabled = peer.online && !busy
-                ) {
-                    if (connecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Text("连接桌面")
+
+                if (peer.online) {
+                    Button(
+                        onClick = onConnect,
+                        enabled = !busy
+                    ) {
+                        if (connecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("进入桌面")
+                        }
+                    }
+                } else if (peer.macAddrs.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = onWakeWol,
+                        enabled = !waking && !busy
+                    ) {
+                        if (waking) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("唤醒 (WOL)")
+                        }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onOpenFiles,
-                    enabled = peer.online && !busy,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 6.dp)
+            if (peer.online) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("文件传输", fontSize = 12.sp)
+                    FilledTonalButton(
+                        onClick = onOpenTerminal,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("终端", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenFiles,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("文件", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenClipboard,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("剪贴板", fontSize = 12.sp)
+                    }
                 }
-                OutlinedButton(
-                    onClick = onOpenClipboard,
-                    enabled = peer.online && !busy,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 6.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("剪贴板", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onRefreshPreview,
-                    enabled = peer.online && !busy && !previewing,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    if (previewing) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
+                    OutlinedButton(
+                        onClick = onOpenUnlock,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("解锁桌面", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshPreview,
+                        enabled = !busy && !previewing,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        if (previewing) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("预览", fontSize = 12.sp)
+                        }
                     }
                 }
             }

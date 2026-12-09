@@ -157,7 +157,9 @@ pub fn build_endpoint_addr(
     let mut addrs: Vec<TransportAddr> = Vec::new();
     for raw in direct_addrs {
         if let Ok(sa) = raw.trim().parse::<SocketAddr>() {
-            addrs.push(TransportAddr::Ip(sa));
+            if sa.port() != 0 {
+                addrs.push(TransportAddr::Ip(sa));
+            }
         }
     }
     if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {

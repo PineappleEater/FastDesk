@@ -6,12 +6,15 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -41,6 +44,8 @@ fun FileTransferSheet(
     var currentPath by remember { mutableStateOf("::desktop") }
     var listing by remember { mutableStateOf<RemoteDirListing?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var transferring by remember { mutableStateOf(false) }
+    var transferLabel by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     fun loadDir(path: String) {
@@ -63,23 +68,56 @@ fun FileTransferSheet(
         }
     }
 
-    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun uploadSelectedUri(uri: Uri) {
+        if (transferring) return
         scope.launch {
-            val fileName = resolveFileName(context, uri)
-            val bytes = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } ?: return@launch
-            statusMsg = "正在上传 $fileName..."
-            val targetDir = listing?.current_dir ?: "::desktop"
-            val raw = withContext(Dispatchers.IO) {
-                NativeCore.sidecarUploadFile(baseUrl, trustToken, targetDir, fileName, bytes)
+            transferring = true
+            statusMsg = null
+            try {
+                val fileName = resolveFileName(context, uri)
+                transferLabel = "正在读取 $fileName..."
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes == null) {
+                    statusMsg = "无法读取所选文件：$fileName"
+                    return@launch
+                }
+                val sizeLabel = formatByteSize(bytes.size.toLong())
+                transferLabel = "正在上传 $fileName ($sizeLabel)..."
+                val targetDir = listing?.current_dir ?: "::desktop"
+                val raw = withContext(Dispatchers.IO) {
+                    NativeCore.sidecarUploadFile(baseUrl, trustToken, targetDir, fileName, bytes)
+                }
+                val res = runCatching {
+                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                }.getOrNull()
+                if (res?.ok == true) {
+                    statusMsg = "已上传 $fileName ($sizeLabel)"
+                    loadDir(targetDir)
+                } else {
+                    statusMsg = res?.error ?: "上传 $fileName 失败"
+                }
+            } finally {
+                transferring = false
+                transferLabel = null
             }
-            val res = runCatching {
-                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-            }.getOrNull()
-            statusMsg = if (res?.ok == true) "已上传 $fileName" else (res?.error ?: "上传失败")
-            loadDir(targetDir)
+        }
+    }
+
+    val documentUploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            uploadSelectedUri(uri)
+        }
+    }
+
+    val mediaUploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            uploadSelectedUri(uri)
         }
     }
 
@@ -89,7 +127,7 @@ fun FileTransferSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 600.dp)
+                .heightIn(min = 380.dp, max = 620.dp)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -99,11 +137,56 @@ fun FileTransferSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("文件传输 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                Button(onClick = { uploadLauncher.launch(arrayOf("*/*")) }) {
-                    Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("上传文件")
+                Text(
+                    "文件传输 · $hostName",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            mediaUploadLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        enabled = !transferring,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("相册", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { documentUploadLauncher.launch(arrayOf("*/*")) },
+                        enabled = !transferring,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("文件", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (transferring && transferLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            transferLabel ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
 
@@ -135,7 +218,12 @@ fun FileTransferSheet(
             }
 
             if (loading) {
-                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     CircularProgressIndicator()
                 }
             } else {
@@ -156,24 +244,31 @@ fun FileTransferSheet(
                                     contentDescription = null
                                 )
                             },
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.clickable(enabled = !transferring) {
                                 if (entry.is_dir) {
                                     loadDir(entry.path)
                                 } else {
                                     scope.launch {
-                                        statusMsg = "正在拉取 ${entry.name}..."
-                                        val bytes = withContext(Dispatchers.IO) {
-                                            NativeCore.sidecarDownloadFile(baseUrl, trustToken, entry.path)
-                                        }
-                                        if (bytes != null) {
-                                            val safeName = File(entry.name.replace('\\', '/')).name.ifBlank { "download.bin" }
-                                            val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                                                ?: context.cacheDir
-                                            val dest = File(outDir, safeName)
-                                            withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
-                                            statusMsg = "已保存至下载目录: ${dest.name} (${entry.formattedSize()})"
-                                        } else {
-                                            statusMsg = "下载失败，请检查远端文件权限或网络连接"
+                                        transferring = true
+                                        transferLabel = "正在下载 ${entry.name} (${entry.formattedSize()})..."
+                                        try {
+                                            val bytes = withContext(Dispatchers.IO) {
+                                                NativeCore.sidecarDownloadFile(baseUrl, trustToken, entry.path)
+                                            }
+                                            if (bytes != null) {
+                                                val safeName = File(entry.name.replace('\\', '/')).name
+                                                    .ifBlank { "download.bin" }
+                                                val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                                    ?: context.cacheDir
+                                                val dest = File(outDir, safeName)
+                                                withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
+                                                statusMsg = "已保存至下载目录: ${dest.name} (${entry.formattedSize()})"
+                                            } else {
+                                                statusMsg = "下载失败，请检查远端文件权限或网络连接"
+                                            }
+                                        } finally {
+                                            transferring = false
+                                            transferLabel = null
                                         }
                                     }
                                 }
@@ -198,10 +293,18 @@ private fun resolveFileName(context: Context, uri: Uri): String {
     context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (idx >= 0 && cursor.moveToFirst()) {
-            return cursor.getString(idx)
+            val name = cursor.getString(idx)?.trim()
+            if (!name.isNullOrEmpty()) return name
         }
     }
-    return uri.lastPathSegment ?: "upload.bin"
+    val rawLast = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+    val mime = context.contentResolver.getType(uri)
+    val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+    if (rawLast.isNotEmpty() && rawLast.contains('.')) {
+        return rawLast
+    }
+    val base = if (rawLast.isNotEmpty()) rawLast else "media_${System.currentTimeMillis() / 1000L}"
+    return if (!ext.isNullOrBlank()) "$base.$ext" else "$base.bin"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

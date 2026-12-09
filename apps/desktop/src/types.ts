@@ -68,6 +68,7 @@ export interface PeerDevice {
   ssh_user?: string | null;
   routes?: RouteCandidate[];
   preferred_route?: RouteKind;
+  mac_addrs?: string[];
 }
 
 export interface KnownPeer {
@@ -79,6 +80,7 @@ export interface KnownPeer {
   media_port: number;
   sidecar_port: number;
   ssh_user?: string | null;
+  mac_addrs?: string[];
 }
 
 export interface HiddenPeer {

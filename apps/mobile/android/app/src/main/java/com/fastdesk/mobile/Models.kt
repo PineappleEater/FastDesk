@@ -1,6 +1,16 @@
 package com.fastdesk.mobile
 
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 enum class ThemePreference(val label: String) {
     SYSTEM("跟随系统"),
@@ -17,6 +27,19 @@ enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean)
     TRUE_COLOR_OFFICE("真彩办公 (4:4:4 10-bit)", 120, true),
     SMOOTH_LOW_BANDWIDTH("低带宽流畅 (4:2:0)", 60, false),
     LOW_LATENCY_GAMING("低延迟高帧 (120Hz)", 120, false)
+}
+
+enum class DisplayModeOption(val wireValue: String, val title: String, val subtitle: String) {
+    SUPER_SCREEN("super_screen", "超级屏", "自适应虚拟屏 + 物理防窥黑屏"),
+    PHYSICAL("physical", "物理屏", "镜像控制宿主机物理显示器"),
+    PHYSICAL_PRIVACY("physical_privacy", "物理防窥", "控制物理屏并熄灭远端实体显示"),
+    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展", "独立虚拟副屏，不影响实体屏幕");
+
+    companion object {
+        fun fromWire(raw: String?): DisplayModeOption =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+                ?: SUPER_SCREEN
+    }
 }
 
 @Serializable
@@ -113,11 +136,17 @@ data class PeerDevice(
     val ssh_user: String = "",
     val media_ready: Boolean? = null,
     val media_engine: String? = null,
+    @SerialName("mac_addrs")
+    val macAddrs: List<String> = emptyList(),
     val updated_at: Long = 0,
     val online: Boolean = true,
     val link_mode: String = "direct",
     val rtt_ms: Int? = null
 ) {
+    fun isWindows(): Boolean = os.contains("win", ignoreCase = true)
+
+    fun isMacOs(): Boolean = os.contains("mac", ignoreCase = true) || os.contains("darwin", ignoreCase = true)
+
     fun linkBadgeText(): String {
         if (!online) return "离线"
         return when (link_mode) {
@@ -151,6 +180,7 @@ data class PeerDevice(
                 ssh_user = "",
                 media_ready = null,
                 media_engine = null,
+                macAddrs = emptyList(),
                 updated_at = System.currentTimeMillis() / 1000L,
                 online = true,
                 link_mode = if (addrs.isEmpty()) "relay" else "direct",
@@ -172,6 +202,7 @@ data class ConnectPeerEnvelopeDto(
     val sidecar_port: Int = 27995,
     val codec_summary: String = "",
     val ssh_user: String = "",
+    val mac_addrs: List<String> = emptyList(),
     val updated_at: Long = 0,
     val online: Boolean = true,
     val link_mode: String = "direct",
@@ -192,6 +223,7 @@ data class ConnectPeerEnvelopeDto(
                 sidecar_port = peer.sidecar_port,
                 codec_summary = peer.codec_summary,
                 ssh_user = peer.ssh_user,
+                mac_addrs = peer.macAddrs,
                 updated_at = peer.updated_at,
                 online = peer.online,
                 link_mode = peer.link_mode,
@@ -231,6 +263,21 @@ data class TunnelConnectResp(
 @Serializable
 data class GenericOkResp(
     val ok: Boolean,
+    val message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class UnlockDesktopResp(
+    val ok: Boolean = false,
+    val message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class WolResp(
+    val ok: Boolean = false,
+    val bytes_sent: Int = 0,
     val error: String? = null
 )
 
@@ -254,10 +301,15 @@ data class RemoteFileEntry(
 ) {
     fun formattedSize(): String {
         if (is_dir) return "文件夹"
-        if (size < 1024) return "$size B"
-        if (size < 1024 * 1024) return String.format("%.1f KB", size / 1024.0)
-        return String.format("%.1f MB", size / (1024.0 * 1024.0))
+        return formatByteSize(size)
     }
+}
+
+fun formatByteSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    if (bytes < 1024L * 1024L) return String.format("%.1f KB", bytes / 1024.0)
+    if (bytes < 1024L * 1024L * 1024L) return String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
 @Serializable
@@ -292,6 +344,101 @@ data class DisplayScaleResp(
     val recommended: Int = 150,
     val available: List<Int> = listOf(100, 125, 150, 175, 200),
     val error: String? = null
+)
+
+@Serializable
+data class RemoteDisplayInfo(
+    val id: String = "",
+    val name: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 60,
+    val left: Int = 0,
+    val top: Int = 0,
+    val is_primary: Boolean = false,
+    val is_virtual: Boolean = false,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class CoreDisplaysSnapshotResp(
+    val ok: Boolean = false,
+    val active: Boolean = false,
+    val session_id: Long = 0L,
+    val host_name: String = "",
+    val host_os: String = "",
+    val displays: List<RemoteDisplayInfo> = emptyList(),
+    val active_display_id: String = "",
+    val display_mode: String = "super_screen",
+    val codec: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 60,
+    val dpi_percent: Int? = null,
+    val privacy_screen: Boolean = false,
+    val supports_virtual_display: Boolean = false,
+    val supports_privacy_screen: Boolean = false,
+    val desktop_state: String = "normal",
+    val last_unlock_ok: Boolean? = null,
+    val last_unlock_message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class TerminalSessionInfo(
+    val id: String = "",
+    val title: String = "",
+    val shell: String = "",
+    val cwd: String = "",
+    val cols: Int = 80,
+    val rows: Int = 24,
+    val alive: Boolean = true,
+    val exit_code: Int? = null,
+    val created_at_ms: Long = 0L,
+    val last_activity_ms: Long = 0L,
+    val attached_clients: Int = 0,
+    val total_bytes: Long = 0L
+)
+
+@Serializable
+data class TerminalListResp(
+    val ok: Boolean = false,
+    val host_os: String = "",
+    val default_shell: String = "",
+    val available_shells: List<String> = emptyList(),
+    val sessions: List<TerminalSessionInfo> = emptyList(),
+    val error: String? = null
+)
+
+@Serializable
+data class TerminalCreateResp(
+    val ok: Boolean = false,
+    val id: String? = null,
+    val session: TerminalSessionInfo? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class TerminalOutputPage(
+    val ok: Boolean = false,
+    val data: String = "",
+    val data_b64: String = "",
+    val data_base64: String = "",
+    val next_offset: Long = 0L,
+    val truncated: Boolean = false,
+    val alive: Boolean = true,
+    val exit_code: Int? = null,
+    val cols: Int = 80,
+    val rows: Int = 24,
+    val error: String? = null
+)
+
+@Serializable
+data class CustomMacro(
+    val id: String,
+    val label: String,
+    val command: String = "",
+    val keys: List<String> = emptyList()
 )
 
 @Serializable
@@ -330,6 +477,8 @@ data class StreamSessionOptions(
     val fps: Int = 120,
     val chroma444: Boolean = true,
     val privacyScreen: Boolean = true,
+    val displayMode: DisplayModeOption = DisplayModeOption.SUPER_SCREEN,
+    val activeDisplayId: String = "",
     val localAudioMuted: Boolean = false,
     val hostAudioMuted: Boolean = false,
     val dpiPercent: Int = 150,
@@ -363,6 +512,36 @@ data class StreamStartRequestDto(
 )
 
 @Serializable
+data class CoreStreamStartRequestDto(
+    val passphrase: String,
+    val peer_endpoint_id: String,
+    val direct_addrs: List<String> = emptyList(),
+    val relay_url: String? = null,
+    val invite_code: String? = null,
+    val secret_key_hex: String? = null,
+    val client_name: String = "FastDesk Android",
+    val client_os: String = "android",
+    val width: Int = 2560,
+    val height: Int = 1600,
+    val fps: Int = 120,
+    val bitrate_kbps: Int = 60000,
+    val codec: String = "hevc",
+    val chroma444: Boolean = true,
+    val ten_bit: Boolean = true,
+    val color_full_range: Boolean = true,
+    val display_mode: String = "super_screen",
+    val virtual_display: Boolean = true,
+    val privacy_screen: Boolean = true,
+    val dpi_percent: Int? = null,
+    val target_display_id: String? = null,
+    val vfr_enabled: Boolean = true,
+    val fec_group_size: Int = 4,
+    val unlock_password: String? = null,
+    val wire_format: Int = 1,
+    val fallback_moonlight: StreamStartRequestDto? = null
+)
+
+@Serializable
 data class StreamStatusResp(
     val ok: Boolean = false,
     val running: Boolean = false,
@@ -380,5 +559,111 @@ data class StreamStatusResp(
     val rtt_ms: Int = 0,
     val frames_received: Long = 0L,
     val idr_frames: Long = 0L,
+    val engine: String? = null,
+    @SerialName("link_mode")
+    val linkMode: String? = null,
+    @SerialName("display_mode")
+    val displayMode: String? = null,
+    @SerialName("active_display_id")
+    val activeDisplayId: String? = null,
+    @SerialName("desktop_state")
+    val desktopState: String? = null,
+    @SerialName("core_fallback_recommended")
+    val coreFallbackRecommended: Boolean = false,
     val error: String? = null
-)
+) {
+    fun isCoreEngine(): Boolean = engine.equals("core", ignoreCase = true)
+
+    fun engineBadgeLabel(): String = when (engine?.lowercase()) {
+        "core" -> "Core"
+        "moonlight", "apollo", "sunshine" -> "Apollo"
+        else -> if (connected) "Core" else ""
+    }
+}
+
+typealias StreamStatusModel = StreamStatusResp
+
+/**
+ * Local per-host unlock password store backed by Android Keystore AES-256-GCM
+ * (with automatic fallback to private SharedPreferences on emulators without Keystore).
+ */
+object SecurePasswordStore {
+    private const val PREFS_NAME = "fastdesk_secure_unlock"
+    private const val KEY_ALIAS = "fastdesk_unlock_aes_key"
+    private const val PREFIX_ENC = "enc:"
+    private const val PREFIX_RAW = "raw:"
+
+    private fun getOrCreateKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        gen.generateKey()
+    }.getOrNull()
+
+    fun savePassword(context: Context, peerKey: String, password: String) {
+        if (peerKey.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (password.isEmpty()) {
+            prefs.edit().remove("pw_$peerKey").apply()
+            return
+        }
+        val stored = runCatching {
+            val key = getOrCreateKey() ?: error("keystore unavailable")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + ct.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrElse {
+            PREFIX_RAW + Base64.encodeToString(password.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        }
+        prefs.edit().putString("pw_$peerKey", stored).apply()
+    }
+
+    fun getPassword(context: Context, peerKey: String): String? {
+        if (peerKey.isBlank()) return null
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("pw_$peerKey", null) ?: return null
+        return when {
+            raw.startsWith(PREFIX_ENC) -> runCatching {
+                val key = getOrCreateKey() ?: return null
+                val combined = Base64.decode(raw.removePrefix(PREFIX_ENC), Base64.NO_WRAP)
+                if (combined.size < 14) return null
+                val ivLen = combined[0].toInt() and 0xFF
+                if (ivLen <= 0 || combined.size <= 1 + ivLen) return null
+                val iv = combined.copyOfRange(1, 1 + ivLen)
+                val ct = combined.copyOfRange(1 + ivLen, combined.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            }.getOrNull()
+
+            raw.startsWith(PREFIX_RAW) -> runCatching {
+                String(Base64.decode(raw.removePrefix(PREFIX_RAW), Base64.NO_WRAP), Charsets.UTF_8)
+            }.getOrNull()
+
+            else -> null
+        }
+    }
+
+    fun clearPassword(context: Context, peerKey: String) {
+        if (peerKey.isBlank()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("pw_$peerKey")
+            .apply()
+    }
+}

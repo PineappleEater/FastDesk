@@ -303,10 +303,7 @@ pub fn inspect_network_bypass() -> NetworkBypassReport {
     }
 }
 
-/// Bind an IPv4 `socket2::Socket` to a specific physical network interface so packets
-/// bypass VPN/TUN default routes (`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows,
-/// `SO_BINDTODEVICE` on Linux) and bind source IP to `nic.ip:0`.
-pub fn bind_socket_to_physical_nic(sock: &Socket, nic: &PhysicalNic) -> io::Result<()> {
+fn apply_interface_binding(sock: &Socket, nic: &PhysicalNic) -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     {
         if let Some(idx) = std::num::NonZeroU32::new(nic.index) {
@@ -349,8 +346,32 @@ pub fn bind_socket_to_physical_nic(sock: &Socket, nic: &PhysicalNic) -> io::Resu
         let _ = sock.bind_device(Some(nic.name.as_bytes()));
     }
 
+    Ok(())
+}
+
+/// Bind an IPv4 `socket2::Socket` to a specific physical network interface so packets
+/// bypass VPN/TUN default routes (`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows,
+/// `SO_BINDTODEVICE` on Linux) and bind source IP to `nic.ip:0`.
+pub fn bind_socket_to_physical_nic(sock: &Socket, nic: &PhysicalNic) -> io::Result<()> {
+    apply_interface_binding(sock, nic)?;
     let local = SockAddr::from(SocketAddrV4::new(nic.ip, 0));
     sock.bind(&local)
+}
+
+/// Bind a non-blocking IPv4 UDP socket optionally pinned to a physical NIC so STUN
+/// probes bypass VPN/TUN default routes and reserve a reusable local UDP port.
+pub fn bind_udp_with_physical_bypass(
+    bind_ip: Ipv4Addr,
+    nic: Option<&PhysicalNic>,
+) -> io::Result<std::net::UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    if let Some(physical) = nic {
+        apply_interface_binding(&sock, physical)?;
+    }
+    let local = SockAddr::from(SocketAddrV4::new(bind_ip, 0));
+    sock.bind(&local)?;
+    sock.set_nonblocking(true)?;
+    Ok(std::net::UdpSocket::from(sock))
 }
 
 /// Connect TCP to `addr`, bypassing active VPN/TUN interfaces via the primary physical NIC

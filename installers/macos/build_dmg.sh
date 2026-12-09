@@ -7,7 +7,7 @@ APP_NAME="FastDesk.app"
 APP_DIR="$OUT_DIR/$APP_NAME"
 DMG_STAGING="$OUT_DIR/dmg-root"
 ARCH="$(uname -m)"
-VERSION="${FASTDESK_VERSION:-0.2.10}"
+VERSION="${FASTDESK_VERSION:-0.3.0}"
 DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
 EVERGREEN_DMG="$OUT_DIR/FastDesk-macOS-${ARCH}.dmg"
 
@@ -49,7 +49,7 @@ for check_bin in "$BIN_PATH" "$SIDECAR_PATH"; do
   fi
 done
 
-echo "[4/5] Assembling $APP_NAME and ad-hoc signing..."
+echo "[4/5] Assembling and signing $APP_NAME..."
 rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGING"
 
@@ -102,18 +102,63 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 
+if [ -z "${FASTDESK_SIGN_IDENTITY:-}" ] && [ -z "${FASTDESK_SIGN_KEYCHAIN:-}" ] && [ -z "${FASTDESK_SIGN_P12:-}" ]; then
+  SIGN_ENV_FILE="${FASTDESK_SIGN_ENV:-$HOME/.config/fastdesk/signing.env}"
+  if [ -f "$SIGN_ENV_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$SIGN_ENV_FILE"
+  fi
+fi
+
 SIGN_ID="${FASTDESK_SIGN_IDENTITY:-}"
 SIGN_KEYCHAIN="${FASTDESK_SIGN_KEYCHAIN:-}"
+TEMP_SIGN_DIR=""
+TEMP_SIGN_KC=""
+ORIG_KEYCHAINS=()
+cleanup_temp_sign_kc() {
+  if [ "${#ORIG_KEYCHAINS[@]}" -gt 0 ]; then
+    security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${TEMP_SIGN_KC:-}" ]; then
+    security delete-keychain "$TEMP_SIGN_KC" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${TEMP_SIGN_DIR:-}" ]; then
+    rm -rf "$TEMP_SIGN_DIR" >/dev/null 2>&1 || true
+  fi
+}
+
+if [ -z "$SIGN_KEYCHAIN" ] && [ -n "${FASTDESK_SIGN_P12:-}" ] && [ -f "$FASTDESK_SIGN_P12" ]; then
+  P12_PASS="${FASTDESK_SIGN_PASSWORD:-}"
+  if [ -z "$P12_PASS" ] && [ -n "${FASTDESK_SIGN_PASS_FILE:-}" ] && [ -f "$FASTDESK_SIGN_PASS_FILE" ]; then
+    P12_PASS="$(tr -d '\r\n' < "$FASTDESK_SIGN_PASS_FILE")"
+  fi
+  TEMP_SIGN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fastdesk-sign.XXXXXX")"
+  chmod 700 "$TEMP_SIGN_DIR"
+  TEMP_SIGN_KC="$TEMP_SIGN_DIR/signing.keychain-db"
+  TEMP_KC_PASS="$(openssl rand -hex 24)"
+  trap cleanup_temp_sign_kc EXIT
+
+  security create-keychain -p "$TEMP_KC_PASS" "$TEMP_SIGN_KC" >/dev/null
+  security set-keychain-settings -lut 3600 "$TEMP_SIGN_KC" >/dev/null
+  security unlock-keychain -p "$TEMP_KC_PASS" "$TEMP_SIGN_KC" >/dev/null
+  security import "$FASTDESK_SIGN_P12" -k "$TEMP_SIGN_KC" -P "$P12_PASS" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$TEMP_KC_PASS" "$TEMP_SIGN_KC" >/dev/null
+  unset P12_PASS TEMP_KC_PASS
+
+  SIGN_KEYCHAIN="$TEMP_SIGN_KC"
+  SIGN_ID="${SIGN_ID:-FastDesk Release Signing}"
+fi
+
 if [ -z "$SIGN_ID" ]; then
-  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"FastDesk Release Signing"'; then
+  if security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Release Signing"'; then
     SIGN_ID="FastDesk Release Signing"
-  elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"FastDesk Local Dev"'; then
+  elif security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Local Dev"'; then
     SIGN_ID="FastDesk Local Dev"
   else
-    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -n 1 || true)"
+    SIGN_ID="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
   if [ -z "$SIGN_ID" ]; then
-    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -n 1 || true)"
+    SIGN_ID="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
 fi
 

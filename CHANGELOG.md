@@ -2,6 +2,16 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- **Mobile Native `FastDesk Core` (`fastdesk-core/1`) Support**: iOS and Android Rust core now connects natively over single-QUIC `FastDesk Core` (with interleaved XOR-FEC, binary input, live display mode switching, multi-monitor + per-display toggles, privacy shield, and Win11 unlock), transparently falling back to Apollo/Moonlight on legacy hosts.
+- **Zero-SSH Persistent PTY Terminal for Mobile (`WebSocket` Real-Time Streaming)**: Added `portable-pty` + Windows active-user ConPTY (`WTSQueryUserToken` + `CreateProcessAsUserW` + automatic `\x1b[6n` DSR response) session pool on Sidecar (`256 KiB` ring buffer, multi-session detach/reattach, native WebSocket upgrade passthrough over `iroh` P2P tunnels) and minimal native WebSocket terminal views on iOS (`URLSessionWebSocketTask`) and Android (RFC 6455 binary WebSocket).
+- **Native Unicode / Chinese IME Input for Mobile**: Added Sidecar `/v1/input/text` (`CGEventKeyboardSetUnicodeString` on macOS, `SendInput KEYEVENTF_UNICODE` on Windows) and wired iOS/Android soft keyboards so CJK/Unicode text types directly into remote windows.
+- **Mobile Encrypted LAN mDNS Discovery & Media Upload**: Added `_fastdesk._udp.local.` LAN peer discovery to mobile Rust core plus iOS `PhotosPicker` / Android `PickVisualMedia` + file upload progress.
+- **Wake-on-LAN (WOL) & Host Power Controls**: Automatic physical NIC MAC collection/caching, local + peer-relayed (`/v1/wol`) Magic Packet wake from desktop and mobile offline cards, and `"sleep"` / `"reboot"` Sidecar system actions.
+- **STUN NAT Classification & App Store / TestFlight Readiness**: Added physical-NIC UDP STUN probing, iOS opaque 1024×1024 `AppIcon`, `PrivacyInfo.xcprivacy`, `ITSAppUsesNonExemptEncryption = false`, bilingual `/privacy` website page, and optional secrets-guarded TestFlight + macOS notarization steps in `release.yml`.
+
 ## [0.2.10] - 2026-12-08
 
 ### Added

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 
 enum ThemePreference: String, CaseIterable, Codable {
@@ -50,6 +51,50 @@ enum TouchControlMode: Int, CaseIterable {
     }
 }
 
+enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
+    case superScreen = "super_screen"
+    case physical = "physical"
+    case physicalPrivacy = "physical_privacy"
+    case virtualExtended = "virtual_extended"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .superScreen: return "超级屏"
+        case .physical: return "物理屏"
+        case .physicalPrivacy: return "物理防窥"
+        case .virtualExtended: return "虚拟扩展"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .superScreen: return "独立虚拟主屏并开启物理防窥"
+        case .physical: return "镜像被控主机当前物理显示器"
+        case .physicalPrivacy: return "镜像物理屏并隐藏被控端画面"
+        case .virtualExtended: return "独立虚拟扩展屏，不干扰主机物理屏"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .superScreen: return "sparkles.tv"
+        case .physical: return "display"
+        case .physicalPrivacy: return "eye.slash"
+        case .virtualExtended: return "rectangle.on.rectangle"
+        }
+    }
+
+    var usesVirtualDisplay: Bool {
+        self == .superScreen || self == .virtualExtended
+    }
+
+    var hidesPhysicalDisplays: Bool {
+        self == .superScreen || self == .physicalPrivacy
+    }
+}
+
 enum StreamPreset: String, CaseIterable, Identifiable {
     case trueColorOffice = "true_color_office"
     case smoothLowBandwidth = "smooth_low_bandwidth"
@@ -67,8 +112,8 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .trueColorOffice: return "HEVC 10-bit 4:4:4 · 80 Mbps"
-        case .smoothLowBandwidth: return "HEVC 4:2:0 · 20 Mbps · 60 Hz"
+        case .trueColorOffice: return "HEVC 10-bit 4:4:4 · 60 Mbps"
+        case .smoothLowBandwidth: return "HEVC 4:2:0 · 18 Mbps · 60 Hz"
         case .lowLatencyGaming: return "120 Hz · 极低抖动缓冲"
         }
     }
@@ -82,6 +127,14 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var defaultChroma444: Bool {
         self == .trueColorOffice
+    }
+
+    var bitrateKbps: UInt32 {
+        switch self {
+        case .trueColorOffice: return 60000
+        case .lowLatencyGaming: return 45000
+        case .smoothLowBandwidth: return 18000
+        }
     }
 }
 
@@ -149,14 +202,32 @@ struct PeerDevice: Codable, Identifiable, Equatable {
     var ssh_user: String
     var media_ready: Bool?
     var media_engine: String?
+    var mac_addrs: [String]?
     var updated_at: UInt64
     var online: Bool
+    var lastSeenOnline: Bool?
     var link_mode: String
     var rtt_ms: UInt32?
 
-    var id: String { device_id }
+    var id: String { endpoint_id.isEmpty ? device_id : endpoint_id }
 
     var isMediaReady: Bool { media_ready ?? true }
+
+    var isWindows: Bool {
+        let lower = os.lowercased()
+        return lower.contains("win")
+    }
+
+    var isMacOS: Bool {
+        let lower = os.lowercased()
+        return lower.contains("mac") || lower.contains("darwin")
+    }
+
+    var effectiveMacAddrs: [String] {
+        (mac_addrs ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
 
     static func fromQrPayload(_ qr: QrPayloadModel) -> PeerDevice? {
         guard let ep = qr.peer_endpoint_id?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -181,8 +252,10 @@ struct PeerDevice: Codable, Identifiable, Equatable {
             ssh_user: "",
             media_ready: nil,
             media_engine: nil,
+            mac_addrs: [],
             updated_at: UInt64(Date().timeIntervalSince1970),
             online: true,
+            lastSeenOnline: true,
             link_mode: addrs.isEmpty ? "relay" : "direct",
             rtt_ms: nil
         )
@@ -212,12 +285,11 @@ struct PeerDevice: Codable, Identifiable, Equatable {
     }
 
     var osSymbolName: String {
-        switch os.lowercased() {
-        case "windows": return "desktopcomputer"
-        case "macos": return "laptopcomputer"
-        case "linux": return "server.rack"
-        default: return "display"
-        }
+        let lower = os.lowercased()
+        if lower.contains("win") { return "desktopcomputer" }
+        if lower.contains("mac") || lower.contains("darwin") { return "laptopcomputer" }
+        if lower.contains("linux") { return "server.rack" }
+        return "display"
     }
 }
 
@@ -309,6 +381,8 @@ struct StreamSessionOptions: Equatable {
     var resolutionHeight: Int = 1600
     var fps: Int = 120
     var chroma444: Bool = true
+    var displayMode: DisplayModeOption = .superScreen
+    var targetDisplayId: String? = nil
     var privacyScreen: Bool = true
     var localAudioMuted: Bool = false
     var hostAudioMuted: Bool = false
@@ -316,13 +390,7 @@ struct StreamSessionOptions: Equatable {
     var touchMode: TouchControlMode = .directTouch
     var dragLock: Bool = false
 
-    var bitrateKbps: UInt32 {
-        switch preset {
-        case .trueColorOffice: return 60000
-        case .lowLatencyGaming: return 45000
-        case .smoothLowBandwidth: return 18000
-        }
-    }
+    var bitrateKbps: UInt32 { preset.bitrateKbps }
 }
 
 struct StreamStartRequestModel: Codable {
@@ -343,6 +411,101 @@ struct StreamStartRequestModel: Codable {
     var wire_format: UInt8
 }
 
+struct CoreStreamStartRequestModel: Codable {
+    var passphrase: String
+    var peer_endpoint_id: String
+    var direct_addrs: [String]
+    var relay_url: String?
+    var invite_code: String?
+    var secret_key_hex: String?
+    var client_name: String
+    var client_os: String?
+    var width: UInt32
+    var height: UInt32
+    var fps: UInt32
+    var bitrate_kbps: UInt32
+    var codec: String
+    var chroma444: Bool
+    var ten_bit: Bool
+    var color_full_range: Bool
+    var display_mode: String?
+    var virtual_display: Bool?
+    var privacy_screen: Bool?
+    var dpi_percent: UInt32?
+    var target_display_id: String?
+    var vfr_enabled: Bool?
+    var fec_group_size: UInt8?
+    var unlock_password: String?
+    var wire_format: UInt8
+    var fallback_moonlight: StreamStartRequestModel?
+}
+
+struct RemoteDisplayInfo: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var width: UInt32
+    var height: UInt32
+    var fps: UInt32
+    var left: Int32
+    var top: Int32
+    var is_primary: Bool
+    var is_virtual: Bool
+    var enabled: Bool?
+
+    var isEnabled: Bool { enabled ?? true }
+
+    var resolutionLabel: String {
+        "\(width)×\(height) · \(fps)Hz"
+    }
+}
+
+struct CoreConnectResult: Codable, Equatable {
+    var ok: Bool
+    var session_gen: UInt64?
+    var session_id: UInt64?
+    var host_name: String?
+    var host_os: String?
+    var codec: String?
+    var width: UInt32?
+    var height: UInt32?
+    var fps: UInt32?
+    var link_mode: String?
+    var rtt_ms: UInt32?
+    var display_mode: String?
+    var active_display_id: String?
+    var displays: [RemoteDisplayInfo]?
+    var supports_virtual_display: Bool?
+    var supports_privacy_screen: Bool?
+    var pre_unlock_attempted: Bool?
+    var pre_unlock_ok: Bool?
+    var deferred_display_pending: Bool?
+    var fallback_recommended: Bool?
+    var error: String?
+}
+
+struct CoreDisplaysSnapshotModel: Codable, Equatable {
+    var ok: Bool
+    var active: Bool?
+    var session_id: UInt64?
+    var host_name: String?
+    var host_os: String?
+    var displays: [RemoteDisplayInfo]?
+    var active_display_id: String?
+    var display_mode: String?
+    var codec: String?
+    var width: UInt32?
+    var height: UInt32?
+    var fps: UInt32?
+    var dpi_percent: UInt32?
+    var privacy_screen: Bool?
+    var supports_virtual_display: Bool?
+    var supports_privacy_screen: Bool?
+    var desktop_state: String?
+    var last_unlock_ok: Bool?
+    var last_unlock_message: String?
+    var error: String?
+}
+
 struct StreamStatusModel: Codable, Equatable {
     var ok: Bool
     var running: Bool?
@@ -360,7 +523,215 @@ struct StreamStatusModel: Codable, Equatable {
     var rtt_ms: UInt32?
     var frames_received: UInt64?
     var idr_frames: UInt64?
+    var engine: String?
+    var link_mode: String?
+    var display_mode: String?
+    var active_display_id: String?
+    var desktop_state: String?
+    var core_fallback_recommended: Bool?
     var error: String?
+
+    var isCoreEngine: Bool {
+        (engine ?? "").lowercased() == "core"
+    }
+
+    var engineBadgeLabel: String {
+        switch (engine ?? "").lowercased() {
+        case "core": return "Core"
+        case "moonlight": return "Apollo"
+        default: return ""
+        }
+    }
+}
+
+struct TerminalSessionInfo: Codable, Identifiable, Equatable {
+    var id: String
+    var title: String?
+    var shell: String?
+    var cwd: String?
+    var cols: UInt16?
+    var rows: UInt16?
+    var alive: Bool?
+    var exit_code: Int32?
+    var created_at_ms: UInt64?
+    var last_activity_ms: UInt64?
+    var attached_clients: Int?
+    var total_bytes: UInt64?
+
+    var isAlive: Bool { alive ?? true }
+
+    var displayTitle: String {
+        let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        let trimmedShell = (shell ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedShell.isEmpty { return trimmedShell }
+        return "Shell"
+    }
+}
+
+struct TerminalListResponse: Codable {
+    var ok: Bool
+    var host_os: String?
+    var default_shell: String?
+    var available_shells: [String]?
+    var sessions: [TerminalSessionInfo]?
+    var error: String?
+}
+
+struct TerminalOutputPage: Codable {
+    var ok: Bool
+    var data: String?
+    var data_b64: String?
+    var data_base64: String?
+    var next_offset: UInt64?
+    var truncated: Bool?
+    var alive: Bool?
+    var exit_code: Int32?
+    var cols: UInt16?
+    var rows: UInt16?
+    var error: String?
+
+    var decodedText: String {
+        if let d = data, !d.isEmpty { return d }
+        let rawB64 = !(data_b64 ?? "").isEmpty ? (data_b64 ?? "") : (data_base64 ?? "")
+        if !rawB64.isEmpty, let bytes = Data(base64Encoded: rawB64) {
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        return ""
+    }
+}
+
+struct UnlockDesktopResult: Codable {
+    var ok: Bool
+    var message: String?
+    var error: String?
+}
+
+struct CustomMacro: Codable, Identifiable, Equatable {
+    static let modShift: UInt8 = 0x01
+    static let modCtrl: UInt8 = 0x02
+    static let modAlt: UInt8 = 0x04
+    static let modMeta: UInt8 = 0x08
+
+    var id: String
+    var label: String
+    var vk: Int16
+    var modifiers: UInt8
+    var macModifiers: UInt8?
+
+    func toInputEvents(isMacHost: Bool) -> [DecodedInputEvent] {
+        let mask = isMacHost ? (macModifiers ?? modifiers) : modifiers
+        var events: [DecodedInputEvent] = []
+        let modKeys: [(bit: UInt8, vk: Int16)] = [
+            (Self.modCtrl, 0xA2),
+            (Self.modAlt, 0xA4),
+            (Self.modMeta, 0x5B),
+            (Self.modShift, 0xA0),
+        ]
+        var activeMask: UInt8 = 0
+        for item in modKeys where (mask & item.bit) != 0 {
+            activeMask |= item.bit
+            events.append(.keyboard(vk: item.vk, down: true, modifiers: activeMask))
+        }
+        events.append(.keyboard(vk: vk, down: true, modifiers: mask))
+        events.append(.keyboard(vk: vk, down: false, modifiers: mask))
+        for item in modKeys.reversed() where (mask & item.bit) != 0 {
+            activeMask &= ~item.bit
+            events.append(.keyboard(vk: item.vk, down: false, modifiers: activeMask))
+        }
+        return events
+    }
+
+    static let defaults: [CustomMacro] = [
+        CustomMacro(id: "macro-copy", label: "Ctrl+C", vk: 0x43, modifiers: modCtrl, macModifiers: modMeta),
+        CustomMacro(id: "macro-paste", label: "Ctrl+V", vk: 0x56, modifiers: modCtrl, macModifiers: modMeta),
+        CustomMacro(id: "macro-cmd-k", label: "Cmd/Ctrl+K", vk: 0x4B, modifiers: modCtrl, macModifiers: modMeta),
+        CustomMacro(id: "macro-palette", label: "Ctrl+Shift+P", vk: 0x50, modifiers: modCtrl | modShift, macModifiers: modMeta | modShift),
+        CustomMacro(id: "macro-alt-tab", label: "Alt+Tab", vk: 0x09, modifiers: modAlt, macModifiers: modMeta),
+        CustomMacro(id: "macro-win-d", label: "Win+D", vk: 0x44, modifiers: modMeta, macModifiers: modMeta),
+    ]
+}
+
+enum MacroStore {
+    private static let key = "fd_custom_macros_v1"
+
+    static func load() -> [CustomMacro] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([CustomMacro].self, from: data),
+              !decoded.isEmpty
+        else {
+            return CustomMacro.defaults
+        }
+        return decoded
+    }
+
+    static func save(_ macros: [CustomMacro]) {
+        if let data = try? JSONEncoder().encode(macros) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func reset() -> [CustomMacro] {
+        UserDefaults.standard.removeObject(forKey: key)
+        return CustomMacro.defaults
+    }
+}
+
+enum KeychainPasswordStore {
+    private static let service = "com.fastdesk.mobile.unlock"
+
+    static func save(password: String, for account: String) {
+        let trimmedAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAccount.isEmpty, let data = password.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: trimmedAccount,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func load(for account: String) -> String? {
+        let trimmedAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAccount.isEmpty else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: trimmedAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        let text = String(data: data, encoding: .utf8)
+        return (text?.isEmpty == false) ? text : nil
+    }
+
+    static func delete(for account: String) {
+        let trimmedAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAccount.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: trimmedAccount,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+
+    static func hasSavedPassword(for account: String) -> Bool {
+        load(for: account) != nil
+    }
 }
 
 enum DecodedInputEvent: Equatable {

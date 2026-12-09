@@ -674,6 +674,7 @@ fn build_tailscale_peer_device(node: TsNode, is_self: bool) -> Option<PeerDevice
         ssh_user: None,
         routes,
         preferred_route: RouteKind::Auto,
+        mac_addrs: Vec::new(),
     })
 }
 
@@ -1151,6 +1152,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         }];
         let ts = vec![PeerDevice {
             id: "ts1".into(),
@@ -1173,6 +1175,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         }];
         let merged = merge_discovered_peers(p2p.clone(), ts.clone());
         assert_eq!(merged.len(), 1);
@@ -1212,6 +1215,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         };
 
         let ts_peers = vec![
@@ -1268,6 +1272,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         };
         let mk_ts = |online: bool, host_ready: bool, summary: &str| PeerDevice {
             id: "ts-a".into(),
@@ -1290,6 +1295,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         };
 
         // 1. Offline known_peer + offline Tailscale => stays offline

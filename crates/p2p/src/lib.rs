@@ -19,7 +19,9 @@ pub mod crypto;
 pub mod lan;
 pub mod relay_proxy;
 pub mod rendezvous;
+pub mod stun;
 pub mod tunnel;
+pub mod wol;
 pub use iroh;
 
 /// Probe local loopback for FastDesk's built-in native host encoder (`37989`).
@@ -264,6 +266,7 @@ impl P2pRuntime {
             media_ready: Some(media_ready),
             media_engine: media_engine.to_string(),
             ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
+            mac_addrs: crate::wol::collect_local_mac_addrs(),
             updated_at: 0,
         }
     }
@@ -422,6 +425,7 @@ impl P2pRuntime {
                 media_ready: None,
                 media_engine: String::new(),
                 ssh_user: kp.ssh_user.clone(),
+                mac_addrs: kp.mac_addrs.clone(),
                 updated_at: 0,
             };
             by_id.insert(ann.device_id.clone(), (ann, "P2P 直连".into(), false));
@@ -487,6 +491,18 @@ impl P2pRuntime {
                         }
                         if ann.ssh_user.is_some() {
                             existing.ssh_user = ann.ssh_user.clone();
+                        }
+                        if !ann.mac_addrs.is_empty() {
+                            let mut mac_set: HashSet<String> =
+                                existing.mac_addrs.iter().cloned().collect();
+                            for m in ann.mac_addrs.drain(..) {
+                                if mac_set.insert(m.clone()) {
+                                    existing.mac_addrs.push(m);
+                                    if existing.mac_addrs.len() >= 6 {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         if ann.media_ready.is_some() {
                             existing.media_ready = ann.media_ready;
@@ -667,6 +683,7 @@ impl P2pRuntime {
                 ssh_user: ann.ssh_user,
                 routes,
                 preferred_route: pref,
+                mac_addrs: ann.mac_addrs,
             });
         }
         drop(tunnels_guard);

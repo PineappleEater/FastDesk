@@ -1,12 +1,21 @@
+use crate::core_client::{
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
+    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
+    CoreStreamStartRequest,
+};
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
     QrPairingPayload, WorkspaceKeys,
 };
+use crate::lan_mdns::discover_lan_peers;
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
     build_png_clipboard_payload, build_text_clipboard_payload, download_remote_file, fetch_health,
     fetch_preview, get_clipboard, get_display_scale, list_remote_files, push_clipboard,
-    send_system_action, set_display_scale, set_privacy_screen, upload_remote_file,
+    send_system_action, set_display_scale, set_privacy_screen, sidecar_input_text,
+    sidecar_unlock_desktop, sidecar_wol, terminal_create_session, terminal_delete_session,
+    terminal_list_sessions, terminal_poll_output, terminal_resize, terminal_send_input,
+    upload_remote_file,
 };
 use crate::stream_engine::{
     poll_next_frame, register_video_callback, request_idr_frame, send_input_events, start_stream,
@@ -16,6 +25,7 @@ use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
     TouchPhase, TouchPoint,
 };
+use crate::wol::send_magic_packet;
 use crate::{shared_runtime, tunnel_registry};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -1010,5 +1020,363 @@ pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBu
             len: 0,
             error: null_mut(),
         },
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Native FastDesk Core (`fastdesk-core/1`) Streaming & Live Controls
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_start_stream(request_json: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(request_json) else {
+        return json_err("invalid request_json");
+    };
+    let req: CoreStreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(format!("parse CoreStreamStartRequest: {e}")),
+    };
+    let session_gen = start_core_stream(req);
+    json_ok(json!({ "ok": true, "session_gen": session_gen }))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_connect(request_json: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(request_json) else {
+        return json_err("invalid request_json");
+    };
+    let req: CoreStreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(format!("parse CoreStreamStartRequest: {e}")),
+    };
+    match shared_runtime().block_on(connect_core(req)) {
+        Ok(res) => json_ok(json!(res)),
+        Err(err) => json_ok(json!({
+            "ok": false,
+            "fallback_recommended": err.fallback_recommended,
+            "error": err.message,
+        })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_display(
+    display_mode: *const c_char,
+    target_display_id: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: i32,
+) -> *mut c_char {
+    let mode = c_str_opt(display_mode).unwrap_or_default();
+    let target = c_str_opt(target_display_id);
+    let dpi = if dpi_percent > 0 {
+        Some(dpi_percent as u32)
+    } else {
+        None
+    };
+    match shared_runtime().block_on(core_set_display(
+        &mode,
+        target.as_deref(),
+        width,
+        height,
+        fps,
+        dpi,
+    )) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_display_enabled(
+    display_id: *const c_char,
+    enabled: bool,
+) -> *mut c_char {
+    let Ok(did) = c_str_to_string(display_id) else {
+        return json_err("invalid display_id");
+    };
+    match shared_runtime().block_on(core_set_display_enabled(&did, enabled)) {
+        Ok(()) => json_ok(json!({ "ok": true, "display_id": did, "enabled": enabled })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_privacy(enabled: bool) -> *mut c_char {
+    match shared_runtime().block_on(core_set_privacy(enabled)) {
+        Ok(()) => json_ok(json!({ "ok": true, "enabled": enabled })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_bitrate(bitrate_kbps: u32) -> *mut c_char {
+    match shared_runtime().block_on(core_set_bitrate(bitrate_kbps)) {
+        Ok(()) => json_ok(json!({ "ok": true, "bitrate_kbps": bitrate_kbps })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_force_idr() -> *mut c_char {
+    match shared_runtime().block_on(core_force_idr()) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_get_displays() -> *mut c_char {
+    let snap = core_get_displays();
+    json_ok(json!(snap))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_unlock_desktop(password: *const c_char) -> *mut c_char {
+    let Ok(pw) = c_str_to_string(password) else {
+        return json_err("invalid password");
+    };
+    match shared_runtime().block_on(core_unlock_desktop(&pw)) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(e),
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Encrypted LAN mDNS Discovery & Wake-on-LAN
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_discover_lan_peers(
+    passphrase: *const c_char,
+    self_device_id: *const c_char,
+    timeout_ms: u64,
+) -> *mut c_char {
+    let Ok(pass) = c_str_to_string(passphrase) else {
+        return json_err("invalid passphrase");
+    };
+    let self_id = c_str_opt(self_device_id).unwrap_or_default();
+    match discover_lan_peers(&pass, &self_id, timeout_ms) {
+        Ok(peers) => json_ok(json!({ "ok": true, "peers": peers })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_send_wol(
+    mac_addr: *const c_char,
+    broadcast_addr: *const c_char,
+) -> *mut c_char {
+    let Ok(mac) = c_str_to_string(mac_addr) else {
+        return json_err("invalid mac_addr");
+    };
+    let bcast = c_str_opt(broadcast_addr);
+    match send_magic_packet(&mac, bcast.as_deref()) {
+        Ok(bytes_sent) => json_ok(json!({ "ok": true, "bytes_sent": bytes_sent })),
+        Err(e) => json_err(e),
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Sidecar Shared Terminal, Unicode Input, Win11 Unlock & Remote WoL
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_list_sessions(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    match shared_runtime().block_on(terminal_list_sessions(&base, &tok)) {
+        Ok(res) => json_ok(json!(res)),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_create_session(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    shell: *const c_char,
+    title: *const c_char,
+    cols: u16,
+    rows: u16,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let sh = c_str_opt(shell);
+    let ti = c_str_opt(title);
+    match shared_runtime().block_on(terminal_create_session(
+        &base,
+        &tok,
+        sh.as_deref(),
+        ti.as_deref(),
+        cols,
+        rows,
+    )) {
+        Ok(res) => json_ok(json!({
+            "ok": res.ok,
+            "id": res.session.id,
+            "session": res.session,
+        })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_send_input(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    session_id: *const c_char,
+    data: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(sid) = c_str_to_string(session_id) else {
+        return json_err("invalid session_id");
+    };
+    let Ok(input) = c_str_to_string(data) else {
+        return json_err("invalid data");
+    };
+    match shared_runtime().block_on(terminal_send_input(&base, &tok, &sid, &input)) {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_resize(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    session_id: *const c_char,
+    cols: u16,
+    rows: u16,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(sid) = c_str_to_string(session_id) else {
+        return json_err("invalid session_id");
+    };
+    match shared_runtime().block_on(terminal_resize(&base, &tok, &sid, cols, rows)) {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_poll_output(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    session_id: *const c_char,
+    offset: u64,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(sid) = c_str_to_string(session_id) else {
+        return json_err("invalid session_id");
+    };
+    match shared_runtime().block_on(terminal_poll_output(&base, &tok, &sid, offset)) {
+        Ok(res) => json_ok(json!(res)),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_terminal_delete_session(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    session_id: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(sid) = c_str_to_string(session_id) else {
+        return json_err("invalid session_id");
+    };
+    match shared_runtime().block_on(terminal_delete_session(&base, &tok, &sid)) {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_sidecar_input_text(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    text: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(txt) = c_str_to_string(text) else {
+        return json_err("invalid text");
+    };
+    match shared_runtime().block_on(sidecar_input_text(&base, &tok, &txt)) {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_sidecar_unlock_desktop(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(pw) = c_str_to_string(password) else {
+        return json_err("invalid password");
+    };
+    match shared_runtime().block_on(sidecar_unlock_desktop(&base, &tok, &pw)) {
+        Ok(res) => json_ok(json!(res)),
+        Err(e) => json_err(e),
+    }
+}
+
+fn parse_mac_list_json_or_csv(raw: &str) -> Vec<String> {
+    if let Ok(list) = serde_json::from_str::<Vec<String>>(raw) {
+        return list;
+    }
+    raw.split([',', ';', '\n', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_sidecar_wol(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    mac_addrs_json: *const c_char,
+) -> *mut c_char {
+    let Ok(base) = c_str_to_string(base_url) else {
+        return json_err("invalid base_url");
+    };
+    let tok = c_str_opt(trust_token).unwrap_or_default();
+    let Ok(raw_macs) = c_str_to_string(mac_addrs_json) else {
+        return json_err("invalid mac_addrs_json");
+    };
+    let macs = parse_mac_list_json_or_csv(&raw_macs);
+    match shared_runtime().block_on(sidecar_wol(&base, &tok, &macs)) {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(e),
     }
 }

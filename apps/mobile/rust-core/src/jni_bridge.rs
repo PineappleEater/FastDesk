@@ -1,14 +1,22 @@
 #![cfg(target_os = "android")]
 
+use crate::core_client::{
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
+    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
+    CoreStreamStartRequest,
+};
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
     QrPairingPayload, WorkspaceKeys,
 };
+use crate::lan_mdns::discover_lan_peers;
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
     build_text_clipboard_payload, download_remote_file, fetch_health, fetch_preview, get_clipboard,
     get_display_scale, list_remote_files, push_clipboard, send_system_action, set_display_scale,
-    set_privacy_screen, upload_remote_file,
+    set_privacy_screen, sidecar_input_text, sidecar_unlock_desktop, sidecar_wol,
+    terminal_create_session, terminal_delete_session, terminal_list_sessions,
+    terminal_poll_output, terminal_resize, terminal_send_input, upload_remote_file,
 };
 use crate::stream_engine::{
     poll_next_frame, request_idr_frame, send_input_events, start_stream, stop_stream,
@@ -18,6 +26,7 @@ use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
     TouchPoint,
 };
+use crate::wol::send_magic_packet;
 use crate::{shared_runtime, tunnel_registry};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -755,5 +764,397 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamNextFrame(
                 .unwrap_or(std::ptr::null_mut())
         }
         None => std::ptr::null_mut(),
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Native FastDesk Core (`fastdesk-core/1`) Streaming & Live Controls
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreStartStream(
+    mut env: JNIEnv,
+    _cls: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &request_json);
+    let req: CoreStreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(&mut env, format!("parse CoreStreamStartRequest: {e}")),
+    };
+    let session_gen = start_core_stream(req);
+    json_ok(&mut env, json!({ "ok": true, "session_gen": session_gen }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreConnect(
+    mut env: JNIEnv,
+    _cls: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &request_json);
+    let req: CoreStreamStartRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return json_err(&mut env, format!("parse CoreStreamStartRequest: {e}")),
+    };
+    match shared_runtime().block_on(connect_core(req)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(err) => json_ok(
+            &mut env,
+            json!({
+                "ok": false,
+                "fallback_recommended": err.fallback_recommended,
+                "error": err.message,
+            }),
+        ),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
+    mut env: JNIEnv,
+    _cls: JClass,
+    display_mode: JString,
+    target_display_id: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    dpi_percent: jint,
+) -> jstring {
+    let mode = get_str(&mut env, &display_mode);
+    let target = get_str(&mut env, &target_display_id);
+    let target_opt = if target.trim().is_empty() {
+        None
+    } else {
+        Some(target.as_str())
+    };
+    let dpi_opt = if dpi_percent > 0 {
+        Some(dpi_percent as u32)
+    } else {
+        None
+    };
+    match shared_runtime().block_on(core_set_display(
+        &mode,
+        target_opt,
+        width.max(0) as u32,
+        height.max(0) as u32,
+        fps.max(0) as u32,
+        dpi_opt,
+    )) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplayEnabled(
+    mut env: JNIEnv,
+    _cls: JClass,
+    display_id: JString,
+    enabled: jboolean,
+) -> jstring {
+    let did = get_str(&mut env, &display_id);
+    let en = enabled == JNI_TRUE;
+    match shared_runtime().block_on(core_set_display_enabled(&did, en)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "display_id": did, "enabled": en })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetPrivacy(
+    mut env: JNIEnv,
+    _cls: JClass,
+    enabled: jboolean,
+) -> jstring {
+    let en = enabled == JNI_TRUE;
+    match shared_runtime().block_on(core_set_privacy(en)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "enabled": en })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetBitrate(
+    mut env: JNIEnv,
+    _cls: JClass,
+    bitrate_kbps: jint,
+) -> jstring {
+    let kbps = bitrate_kbps.max(1_000) as u32;
+    match shared_runtime().block_on(core_set_bitrate(kbps)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "bitrate_kbps": kbps })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreForceIdr(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    match shared_runtime().block_on(core_force_idr()) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGetDisplays(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let snap = core_get_displays();
+    json_ok(&mut env, json!(snap))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreUnlockDesktop(
+    mut env: JNIEnv,
+    _cls: JClass,
+    password: JString,
+) -> jstring {
+    let pw = get_str(&mut env, &password);
+    match shared_runtime().block_on(core_unlock_desktop(&pw)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Encrypted LAN mDNS Discovery & Wake-on-LAN
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_discoverLanPeers(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    self_device_id: JString,
+    timeout_ms: jlong,
+) -> jstring {
+    let pass = get_str(&mut env, &passphrase);
+    let self_id = get_str(&mut env, &self_device_id);
+    match discover_lan_peers(&pass, &self_id, timeout_ms.max(0) as u64) {
+        Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sendWol(
+    mut env: JNIEnv,
+    _cls: JClass,
+    mac_addr: JString,
+    broadcast_addr: JString,
+) -> jstring {
+    let mac = get_str(&mut env, &mac_addr);
+    let bcast = get_str(&mut env, &broadcast_addr);
+    let bcast_opt = if bcast.trim().is_empty() {
+        None
+    } else {
+        Some(bcast.as_str())
+    };
+    match send_magic_packet(&mac, bcast_opt) {
+        Ok(bytes_sent) => json_ok(&mut env, json!({ "ok": true, "bytes_sent": bytes_sent })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+/* =========================================================================
+ * v0.3.0: Sidecar Shared Terminal, Unicode Input, Win11 Unlock & Remote WoL
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalListSessions(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    match shared_runtime().block_on(terminal_list_sessions(&base, &tok)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalCreateSession(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    shell: JString,
+    title: JString,
+    cols: jint,
+    rows: jint,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let sh = get_str(&mut env, &shell);
+    let ti = get_str(&mut env, &title);
+    let sh_opt = if sh.trim().is_empty() { None } else { Some(sh.as_str()) };
+    let ti_opt = if ti.trim().is_empty() { None } else { Some(ti.as_str()) };
+    match shared_runtime().block_on(terminal_create_session(
+        &base,
+        &tok,
+        sh_opt,
+        ti_opt,
+        cols.clamp(0, u16::MAX as i32) as u16,
+        rows.clamp(0, u16::MAX as i32) as u16,
+    )) {
+        Ok(res) => json_ok(
+            &mut env,
+            json!({
+                "ok": res.ok,
+                "id": res.session.id,
+                "session": res.session,
+            }),
+        ),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalSendInput(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    session_id: JString,
+    data: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let sid = get_str(&mut env, &session_id);
+    let input = get_str(&mut env, &data);
+    match shared_runtime().block_on(terminal_send_input(&base, &tok, &sid, &input)) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalResize(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    session_id: JString,
+    cols: jint,
+    rows: jint,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let sid = get_str(&mut env, &session_id);
+    match shared_runtime().block_on(terminal_resize(
+        &base,
+        &tok,
+        &sid,
+        cols.clamp(1, u16::MAX as i32) as u16,
+        rows.clamp(1, u16::MAX as i32) as u16,
+    )) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalPollOutput(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    session_id: JString,
+    offset: jlong,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let sid = get_str(&mut env, &session_id);
+    match shared_runtime().block_on(terminal_poll_output(
+        &base,
+        &tok,
+        &sid,
+        offset.max(0) as u64,
+    )) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalDeleteSession(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    session_id: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let sid = get_str(&mut env, &session_id);
+    match shared_runtime().block_on(terminal_delete_session(&base, &tok, &sid)) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarInputText(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    text: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let txt = get_str(&mut env, &text);
+    match shared_runtime().block_on(sidecar_input_text(&base, &tok, &txt)) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarUnlockDesktop(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    password: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let pw = get_str(&mut env, &password);
+    match shared_runtime().block_on(sidecar_unlock_desktop(&base, &tok, &pw)) {
+        Ok(res) => json_ok(&mut env, json!(res)),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarWol(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    mac_addrs_json: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let tok = get_str(&mut env, &trust_token);
+    let raw_macs = get_str(&mut env, &mac_addrs_json);
+    let macs: Vec<String> = serde_json::from_str::<Vec<String>>(&raw_macs).unwrap_or_else(|_| {
+        raw_macs
+            .split([',', ';', '\n', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    });
+    match shared_runtime().block_on(sidecar_wol(&base, &tok, &macs)) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
     }
 }

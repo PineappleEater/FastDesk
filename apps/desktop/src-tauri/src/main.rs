@@ -1247,6 +1247,12 @@ async fn import_workspace_qr(
         } else {
             parsed.peer_name.trim().to_string()
         };
+        let existing_macs = cfg
+            .known_peers
+            .iter()
+            .find(|p| p.endpoint_id.eq_ignore_ascii_case(&ep))
+            .map(|p| p.mac_addrs.clone())
+            .unwrap_or_default();
         cfg.known_peers.retain(|p| p.endpoint_id != ep);
         cfg.hidden_peers.retain(|h| {
             let ep_match = h
@@ -1278,6 +1284,7 @@ async fn import_workspace_qr(
                 27995
             },
             ssh_user: None,
+            mac_addrs: existing_macs,
         });
         if !cfg.trusted_endpoint_ids.iter().any(|x| x == &ep) {
             cfg.trusted_endpoint_ids.push(ep);
@@ -2153,7 +2160,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     rt_c.drop_tunnel_for_peer(&ep_owned).await;
                 }
                 match tokio::time::timeout(
-                    Duration::from_millis(3000),
+                    Duration::from_millis(3500),
                     rt_c.prewarm_tunnel_for_peer(&ep_owned, TunnelDialMode::Auto),
                 )
                 .await
@@ -2288,6 +2295,29 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         }
     }
 
+    // Backfill cached MAC addresses onto any peer entry whose fresh announcement omitted them
+    // so offline known peers and Tailscale-discovered peers retain Wake-on-LAN capability.
+    for dev in &mut list {
+        if dev.is_self || !dev.mac_addrs.is_empty() {
+            continue;
+        }
+        if let Some(ep) = dev.endpoint_id.as_deref() {
+            if let Some(kp) = cfg
+                .known_peers
+                .iter()
+                .find(|k| k.endpoint_id.eq_ignore_ascii_case(ep) && !k.mac_addrs.is_empty())
+            {
+                dev.mac_addrs = kp.mac_addrs.clone();
+                continue;
+            }
+        }
+        if let Some(prev) = prev_cat_snapshot.get(&dev.name.to_lowercase()) {
+            if !prev.mac_addrs.is_empty() {
+                dev.mac_addrs = prev.mac_addrs.clone();
+            }
+        }
+    }
+
     // Auto-remember online P2P workspace peers into known_peers so they remain visible in grayscale when offline
     let mut updated_cfg_for_rt: Option<WorkspaceConfig> = None;
     if let Ok(mut cfg_guard) = state.workspace_cfg.lock() {
@@ -2316,6 +2346,22 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                 .iter()
                 .position(|k| k.endpoint_id.eq_ignore_ascii_case(ep));
             let existing_ref = existing_idx.map(|i| &cfg_guard.known_peers[i]);
+            let mut merged_macs: Vec<String> = Vec::new();
+            for raw_mac in dev
+                .mac_addrs
+                .iter()
+                .chain(existing_ref.into_iter().flat_map(|e| e.mac_addrs.iter()))
+            {
+                if let Some(bytes) = fastdesk_p2p::wol::normalize_mac(raw_mac) {
+                    let formatted = fastdesk_p2p::wol::format_mac(&bytes);
+                    if !merged_macs.contains(&formatted) {
+                        merged_macs.push(formatted);
+                        if merged_macs.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
             let candidate = KnownPeer {
                 endpoint_id: ep.to_string(),
                 name: dev.name.clone(),
@@ -2335,6 +2381,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     .ssh_user
                     .clone()
                     .or_else(|| existing_ref.and_then(|e| e.ssh_user.clone())),
+                mac_addrs: merged_macs,
             };
             match existing_idx {
                 Some(i) if cfg_guard.known_peers[i] != candidate => {
@@ -2363,17 +2410,18 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         } else {
             (None, Vec::new())
         };
-        let (media_ready, _media_engine, media_port, phys_ip) =
+        let (media_ready, _media_engine, media_port, phys_ip, local_macs) =
             tauri::async_runtime::spawn_blocking(|| {
                 let (ready, eng, port) = detect_local_media_status();
                 let ip = fastdesk_transport::net_bypass::inspect_network_bypass()
                     .primary_nic
                     .map(|n| n.ip.to_string())
                     .unwrap_or_default();
-                (ready, eng, port, ip)
+                let macs = fastdesk_p2p::wol::collect_local_mac_addrs();
+                (ready, eng, port, ip, macs)
             })
             .await
-            .unwrap_or((false, "none", 37989, String::new()));
+            .unwrap_or((false, "none", 37989, String::new(), Vec::new()));
         let local_os = match std::env::consts::OS {
             "macos" => OsKind::MacOS,
             "windows" => OsKind::Windows,
@@ -2411,6 +2459,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
             ssh_user: None,
             routes: Vec::new(),
             preferred_route: RouteKind::Auto,
+            mac_addrs: local_macs,
         });
     }
 
@@ -5672,7 +5721,7 @@ async fn open_stream_window(
                                         }
                                     });
 
-                                    // Pump 4: Control telemetry, real loss_ppm -> ABR, RTT & auto-unlock
+                                    // Pump 4: Control telemetry, live QUIC path sync, real loss_ppm -> ABR, RTT & auto-unlock
                                     let app_c = app.clone();
                                     let stop_c = Arc::clone(&core_stop);
                                     let cli_c = Arc::clone(&client_arc);
@@ -5681,6 +5730,13 @@ async fn open_stream_window(
                                     let cfg_cap_kbps = config.bitrate_kbps;
                                     let init_is_relay = core_link_mode == "relay";
                                     let neg_chroma444 = neg.chroma444;
+                                    let core_session_id = seq;
+                                    let core_peer_norm = config.host_name.to_lowercase();
+                                    let core_peer_ep = peer_ep_id.clone();
+                                    let core_custom_relay = !ws_defaults.relay_url.trim().is_empty();
+                                    let mut last_link_mode = core_link_mode.clone();
+                                    let mut last_is_relay = init_is_relay;
+                                    let mut last_reported_rtt: Option<u32> = path_st.rtt_ms;
                                     tauri::async_runtime::spawn(async move {
                                         let mut abr =
                                             fastdesk_core_proto::abr::AdaptiveBitrateController::new(
@@ -5738,6 +5794,127 @@ async fn open_stream_window(
                                                     if let Ok(slot) = st.stream.lock() {
                                                         if let Some(h) = slot.as_ref() {
                                                             h.update_core_rtt(rtt);
+                                                        }
+                                                    }
+                                                    if path.link_mode != last_link_mode
+                                                        || path.is_relay != last_is_relay
+                                                        || path.rtt_ms != last_reported_rtt
+                                                    {
+                                                        let upgraded_to_direct =
+                                                            last_is_relay && !path.is_relay;
+                                                        let actual_kind = if path.is_relay {
+                                                            RouteKind::P2pRelay
+                                                        } else {
+                                                            RouteKind::P2pDirect
+                                                        };
+                                                        let region = if path.is_relay {
+                                                            if core_custom_relay {
+                                                                "custom-relay".to_string()
+                                                            } else {
+                                                                "iroh-relay".to_string()
+                                                            }
+                                                        } else {
+                                                            "p2p-direct".to_string()
+                                                        };
+                                                        let new_label = routing::route_label_for_kind(
+                                                            actual_kind,
+                                                            &path.link_mode,
+                                                            &region,
+                                                        );
+                                                        let mut meta_matched = false;
+                                                        let mut meta_bitrate_kbps = 0u32;
+                                                        if let Ok(mut g) = st.meta.lock() {
+                                                            if let Some(m) = g
+                                                                .as_mut()
+                                                                .filter(|m| m.session_id == core_session_id)
+                                                            {
+                                                                m.link_mode = path.link_mode.clone();
+                                                                m.active_route_kind = actual_kind;
+                                                                m.active_route_label =
+                                                                    new_label.clone();
+                                                                m.active_rtt_ms = path.rtt_ms;
+                                                                if upgraded_to_direct {
+                                                                    m.last_switch_at = Instant::now();
+                                                                }
+                                                                meta_bitrate_kbps =
+                                                                    m.current_config.bitrate_kbps;
+                                                                meta_matched = true;
+                                                            }
+                                                        }
+                                                        if meta_matched {
+                                                            if let Ok(slot) = st.stream.lock() {
+                                                                if let Some(h) = slot.as_ref() {
+                                                                    h.set_route_info(
+                                                                        path.link_mode.clone(),
+                                                                        region.clone(),
+                                                                        actual_kind.as_str().into(),
+                                                                        new_label.clone(),
+                                                                        path.rtt_ms,
+                                                                    );
+                                                                }
+                                                            }
+                                                            if let Ok(mut cat) = st.peer_catalog.lock() {
+                                                                if let Some(dev) = cat.values_mut().find(|d| {
+                                                                    d.name.eq_ignore_ascii_case(&core_peer_norm)
+                                                                        || d.endpoint_id.as_deref()
+                                                                            == Some(core_peer_ep.as_str())
+                                                                }) {
+                                                                    if !path.is_relay {
+                                                                        if let Some(r_dir) = dev
+                                                                            .routes
+                                                                            .iter_mut()
+                                                                            .find(|r| r.kind == RouteKind::P2pDirect)
+                                                                        {
+                                                                            r_dir.available = true;
+                                                                            r_dir.rtt_ms = path.rtt_ms;
+                                                                            r_dir.link_mode =
+                                                                                path.link_mode.clone();
+                                                                            if let Some(ref addr) = path.remote_addr {
+                                                                                r_dir.detail = format!(
+                                                                                    "QUIC 直连 · {addr}"
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    } else if let Some(r_rel) = dev
+                                                                        .routes
+                                                                        .iter_mut()
+                                                                        .find(|r| r.kind == RouteKind::P2pRelay)
+                                                                    {
+                                                                        r_rel.available = true;
+                                                                        r_rel.rtt_ms = path.rtt_ms;
+                                                                        r_rel.link_mode = "relay".into();
+                                                                    }
+                                                                    if dev.preferred_route == RouteKind::Auto
+                                                                        || dev.preferred_route == actual_kind
+                                                                    {
+                                                                        if let Some(best) = select_best_route(
+                                                                            &dev.routes,
+                                                                            dev.preferred_route,
+                                                                        )
+                                                                        .cloned()
+                                                                        {
+                                                                            apply_selected_route(dev, best);
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            if upgraded_to_direct {
+                                                                let _ = app_c.emit(
+                                                                    "fastdesk-route-switched",
+                                                                    RouteSwitchedEvent {
+                                                                        route_kind: RouteKind::P2pDirect,
+                                                                        route_label: new_label,
+                                                                        link_mode: path.link_mode.clone(),
+                                                                        rtt_ms: path.rtt_ms,
+                                                                        bitrate_kbps: meta_bitrate_kbps,
+                                                                        auto_triggered: true,
+                                                                        seamless: true,
+                                                                    },
+                                                                );
+                                                            }
+                                                            last_link_mode = path.link_mode.clone();
+                                                            last_is_relay = path.is_relay;
+                                                            last_reported_rtt = path.rtt_ms;
                                                         }
                                                     }
                                                     if auto_br {
@@ -7979,8 +8156,57 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
             native_send_special_combo(3);
             Ok(())
         }
+        "sleep" | "reboot" => {
+            let (ip, sport) = target.ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+            sidecar_client::send_system_action(&ip, sport, combo.as_str(), None).await
+        }
         other => Err(format!("未知快捷键动作: {other}")),
     }
+}
+
+#[tauri::command]
+async fn send_host_system_action(
+    state: State<'_, AppState>,
+    action: String,
+    enabled: Option<bool>,
+    ip: Option<String>,
+    sidecar_port: Option<u16>,
+) -> Result<(), String> {
+    let act = action.trim().to_ascii_lowercase();
+    if !matches!(
+        act.as_str(),
+        "lock" | "taskmgr" | "mute_host" | "sleep" | "reboot"
+    ) {
+        return Err(format!("不支持的系统操作: {action}"));
+    }
+
+    let (eff_ip, eff_sport) = if let Some(raw_ip) = ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        resolve_sidecar_endpoint(&state, raw_ip, raw_ip, sidecar_port.unwrap_or(27995), 37989)
+            .await?
+    } else {
+        let active = state.meta.lock().ok().and_then(|g| {
+            g.as_ref().map(|m| {
+                (
+                    m.sidecar_ip.clone(),
+                    m.sidecar_port,
+                    m.peer_name.clone(),
+                    m.raw_target.clone(),
+                    m.remote_sidecar_port,
+                    m.remote_media_port,
+                )
+            })
+        });
+        let Some((sc_ip, sc_port, peer_name, raw_target, rem_sp, rem_mp)) = active else {
+            return Err("当前没有活跃远控会话".into());
+        };
+        if !sc_ip.trim().is_empty() && sc_port > 0 {
+            (sc_ip, sc_port)
+        } else {
+            resolve_sidecar_endpoint(&state, &peer_name, &raw_target, rem_sp, rem_mp).await?
+        }
+    };
+
+    sidecar_client::send_system_action(&eff_ip, eff_sport, &act, enabled).await
 }
 
 #[tauri::command]
@@ -8349,9 +8575,154 @@ async fn open_remote_terminal(
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = cmd;
+        let _ = (host_os, shell, target);
         Err("Desktop only".into())
     }
+}
+
+#[tauri::command]
+async fn wake_peer_device(
+    state: State<'_, AppState>,
+    peer_id: Option<String>,
+    mac_addrs: Vec<String>,
+) -> Result<Value, String> {
+    let mut valid_macs: Vec<String> = Vec::new();
+    let mut push_mac = |raw: &str| {
+        if let Some(bytes) = fastdesk_p2p::wol::normalize_mac(raw) {
+            let formatted = fastdesk_p2p::wol::format_mac(&bytes);
+            if !valid_macs.contains(&formatted) && valid_macs.len() < 16 {
+                valid_macs.push(formatted);
+            }
+        }
+    };
+
+    for m in &mac_addrs {
+        push_mac(m);
+    }
+
+    if let Some(pid) = peer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(cat) = state.peer_catalog.lock() {
+            if let Some(dev) = routing::find_peer_in_catalog(&cat, pid) {
+                for m in &dev.mac_addrs {
+                    push_mac(m);
+                }
+            }
+        }
+        if let Ok(cfg) = state.workspace_cfg.lock() {
+            for kp in &cfg.known_peers {
+                if kp.endpoint_id.eq_ignore_ascii_case(pid) || kp.name.eq_ignore_ascii_case(pid) {
+                    for m in &kp.mac_addrs {
+                        push_mac(m);
+                    }
+                }
+            }
+        }
+    }
+
+    if valid_macs.is_empty() {
+        return Err("该设备暂无已记录的网卡 MAC 地址（需至少在线发现一次后自动保存）".into());
+    }
+
+    // 1. Broadcast local LAN Wake-on-LAN Magic Packets directly from this machine
+    let local_macs = valid_macs.clone();
+    let local_sent = tauri::async_runtime::spawn_blocking(move || {
+        let mut total = 0usize;
+        for mac in local_macs {
+            if let Ok(n) = fastdesk_p2p::wol::send_magic_packet(&mac, None) {
+                total += n;
+            }
+        }
+        total
+    })
+    .await
+    .unwrap_or(0);
+
+    // 2. Best-effort LAN-relay wake via currently online workspace peers (excluding self and target)
+    let relay_candidates: Vec<(String, String, u16, u16)> = state
+        .peer_catalog
+        .lock()
+        .map(|cat| {
+            let pid_lower = peer_id
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            cat.values()
+                .filter(|d| {
+                    if d.is_self || !d.online {
+                        return false;
+                    }
+                    if !pid_lower.is_empty() {
+                        let is_target = d.id.to_ascii_lowercase() == pid_lower
+                            || d.name.to_ascii_lowercase() == pid_lower
+                            || d.endpoint_id
+                                .as_deref()
+                                .map(|e| e.to_ascii_lowercase() == pid_lower)
+                                .unwrap_or(false);
+                        if is_target {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .take(6)
+                .map(|d| {
+                    let target = d
+                        .endpoint_id
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| d.ip.clone());
+                    (
+                        d.name.clone(),
+                        target,
+                        if d.sidecar_port > 0 { d.sidecar_port } else { 27995 },
+                        if d.media_port > 0 { d.media_port } else { 37989 },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let relay_hosts_attempted = relay_candidates.len();
+    let mut relay_sent = 0usize;
+
+    if !relay_candidates.is_empty() {
+        let mut resolved_targets: Vec<(String, u16)> = Vec::new();
+        for (peer_name, target, sp, mp) in relay_candidates {
+            if let Ok(Ok((sc_ip, sc_port))) = tokio::time::timeout(
+                Duration::from_secs(3),
+                resolve_sidecar_endpoint(&state, &peer_name, &target, sp, mp),
+            )
+            .await
+            {
+                resolved_targets.push((sc_ip, sc_port));
+            }
+        }
+        let mut join_set = tokio::task::JoinSet::new();
+        for (sc_ip, sc_port) in resolved_targets {
+            let macs_c = valid_macs.clone();
+            join_set.spawn(async move {
+                sidecar_client::send_wol(&sc_ip, sc_port, &macs_c)
+                    .await
+                    .unwrap_or(0)
+            });
+        }
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(n) = res {
+                relay_sent += n;
+            }
+        }
+    }
+
+    if local_sent == 0 && relay_sent == 0 {
+        return Err("发送唤醒包失败：本机局域网接口不可用且无在线协作节点".into());
+    }
+
+    Ok(json!({
+        "ok": true,
+        "local_sent": local_sent,
+        "relay_hosts_attempted": relay_hosts_attempted,
+        "relay_sent": relay_sent,
+    }))
 }
 
 #[tauri::command]
@@ -9292,6 +9663,7 @@ fn main() {
             update_stream_options,
             update_window_options,
             send_special_combo,
+            send_host_system_action,
             capture_remote_screenshot,
             get_remote_display_scale,
             set_remote_display_scale,
@@ -9301,6 +9673,7 @@ fn main() {
             upload_file_bytes,
             download_remote_file,
             open_remote_terminal,
+            wake_peer_device,
             get_clipboard_history,
             set_clipboard_paused,
             push_clipboard_item,
@@ -9364,6 +9737,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            mac_addrs: vec![],
         }
     }
 

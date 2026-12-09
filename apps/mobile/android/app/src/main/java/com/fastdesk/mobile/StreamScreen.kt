@@ -1,5 +1,6 @@
 package com.fastdesk.mobile
 
+import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -9,6 +10,7 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,15 +32,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
@@ -47,6 +52,14 @@ import java.util.concurrent.Executors
 
 private const val FD_FRAME_FLAG_CONFIG = 0x01
 private const val FD_FRAME_FLAG_HEVC = 0x04
+
+private const val MOD_SHIFT = 0x01
+private const val MOD_CTRL = 0x02
+private const val MOD_ALT = 0x04
+private const val MOD_META = 0x08
+private const val MOD_EXTENDED = 0x10
+
+private const val PREF_STREAM_CUSTOM_MACROS = "stream_custom_macros_json"
 
 /**
  * Thread-safe hardware low-latency HEVC / H.264 MediaCodec wrapper bound to an Android Surface.
@@ -171,7 +184,7 @@ class MediaCodecVideoDecoder(
 }
 
 /**
- * Serializes translated input events into Rust's live Moonlight ENet input channel
+ * Serializes translated input events into Rust's live FastDesk Core / Moonlight input channel
  * so touches, trackpad deltas, and keyboard chords arrive in strict FIFO order.
  */
 class MoonlightInputDispatcher {
@@ -199,12 +212,15 @@ class MoonlightInputDispatcher {
 
 @Composable
 fun StreamScreen(
+    config: WorkspaceConfig,
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
-    trustToken: String,
     onDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
+
     var options by remember { mutableStateOf(StreamSessionOptions()) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
@@ -212,7 +228,7 @@ fun StreamScreen(
     var showHud by remember { mutableStateOf(true) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var systemKeyboardActive by remember { mutableStateOf(false) }
-    var kbdTextBuffer by remember { mutableStateOf(" ") }
+    var kbdFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
     val kbdFocusRequester = remember { FocusRequester() }
     val softwareKeyboard = LocalSoftwareKeyboardController.current
     var stickyCtrl by remember { mutableStateOf(false) }
@@ -221,9 +237,33 @@ fun StreamScreen(
     var showControlCenter by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
+    var showTerminal by remember { mutableStateOf(false) }
+    var showQuickUnlock by remember { mutableStateOf(false) }
+    var quickUnlocking by remember { mutableStateOf(false) }
+    var showAddMacroDialog by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
+
+    var customMacros by remember {
+        val raw = prefs.getString(PREF_STREAM_CUSTOM_MACROS, null)
+        val decoded = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                NativeCore.json.decodeFromString(ListSerializer(CustomMacro.serializer()), raw)
+            }.getOrDefault(emptyList())
+        }
+        mutableStateOf(decoded)
+    }
+
+    fun persistCustomMacros(next: List<CustomMacro>) {
+        customMacros = next
+        runCatching {
+            val encoded = NativeCore.json.encodeToString(ListSerializer(CustomMacro.serializer()), next)
+            prefs.edit().putString(PREF_STREAM_CUSTOM_MACROS, encoded).apply()
+        }
+    }
 
     val inputDispatcher = remember { MoonlightInputDispatcher() }
     val videoDecoder = remember {
@@ -253,10 +293,9 @@ fun StreamScreen(
         }
     }
 
-    val latestOptions by rememberUpdatedState(options)
     var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
 
-    // Start / hot-restart Moonlight video stream whenever stream quality parameters or retryToken change
+    // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
     LaunchedEffect(
         tunnel.session_id,
         options.width,
@@ -266,13 +305,15 @@ fun StreamScreen(
         options.preset,
         retryToken
     ) {
-        val req = StreamStartRequestDto(
+        val useVirtualDisplay = options.displayMode == DisplayModeOption.SUPER_SCREEN ||
+            options.displayMode == DisplayModeOption.VIRTUAL_EXTENDED
+        val moonlightFallback = StreamStartRequestDto(
             host_ip = "127.0.0.1",
             media_http_port = tunnel.local_media_http_port,
             media_https_port = tunnel.local_media_https_port,
             rtsp_port = tunnel.local_rtsp_port,
             sidecar_base_url = tunnel.sidecarBaseUrl(),
-            trust_token = trustToken,
+            trust_token = config.trustToken,
             device_name = Build.MODEL.ifBlank { "FastDesk Android" },
             storage_dir = context.filesDir.absolutePath,
             width = options.width,
@@ -280,12 +321,46 @@ fun StreamScreen(
             fps = options.fps,
             bitrate_kbps = options.bitrateKbps(),
             chroma444 = options.chroma444,
-            virtual_display = true,
+            virtual_display = useVirtualDisplay,
             wire_format = 1
         )
-        val reqJson = NativeCore.json.encodeToString(StreamStartRequestDto.serializer(), req)
+        val savedUnlockPw = SecurePasswordStore.getPassword(
+            context,
+            peer.endpoint_id.ifBlank { peer.device_id }
+        )
+        val effectiveRelay = peer.relay_url.trim().ifEmpty {
+            config.relayUrl.trim().ifEmpty { null }
+        }
+        val coreReq = CoreStreamStartRequestDto(
+            passphrase = config.passphrase,
+            peer_endpoint_id = peer.endpoint_id,
+            direct_addrs = peer.direct_addrs,
+            relay_url = effectiveRelay,
+            invite_code = config.inviteCode.trim().ifEmpty { null },
+            client_name = Build.MODEL.ifBlank { "FastDesk Android" },
+            client_os = "android",
+            width = options.width,
+            height = options.height,
+            fps = options.fps,
+            bitrate_kbps = options.bitrateKbps(),
+            codec = "hevc",
+            chroma444 = options.chroma444,
+            ten_bit = options.chroma444,
+            color_full_range = true,
+            display_mode = options.displayMode.wireValue,
+            virtual_display = useVirtualDisplay,
+            privacy_screen = options.privacyScreen,
+            dpi_percent = options.dpiPercent,
+            target_display_id = options.activeDisplayId.ifBlank { null },
+            vfr_enabled = true,
+            fec_group_size = 4,
+            unlock_password = savedUnlockPw?.ifEmpty { null },
+            wire_format = 1,
+            fallback_moonlight = moonlightFallback
+        )
+        val reqJson = NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), coreReq)
         withContext(Dispatchers.IO) {
-            NativeCore.streamStart(reqJson)
+            NativeCore.coreStartStream(reqJson)
         }
     }
 
@@ -328,6 +403,7 @@ fun StreamScreen(
 
     val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
     val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: options.height
+    val latestStreamSize by rememberUpdatedState(effectiveStreamW to effectiveStreamH)
 
     LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
@@ -356,9 +432,9 @@ fun StreamScreen(
     }
 
     fun activeStickyMask(): Int =
-        (if (stickyCtrl) 0x02 else 0) or
-            (if (stickyAlt) 0x04 else 0) or
-            (if (stickyWin) 0x08 else 0)
+        (if (stickyCtrl) MOD_CTRL else 0) or
+            (if (stickyAlt) MOD_ALT else 0) or
+            (if (stickyWin) MOD_META else 0)
 
     fun sendShortcut(name: String, label: String) {
         val raw = NativeCore.shortcutEventsJson(name)
@@ -376,28 +452,113 @@ fun StreamScreen(
         toastMsg = "已发送 $label"
     }
 
-    fun sendTypedChar(ch: Char) {
-        val (vk, shift) = when (ch) {
-            in 'A'..'Z' -> ch.code to 0x01
-            in 'a'..'z' -> (ch.code - 32) to 0x00
-            in '0'..'9' -> ch.code to 0x00
-            ' ' -> 0x20 to 0x00
-            '\n', '\r' -> 0x0D to 0x00
-            '-' -> 0xBD to 0x00
-            '_' -> 0xBD to 0x01
-            '=' -> 0xBB to 0x00
-            '+' -> 0xBB to 0x01
-            '.' -> 0xBE to 0x00
-            ',' -> 0xBC to 0x00
-            '/' -> 0xBF to 0x00
-            ':' -> 0xBA to 0x01
-            ';' -> 0xBA to 0x00
-            else -> return
+    fun sendKeyChord(
+        vks: List<Pair<Int, Int>>,
+        label: String? = null
+    ) {
+        val events = mutableListOf<MoonlightInputEventDto>()
+        var heldMods = activeStickyMask()
+        for ((vk, modFlag) in vks) {
+            heldMods = heldMods or modFlag
+            events.add(
+                MoonlightInputEventDto(
+                    kind = "keyboard",
+                    vk = vk.toShort(),
+                    down = true,
+                    modifiers = heldMods
+                )
+            )
         }
-        val mods = shift or
-            (if (stickyCtrl) 0x02 else 0) or
-            (if (stickyAlt) 0x04 else 0) or
-            (if (stickyWin) 0x08 else 0)
+        for ((vk, modFlag) in vks.reversed()) {
+            events.add(
+                MoonlightInputEventDto(
+                    kind = "keyboard",
+                    vk = vk.toShort(),
+                    down = false,
+                    modifiers = heldMods and modFlag.inv()
+                )
+            )
+            heldMods = heldMods and modFlag.inv()
+        }
+        inputDispatcher.sendEvents(events)
+        if (!label.isNullOrBlank()) {
+            toastMsg = "已发送 $label"
+        }
+    }
+
+    fun sendArrowKey(vk: Int) {
+        val mods = MOD_EXTENDED or activeStickyMask()
+        inputDispatcher.sendEvents(
+            listOf(
+                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
+                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = MOD_EXTENDED)
+            )
+        )
+    }
+
+    fun sendUnicodeTextViaSidecar(text: String) {
+        if (text.isEmpty()) return
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.sidecarInputText(tunnel.sidecarBaseUrl(), config.trustToken, text)
+            }
+            val res = runCatching {
+                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+            }.getOrNull()
+            if (res?.ok == false && !res.error.isNullOrBlank()) {
+                toastMsg = "文本输入失败: ${res.error}"
+            }
+        }
+    }
+
+    fun sendTypedChar(ch: Char) {
+        val pair: Pair<Int, Int>? = when (ch) {
+            in 'A'..'Z' -> ch.code to MOD_SHIFT
+            in 'a'..'z' -> (ch.code - 32) to 0
+            in '0'..'9' -> ch.code to 0
+            ' ' -> 0x20 to 0
+            '\n', '\r' -> 0x0D to 0
+            '\t' -> 0x09 to 0
+            '-' -> 0xBD to 0
+            '_' -> 0xBD to MOD_SHIFT
+            '=' -> 0xBB to 0
+            '+' -> 0xBB to MOD_SHIFT
+            '[' -> 0xDB to 0
+            '{' -> 0xDB to MOD_SHIFT
+            ']' -> 0xDD to 0
+            '}' -> 0xDD to MOD_SHIFT
+            '\\' -> 0xDC to 0
+            '|' -> 0xDC to MOD_SHIFT
+            ';' -> 0xBA to 0
+            ':' -> 0xBA to MOD_SHIFT
+            '\'' -> 0xDE to 0
+            '"' -> 0xDE to MOD_SHIFT
+            ',' -> 0xBC to 0
+            '<' -> 0xBC to MOD_SHIFT
+            '.' -> 0xBE to 0
+            '>' -> 0xBE to MOD_SHIFT
+            '/' -> 0xBF to 0
+            '?' -> 0xBF to MOD_SHIFT
+            '`' -> 0xC0 to 0
+            '~' -> 0xC0 to MOD_SHIFT
+            '!' -> '1'.code to MOD_SHIFT
+            '@' -> '2'.code to MOD_SHIFT
+            '#' -> '3'.code to MOD_SHIFT
+            '$' -> '4'.code to MOD_SHIFT
+            '%' -> '5'.code to MOD_SHIFT
+            '^' -> '6'.code to MOD_SHIFT
+            '&' -> '7'.code to MOD_SHIFT
+            '*' -> '8'.code to MOD_SHIFT
+            '(' -> '9'.code to MOD_SHIFT
+            ')' -> '0'.code to MOD_SHIFT
+            else -> null
+        }
+        if (pair == null) {
+            sendUnicodeTextViaSidecar(ch.toString())
+            return
+        }
+        val (vk, shift) = pair
+        val mods = shift or activeStickyMask()
         val evs = listOf(
             MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = true, modifiers = mods),
             MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = 0)
@@ -414,24 +575,51 @@ fun StreamScreen(
         }
     }
 
+    val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
+    val isCoreEngine = streamStatus?.isCoreEngine() ?: true
+    val liveLinkBadge = remember(streamStatus?.linkMode, streamStatus?.rtt_ms, peer) {
+        val lm = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
+        val rtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
+        when (lm) {
+            "lan" -> if (rtt != null) "局域网直连 ${rtt}ms" else "局域网直连"
+            "campus" -> if (rtt != null) "校园网直连 ${rtt}ms" else "校园网直连"
+            "relay" -> if (rtt != null) "加密中继 ${rtt}ms" else "加密中继"
+            else -> if (rtt != null) "P2P 直连 ${rtt}ms" else "P2P 直连"
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        // Composition-aware hidden IME bridge supporting Chinese/Japanese/Emoji via Sidecar /v1/input/text
         BasicTextField(
-            value = kbdTextBuffer,
+            value = kbdFieldValue,
             onValueChange = { next ->
-                if (next.length < kbdTextBuffer.length) {
+                // Preserve IME Pinyin/CJK composing session until the user commits a candidate
+                if (next.composition != null) {
+                    kbdFieldValue = next
+                    return@BasicTextField
+                }
+                if (next.text.isEmpty()) {
                     val bs = listOf(
-                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = true, modifiers = 0),
+                        MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = true, modifiers = activeStickyMask()),
                         MoonlightInputEventDto(kind = "keyboard", vk = 0x08, down = false, modifiers = 0)
                     )
                     inputDispatcher.sendEvents(bs)
-                } else if (next.length > kbdTextBuffer.length) {
-                    next.substring(kbdTextBuffer.length).forEach { sendTypedChar(it) }
+                } else {
+                    val committed = if (next.text.startsWith(" ")) next.text.substring(1) else next.text
+                    if (committed.isNotEmpty()) {
+                        val hasNonAscii = committed.any { it.code > 0x7E }
+                        if (hasNonAscii || (committed.length > 1 && activeStickyMask() == 0)) {
+                            sendUnicodeTextViaSidecar(committed)
+                        } else {
+                            committed.forEach { sendTypedChar(it) }
+                        }
+                    }
                 }
-                kbdTextBuffer = " "
+                kbdFieldValue = TextFieldValue(" ", TextRange(1))
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { sendTypedChar('\n') }),
@@ -440,6 +628,7 @@ fun StreamScreen(
                 .alpha(0f)
                 .focusRequester(kbdFocusRequester)
         )
+
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -457,8 +646,8 @@ fun StreamScreen(
                                 touchHandle,
                                 surfaceSize.first,
                                 surfaceSize.second,
-                                latestOptions.width,
-                                latestOptions.height
+                                latestStreamSize.first,
+                                latestStreamSize.second
                             )
                             val surface = Surface(surfaceTexture)
                             activeSurface = surface
@@ -475,8 +664,8 @@ fun StreamScreen(
                                 touchHandle,
                                 surfaceSize.first,
                                 surfaceSize.second,
-                                latestOptions.width,
-                                latestOptions.height
+                                latestStreamSize.first,
+                                latestStreamSize.second
                             )
                         }
 
@@ -516,8 +705,8 @@ fun StreamScreen(
                             touchHandle,
                             vw,
                             vh,
-                            latestOptions.width,
-                            latestOptions.height
+                            latestStreamSize.first,
+                            latestStreamSize.second
                         )
                         val pts = mutableListOf<TouchPointDto>()
                         val actionMasked = event.actionMasked
@@ -541,7 +730,7 @@ fun StreamScreen(
                             )
                         }
                         val ptsJson = NativeCore.json.encodeToString(
-                            kotlinx.serialization.builtins.ListSerializer(TouchPointDto.serializer()),
+                            ListSerializer(TouchPointDto.serializer()),
                             pts
                         )
                         val outJson = NativeCore.touchProcessJson(
@@ -604,6 +793,9 @@ fun StreamScreen(
                             Button(onClick = { retryToken += 1 }) {
                                 Text("重试连接", fontSize = 12.sp)
                             }
+                            OutlinedButton(onClick = { showTerminal = true }) {
+                                Text("打开终端", color = Color.White, fontSize = 12.sp)
+                            }
                             OutlinedButton(onClick = onDisconnect) {
                                 Text("返回", color = Color.White, fontSize = 12.sp)
                             }
@@ -615,13 +807,14 @@ fun StreamScreen(
                             modifier = Modifier.size(26.dp)
                         )
                         Text(
-                            streamStatus?.status_text?.ifBlank { "正在建立视频流..." } ?: "正在建立视频流...",
+                            streamStatus?.status_text?.ifBlank { "正在建立 FastDesk Core 视频流..." }
+                                ?: "正在建立 FastDesk Core 视频流...",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "${peer.hostname} · ${peer.linkBadgeText()}",
+                            "${peer.hostname} · $liveLinkBadge",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 11.sp
                         )
@@ -638,25 +831,46 @@ fun StreamScreen(
                 border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.20f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 10.dp, end = 10.dp)
                     .fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(onClick = onDisconnect, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "断开", tint = Color.White)
+                    IconButton(onClick = onDisconnect, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "断开", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${peer.hostname} · ${peer.linkBadgeText()}",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                "${peer.hostname} · $liveLinkBadge",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (engineBadge.isNotBlank()) {
+                                Surface(
+                                    color = if (engineBadge == "Core") Color(0xFF2563EB) else Color(0xFFD97706),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = engineBadge,
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                         val telemetryLine = run {
                             val st = streamStatus
                             val codecLbl = st?.codec?.takeIf { it.isNotBlank() }
@@ -680,35 +894,67 @@ fun StreamScreen(
                             telemetryLine,
                             color = Color.White.copy(alpha = 0.7f),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp
+                            fontSize = 10.sp,
+                            maxLines = 1
                         )
                     }
+
+                    if (streamStatus?.desktopState == "lock_screen") {
+                        Surface(
+                            color = Color(0xFF2563EB),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable { showQuickUnlock = true }
+                        ) {
+                            Text(
+                                "解锁",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
                     if (zoom > 1.02f) {
-                        TextButton(onClick = {
-                            val raw = NativeCore.touchResetZoomJson(touchHandle)
-                            val ev = runCatching {
-                                NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
-                            }.getOrNull()
-                            if (ev != null) {
-                                zoom = ev.zoom
-                                panX = ev.pan_x
-                                panY = ev.pan_y
-                            }
-                        }) {
+                        TextButton(
+                            onClick = {
+                                val raw = NativeCore.touchResetZoomJson(touchHandle)
+                                val ev = runCatching {
+                                    NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+                                }.getOrNull()
+                                if (ev != null) {
+                                    zoom = ev.zoom
+                                    panX = ev.pan_x
+                                    panY = ev.pan_y
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 28.dp)
+                        ) {
                             Text(String.format("%.1f×", zoom), color = Color.White, fontSize = 11.sp)
                         }
                     }
-                    IconButton(onClick = { showFiles = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Folder, contentDescription = "文件", tint = Color.White)
+
+                    // Built-in shared persistent terminal (>_) toggle
+                    IconButton(onClick = { showTerminal = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Outlined.Terminal,
+                            contentDescription = "终端",
+                            tint = Color(0xFF4ADE80),
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
-                    IconButton(onClick = { showClipboard = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = "剪贴板", tint = Color.White)
+                    IconButton(onClick = { showFiles = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Outlined.Folder, contentDescription = "文件", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { showControlCenter = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Tune, contentDescription = "控制中心", tint = Color(0xFF60A5FA))
+                    IconButton(onClick = { showClipboard = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = "剪贴板", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { showHud = false }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "隐藏", tint = Color.White)
+                    IconButton(onClick = { showControlCenter = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "控制中心", tint = Color(0xFF60A5FA), modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = { showHud = false }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "隐藏", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -717,6 +963,7 @@ fun StreamScreen(
                 onClick = { showHud = true },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .statusBarsPadding()
                     .padding(12.dp)
                     .background(Color(0x99181A20), CircleShape)
             ) {
@@ -730,7 +977,8 @@ fun StreamScreen(
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 74.dp)
+                    .statusBarsPadding()
+                    .padding(top = 68.dp)
             ) {
                 Text(
                     toastMsg ?: "",
@@ -745,14 +993,33 @@ fun StreamScreen(
             }
         }
 
-        // Bottom touch mode pill & virtual shortcut bar (Direct Touch first + clickable Keyboard)
+        // Bottom touch mode pill & customizable coder shortcut bar (automatically lifts above IME)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp),
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Subtle Chinese / IME composing preview pill when user is composing Pinyin/CJK
+            val composingText = kbdFieldValue.text.removePrefix(" ")
+            if (systemKeyboardActive && composingText.isNotEmpty()) {
+                Surface(
+                    color = Color(0xCC1A1D24),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.75.dp, Color(0xFF3B82F6).copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = "中文输入: $composingText",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
             Surface(
                 color = Color(0xBD1A1D24),
                 shape = RoundedCornerShape(999.dp),
@@ -828,17 +1095,18 @@ fun StreamScreen(
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                     modifier = Modifier
-                        .padding(horizontal = 12.dp)
+                        .padding(horizontal = 10.dp)
                         .fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         ModifierKeyChip(
-                            if (systemKeyboardActive) "收起键盘" else "系统键盘",
+                            if (systemKeyboardActive) "收起键盘" else "中英键盘",
                             systemKeyboardActive
                         ) { systemKeyboardActive = !systemKeyboardActive }
                         ModifierKeyChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl }
@@ -846,13 +1114,67 @@ fun StreamScreen(
                         ModifierKeyChip("Win", stickyWin) { stickyWin = !stickyWin }
                         ShortcutKeyChip("Esc") { sendShortcut("esc", "Esc") }
                         ShortcutKeyChip("Tab") { sendShortcut("tab", "Tab") }
+                        ShortcutKeyChip("Ctrl+C") { sendShortcut("copy", "Ctrl+C") }
+                        ShortcutKeyChip("Ctrl+V") { sendShortcut("paste", "Ctrl+V") }
+                        ShortcutKeyChip("Alt+Tab") {
+                            sendKeyChord(listOf(0xA4 to MOD_ALT, 0x09 to 0), "Alt+Tab")
+                        }
+                        ShortcutKeyChip("Win+D") { sendShortcut("win_d", "Win+D") }
+                        ShortcutKeyChip("Ctrl+Shift+P") {
+                            sendKeyChord(
+                                listOf(0xA2 to MOD_CTRL, 0xA0 to MOD_SHIFT, 0x50 to 0),
+                                "Ctrl+Shift+P"
+                            )
+                        }
+                        ShortcutKeyChip("←") { sendArrowKey(0x25) }
+                        ShortcutKeyChip("↑") { sendArrowKey(0x26) }
+                        ShortcutKeyChip("↓") { sendArrowKey(0x28) }
+                        ShortcutKeyChip("→") { sendArrowKey(0x27) }
                         ShortcutKeyChip("Del") { sendShortcut("del", "Del") }
-                        ShortcutKeyChip("复制") { sendShortcut("copy", "复制") }
-                        ShortcutKeyChip("粘贴") { sendShortcut("paste", "粘贴") }
                         ShortcutKeyChip("任务管理器") { sendShortcut("taskmgr", "任务管理器") }
+                        customMacros.forEach { macro ->
+                            AssistChip(
+                                onClick = {
+                                    if (macro.command.isNotEmpty()) {
+                                        sendUnicodeTextViaSidecar(macro.command)
+                                        toastMsg = "已输入 ${macro.label}"
+                                    }
+                                },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "删除宏",
+                                        tint = Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable {
+                                                persistCustomMacros(customMacros.filterNot { it.id == macro.id })
+                                            }
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = Color(0xFF2563EB).copy(alpha = 0.28f),
+                                    labelColor = Color.White
+                                ),
+                                border = null,
+                                label = { Text(macro.label, fontSize = 12.sp, color = Color.White) }
+                            )
+                        }
+                        ShortcutKeyChip("+ 自定义") { showAddMacroDialog = true }
                     }
                 }
             }
+        }
+
+        // Full-screen embedded persistent terminal overlay (keeps desktop stream alive underneath)
+        if (showTerminal) {
+            TerminalScreen(
+                peer = peer,
+                baseUrl = tunnel.sidecarBaseUrl(),
+                trustToken = config.trustToken,
+                linkBadge = liveLinkBadge,
+                onBack = { showTerminal = false }
+            )
         }
     }
 
@@ -860,9 +1182,12 @@ fun StreamScreen(
         ControlCenterSheet(
             hostName = peer.hostname,
             hostOs = peer.os,
-            linkBadge = peer.linkBadgeText(),
+            peerEndpointId = peer.endpoint_id.ifBlank { peer.device_id },
+            linkBadge = liveLinkBadge,
+            engineBadge = engineBadge,
+            isCoreEngine = isCoreEngine,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
-            trustToken = trustToken,
+            trustToken = config.trustToken,
             options = options,
             onOptionsChange = { options = it },
             onSendShortcut = { name -> sendShortcut(name, name.uppercase()) },
@@ -875,7 +1200,7 @@ fun StreamScreen(
         FileTransferSheet(
             hostName = peer.hostname,
             baseUrl = tunnel.sidecarBaseUrl(),
-            trustToken = trustToken,
+            trustToken = config.trustToken,
             onDismiss = { showFiles = false }
         )
     }
@@ -884,8 +1209,108 @@ fun StreamScreen(
         ClipboardSyncSheet(
             hostName = peer.hostname,
             baseUrl = tunnel.sidecarBaseUrl(),
-            trustToken = trustToken,
+            trustToken = config.trustToken,
             onDismiss = { showClipboard = false }
+        )
+    }
+
+    if (showQuickUnlock) {
+        val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
+        UnlockDesktopDialog(
+            hostName = peer.hostname,
+            peerKey = peerKey,
+            unlocking = quickUnlocking,
+            onDismiss = { if (!quickUnlocking) showQuickUnlock = false },
+            onUnlock = { password, rememberLocally ->
+                scope.launch {
+                    quickUnlocking = true
+                    if (rememberLocally) {
+                        SecurePasswordStore.savePassword(context, peerKey, password)
+                    }
+                    val res = withContext(Dispatchers.IO) {
+                        val coreAttempt = if (isCoreEngine) {
+                            runCatching {
+                                NativeCore.json.decodeFromString(
+                                    UnlockDesktopResp.serializer(),
+                                    NativeCore.coreUnlockDesktop(password)
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (coreAttempt?.ok == true) {
+                            coreAttempt
+                        } else {
+                            runCatching {
+                                NativeCore.json.decodeFromString(
+                                    UnlockDesktopResp.serializer(),
+                                    NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password)
+                                )
+                            }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁请求失败") }
+                        }
+                    }
+                    quickUnlocking = false
+                    showQuickUnlock = false
+                    toastMsg = if (res.ok) {
+                        res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"
+                    } else {
+                        res.error ?: res.message ?: "解锁失败"
+                    }
+                }
+            }
+        )
+    }
+
+    if (showAddMacroDialog) {
+        var labelInput by remember { mutableStateOf("") }
+        var textInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddMacroDialog = false },
+            title = { Text("添加自定义快捷宏") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = labelInput,
+                        onValueChange = { labelInput = it },
+                        label = { Text("按钮名称（如 邮箱 / 常用路径）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        label = { Text("一键输入的文本或代码片段") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val content = textInput
+                        if (content.isNotEmpty()) {
+                            val lbl = labelInput.trim().ifEmpty { content.take(12) }
+                            persistCustomMacros(
+                                customMacros + CustomMacro(
+                                    id = "macro_${System.currentTimeMillis()}",
+                                    label = lbl,
+                                    command = content
+                                )
+                            )
+                        }
+                        showAddMacroDialog = false
+                    },
+                    enabled = textInput.isNotEmpty()
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMacroDialog = false }) {
+                    Text("取消")
+                }
+            }
         )
     }
 }

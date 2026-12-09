@@ -2,6 +2,7 @@ import { Download, Github, Moon, Sun } from "lucide-react";
 import { COPY, type Lang } from "../i18n";
 
 export type PlatformKind = "mac" | "windows" | "android" | "ios";
+export type SitePage = "home" | "docs" | "privacy";
 
 interface NavbarProps {
   theme: "light" | "dark";
@@ -10,8 +11,8 @@ interface NavbarProps {
   onToggleLang: () => void;
   detectedOs: PlatformKind;
   downloadHref: string;
-  activePage: "home" | "docs";
-  onNavigate: (page: "home" | "docs", hash?: string) => void;
+  activePage: SitePage;
+  onNavigate: (page: SitePage, hash?: string) => void;
 }
 
 export function detectVisitorOs(): PlatformKind {
@@ -104,7 +105,7 @@ export function Navbar({
           href="/#top"
           className="brand-link"
           onClick={(e) => {
-            if (activePage === "docs") {
+            if (activePage !== "home") {
               e.preventDefault();
               onNavigate("home");
             }

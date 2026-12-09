@@ -333,6 +333,159 @@ size_t fastdesk_mobile_stream_send_input(
  * Free the returned buffer via fastdesk_mobile_free_bytes(). */
 FdByteBuffer fastdesk_mobile_stream_poll_frame(uint64_t timeout_ms);
 
+/* =========================================================================
+ * v0.3.0: Native FastDesk Core (fastdesk-core/1) Streaming & Live Controls
+ * ========================================================================= */
+
+/* Starts a native FastDesk Core (fastdesk-core/1) stream asynchronously.
+ * Reassembled frames flow through the same callback / poll queue as Moonlight.
+ * If request_json contains optional "fallback_moonlight", automatically falls back
+ * when the remote peer rejects fastdesk-core/1.
+ * Returns JSON: {"ok":true,"session_gen":N}. */
+char *fastdesk_mobile_core_start_stream(const char *request_json);
+
+/* Connects over fastdesk-core/1 and awaits ServerHello before returning.
+ * On success: {"ok":true,"session_gen":N,"session_id":...,"host_name":...,"codec":...,
+ *              "width":...,"height":...,"fps":...,"link_mode":...,"rtt_ms":...,
+ *              "display_mode":...,"active_display_id":...,"displays":[...]}.
+ * On failure: {"ok":false,"fallback_recommended":true|false,"error":"..."}. */
+char *fastdesk_mobile_core_connect(const char *request_json);
+
+/* Live display mode / monitor / resolution / DPI switch over Stream 0 (ControlMessage::SetDisplay).
+ * display_mode: "super_screen" | "virtual_extended" | "physical" | "physical_privacy" (or "" to keep current).
+ * target_display_id: optional monitor ID (NULL or "" to keep default).
+ * width/height/fps: 0 keeps current negotiated value.
+ * dpi_percent: <= 0 omits DPI override. */
+char *fastdesk_mobile_core_set_display(
+    const char *display_mode,
+    const char *target_display_id,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    int32_t dpi_percent
+);
+
+/* Enable or disable an individual host display over Stream 0 (ControlMessage::SetDisplayEnabled). */
+char *fastdesk_mobile_core_set_display_enabled(
+    const char *display_id,
+    bool enabled
+);
+
+/* Toggle host privacy screen in-place over Stream 0 (ControlMessage::SetPrivacyScreen). */
+char *fastdesk_mobile_core_set_privacy(bool enabled);
+
+/* Dynamically adjust encoder target bitrate in-place over Stream 0 (ControlMessage::SetBitrate). */
+char *fastdesk_mobile_core_set_bitrate(uint32_t bitrate_kbps);
+
+/* Force an immediate IDR keyframe over Stream 0 (ControlMessage::ForceIdr). */
+char *fastdesk_mobile_core_force_idr(void);
+
+/* Returns live display topology & active codec snapshot from ServerHello / DisplayChanged updates.
+ * JSON: {"ok":true,"active":bool,"session_id":...,"displays":[...],"active_display_id":"...",
+ *        "display_mode":"...","codec":"...","width":...,"height":...,"fps":...,...} */
+char *fastdesk_mobile_core_get_displays(void);
+
+/* End-to-end encrypted desktop unlock over QUIC Stream 0 (ControlMessage::UnlockDesktop). */
+char *fastdesk_mobile_core_unlock_desktop(const char *password);
+
+/* =========================================================================
+ * v0.3.0: Encrypted LAN mDNS Discovery & Wake-on-LAN
+ * ========================================================================= */
+
+/* One-shot encrypted LAN mDNS scan on _fastdesk._udp.local. matching passphrase namespace.
+ * timeout_ms == 0 defaults to 1500 ms.
+ * Returns JSON: {"ok":true,"peers":[...]} (same DiscoveredPeer schema including mac_addrs). */
+char *fastdesk_mobile_discover_lan_peers(
+    const char *passphrase,
+    const char *self_device_id,
+    uint64_t timeout_ms
+);
+
+/* Broadcasts a 102-byte Wake-on-LAN UDP magic packet.
+ * broadcast_addr: NULL or "" broadcasts to 255.255.255.255:9 & :7;
+ *                 IP string sends to <ip>:9 & :7; IP:port sends to that exact address.
+ * Returns JSON: {"ok":true,"bytes_sent":N}. */
+char *fastdesk_mobile_send_wol(
+    const char *mac_addr,
+    const char *broadcast_addr
+);
+
+/* =========================================================================
+ * v0.3.0: Sidecar Shared Terminal, Unicode Input, Win11 Unlock & Remote WoL
+ * ========================================================================= */
+
+/* GET /v1/terminal/sessions -> {"ok":true,"sessions":[...]} */
+char *fastdesk_mobile_terminal_list_sessions(
+    const char *base_url,
+    const char *trust_token
+);
+
+/* POST /v1/terminal/sessions -> {"ok":true,"id":"...","session":{...}}
+ * shell / title may be NULL or "". cols/rows == 0 defaults to 80x24. */
+char *fastdesk_mobile_terminal_create_session(
+    const char *base_url,
+    const char *trust_token,
+    const char *shell,
+    const char *title,
+    uint16_t cols,
+    uint16_t rows
+);
+
+/* POST /v1/terminal/sessions/{id}/input */
+char *fastdesk_mobile_terminal_send_input(
+    const char *base_url,
+    const char *trust_token,
+    const char *session_id,
+    const char *data
+);
+
+/* POST /v1/terminal/sessions/{id}/resize */
+char *fastdesk_mobile_terminal_resize(
+    const char *base_url,
+    const char *trust_token,
+    const char *session_id,
+    uint16_t cols,
+    uint16_t rows
+);
+
+/* GET /v1/terminal/sessions/{id}/output?offset={offset}
+ * Returns JSON: {"ok":true,"data":"...","data_b64":"...","data_base64":"...","next_offset":N,"truncated":bool,"alive":bool,"exit_code":null|N,"cols":N,"rows":N}. */
+char *fastdesk_mobile_terminal_poll_output(
+    const char *base_url,
+    const char *trust_token,
+    const char *session_id,
+    uint64_t offset
+);
+
+/* DELETE /v1/terminal/sessions/{id} */
+char *fastdesk_mobile_terminal_delete_session(
+    const char *base_url,
+    const char *trust_token,
+    const char *session_id
+);
+
+/* POST /v1/input/text — injects arbitrary Unicode / CJK / IME text into remote desktop. */
+char *fastdesk_mobile_sidecar_input_text(
+    const char *base_url,
+    const char *trust_token,
+    const char *text
+);
+
+/* POST /v1/system/unlock — unlocks a locked Windows 11 desktop via authenticated Sidecar. */
+char *fastdesk_mobile_sidecar_unlock_desktop(
+    const char *base_url,
+    const char *trust_token,
+    const char *password
+);
+
+/* POST /v1/wol — asks an online LAN Sidecar peer to wake offline hosts.
+ * mac_addrs_json: JSON string array ["AA:BB:CC:DD:EE:FF", ...] (or comma-separated MACs). */
+char *fastdesk_mobile_sidecar_wol(
+    const char *base_url,
+    const char *trust_token,
+    const char *mac_addrs_json
+);
+
 #ifdef __cplusplus
 }
 #endif

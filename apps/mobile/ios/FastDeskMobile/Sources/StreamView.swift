@@ -1,18 +1,27 @@
 import SwiftUI
 import UIKit
 
-/// Hidden UIKeyInput bridge allowing the native iOS keyboard to stream typed keys,
-/// Backspace, and Return directly over FastDesk's remote input channel.
+/// Hidden UIKeyInput bridge allowing the native iOS keyboard (including Chinese/Unicode IME)
+/// to stream ASCII virtual keys over the low-latency input channel and non-ASCII Unicode / CJK
+/// text directly via Sidecar `/v1/input/text`.
 private struct RemoteKeyboardProxy: UIViewRepresentable {
     @Binding var isActive: Bool
     var onKey: (_ vk: Int16, _ modifiers: UInt8) -> Void
+    var onUnicodeText: (_ text: String) -> Void
 
     final class KeyCaptureView: UIView, UIKeyInput {
         var onKey: ((_ vk: Int16, _ modifiers: UInt8) -> Void)?
+        var onUnicodeText: ((_ text: String) -> Void)?
         var onResign: (() -> Void)?
 
         var hasText: Bool { true }
         override var canBecomeFirstResponder: Bool { true }
+
+        var autocorrectionType: UITextAutocorrectionType = .no
+        var spellCheckingType: UITextSpellCheckingType = .no
+        var smartQuotesType: UITextSmartQuotesType = .no
+        var smartDashesType: UITextSmartDashesType = .no
+        var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
         override func resignFirstResponder() -> Bool {
             let ok = super.resignFirstResponder()
@@ -21,8 +30,29 @@ private struct RemoteKeyboardProxy: UIViewRepresentable {
         }
 
         func insertText(_ text: String) {
+            guard !text.isEmpty else { return }
+            let hasNonASCII = text.unicodeScalars.contains { !$0.isASCII }
+            if hasNonASCII {
+                onUnicodeText?(text)
+                return
+            }
+
+            // Fast ASCII VK path for single characters, Return, Tab, Space, and Ctrl+Key combos.
+            var unmappedFound = false
+            var mapped: [(Int16, UInt8)] = []
+            mapped.reserveCapacity(text.unicodeScalars.count)
             for scalar in text.unicodeScalars {
-                if let (vk, mods) = Self.mapUnicodeScalar(scalar) {
+                if let pair = Self.mapUnicodeScalar(scalar) {
+                    mapped.append(pair)
+                } else {
+                    unmappedFound = true
+                    break
+                }
+            }
+            if unmappedFound {
+                onUnicodeText?(text)
+            } else {
+                for (vk, mods) in mapped {
                     onKey?(vk, mods)
                 }
             }
@@ -40,19 +70,40 @@ private struct RemoteKeyboardProxy: UIViewRepresentable {
             case 65...90: return (Int16(s.value), 0x01)
             case 97...122: return (Int16(s.value - 32), 0)
             case 48...57: return (Int16(s.value), 0)
-            case 45: return (0xBD, 0)
-            case 95: return (0xBD, 0x01)
-            case 61: return (0xBB, 0)
-            case 43: return (0xBB, 0x01)
-            case 91: return (0xDB, 0)
-            case 93: return (0xDD, 0)
-            case 92: return (0xDC, 0)
-            case 59: return (0xBA, 0)
-            case 58: return (0xBA, 0x01)
-            case 39: return (0xDE, 0)
-            case 44: return (0xBC, 0)
-            case 46: return (0xBE, 0)
-            case 47: return (0xBF, 0)
+            // Shifted number row !@#$%^&*()
+            case 33: return (0x31, 0x01) // !
+            case 64: return (0x32, 0x01) // @
+            case 35: return (0x33, 0x01) // #
+            case 36: return (0x34, 0x01) // $
+            case 37: return (0x35, 0x01) // %
+            case 94: return (0x36, 0x01) // ^
+            case 38: return (0x37, 0x01) // &
+            case 42: return (0x38, 0x01) // *
+            case 40: return (0x39, 0x01) // (
+            case 41: return (0x30, 0x01) // )
+            // OEM punctuation
+            case 96: return (0xC0, 0)    // `
+            case 126: return (0xC0, 0x01) // ~
+            case 45: return (0xBD, 0)    // -
+            case 95: return (0xBD, 0x01) // _
+            case 61: return (0xBB, 0)    // =
+            case 43: return (0xBB, 0x01) // +
+            case 91: return (0xDB, 0)    // [
+            case 123: return (0xDB, 0x01) // {
+            case 93: return (0xDD, 0)    // ]
+            case 125: return (0xDD, 0x01) // }
+            case 92: return (0xDC, 0)    // \
+            case 124: return (0xDC, 0x01) // |
+            case 59: return (0xBA, 0)    // ;
+            case 58: return (0xBA, 0x01) // :
+            case 39: return (0xDE, 0)    // '
+            case 34: return (0xDE, 0x01) // "
+            case 44: return (0xBC, 0)    // ,
+            case 60: return (0xBC, 0x01) // <
+            case 46: return (0xBE, 0)    // .
+            case 62: return (0xBE, 0x01) // >
+            case 47: return (0xBF, 0)    // /
+            case 63: return (0xBF, 0x01) // ?
             default: return nil
             }
         }
@@ -61,12 +112,14 @@ private struct RemoteKeyboardProxy: UIViewRepresentable {
     func makeUIView(context: Context) -> KeyCaptureView {
         let v = KeyCaptureView(frame: .zero)
         v.onKey = onKey
+        v.onUnicodeText = onUnicodeText
         v.onResign = { DispatchQueue.main.async { isActive = false } }
         return v
     }
 
     func updateUIView(_ uiView: KeyCaptureView, context: Context) {
         uiView.onKey = onKey
+        uiView.onUnicodeText = onUnicodeText
         if isActive && !uiView.isFirstResponder {
             DispatchQueue.main.async { uiView.becomeFirstResponder() }
         } else if !isActive && uiView.isFirstResponder {
@@ -78,7 +131,7 @@ private struct RemoteKeyboardProxy: UIViewRepresentable {
 struct StreamView: View {
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
-    let trustToken: String
+    let config: WorkspaceConfig
     let onDisconnect: () -> Void
 
     @State private var options = StreamSessionOptions()
@@ -92,7 +145,11 @@ struct StreamView: View {
     @State private var stickyAlt: Bool = false
     @State private var stickyWin: Bool = false
 
+    @State private var customMacros: [CustomMacro] = MacroStore.load()
+    @State private var showMacroManager: Bool = false
+
     @State private var showControlCenter: Bool = false
+    @State private var showTerminal: Bool = false
     @State private var showFiles: Bool = false
     @State private var showClipboard: Bool = false
     @State private var toastMessage: String?
@@ -100,21 +157,59 @@ struct StreamView: View {
     @State private var streamStatus: StreamStatusModel?
     @State private var streamRetryToken: Int = 0
 
-    private var streamConfigKey: String {
-        "\(options.resolutionWidth)x\(options.resolutionHeight)@\(options.fps)-\(options.chroma444)-\(options.preset.rawValue)-\(streamRetryToken)"
+    private var activeLinkMode: String {
+        if let lm = streamStatus?.link_mode, !lm.isEmpty {
+            return lm
+        }
+        if !tunnel.link_mode.isEmpty {
+            return tunnel.link_mode
+        }
+        return peer.link_mode
+    }
+
+    private var liveLinkBadgeText: String {
+        let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
+        switch activeLinkMode.lowercased() {
+        case "lan": return rtt > 0 ? "LAN \(rtt)ms" : "LAN"
+        case "campus": return rtt > 0 ? "校园直连 \(rtt)ms" : "校园直连"
+        case "relay": return rtt > 0 ? "Relay \(rtt)ms" : "Relay"
+        default: return rtt > 0 ? "P2P \(rtt)ms" : "P2P"
+        }
+    }
+
+    private var liveLinkBadgeColor: Color {
+        switch activeLinkMode.lowercased() {
+        case "lan", "campus": return Color(red: 0.09, green: 0.64, blue: 0.29)
+        case "relay": return Color(red: 0.85, green: 0.47, blue: 0.02)
+        default: return Color(red: 0.15, green: 0.39, blue: 0.92)
+        }
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            RemoteKeyboardProxy(isActive: $systemKeyboardActive) { vk, mods in
-                let combinedMods = mods | activeStickyMask()
-                RustCoreBridge.sendStreamInput([
-                    .keyboard(vk: vk, down: true, modifiers: combinedMods),
-                    .keyboard(vk: vk, down: false, modifiers: 0),
-                ])
-            }
+            RemoteKeyboardProxy(
+                isActive: $systemKeyboardActive,
+                onKey: { vk, mods in
+                    let combinedMods = mods | activeStickyMask()
+                    RustCoreBridge.sendStreamInput([
+                        .keyboard(vk: vk, down: true, modifiers: combinedMods),
+                        .keyboard(vk: vk, down: false, modifiers: 0),
+                    ])
+                },
+                onUnicodeText: { text in
+                    let baseURL = tunnel.sidecarBaseURL
+                    let token = config.trustToken
+                    Task.detached(priority: .userInitiated) {
+                        _ = try? await RustCoreBridge.sidecarInputText(
+                            baseURL: baseURL,
+                            trustToken: token,
+                            text: text
+                        )
+                    }
+                }
+            )
             .frame(width: 1, height: 1)
             .opacity(0.01)
 
@@ -161,6 +256,25 @@ struct StreamView: View {
                     .padding(.top, 8)
                 }
 
+                if peer.isWindows, streamStatus?.desktop_state == "lock_screen" {
+                    Button {
+                        quickUnlockFromHUD()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.open.fill")
+                                .font(.caption2.weight(.bold))
+                            Text("检测到锁屏 · 点此一键免密解锁")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.92), in: Capsule())
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                    }
+                    .padding(.top, 4)
+                }
+
                 if let toastMessage {
                     Text(toastMessage)
                         .font(.caption.weight(.medium))
@@ -174,7 +288,7 @@ struct StreamView: View {
 
                 Spacer()
 
-                // Bottom floating touch mode + virtual modifier / shortcut bar
+                // Bottom floating touch mode + virtual modifier / macro bar
                 VStack(spacing: 8) {
                     bottomControlPill
                     if showKeyboardBar {
@@ -185,7 +299,7 @@ struct StreamView: View {
             }
         }
         .statusBarHidden(!showHUD)
-        .task(id: streamConfigKey) {
+        .task(id: streamRetryToken) {
             startLiveStream()
         }
         .task {
@@ -201,34 +315,52 @@ struct StreamView: View {
             ControlCenterSheet(
                 hostName: peer.hostname,
                 hostOS: peer.os,
-                linkBadge: peer.linkBadgeText,
+                peerEndpointId: peer.endpoint_id,
+                linkBadge: liveLinkBadgeText,
+                isCoreEngine: streamStatus?.isCoreEngine ?? false,
                 sidecarBaseURL: tunnel.sidecarBaseURL,
-                trustToken: trustToken,
+                trustToken: config.trustToken,
                 options: $options,
                 onDisconnect: onDisconnect,
                 onSendShortcut: { name in
                     sendShortcut(name, label: name.uppercased())
+                },
+                onRequestStreamRestart: {
+                    streamRetryToken += 1
                 }
+            )
+        }
+        .sheet(isPresented: $showTerminal) {
+            TerminalView(
+                hostName: peer.hostname,
+                hostOS: peer.os,
+                baseURL: tunnel.sidecarBaseURL,
+                trustToken: config.trustToken
             )
         }
         .sheet(isPresented: $showFiles) {
             FileTransferSheet(
                 hostName: peer.hostname,
                 baseURL: tunnel.sidecarBaseURL,
-                trustToken: trustToken
+                trustToken: config.trustToken
             )
         }
         .sheet(isPresented: $showClipboard) {
             ClipboardSyncSheet(
                 hostName: peer.hostname,
                 baseURL: tunnel.sidecarBaseURL,
-                trustToken: trustToken
+                trustToken: config.trustToken
             )
+        }
+        .sheet(isPresented: $showMacroManager) {
+            MacroManagerSheet(macros: $customMacros)
         }
     }
 
+    // MARK: - Top Overlay HUD
+
     private var topOverlayBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 onDisconnect()
             } label: {
@@ -239,21 +371,35 @@ struct StreamView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Text(peer.hostname)
                         .font(.caption.weight(.semibold))
-                    Text(peer.linkBadgeText)
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 6)
+                        .lineLimit(1)
+
+                    if let engineLabel = streamStatus?.engineBadgeLabel, !engineLabel.isEmpty {
+                        Text(engineLabel)
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                (streamStatus?.isCoreEngine == true ? Color.indigo : Color.gray).opacity(0.9),
+                                in: Capsule()
+                            )
+                    }
+
+                    Text(liveLinkBadgeText)
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(peer.linkBadgeColor.opacity(0.85), in: Capsule())
+                        .background(liveLinkBadgeColor.opacity(0.85), in: Capsule())
                 }
                 Text(hudTelemetryText)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.72))
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if currentZoom > 1.02 {
                 Button {
@@ -262,10 +408,19 @@ struct StreamView: View {
                 } label: {
                     Text(String(format: "%.1f×", currentZoom))
                         .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.16), in: Capsule())
                 }
+            }
+
+            Button {
+                showTerminal = true
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Color.green.opacity(0.28), in: Circle())
             }
 
             Button {
@@ -273,7 +428,7 @@ struct StreamView: View {
             } label: {
                 Image(systemName: "folder")
                     .font(.caption.weight(.semibold))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(.white.opacity(0.12), in: Circle())
             }
 
@@ -282,7 +437,7 @@ struct StreamView: View {
             } label: {
                 Image(systemName: "doc.on.clipboard")
                     .font(.caption.weight(.semibold))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(.white.opacity(0.12), in: Circle())
             }
 
@@ -291,7 +446,7 @@ struct StreamView: View {
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.caption.weight(.semibold))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(Color.accentColor.opacity(0.85), in: Circle())
             }
 
@@ -300,13 +455,13 @@ struct StreamView: View {
             } label: {
                 Image(systemName: "chevron.up")
                     .font(.caption2.weight(.bold))
-                    .frame(width: 26, height: 26)
+                    .frame(width: 24, height: 24)
                     .background(.white.opacity(0.1), in: Circle())
             }
         }
         .foregroundColor(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
             Capsule()
@@ -320,13 +475,14 @@ struct StreamView: View {
                 )
         )
         .shadow(color: .black.opacity(0.32), radius: 16, y: 6)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.top, 6)
     }
 
+    // MARK: - Bottom Control Pill & Coder Macro Shortcut Bar
+
     private var bottomControlPill: some View {
         HStack(spacing: 8) {
-            // Primary clickable Keyboard toggle (opens native iOS keyboard + shortcut tray)
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     let next = !(showKeyboardBar || systemKeyboardActive)
@@ -351,7 +507,6 @@ struct StreamView: View {
                 )
             }
 
-            // Optional switch between Direct Touch (default) and Trackpad Mouse
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     if options.touchMode == .directTouch {
@@ -421,7 +576,7 @@ struct StreamView: View {
                 Button {
                     systemKeyboardActive.toggle()
                 } label: {
-                    Label(systemKeyboardActive ? "收起系统键盘" : "系统键盘", systemImage: "keyboard.chevron.compact.down")
+                    Label(systemKeyboardActive ? "收起键盘" : "系统键盘", systemImage: "keyboard.chevron.compact.down")
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 10)
@@ -438,7 +593,7 @@ struct StreamView: View {
 
                 stickyModButton("Ctrl", active: $stickyCtrl)
                 stickyModButton("Alt", active: $stickyAlt)
-                stickyModButton("Win", active: $stickyWin)
+                stickyModButton(peer.isMacOS ? "Cmd" : "Win", active: $stickyWin)
 
                 Divider()
                     .frame(height: 18)
@@ -446,10 +601,39 @@ struct StreamView: View {
 
                 shortcutChip("Esc", key: "esc")
                 shortcutChip("Tab", key: "tab")
+                rawKeyChip("←", vk: 0x25)
+                rawKeyChip("↑", vk: 0x26)
+                rawKeyChip("↓", vk: 0x28)
+                rawKeyChip("→", vk: 0x27)
                 shortcutChip("Del", key: "del")
-                shortcutChip("复制", key: "copy")
-                shortcutChip("粘贴", key: "paste")
-                shortcutChip("任务管理器", key: "taskmgr")
+
+                Divider()
+                    .frame(height: 18)
+                    .background(.white.opacity(0.25))
+
+                ForEach(customMacros) { macro in
+                    Button {
+                        sendCustomMacro(macro)
+                    } label: {
+                        Text(macro.label)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.indigo.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+
+                Button {
+                    showMacroManager = true
+                } label: {
+                    Label("宏", systemImage: "plus.circle")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -477,7 +661,7 @@ struct StreamView: View {
             Text(title)
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.white)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(
                     active.wrappedValue ? Color.accentColor : Color.white.opacity(0.16),
@@ -493,7 +677,24 @@ struct StreamView: View {
             Text(title)
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.white)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    private func rawKeyChip(_ title: String, vk: Int16) -> some View {
+        Button {
+            let mods = activeStickyMask()
+            RustCoreBridge.sendStreamInput([
+                .keyboard(vk: vk, down: true, modifiers: mods),
+                .keyboard(vk: vk, down: false, modifiers: 0),
+            ])
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
@@ -505,8 +706,7 @@ struct StreamView: View {
         let codec = streamStatus?.codec ?? (options.chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 4:2:0")
         if let fps = streamStatus?.live_fps, fps > 0.5 {
             let mbps = streamStatus?.bitrate_mbps ?? 0
-            let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
-            return String(format: "%d×%d · %.0f fps · %.1f Mbps · %dms · %@", w, h, fps, mbps, rtt, codec)
+            return String(format: "%d×%d · %.0f fps · %.1f Mbps · %@", w, h, fps, mbps, codec)
         }
         return "\(w)×\(h) · \(options.fps)Hz · \(codec)"
     }
@@ -528,6 +728,13 @@ struct StreamView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
+                    Button("打开终端") {
+                        showTerminal = true
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.green)
+                    .controlSize(.small)
+
                     Button("返回") {
                         onDisconnect()
                     }
@@ -538,10 +745,10 @@ struct StreamView: View {
             } else {
                 ProgressView()
                     .tint(.white)
-                Text(streamStatus?.status_text ?? "正在建立视频流...")
+                Text(streamStatus?.status_text ?? "正在建立 FastDesk Core 视频流...")
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(.white.opacity(0.9))
-                Text("\(peer.hostname) · \(peer.linkBadgeText)")
+                Text("\(peer.hostname) · \(liveLinkBadgeText)")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.6))
             }
@@ -556,14 +763,16 @@ struct StreamView: View {
         .padding(.horizontal, 32)
     }
 
+    // MARK: - Native FastDesk Core Stream Launch (with automatic Apollo fallback)
+
     private func startLiveStream() {
-        let req = StreamStartRequestModel(
+        let fallbackMoonlight = StreamStartRequestModel(
             host_ip: "127.0.0.1",
             media_http_port: tunnel.local_media_http_port,
             media_https_port: tunnel.local_media_https_port,
             rtsp_port: tunnel.local_rtsp_port,
             sidecar_base_url: tunnel.sidecarBaseURL,
-            trust_token: trustToken,
+            trust_token: config.trustToken,
             device_name: UIDevice.current.name,
             storage_dir: RustCoreBridge.identityStorageDir,
             width: UInt32(options.resolutionWidth),
@@ -571,13 +780,83 @@ struct StreamView: View {
             fps: UInt32(options.fps),
             bitrate_kbps: options.bitrateKbps,
             chroma444: options.chroma444,
-            virtual_display: true,
+            virtual_display: options.displayMode.usesVirtualDisplay,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC)
         )
+
+        let effectiveRelay: String? = {
+            let cfgRelay = config.relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cfgRelay.isEmpty { return cfgRelay }
+            let peerRelay = peer.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
+            return peerRelay.isEmpty ? nil : peerRelay
+        }()
+
+        let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedUnlockPw = peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
+
+        let coreReq = CoreStreamStartRequestModel(
+            passphrase: config.passphrase,
+            peer_endpoint_id: peer.endpoint_id,
+            direct_addrs: peer.direct_addrs,
+            relay_url: effectiveRelay,
+            invite_code: trimmedInvite.isEmpty ? nil : trimmedInvite,
+            secret_key_hex: nil,
+            client_name: UIDevice.current.name,
+            client_os: "ios",
+            width: UInt32(options.resolutionWidth),
+            height: UInt32(options.resolutionHeight),
+            fps: UInt32(options.fps),
+            bitrate_kbps: options.bitrateKbps,
+            codec: "hevc",
+            chroma444: options.chroma444,
+            ten_bit: options.chroma444,
+            color_full_range: true,
+            display_mode: options.displayMode.rawValue,
+            virtual_display: options.displayMode.usesVirtualDisplay,
+            privacy_screen: options.privacyScreen,
+            dpi_percent: peer.isWindows ? options.dpiPercent : nil,
+            target_display_id: options.targetDisplayId,
+            vfr_enabled: true,
+            fec_group_size: 4,
+            unlock_password: savedUnlockPw,
+            wire_format: UInt8(FD_WIRE_HVCC_AVCC),
+            fallback_moonlight: fallbackMoonlight
+        )
+
         do {
-            _ = try RustCoreBridge.startStream(req)
+            _ = try RustCoreBridge.coreStartStream(coreReq)
         } catch {
-            flash("启动串流失败: \(error.localizedDescription)")
+            do {
+                _ = try RustCoreBridge.startStream(fallbackMoonlight)
+            } catch {
+                flash("启动串流失败: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func quickUnlockFromHUD() {
+        guard let saved = KeychainPasswordStore.load(for: peer.endpoint_id), !saved.isEmpty else {
+            showControlCenter = true
+            return
+        }
+        let isCore = streamStatus?.isCoreEngine ?? false
+        let baseURL = tunnel.sidecarBaseURL
+        let token = config.trustToken
+        Task {
+            do {
+                if isCore {
+                    try await RustCoreBridge.coreUnlockDesktop(password: saved)
+                } else {
+                    _ = try await RustCoreBridge.sidecarUnlockDesktop(
+                        baseURL: baseURL,
+                        trustToken: token,
+                        password: saved
+                    )
+                }
+                flash("已发送免密解锁指令")
+            } catch {
+                flash("解锁失败: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -585,6 +864,12 @@ struct StreamView: View {
         let evs = applyStickyModifiers(RustCoreBridge.shortcutEvents(name: name))
         RustCoreBridge.sendStreamInput(evs)
         flash("已发送 \(label)")
+    }
+
+    private func sendCustomMacro(_ macro: CustomMacro) {
+        let evs = applyStickyModifiers(macro.toInputEvents(isMacHost: peer.isMacOS))
+        RustCoreBridge.sendStreamInput(evs)
+        flash("已发送 \(macro.label)")
     }
 
     private func activeStickyMask() -> UInt8 {
@@ -613,5 +898,177 @@ struct StreamView: View {
                 withAnimation { toastMessage = nil }
             }
         }
+    }
+}
+
+// MARK: - Editable Custom Macro Manager Sheet
+
+private struct MacroManagerSheet: View {
+    @Binding var macros: [CustomMacro]
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var newLabel: String = ""
+    @State private var useCtrl: Bool = true
+    @State private var useShift: Bool = false
+    @State private var useAlt: Bool = false
+    @State private var useWin: Bool = false
+    @State private var adaptCmdOnMac: Bool = true
+    @State private var selectedKeyIndex: Int = 0
+
+    private let keyChoices: [(name: String, vk: Int16)] = {
+        var list: [(String, Int16)] = []
+        for ascii in UInt8(65)...UInt8(90) {
+            list.append((String(UnicodeScalar(ascii)), Int16(ascii)))
+        }
+        for digit in UInt8(48)...UInt8(57) {
+            list.append((String(UnicodeScalar(digit)), Int16(digit)))
+        }
+        list.append(contentsOf: [
+            ("Tab", 0x09),
+            ("Enter", 0x0D),
+            ("Esc", 0x1B),
+            ("Space", 0x20),
+            ("Backspace", 0x08),
+            ("Del", 0x2E),
+            ("←", 0x25),
+            ("↑", 0x26),
+            ("→", 0x27),
+            ("↓", 0x28),
+            ("F1", 0x70), ("F2", 0x71), ("F3", 0x72), ("F4", 0x73),
+            ("F5", 0x74), ("F6", 0x75), ("F7", 0x76), ("F8", 0x77),
+            ("F9", 0x78), ("F10", 0x79), ("F11", 0x7A), ("F12", 0x7B),
+        ])
+        return list
+    }()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("新建快捷键宏") {
+                    TextField("按钮名称（留空自动生成）", text: $newLabel)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                    HStack(spacing: 8) {
+                        modToggle("Ctrl", isOn: $useCtrl)
+                        modToggle("Shift", isOn: $useShift)
+                        modToggle("Alt", isOn: $useAlt)
+                        modToggle("Win", isOn: $useWin)
+                    }
+                    .padding(.vertical, 2)
+
+                    Picker("主键", selection: $selectedKeyIndex) {
+                        ForEach(0..<keyChoices.count, id: \.self) { idx in
+                            Text(keyChoices[idx].name).tag(idx)
+                        }
+                    }
+
+                    Toggle("连接 macOS 主机时自动将 Ctrl 映射为 Cmd", isOn: $adaptCmdOnMac)
+
+                    Button {
+                        addMacro()
+                    } label: {
+                        Label("添加到快捷栏", systemImage: "plus.circle.fill")
+                    }
+                }
+
+                Section("已保存快捷键（左滑删除）") {
+                    ForEach(macros) { macro in
+                        HStack {
+                            Text(macro.label)
+                                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                            Spacer()
+                            Text(modifierSummary(macro.modifiers))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .onDelete { offsets in
+                        macros.remove(atOffsets: offsets)
+                        MacroStore.save(macros)
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        macros = MacroStore.reset()
+                    } label: {
+                        Label("恢复默认开发者快捷键", systemImage: "arrow.counterclockwise")
+                    }
+                }
+            }
+            .navigationTitle("自定义快捷键宏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func modToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(
+                    isOn.wrappedValue ? Color.accentColor : Color(.tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .foregroundColor(isOn.wrappedValue ? .white : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func addMacro() {
+        let key = keyChoices[selectedKeyIndex]
+        var mask: UInt8 = 0
+        if useShift { mask |= CustomMacro.modShift }
+        if useCtrl { mask |= CustomMacro.modCtrl }
+        if useAlt { mask |= CustomMacro.modAlt }
+        if useWin { mask |= CustomMacro.modMeta }
+
+        let macMask: UInt8?
+        if adaptCmdOnMac && (mask & CustomMacro.modCtrl) != 0 {
+            macMask = (mask & ~CustomMacro.modCtrl) | CustomMacro.modMeta
+        } else {
+            macMask = nil
+        }
+
+        let trimmedLabel = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let autoLabel: String = {
+            var parts: [String] = []
+            if useCtrl { parts.append("Ctrl") }
+            if useShift { parts.append("Shift") }
+            if useAlt { parts.append("Alt") }
+            if useWin { parts.append("Win") }
+            parts.append(key.name)
+            return parts.joined(separator: "+")
+        }()
+
+        let created = CustomMacro(
+            id: UUID().uuidString,
+            label: trimmedLabel.isEmpty ? autoLabel : trimmedLabel,
+            vk: key.vk,
+            modifiers: mask,
+            macModifiers: macMask
+        )
+        macros.append(created)
+        MacroStore.save(macros)
+        newLabel = ""
+    }
+
+    private func modifierSummary(_ mask: UInt8) -> String {
+        var parts: [String] = []
+        if (mask & CustomMacro.modCtrl) != 0 { parts.append("Ctrl") }
+        if (mask & CustomMacro.modShift) != 0 { parts.append("Shift") }
+        if (mask & CustomMacro.modAlt) != 0 { parts.append("Alt") }
+        if (mask & CustomMacro.modMeta) != 0 { parts.append("Win/Cmd") }
+        return parts.isEmpty ? "单键" : parts.joined(separator: "+")
     }
 }

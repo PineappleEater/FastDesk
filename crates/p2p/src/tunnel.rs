@@ -3,7 +3,8 @@ use bytes::Bytes;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use iroh_base::{RelayUrl, TransportAddr};
-use iroh_relay::{RelayConfig, RelayMap};
+use iroh_relay::tls::CaTlsConfig;
+use iroh_relay::{RelayConfig, RelayMap, RelayQuicConfig};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -28,6 +29,61 @@ const KIND_TCP_PROXY: u8 = 0x01;
 const KIND_UDP_JUMBO: u8 = 0x02;
 const AUTH_OK: u8 = 0x01;
 const AUTH_DENY: u8 = 0xFF;
+
+fn insecure_qad_tls_config() -> CaTlsConfig {
+    use rustls::{
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        crypto::CryptoProvider,
+        pki_types::{CertificateDer, ServerName, UnixTime},
+        DigitallySignedStruct, Error as RustlsError, SignatureScheme,
+    };
+
+    #[derive(Debug)]
+    struct QadSkipVerify {
+        provider: Arc<CryptoProvider>,
+    }
+
+    impl ServerCertVerifier for QadSkipVerify {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, RustlsError> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, RustlsError> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, RustlsError> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    CaTlsConfig::custom_server_cert_verifier(Arc::new(|provider| {
+        Ok(Arc::new(QadSkipVerify { provider }))
+    }))
+}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -185,8 +241,8 @@ impl P2pNode {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let (relay_mode, custom_relay_url) = if opts.direct_only {
-            (RelayMode::Disabled, None)
+        let (relay_mode, custom_relay_url, use_insecure_relay_tls) = if opts.direct_only {
+            (RelayMode::Disabled, None, false)
         } else if let Some(raw_url) = opts
             .relay_url
             .as_deref()
@@ -196,19 +252,27 @@ impl P2pNode {
             let parsed: RelayUrl = raw_url
                 .parse()
                 .map_err(|e| format!("invalid relay url {raw_url}: {e}"))?;
-            let mut rcfg = RelayConfig::new(parsed.clone(), None);
+            let host_is_ip = parsed
+                .host_str()
+                .map(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().is_ok())
+                .unwrap_or(false);
+            let insecure = opts.insecure_relay_tls
+                || raw_url.to_ascii_lowercase().starts_with("http://")
+                || host_is_ip;
+            let mut rcfg = RelayConfig::new(parsed.clone(), Some(RelayQuicConfig::default()));
             if let Some(ref code) = clean_invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
-            (RelayMode::Custom(rmap), Some(parsed))
+            (RelayMode::Custom(rmap), Some(parsed), insecure)
         } else {
-            (RelayMode::Default, None)
+            (RelayMode::Default, None, false)
         };
 
         // Bypass active VPN/TUN route hijacking (e.g. CorpLink utun5 / MihomoTun) by:
-        // 1. Binding iroh's IPv4 UDP transport directly to the active physical NIC's IPv4 address.
-        // 2. Starting a local authenticated HTTP CONNECT bypass proxy so iroh-relay HTTPS/WebSocket
+        // 1. Probing STUN over the physical NIC before iroh binds so external WAN IP:port is known immediately.
+        // 2. Binding iroh's IPv4 UDP transport directly to the active physical NIC's IPv4 address.
+        // 3. Starting a local authenticated HTTP CONNECT bypass proxy so iroh-relay HTTPS/WebSocket
         //    connections & net_report latency probes ALSO bypass VPN/Clash TUN (e.g. 350ms -> 36-80ms)!
         let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
         let mut bound_physical_nic = None;
@@ -219,6 +283,34 @@ impl P2pNode {
             .and_then(|u| u.host_str())
             .map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1")
             .unwrap_or(false);
+        let stun_res = if !relay_is_loopback && !opts.ephemeral_key {
+            let (stun_ip, stun_nic) = if bypass.vpn_active {
+                if let Some(ref primary) = bypass.primary_nic {
+                    (primary.ip, Some(primary))
+                } else {
+                    (Ipv4Addr::UNSPECIFIED, None)
+                }
+            } else {
+                (Ipv4Addr::UNSPECIFIED, None)
+            };
+            let res = crate::stun::probe_stun_for_bind(stun_ip, stun_nic).await;
+            if let Some(ref r) = res {
+                tracing::info!(
+                    local_port = r.local_port,
+                    external_addr = ?r.external_addr,
+                    public_ip = ?r.public_ip,
+                    is_symmetric = r.is_symmetric,
+                    vpn_active = bypass.vpn_active,
+                    "STUN pre-bind probe complete"
+                );
+            }
+            res
+        } else {
+            None
+        };
+        let prebind_port = stun_res.as_ref().map(|r| r.local_port).unwrap_or(0);
+        let prebind_ext_addr = stun_res.as_ref().and_then(|r| r.external_addr);
+
         let relay_proxy = if bypass.vpn_active && !opts.direct_only && !relay_is_loopback {
             if let Some(ref primary) = bypass.primary_nic {
                 crate::relay_proxy::start_physical_bypass_proxy(primary.clone()).await
@@ -236,6 +328,9 @@ impl P2pNode {
                 .alpns(vec![TUNNEL_ALPN.to_vec(), CORE_ALPN.to_vec()])
                 .relay_mode(relay_mode.clone())
                 .transport_config(make_transport_cfg());
+            if use_insecure_relay_tls {
+                b = b.ca_tls_config(insecure_qad_tls_config());
+            }
             if let Some(ref pu) = relay_proxy_url {
                 b = b.proxy_url(pu.clone());
             }
@@ -244,64 +339,77 @@ impl P2pNode {
 
         let endpoint = if bypass.vpn_active {
             if let Some(ref primary) = bypass.primary_nic {
-                let mut configured_primary = false;
-                let mut builder = match make_default_builder()
-                    .clear_ip_transports()
-                    .bind_addr_with_opts(
-                        (primary.ip, 0u16),
-                        iroh::endpoint::BindOpts::default()
-                            .set_prefix_len(0)
-                            .set_is_default_route(true)
-                            .set_is_required(true),
-                    ) {
-                    Ok(b) => {
-                        configured_primary = true;
-                        b
-                    }
-                    Err(_) => make_default_builder(),
-                };
+                let build_vpn_bypass = |v4_port: u16, ext_addr: Option<std::net::SocketAddrV4>| {
+                    let mut configured_primary = false;
+                    let mut builder = match make_default_builder()
+                        .clear_ip_transports()
+                        .bind_addr_with_opts(
+                            (primary.ip, v4_port),
+                            iroh::endpoint::BindOpts::default()
+                                .set_prefix_len(0)
+                                .set_is_default_route(true)
+                                .set_is_required(true),
+                        ) {
+                        Ok(mut b) => {
+                            configured_primary = true;
+                            if let Some(ext) = ext_addr {
+                                b = b.external_addr(SocketAddr::V4(ext));
+                            }
+                            b
+                        }
+                        Err(_) => make_default_builder(),
+                    };
 
-                if configured_primary {
-                    for sec in bypass.all_nics.iter().filter(|n| n.ip != primary.ip) {
-                        if sec.prefix_len > 0 && sec.prefix_len <= 32 {
-                            match builder.bind_addr_with_opts(
-                                (sec.ip, 0u16),
-                                iroh::endpoint::BindOpts::default()
-                                    .set_prefix_len(sec.prefix_len)
-                                    .set_is_default_route(false)
-                                    .set_is_required(false),
-                            ) {
-                                Ok(b2) => builder = b2,
-                                Err(_) => {
-                                    // Rebuild clean primary-only builder if secondary failed
-                                    builder = make_default_builder()
-                                        .clear_ip_transports()
-                                        .bind_addr_with_opts(
-                                            (primary.ip, 0u16),
-                                            iroh::endpoint::BindOpts::default()
-                                                .set_prefix_len(0)
-                                                .set_is_default_route(true)
-                                                .set_is_required(true),
-                                        )
-                                        .unwrap_or_else(|_| {
-                                            configured_primary = false;
-                                            make_default_builder()
-                                        });
-                                    break;
+                    if configured_primary {
+                        for sec in bypass.all_nics.iter().filter(|n| n.ip != primary.ip) {
+                            if sec.prefix_len > 0 && sec.prefix_len <= 32 {
+                                match builder.bind_addr_with_opts(
+                                    (sec.ip, 0u16),
+                                    iroh::endpoint::BindOpts::default()
+                                        .set_prefix_len(sec.prefix_len)
+                                        .set_is_default_route(false)
+                                        .set_is_required(false),
+                                ) {
+                                    Ok(b2) => builder = b2,
+                                    Err(_) => {
+                                        builder = make_default_builder()
+                                            .clear_ip_transports()
+                                            .bind_addr_with_opts(
+                                                (primary.ip, v4_port),
+                                                iroh::endpoint::BindOpts::default()
+                                                    .set_prefix_len(0)
+                                                    .set_is_default_route(true)
+                                                    .set_is_required(true),
+                                            )
+                                            .map(|mut b| {
+                                                if let Some(ext) = ext_addr {
+                                                    b = b.external_addr(SocketAddr::V4(ext));
+                                                }
+                                                b
+                                            })
+                                            .unwrap_or_else(|_| {
+                                                configured_primary = false;
+                                                make_default_builder()
+                                            });
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
-                }
+                    (builder, configured_primary)
+                };
 
-                match builder.bind().await {
+                let (b1, ok1) = build_vpn_bypass(prebind_port, prebind_ext_addr);
+                match b1.bind().await {
                     Ok(ep) => {
-                        if configured_primary {
+                        if ok1 {
                             bound_physical_nic = Some(primary.friendly_name.clone());
                             bound_physical_ip = Some(primary.ip);
                             tracing::info!(
                                 nic = %primary.friendly_name,
                                 ip = %primary.ip,
+                                port = prebind_port,
                                 vpn = ?bypass.vpn_ifaces,
                                 "iroh bound to physical NIC to bypass VPN hijack"
                             );
@@ -312,13 +420,28 @@ impl P2pNode {
                         tracing::warn!(
                             nic = %primary.friendly_name,
                             ip = %primary.ip,
+                            port = prebind_port,
                             error = %e,
-                            "physical NIC iroh bind failed; falling back to default 0.0.0.0"
+                            "physical NIC iroh bind failed; retrying ephemeral physical bind"
                         );
-                        make_default_builder()
-                            .bind()
-                            .await
-                            .map_err(|e2| format!("iroh endpoint bind: {e2:#}"))?
+                        let (b2, ok2) = if prebind_port != 0 {
+                            build_vpn_bypass(0, None)
+                        } else {
+                            (make_default_builder(), false)
+                        };
+                        match b2.bind().await {
+                            Ok(ep) => {
+                                if ok2 {
+                                    bound_physical_nic = Some(primary.friendly_name.clone());
+                                    bound_physical_ip = Some(primary.ip);
+                                }
+                                ep
+                            }
+                            Err(_) => make_default_builder()
+                                .bind()
+                                .await
+                                .map_err(|e2| format!("iroh endpoint bind: {e2:#}"))?,
+                        }
                     }
                 }
             } else {
@@ -326,6 +449,47 @@ impl P2pNode {
                     .bind()
                     .await
                     .map_err(|e| format!("iroh endpoint bind: {e:#}"))?
+            }
+        } else if prebind_port != 0 {
+            let b = make_default_builder().clear_ip_transports();
+            let b_res = b
+                .bind_addr_with_opts(
+                    (Ipv4Addr::UNSPECIFIED, prebind_port),
+                    iroh::endpoint::BindOpts::default()
+                        .set_prefix_len(0)
+                        .set_is_default_route(true)
+                        .set_is_required(true),
+                )
+                .and_then(|b2| {
+                    b2.bind_addr_with_opts(
+                        (std::net::Ipv6Addr::UNSPECIFIED, 0u16),
+                        iroh::endpoint::BindOpts::default().set_is_required(false),
+                    )
+                });
+            match b_res {
+                Ok(mut configured) => {
+                    if let Some(ext) = prebind_ext_addr {
+                        configured = configured.external_addr(SocketAddr::V4(ext));
+                    }
+                    match configured.bind().await {
+                        Ok(ep) => ep,
+                        Err(e) => {
+                            tracing::warn!(
+                                port = prebind_port,
+                                error = %e,
+                                "STUN pre-bind port reuse failed; falling back to ephemeral port"
+                            );
+                            make_default_builder()
+                                .bind()
+                                .await
+                                .map_err(|e2| format!("iroh endpoint bind: {e2:#}"))?
+                        }
+                    }
+                }
+                Err(_) => make_default_builder()
+                    .bind()
+                    .await
+                    .map_err(|e| format!("iroh endpoint bind: {e:#}"))?,
             }
         } else {
             make_default_builder()
@@ -419,6 +583,14 @@ impl P2pNode {
         self.endpoint
             .addr()
             .ip_addrs()
+            .filter(|sa| match sa.ip() {
+                IpAddr::V4(v4) => {
+                    let o = v4.octets();
+                    // Exclude Clash/Mihomo fake-IP (198.18.0.0/15) and unspecified addresses
+                    !v4.is_unspecified() && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                }
+                IpAddr::V6(v6) => !v6.is_unspecified(),
+            })
             .map(|a| a.to_string())
             .collect()
     }
@@ -438,6 +610,11 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     let Some(req_line) = lines.next() else {
         return buf.to_vec();
     };
+    let header_lines: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+    let is_ws_upgrade = header_lines.iter().any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.starts_with("upgrade:") && lower.contains("websocket")
+    });
     let mut rebuilt = String::with_capacity(buf.len() + 160);
     rebuilt.push_str(req_line);
     rebuilt.push_str("\r\n");
@@ -447,12 +624,13 @@ pub fn inject_sidecar_auth_headers(buf: &[u8], trust_token: &str) -> Vec<u8> {
     rebuilt.push_str("X-FastDesk-Token: ");
     rebuilt.push_str(trust_token);
     rebuilt.push_str("\r\n");
-    rebuilt.push_str("Connection: close\r\n");
+    if is_ws_upgrade {
+        rebuilt.push_str("Connection: Upgrade\r\n");
+    } else {
+        rebuilt.push_str("Connection: close\r\n");
+    }
 
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
+    for line in header_lines {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("authorization:")
             || lower.starts_with("x-fastdesk-token:")
@@ -1133,8 +1311,8 @@ impl P2pNode {
 
         let mut status = inspect_connection_path(&conn);
         let settle_ticks = match dial_mode {
-            TunnelDialMode::DirectPreferred => 6,
-            TunnelDialMode::Auto => 5,
+            TunnelDialMode::DirectPreferred => 16,
+            TunnelDialMode::Auto => 12,
             TunnelDialMode::RelayOnly => 0,
         };
         if settle_ticks > 0 && status.is_relay {
@@ -1508,8 +1686,8 @@ impl TunnelBridge {
         // Keep this short (<=360ms): iroh continues seamless Relay->Direct promotion in background.
         let mut status = inspect_connection_path(&conn);
         let settle_ticks = match dial_mode {
-            TunnelDialMode::DirectPreferred => 6,
-            TunnelDialMode::Auto => 5,
+            TunnelDialMode::DirectPreferred => 16,
+            TunnelDialMode::Auto => 12,
             TunnelDialMode::RelayOnly => 0,
         };
         if settle_ticks > 0 && status.is_relay {
@@ -2012,6 +2190,18 @@ mod tests {
         assert!(text.contains("Connection: close\r\n"));
         assert!(!text.contains("keep-alive"));
         assert!(text.ends_with("\r\n\r\nhello"));
+    }
+
+    #[test]
+    fn http_header_injection_preserves_websocket_upgrade() {
+        let raw = b"GET /v1/terminal/sessions/term-1/ws HTTP/1.1\r\nHost: 127.0.0.1:27995\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        let out = inject_sidecar_auth_headers(raw, "REAL-LOCAL-SECRET");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Authorization: Bearer REAL-LOCAL-SECRET\r\n"));
+        assert!(text.contains("X-FastDesk-Token: REAL-LOCAL-SECRET\r\n"));
+        assert!(text.contains("Connection: Upgrade\r\n"));
+        assert!(text.contains("Upgrade: websocket\r\n"));
+        assert!(!text.contains("Connection: close"));
     }
 
     #[test]

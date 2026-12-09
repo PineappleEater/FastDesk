@@ -40,10 +40,40 @@ pub struct DiscoveredPeer {
     pub media_ready: Option<bool>,
     #[serde(default)]
     pub media_engine: String,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
     pub updated_at: u64,
     pub online: bool,
     pub link_mode: String,
     pub rtt_ms: Option<u32>,
+}
+
+pub fn peer_from_announcement(
+    ann: DeviceAnnouncement,
+    updated_at: u64,
+    online: bool,
+) -> DiscoveredPeer {
+    let relay_str = ann.relay_url.unwrap_or_default();
+    let link_mode = classify_announced_link(&ann.direct_addrs, &relay_str, online);
+    DiscoveredPeer {
+        device_id: ann.device_id,
+        hostname: ann.hostname,
+        os: ann.os,
+        endpoint_id: ann.endpoint_id,
+        direct_addrs: ann.direct_addrs,
+        relay_url: relay_str,
+        media_port: ann.media_port,
+        sidecar_port: ann.sidecar_port,
+        codec_summary: ann.codec_summary,
+        ssh_user: ann.ssh_user.unwrap_or_default(),
+        media_ready: ann.media_ready,
+        media_engine: ann.media_engine,
+        mac_addrs: ann.mac_addrs,
+        updated_at,
+        online,
+        link_mode,
+        rtt_ms: None,
+    }
 }
 
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -184,26 +214,7 @@ pub async fn fetch_peers(
             continue;
         };
         let online = rec.updated_at == 0 || now.saturating_sub(rec.updated_at) <= 180;
-        let relay_str = ann.relay_url.unwrap_or_default();
-        let link_mode = classify_announced_link(&ann.direct_addrs, &relay_str, online);
-        out.push(DiscoveredPeer {
-            device_id: ann.device_id,
-            hostname: ann.hostname,
-            os: ann.os,
-            endpoint_id: ann.endpoint_id,
-            direct_addrs: ann.direct_addrs,
-            relay_url: relay_str,
-            media_port: ann.media_port,
-            sidecar_port: ann.sidecar_port,
-            codec_summary: ann.codec_summary,
-            ssh_user: ann.ssh_user.unwrap_or_default(),
-            media_ready: ann.media_ready,
-            media_engine: ann.media_engine,
-            updated_at: rec.updated_at,
-            online,
-            link_mode,
-            rtt_ms: None,
-        });
+        out.push(peer_from_announcement(ann, rec.updated_at, online));
     }
 
     out.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname)));

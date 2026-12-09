@@ -376,6 +376,33 @@ pub async fn send_system_action(
     Ok(())
 }
 
+pub async fn send_wol(ip: &str, sidecar_port: u16, mac_addrs: &[String]) -> Result<usize, String> {
+    if mac_addrs.is_empty() {
+        return Ok(0);
+    }
+    let token = load_trust_token_or_placeholder();
+    let client = build_http(3)?;
+    let url = sidecar_url(ip, sidecar_port, "/v1/wol");
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .header("X-FastDesk-Token", &token)
+        .json(&json!({ "mac_addrs": mac_addrs }))
+        .send()
+        .await
+        .map_err(|e| format!("代理节点唤醒请求失败: {e}"))?;
+    let ok = resp.status().is_success();
+    let val = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+    if !ok {
+        let msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("代理节点唤醒失败");
+        return Err(msg.to_string());
+    }
+    Ok(val.get("sent").and_then(|v| v.as_u64()).unwrap_or(0) as usize)
+}
+
 pub async fn unlock_remote_desktop(
     ip: &str,
     sidecar_port: u16,

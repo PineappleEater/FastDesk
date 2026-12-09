@@ -102,33 +102,11 @@ impl WorkspaceKeys {
     ) -> Result<String, String> {
         let plaintext =
             serde_json::to_vec(ann).map_err(|e| format!("serialize announcement: {e}"))?;
-        let cipher = ChaCha20Poly1305::new((&self.meta_key).into());
-        let nonce = Nonce::from_slice(nonce_bytes);
-        let ciphertext = cipher
-            .encrypt(nonce, plaintext.as_ref())
-            .map_err(|_| "chacha20poly1305 encrypt failed".to_string())?;
-
-        let mut combined = Vec::with_capacity(12 + ciphertext.len());
-        combined.extend_from_slice(nonce_bytes);
-        combined.extend_from_slice(&ciphertext);
-        Ok(STANDARD.encode(combined))
+        encrypt_raw_with_nonce(&self.meta_key, &plaintext, nonce_bytes)
     }
 
     pub fn decrypt_announcement(&self, ciphertext_b64: &str) -> Result<DeviceAnnouncement, String> {
-        let raw = STANDARD
-            .decode(ciphertext_b64.trim())
-            .map_err(|e| format!("base64 decode ciphertext: {e}"))?;
-        if raw.len() < 12 + 16 {
-            return Err("ciphertext too short".into());
-        }
-        let (nonce_slice, ct) = raw.split_at(12);
-        let cipher = ChaCha20Poly1305::new((&self.meta_key).into());
-        let nonce = Nonce::from_slice(nonce_slice);
-        let plaintext = cipher
-            .decrypt(nonce, ct)
-            .map_err(|_| "decryption failed: wrong workspace key or tampered payload".to_string())?;
-        serde_json::from_slice::<DeviceAnnouncement>(&plaintext)
-            .map_err(|e| format!("parse announcement json: {e}"))
+        decrypt_announcement_json(&self.meta_key, ciphertext_b64)
     }
 
     pub fn build_tunnel_auth_frame(
@@ -177,6 +155,60 @@ pub struct DeviceAnnouncement {
     pub media_ready: Option<bool>,
     #[serde(default)]
     pub media_engine: String,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
+}
+
+pub fn derive_workspace_keys(passphrase: &str) -> Result<WorkspaceKeys, String> {
+    WorkspaceKeys::from_passphrase(passphrase)
+}
+
+fn encrypt_raw_with_nonce(
+    meta_key: &[u8; 32],
+    plaintext: &[u8],
+    nonce_bytes: &[u8; 12],
+) -> Result<String, String> {
+    let cipher = ChaCha20Poly1305::new(meta_key.into());
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|_| "chacha20poly1305 encrypt failed".to_string())?;
+
+    let mut combined = Vec::with_capacity(12 + ciphertext.len());
+    combined.extend_from_slice(nonce_bytes);
+    combined.extend_from_slice(&ciphertext);
+    Ok(STANDARD.encode(combined))
+}
+
+pub fn encrypt_announcement_json(
+    meta_key: &[u8; 32],
+    ann: &DeviceAnnouncement,
+) -> Result<String, String> {
+    let plaintext =
+        serde_json::to_vec(ann).map_err(|e| format!("serialize announcement: {e}"))?;
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+    encrypt_raw_with_nonce(meta_key, &plaintext, &nonce)
+}
+
+pub fn decrypt_announcement_json(
+    meta_key: &[u8; 32],
+    ciphertext_b64: &str,
+) -> Result<DeviceAnnouncement, String> {
+    let raw = STANDARD
+        .decode(ciphertext_b64.trim())
+        .map_err(|e| format!("base64 decode ciphertext: {e}"))?;
+    if raw.len() < 12 + 16 {
+        return Err("ciphertext too short".into());
+    }
+    let (nonce_slice, ct) = raw.split_at(12);
+    let cipher = ChaCha20Poly1305::new(meta_key.into());
+    let nonce = Nonce::from_slice(nonce_slice);
+    let plaintext = cipher
+        .decrypt(nonce, ct)
+        .map_err(|_| "decryption failed: wrong workspace key or tampered payload".to_string())?;
+    serde_json::from_slice::<DeviceAnnouncement>(&plaintext)
+        .map_err(|e| format!("parse announcement json: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

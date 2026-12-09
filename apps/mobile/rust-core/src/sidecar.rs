@@ -4,6 +4,20 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+fn default_true() -> bool {
+    true
+}
+
+fn build_sidecar_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("create sidecar http client: {e}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PreviewResponse {
@@ -392,4 +406,408 @@ pub async fn set_display_scale(
 pub fn parse_display_scale_value(val: &Value) -> Result<DisplayScaleResponse, String> {
     serde_json::from_value::<DisplayScaleResponse>(val.clone())
         .map_err(|e| format!("invalid DisplayScaleResponse: {e}"))
+}
+
+/* =========================================================================
+ * Sidecar v0.3.0: Shared Terminal, Unicode Input, Win11 Unlock & Remote WoL
+ * ========================================================================= */
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TerminalSessionInfo {
+    #[serde(alias = "session_id")]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
+    #[serde(default)]
+    pub alive: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default, alias = "created_at")]
+    pub created_at_ms: u64,
+    #[serde(default, alias = "last_activity_at")]
+    pub last_activity_ms: u64,
+    #[serde(default)]
+    pub attached_clients: usize,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TerminalListResponse {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub host_os: String,
+    #[serde(default)]
+    pub default_shell: String,
+    #[serde(default)]
+    pub available_shells: Vec<String>,
+    #[serde(default)]
+    pub sessions: Vec<TerminalSessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TerminalCreateResponse {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub session: TerminalSessionInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TerminalOutputResponse {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub data: String,
+    #[serde(default)]
+    pub data_b64: String,
+    #[serde(default)]
+    pub data_base64: String,
+    #[serde(default)]
+    pub next_offset: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub alive: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnlockDesktopResponse {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
+fn build_terminal_session_url(
+    base: &str,
+    session_id: &str,
+    suffix: Option<&str>,
+) -> Result<String, String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Err("terminal session_id cannot be empty".into());
+    }
+    let mut url = url::Url::parse(base).map_err(|e| format!("invalid sidecar base_url: {e}"))?;
+    {
+        let mut segs = url
+            .path_segments_mut()
+            .map_err(|_| "sidecar base_url cannot be a base".to_string())?;
+        segs.pop_if_empty();
+        segs.push("v1");
+        segs.push("terminal");
+        segs.push("sessions");
+        segs.push(sid);
+        if let Some(sub) = suffix {
+            segs.push(sub);
+        }
+    }
+    Ok(url.to_string())
+}
+
+fn extract_sidecar_error(status: reqwest::StatusCode, body: &str, endpoint: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+            return format!("sidecar {endpoint} ({status}): {msg}");
+        }
+    }
+    format!("sidecar {endpoint} ({status}): {body}")
+}
+
+/// `GET /v1/terminal/sessions`
+pub async fn terminal_list_sessions(
+    base_url: &str,
+    trust_token: &str,
+) -> Result<TerminalListResponse, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(8)?;
+    let url = format!("{base}/v1/terminal/sessions");
+    let resp = apply_bearer(client.get(&url), trust_token)
+        .send()
+        .await
+        .map_err(|e| format!("GET /v1/terminal/sessions failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &text, "/v1/terminal/sessions"));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("parse /v1/terminal/sessions json: {e}"))?;
+    if val.is_array() {
+        let sessions: Vec<TerminalSessionInfo> = serde_json::from_value(val)
+            .map_err(|e| format!("parse terminal sessions array: {e}"))?;
+        return Ok(TerminalListResponse {
+            ok: true,
+            host_os: String::new(),
+            default_shell: String::new(),
+            available_shells: Vec::new(),
+            sessions,
+        });
+    }
+    serde_json::from_value::<TerminalListResponse>(val)
+        .map_err(|e| format!("parse TerminalListResponse: {e}"))
+}
+
+/// `POST /v1/terminal/sessions`
+pub async fn terminal_create_session(
+    base_url: &str,
+    trust_token: &str,
+    shell: Option<&str>,
+    title: Option<&str>,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalCreateResponse, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(10)?;
+    let url = format!("{base}/v1/terminal/sessions");
+    let eff_cols = if cols == 0 { 80 } else { cols.max(20) };
+    let eff_rows = if rows == 0 { 24 } else { rows.max(5) };
+    let mut body = serde_json::Map::new();
+    if let Some(sh) = shell.map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert("shell".into(), Value::String(sh.to_string()));
+    }
+    if let Some(ti) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert("title".into(), Value::String(ti.to_string()));
+    }
+    body.insert("cols".into(), json!(eff_cols));
+    body.insert("rows".into(), json!(eff_rows));
+
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&Value::Object(body))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/terminal/sessions failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(
+            status,
+            &text,
+            "POST /v1/terminal/sessions",
+        ));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("parse POST /v1/terminal/sessions json: {e}"))?;
+    let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let session: TerminalSessionInfo = if let Some(nested) = val.get("session") {
+        serde_json::from_value(nested.clone())
+            .map_err(|e| format!("parse nested terminal session: {e}"))?
+    } else {
+        serde_json::from_value(val)
+            .map_err(|e| format!("parse flattened terminal session: {e}"))?
+    };
+    Ok(TerminalCreateResponse { ok, session })
+}
+
+/// `POST /v1/terminal/sessions/{id}/input`
+pub async fn terminal_send_input(
+    base_url: &str,
+    trust_token: &str,
+    session_id: &str,
+    data: &str,
+) -> Result<Value, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(8)?;
+    let url = build_terminal_session_url(&base, session_id, Some("input"))?;
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&json!({ "data": data }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/terminal/sessions/{{id}}/input failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &text, "/v1/terminal/sessions/input"));
+    }
+    Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+/// `POST /v1/terminal/sessions/{id}/resize`
+pub async fn terminal_resize(
+    base_url: &str,
+    trust_token: &str,
+    session_id: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<Value, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(6)?;
+    let url = build_terminal_session_url(&base, session_id, Some("resize"))?;
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&json!({ "cols": cols.max(10), "rows": rows.max(4) }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/terminal/sessions/{{id}}/resize failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &text, "/v1/terminal/sessions/resize"));
+    }
+    Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+/// `GET /v1/terminal/sessions/{id}/output?offset={offset}`
+/// Automatically populates both `data` (UTF-8 lossy) and `data_base64` regardless of
+/// which encoding the remote sidecar returns.
+pub async fn terminal_poll_output(
+    base_url: &str,
+    trust_token: &str,
+    session_id: &str,
+    offset: u64,
+) -> Result<TerminalOutputResponse, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(10)?;
+    let url = build_terminal_session_url(&base, session_id, Some("output"))?;
+    let resp = apply_bearer(client.get(&url), trust_token)
+        .query(&[("offset", offset.to_string())])
+        .send()
+        .await
+        .map_err(|e| format!("GET /v1/terminal/sessions/{{id}}/output failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &text, "/v1/terminal/sessions/output"));
+    }
+    let mut parsed: TerminalOutputResponse = serde_json::from_str(&text)
+        .map_err(|e| format!("parse /v1/terminal/sessions/output json: {e}"))?;
+    let raw_b64 = if !parsed.data_b64.is_empty() {
+        parsed.data_b64.clone()
+    } else {
+        parsed.data_base64.clone()
+    };
+    if !raw_b64.is_empty() {
+        if parsed.data.is_empty() {
+            let raw = STANDARD
+                .decode(raw_b64.trim())
+                .map_err(|e| format!("decode terminal output base64: {e}"))?;
+            parsed.data = String::from_utf8_lossy(&raw).into_owned();
+        }
+        parsed.data_b64 = raw_b64.clone();
+        parsed.data_base64 = raw_b64;
+    } else if !parsed.data.is_empty() {
+        let enc = STANDARD.encode(parsed.data.as_bytes());
+        parsed.data_b64 = enc.clone();
+        parsed.data_base64 = enc;
+    }
+    Ok(parsed)
+}
+
+/// `DELETE /v1/terminal/sessions/{id}`
+pub async fn terminal_delete_session(
+    base_url: &str,
+    trust_token: &str,
+    session_id: &str,
+) -> Result<Value, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(8)?;
+    let url = build_terminal_session_url(&base, session_id, None)?;
+    let resp = apply_bearer(client.delete(&url), trust_token)
+        .send()
+        .await
+        .map_err(|e| format!("DELETE /v1/terminal/sessions/{{id}} failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &text, "DELETE /v1/terminal/sessions"));
+    }
+    Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+/// `POST /v1/input/text` — inject arbitrary Unicode / CJK / IME text directly into the remote desktop.
+pub async fn sidecar_input_text(
+    base_url: &str,
+    trust_token: &str,
+    text: &str,
+) -> Result<Value, String> {
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(8)?;
+    let url = format!("{base}/v1/input/text");
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&json!({ "text": text }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/input/text failed: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &body, "/v1/input/text"));
+    }
+    Ok(serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+/// `POST /v1/system/unlock` — unlock a locked Windows 11 desktop over authenticated Sidecar channel.
+pub async fn sidecar_unlock_desktop(
+    base_url: &str,
+    trust_token: &str,
+    password: &str,
+) -> Result<UnlockDesktopResponse, String> {
+    if password.is_empty() {
+        return Err("unlock password cannot be empty".into());
+    }
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(10)?;
+    let url = format!("{base}/v1/system/unlock");
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&json!({ "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/system/unlock failed: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &body, "/v1/system/unlock"));
+    }
+    let val: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true }));
+    Ok(UnlockDesktopResponse {
+        ok: val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+        message: val
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("已解锁")
+            .to_string(),
+    })
+}
+
+/// `POST /v1/wol` — ask an online LAN Sidecar peer to broadcast Wake-on-LAN magic packets.
+pub async fn sidecar_wol(
+    base_url: &str,
+    trust_token: &str,
+    mac_addrs: &[String],
+) -> Result<Value, String> {
+    let cleaned: Vec<String> = mac_addrs
+        .iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return Err("mac_addrs cannot be empty".into());
+    }
+    let base = normalize_base(base_url)?;
+    let client = build_sidecar_http_client(8)?;
+    let url = format!("{base}/v1/wol");
+    let resp = apply_bearer(client.post(&url), trust_token)
+        .json(&json!({ "mac_addrs": cleaned }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /v1/wol failed: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(extract_sidecar_error(status, &body, "/v1/wol"));
+    }
+    Ok(serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true })))
 }

@@ -86,6 +86,13 @@ enum RustCoreBridge {
         return String(cString: ptr)
     }
 
+    private static func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+        if let value {
+            return value.withCString { body($0) }
+        }
+        return body(nil)
+    }
+
     private static func decodeJSON<T: Decodable>(_ raw: String, as type: T.Type) throws -> T {
         guard let data = raw.data(using: .utf8) else {
             throw RustBridgeError.decodeFailed("invalid utf-8")
@@ -556,6 +563,378 @@ enum RustCoreBridge {
                 _ = fastdesk_mobile_stream_send_input(buf.baseAddress, buf.count)
             }
         }
+    }
+
+    // MARK: - v0.3.0 Native FastDesk Core (fastdesk-core/1) Streaming & Controls
+
+    @discardableResult
+    static func coreStartStream(_ request: CoreStreamStartRequestModel) throws -> UInt64 {
+        let data = try JSONEncoder().encode(request)
+        guard let jsonStr = String(data: data, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode CoreStreamStartRequestModel")
+        }
+        let raw = jsonStr.withCString { cJson in
+            consumeString(fastdesk_mobile_core_start_stream(cJson))
+        }
+        struct StartResp: Codable {
+            var ok: Bool
+            var session_gen: UInt64?
+            var error: String?
+        }
+        let resp = try decodeJSON(raw, as: StartResp.self)
+        guard resp.ok else {
+            throw RustBridgeError.message(resp.error ?? "启动 FastDesk Core 串流失败")
+        }
+        return resp.session_gen ?? 0
+    }
+
+    static func coreConnect(_ request: CoreStreamStartRequestModel) async throws -> CoreConnectResult {
+        let data = try JSONEncoder().encode(request)
+        guard let jsonStr = String(data: data, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode CoreStreamStartRequestModel")
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            let raw = jsonStr.withCString { cJson in
+                consumeString(fastdesk_mobile_core_connect(cJson))
+            }
+            return try decodeJSON(raw, as: CoreConnectResult.self)
+        }.value
+    }
+
+    static func coreSetDisplay(
+        displayMode: String,
+        targetDisplayId: String? = nil,
+        width: UInt32 = 0,
+        height: UInt32 = 0,
+        fps: UInt32 = 0,
+        dpiPercent: Int32 = 0
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = displayMode.withCString { cMode in
+                withOptionalCString(targetDisplayId) { cTarget in
+                    consumeString(
+                        fastdesk_mobile_core_set_display(
+                            cMode,
+                            cTarget,
+                            width,
+                            height,
+                            fps,
+                            dpiPercent
+                        )
+                    )
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "切换显示模式失败")
+            }
+        }.value
+    }
+
+    static func coreSetDisplayEnabled(displayId: String, enabled: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = displayId.withCString { cId in
+                consumeString(fastdesk_mobile_core_set_display_enabled(cId, enabled))
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "切换显示器开关失败")
+            }
+        }.value
+    }
+
+    static func coreSetPrivacy(enabled: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = consumeString(fastdesk_mobile_core_set_privacy(enabled))
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "切换 Core 防窥屏失败")
+            }
+        }.value
+    }
+
+    static func coreSetBitrate(bitrateKbps: UInt32) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = consumeString(fastdesk_mobile_core_set_bitrate(bitrateKbps))
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "调整码率失败")
+            }
+        }.value
+    }
+
+    static func coreForceIdr() async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = consumeString(fastdesk_mobile_core_force_idr())
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "请求关键帧失败")
+            }
+        }.value
+    }
+
+    static func coreGetDisplays() -> CoreDisplaysSnapshotModel? {
+        let raw = consumeString(fastdesk_mobile_core_get_displays())
+        return try? decodeJSON(raw, as: CoreDisplaysSnapshotModel.self)
+    }
+
+    static func coreUnlockDesktop(password: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = password.withCString { cPw in
+                consumeString(fastdesk_mobile_core_unlock_desktop(cPw))
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "Core 远端解锁失败")
+            }
+        }.value
+    }
+
+    // MARK: - v0.3.0 LAN mDNS Discovery & Wake-on-LAN
+
+    static func discoverLanPeers(
+        passphrase: String,
+        selfDeviceId: String,
+        timeoutMs: UInt64 = 1500
+    ) async throws -> [PeerDevice] {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = passphrase.withCString { cPass in
+                selfDeviceId.withCString { cSelf in
+                    consumeString(fastdesk_mobile_discover_lan_peers(cPass, cSelf, timeoutMs))
+                }
+            }
+            let resp = try decodeJSON(raw, as: PeersResp.self)
+            guard resp.ok else {
+                throw RustBridgeError.message(resp.error ?? "局域网扫描失败")
+            }
+            return resp.peers ?? []
+        }.value
+    }
+
+    @discardableResult
+    static func sendWol(macAddr: String, broadcastAddr: String? = nil) async throws -> Int {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = macAddr.withCString { cMac in
+                withOptionalCString(broadcastAddr) { cBcast in
+                    consumeString(fastdesk_mobile_send_wol(cMac, cBcast))
+                }
+            }
+            struct WolResp: Codable {
+                var ok: Bool
+                var bytes_sent: Int?
+                var error: String?
+            }
+            let resp = try decodeJSON(raw, as: WolResp.self)
+            guard resp.ok else {
+                throw RustBridgeError.message(resp.error ?? "发送 WOL 魔术包失败")
+            }
+            return resp.bytes_sent ?? 0
+        }.value
+    }
+
+    // MARK: - v0.3.0 Shared Persistent Terminal
+
+    static func terminalListSessions(baseURL: String, trustToken: String) async throws -> TerminalListResponse {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    consumeString(fastdesk_mobile_terminal_list_sessions(cBase, cTok))
+                }
+            }
+            let res = try decodeJSON(raw, as: TerminalListResponse.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "获取终端会话列表失败")
+            }
+            return res
+        }.value
+    }
+
+    static func terminalCreateSession(
+        baseURL: String,
+        trustToken: String,
+        shell: String? = nil,
+        title: String? = nil,
+        cols: UInt16 = 80,
+        rows: UInt16 = 24
+    ) async throws -> TerminalSessionInfo {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    withOptionalCString(shell) { cShell in
+                        withOptionalCString(title) { cTitle in
+                            consumeString(
+                                fastdesk_mobile_terminal_create_session(
+                                    cBase,
+                                    cTok,
+                                    cShell,
+                                    cTitle,
+                                    cols,
+                                    rows
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            struct CreateResp: Codable {
+                var ok: Bool
+                var id: String?
+                var session: TerminalSessionInfo?
+                var error: String?
+            }
+            let res = try decodeJSON(raw, as: CreateResp.self)
+            guard res.ok, let session = res.session else {
+                throw RustBridgeError.message(res.error ?? "创建终端会话失败")
+            }
+            return session
+        }.value
+    }
+
+    static func terminalSendInput(
+        baseURL: String,
+        trustToken: String,
+        sessionId: String,
+        data: String
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    sessionId.withCString { cSid in
+                        data.withCString { cData in
+                            consumeString(fastdesk_mobile_terminal_send_input(cBase, cTok, cSid, cData))
+                        }
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "发送终端输入失败")
+            }
+        }.value
+    }
+
+    static func terminalResize(
+        baseURL: String,
+        trustToken: String,
+        sessionId: String,
+        cols: UInt16,
+        rows: UInt16
+    ) async throws {
+        try await Task.detached(priority: .utility) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    sessionId.withCString { cSid in
+                        consumeString(fastdesk_mobile_terminal_resize(cBase, cTok, cSid, cols, rows))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "调整终端尺寸失败")
+            }
+        }.value
+    }
+
+    static func terminalPollOutput(
+        baseURL: String,
+        trustToken: String,
+        sessionId: String,
+        offset: UInt64
+    ) async throws -> TerminalOutputPage {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    sessionId.withCString { cSid in
+                        consumeString(fastdesk_mobile_terminal_poll_output(cBase, cTok, cSid, offset))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: TerminalOutputPage.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "拉取终端输出失败")
+            }
+            return res
+        }.value
+    }
+
+    static func terminalDeleteSession(
+        baseURL: String,
+        trustToken: String,
+        sessionId: String
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    sessionId.withCString { cSid in
+                        consumeString(fastdesk_mobile_terminal_delete_session(cBase, cTok, cSid))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "终止终端会话失败")
+            }
+        }.value
+    }
+
+    // MARK: - v0.3.0 Sidecar Unicode IME Input, Win11 Unlock & Remote WOL
+
+    static func sidecarInputText(baseURL: String, trustToken: String, text: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    text.withCString { cText in
+                        consumeString(fastdesk_mobile_sidecar_input_text(cBase, cTok, cText))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "发送中文/Unicode 文本失败")
+            }
+        }.value
+    }
+
+    @discardableResult
+    static func sidecarUnlockDesktop(
+        baseURL: String,
+        trustToken: String,
+        password: String
+    ) async throws -> UnlockDesktopResult {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    password.withCString { cPw in
+                        consumeString(fastdesk_mobile_sidecar_unlock_desktop(cBase, cTok, cPw))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: UnlockDesktopResult.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? res.message ?? "远端桌面解锁失败")
+            }
+            return res
+        }.value
+    }
+
+    static func sidecarWol(baseURL: String, trustToken: String, macAddrs: [String]) async throws {
+        let encoded = try JSONEncoder().encode(macAddrs)
+        guard let jsonStr = String(data: encoded, encoding: .utf8) else {
+            throw RustBridgeError.decodeFailed("encode mac_addrs")
+        }
+        try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    jsonStr.withCString { cMacs in
+                        consumeString(fastdesk_mobile_sidecar_wol(cBase, cTok, cMacs))
+                    }
+                }
+            }
+            let res = try decodeJSON(raw, as: GenericOkResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? "局域网代理唤醒失败")
+            }
+        }.value
     }
 }
 

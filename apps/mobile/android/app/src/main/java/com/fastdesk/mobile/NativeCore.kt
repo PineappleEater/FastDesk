@@ -144,4 +144,89 @@ object NativeCore {
     external fun streamStatusJson(): String
     external fun streamSendInputJson(eventsJson: String): Int
     external fun streamNextFrame(timeoutMs: Long): ByteArray?
+
+    // v0.3.0: Native FastDesk Core (fastdesk-core/1) streaming & live controls
+    external fun coreStartStream(requestJson: String): String
+    external fun coreConnect(requestJson: String): String
+    external fun coreSetDisplay(
+        displayMode: String,
+        targetDisplayId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        dpiPercent: Int
+    ): String
+
+    external fun coreSetDisplayEnabled(displayId: String, enabled: Boolean): String
+    external fun coreSetPrivacy(enabled: Boolean): String
+    external fun coreSetBitrate(bitrateKbps: Int): String
+    external fun coreForceIdr(): String
+    external fun coreGetDisplays(): String
+    external fun coreUnlockDesktop(password: String): String
+
+    // v0.3.0: Encrypted LAN mDNS discovery & Wake-on-LAN
+    external fun discoverLanPeers(
+        passphrase: String,
+        selfDeviceId: String,
+        timeoutMs: Long
+    ): String
+
+    external fun sendWol(macAddr: String, broadcastAddr: String): String
+
+    // v0.3.0: Sidecar shared persistent terminal, Unicode IME input, Win11 unlock & remote WoL
+    external fun terminalListSessions(baseUrl: String, trustToken: String): String
+    external fun terminalCreateSession(
+        baseUrl: String,
+        trustToken: String,
+        shell: String,
+        title: String,
+        cols: Int,
+        rows: Int
+    ): String
+
+    external fun terminalSendInput(
+        baseUrl: String,
+        trustToken: String,
+        sessionId: String,
+        data: String
+    ): String
+
+    external fun terminalResize(
+        baseUrl: String,
+        trustToken: String,
+        sessionId: String,
+        cols: Int,
+        rows: Int
+    ): String
+
+    external fun terminalPollOutput(
+        baseUrl: String,
+        trustToken: String,
+        sessionId: String,
+        offset: Long
+    ): String
+
+    external fun terminalDeleteSession(
+        baseUrl: String,
+        trustToken: String,
+        sessionId: String
+    ): String
+
+    external fun sidecarInputText(
+        baseUrl: String,
+        trustToken: String,
+        text: String
+    ): String
+
+    external fun sidecarUnlockDesktop(
+        baseUrl: String,
+        trustToken: String,
+        password: String
+    ): String
+
+    external fun sidecarWol(
+        baseUrl: String,
+        trustToken: String,
+        macAddrsJson: String
+    ): String
 }

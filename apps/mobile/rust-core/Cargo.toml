@@ -2,10 +2,10 @@
 
 [package]
 name = "fastdesk-mobile-core"
-version = "0.2.10"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "FastDesk mobile core: zero-knowledge workspace crypto, blinded rendezvous, iroh QUIC tunnel, sidecar client, touch/trackpad translator, C ABI & JNI"
+description = "FastDesk mobile core: FastDesk Core QUIC streaming, zero-knowledge workspace crypto, blinded rendezvous, encrypted LAN mDNS, Wake-on-LAN, iroh QUIC tunnel, sidecar v0.3.0 client, touch/trackpad translator, C ABI & JNI"
 
 [lib]
 name = "fastdesk_mobile_core"
@@ -21,6 +21,7 @@ chacha20poly1305 = "0.10"
 hex = "0.4"
 hmac = "0.12"
 iroh = "1.6.0"
+mdns-sd = "0.22"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 pem = "3"
 rand = "0.8"

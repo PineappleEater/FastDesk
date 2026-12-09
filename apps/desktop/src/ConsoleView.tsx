@@ -2858,9 +2858,19 @@ export default function ConsoleView({
                       className={`fd-hero-banner ${
                         connecting || probeVisible ? "probing" : ""
                       } ${!currentDevice.online ? "offline" : ""}`}
-                      onClick={() => {
+                      onClick={async () => {
                         if (currentDevice.online) {
                           launchDesktop(currentDevice);
+                        } else if ((currentDevice.mac_addrs?.length ?? 0) > 0) {
+                          try {
+                            await invoke("wake_peer_device", {
+                              peerId: currentDevice.endpoint_id || currentDevice.id,
+                              macAddrs: currentDevice.mac_addrs,
+                            });
+                            showToast(`已向 ${getDeviceDisplayName(currentDevice)} 发送网络唤醒包`);
+                          } catch (e) {
+                            showToast(`发送唤醒包失败: ${String(e)}`);
+                          }
                         }
                       }}
                     >
@@ -2917,7 +2927,11 @@ export default function ConsoleView({
                         {!currentDevice.online ? (
                           <>
                             <WifiOff size={15} strokeWidth={1.85} />
-                            <span>设备已离线</span>
+                            <span>
+                              {(currentDevice.mac_addrs?.length ?? 0) > 0
+                                ? "设备已离线 · 点击唤醒"
+                                : "设备已离线"}
+                            </span>
                           </>
                         ) : (
                           <>

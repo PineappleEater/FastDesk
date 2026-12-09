@@ -8,7 +8,7 @@ use axum::{
 use dashmap::DashMap;
 use iroh_base::RelayUrl;
 use iroh_relay::server::{
-    Access, AccessControl, ClientRateLimit, ClientRequest, Limits,
+    Access, AccessControl, ClientRateLimit, ClientRequest, Limits, QuicConfig as IrohQuicConfig,
     RelayConfig as IrohRelayConfig, Server as IrohRelayServer, ServerConfig as IrohServerConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub struct RelayServerSettings {
     pub relay_bind: String,
     pub rendezvous_bind: String,
+    #[serde(default = "default_quic_bind")]
+    pub quic_bind: String,
     pub public_relay_url: Option<String>,
     pub region_label: String,
     pub require_invite: bool,
@@ -39,11 +41,16 @@ pub struct RelayServerSettings {
     pub max_rooms: usize,
 }
 
+fn default_quic_bind() -> String {
+    "0.0.0.0:7842".into()
+}
+
 impl Default for RelayServerSettings {
     fn default() -> Self {
         Self {
             relay_bind: "0.0.0.0:3340".into(),
             rendezvous_bind: "0.0.0.0:3341".into(),
+            quic_bind: default_quic_bind(),
             public_relay_url: None,
             region_label: "custom".into(),
             require_invite: false,
@@ -86,6 +93,7 @@ pub struct ServerState {
     pub rooms: Arc<DashMap<String, DashMap<String, PeerCipherRecord>>>,
     pub quota_bytes: Arc<DashMap<String, AtomicU64>>,
     pub total_relay_connections: Arc<AtomicU64>,
+    pub quic_port: Arc<AtomicU64>,
 }
 
 impl ServerState {
@@ -102,6 +110,7 @@ impl ServerState {
             rooms: Arc::new(DashMap::new()),
             quota_bytes: Arc::new(DashMap::new()),
             total_relay_connections: Arc::new(AtomicU64::new(0)),
+            quic_port: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -208,6 +217,7 @@ async fn health(State(st): State<ServerState>) -> impl IntoResponse {
         "require_invite": st.settings.require_invite || !st.invites.is_empty(),
         "rooms_active": st.rooms.len(),
         "relay_conns": st.total_relay_connections.load(Ordering::Relaxed),
+        "quic_port": st.quic_port.load(Ordering::Relaxed),
     }))
 }
 
@@ -384,12 +394,39 @@ impl Drop for AbortOnDrop {
 pub struct RunningFastDeskServer {
     pub relay_server: IrohRelayServer,
     pub relay_addr: SocketAddr,
+    pub quic_addr: Option<SocketAddr>,
     pub relay_url: RelayUrl,
     pub rendezvous_addr: SocketAddr,
     pub rendezvous_url: String,
     pub state: ServerState,
     _rv_task: AbortOnDrop,
     _reaper_task: AbortOnDrop,
+}
+
+fn build_self_signed_qad_tls_config(relay_url: &RelayUrl) -> Result<rustls::ServerConfig, String> {
+    let mut sans = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    if let Some(host) = relay_url.host_str() {
+        let clean = host.trim_matches(['[', ']']).to_string();
+        if !clean.is_empty() && !sans.contains(&clean) {
+            sans.push(clean);
+        }
+    }
+    let cert = rcgen::generate_simple_self_signed(sans)
+        .map_err(|e| format!("generate QAD self-signed cert: {e}"))?;
+    let cert_der = cert.cert.der().clone();
+    let key_der = rustls::pki_types::PrivateKeyDer::from(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+    );
+    rustls::ServerConfig::builder_with_provider(iroh_relay::tls::default_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls protocol versions: {e}"))?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .map_err(|e| format!("rustls single cert: {e}"))
 }
 
 impl RunningFastDeskServer {
@@ -449,9 +486,57 @@ pub async fn start_fastdesk_server(
     let mut server_cfg = IrohServerConfig::default();
     server_cfg.relay = Some(relay_cfg);
 
+    let qad_addr_opt: Option<SocketAddr> = if settings.quic_bind.trim().is_empty() {
+        None
+    } else if settings.relay_bind.trim().ends_with(":0")
+        && settings.quic_bind.trim() == "0.0.0.0:7842"
+    {
+        Some(SocketAddr::from(([127, 0, 0, 1], 0)))
+    } else {
+        Some(
+            settings
+                .quic_bind
+                .trim()
+                .parse()
+                .map_err(|e| format!("invalid quic_bind: {e}"))?,
+        )
+    };
+    if let Some(qad_addr) = qad_addr_opt {
+        let can_bind = if qad_addr.port() == 0 {
+            true
+        } else {
+            match std::net::UdpSocket::bind(qad_addr) {
+                Ok(probe_sock) => {
+                    drop(probe_sock);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        addr = %qad_addr,
+                        error = %e,
+                        "failed to bind QAD UDP listener; starting relay without QAD"
+                    );
+                    false
+                }
+            }
+        };
+        if can_bind {
+            if let Ok(tls_cfg) = build_self_signed_qad_tls_config(&relay_url) {
+                let mut qc = IrohQuicConfig::new(qad_addr);
+                qc.server_config = Some(tls_cfg);
+                server_cfg.quic = Some(qc);
+            }
+        }
+    }
+
     let relay_server = IrohRelayServer::spawn(server_cfg)
         .await
         .map_err(|e| format!("spawn iroh-relay failed: {e:#}"))?;
+    let quic_addr = relay_server.quic_addr();
+    state.quic_port.store(
+        quic_addr.map(|a| a.port() as u64).unwrap_or(0),
+        Ordering::Relaxed,
+    );
 
     // Spawn rendezvous & reaper only after relay server is cleanly up (no leaked tasks on error)
     let rv_task = tokio::spawn(async move {
@@ -471,6 +556,7 @@ pub async fn start_fastdesk_server(
     Ok(RunningFastDeskServer {
         relay_server,
         relay_addr,
+        quic_addr,
         relay_url,
         rendezvous_addr,
         rendezvous_url: format!("http://{rendezvous_addr}"),
@@ -495,8 +581,24 @@ mod tests {
             ..Default::default()
         };
         let srv = start_fastdesk_server(cfg).await.expect("start server");
+        assert!(
+            srv.quic_addr.is_some(),
+            "QAD QUIC server must start alongside relay"
+        );
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let health_val: Value = client
+            .get(format!("{}/health", srv.rendezvous_url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            health_val["quic_port"].as_u64(),
+            Some(srv.quic_addr.unwrap().port() as u64)
+        );
         let bad = client
             .post(format!("{}/v1/rooms/aaaa/announce", srv.rendezvous_url))
             .header("X-Invite-Code", "WRONG")

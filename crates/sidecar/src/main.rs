@@ -2,13 +2,15 @@
 
 use axum::{
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State},
+    extract::{ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
+
+mod terminal;
 use base64::Engine;
 use fastdesk_clipboard::{read_clipboard, write_clipboard, ClipboardPayload};
 use fastdesk_p2p::crypto::derive_workspace_keys;
@@ -93,6 +95,7 @@ struct SharedState {
     clip_lock: tokio::sync::Mutex<()>,
     preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
     transfer_sem: tokio::sync::Semaphore,
+    terminals: terminal::TerminalManager,
     #[cfg(target_os = "macos")]
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
     #[cfg(target_os = "windows")]
@@ -575,6 +578,14 @@ fn local_hostname() -> String {
 }
 
 fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    check_auth_with_query(headers, None, expected_token)
+}
+
+fn check_auth_with_query(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    expected_token: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let expected_trimmed = expected_token.trim();
     if expected_trimmed.is_empty() {
         return Err((
@@ -589,11 +600,12 @@ fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), (StatusCo
     let x_token = headers
         .get("x-fastdesk-token")
         .and_then(|v| v.to_str().ok());
+    let q_token = query_token.map(str::trim).filter(|s| !s.is_empty());
 
-    let provided = bearer.or(x_token).ok_or_else(|| {
+    let provided = bearer.or(x_token).or(q_token).ok_or_else(|| {
         (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "missing Authorization Bearer or X-FastDesk-Token header" })),
+            Json(json!({ "error": "missing Authorization Bearer, X-FastDesk-Token header, or token query parameter" })),
         )
     })?;
 
@@ -1188,12 +1200,53 @@ mod win_native {
         scale_rel: i32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    struct Input {
+        r#type: u32,
+        u: InputUnion,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::size_of::<Input>() == 40);
+    #[cfg(target_pointer_width = "32")]
+    const _: () = assert!(std::mem::size_of::<Input>() == 28);
+
     #[link(name = "user32")]
     extern "system" {
         fn SetProcessDPIAware() -> i32;
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn LockWorkStation() -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         fn GetDisplayConfigBufferSizes(flags: u32, num_path: *mut u32, num_mode: *mut u32) -> i32;
         fn QueryDisplayConfig(
             flags: u32,
@@ -1205,6 +1258,11 @@ mod win_native {
         ) -> i32;
         fn DisplayConfigGetDeviceInfo(req: *mut c_void) -> i32;
         fn DisplayConfigSetDeviceInfo(req: *const c_void) -> i32;
+    }
+
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn SetSuspendState(b_hibernate: u8, b_force: u8, b_wakeup_events_disabled: u8) -> u8;
     }
 
     const DPI_VALS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
@@ -1528,6 +1586,104 @@ mod win_native {
         }
     }
 
+    pub fn suspend_system() -> Result<(), String> {
+        // Defer SetSuspendState briefly so the HTTP 200 response flushes before sleep.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            unsafe {
+                let _ = SetSuspendState(0, 0, 0);
+            }
+        });
+        Ok(())
+    }
+
+    pub fn inject_unicode_text(text: &str) -> Result<usize, String> {
+        const INPUT_KEYBOARD: u32 = 1;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const KEYEVENTF_UNICODE: u32 = 0x0004;
+        const VK_RETURN: u16 = 0x0D;
+        const VK_TAB: u16 = 0x09;
+
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let utf16: Vec<u16> = normalized.encode_utf16().collect();
+        if utf16.is_empty() {
+            return Ok(0);
+        }
+
+        let mut events: Vec<Input> = Vec::with_capacity(utf16.len() * 2);
+        for &unit in &utf16 {
+            let (down, up) = if unit == 0x000A {
+                (
+                    KeybdInput {
+                        w_vk: VK_RETURN,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                    KeybdInput {
+                        w_vk: VK_RETURN,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                )
+            } else if unit == 0x0009 {
+                (
+                    KeybdInput {
+                        w_vk: VK_TAB,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                    KeybdInput {
+                        w_vk: VK_TAB,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                )
+            } else {
+                (
+                    KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                    KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                )
+            };
+            events.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion { ki: down },
+            });
+            events.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion { ki: up },
+            });
+        }
+
+        let cb_size = std::mem::size_of::<Input>() as i32;
+        for chunk in events.chunks(64) {
+            let sent = unsafe { SendInput(chunk.len() as u32, chunk.as_ptr(), cb_size) };
+            if sent == 0 {
+                return Err("Win32 SendInput failed (desktop locked or UIPI blocked)".into());
+            }
+        }
+        Ok(utf16.len())
+    }
+
     pub fn set_host_mute(mute: bool) -> Result<(), String> {
         const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid {
             data1: 0xBCDE0395,
@@ -1798,6 +1954,121 @@ mod mac_native {
         fn CGDisplayModeGetPixelWidth(mode: *mut c_void) -> usize;
         fn CGDisplayModeRelease(mode: *mut c_void);
         fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
+        fn CGEventCreateKeyboardEvent(source: *mut c_void, virtual_key: u16, key_down: bool) -> *mut c_void;
+        fn CGEventKeyboardSetUnicodeString(
+            event: *mut c_void,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub fn inject_unicode_text(text: &str) -> Result<usize, String> {
+        const K_CG_HID_EVENT_TAP: u32 = 0;
+        const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
+        const K_VK_RETURN: u16 = 36;
+        const K_VK_TAB: u16 = 48;
+        const MAX_CHUNK_UNITS: usize = 16;
+
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let utf16_all: Vec<u16> = normalized.encode_utf16().collect();
+        if utf16_all.is_empty() {
+            return Ok(0);
+        }
+
+        unsafe {
+            let src = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+
+            let post_keycode = |kc: u16| -> Result<(), String> {
+                let down = CGEventCreateKeyboardEvent(src, kc, true);
+                let up = CGEventCreateKeyboardEvent(src, kc, false);
+                if down.is_null() || up.is_null() {
+                    if !down.is_null() {
+                        CFRelease(down);
+                    }
+                    if !up.is_null() {
+                        CFRelease(up);
+                    }
+                    return Err("CGEventCreateKeyboardEvent returned null".into());
+                }
+                CGEventPost(K_CG_HID_EVENT_TAP, down);
+                CGEventPost(K_CG_HID_EVENT_TAP, up);
+                CFRelease(down);
+                CFRelease(up);
+                Ok(())
+            };
+
+            let post_unicode_buf = |buf: &[u16]| -> Result<(), String> {
+                let mut i = 0usize;
+                while i < buf.len() {
+                    let mut end = (i + MAX_CHUNK_UNITS).min(buf.len());
+                    // Never split a UTF-16 surrogate pair across chunk boundaries.
+                    if end < buf.len() && (0xD800..=0xDBFF).contains(&buf[end - 1]) {
+                        end = (end - 1).max(i + 1);
+                    }
+                    let slice = &buf[i..end];
+                    let down = CGEventCreateKeyboardEvent(src, 0, true);
+                    let up = CGEventCreateKeyboardEvent(src, 0, false);
+                    if down.is_null() || up.is_null() {
+                        if !down.is_null() {
+                            CFRelease(down);
+                        }
+                        if !up.is_null() {
+                            CFRelease(up);
+                        }
+                        return Err("CGEventCreateKeyboardEvent returned null".into());
+                    }
+                    CGEventKeyboardSetUnicodeString(down, slice.len(), slice.as_ptr());
+                    CGEventPost(K_CG_HID_EVENT_TAP, down);
+                    CGEventKeyboardSetUnicodeString(up, slice.len(), slice.as_ptr());
+                    CGEventPost(K_CG_HID_EVENT_TAP, up);
+                    CFRelease(down);
+                    CFRelease(up);
+                    i = end;
+                    if i < buf.len() {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+                Ok(())
+            };
+
+            let mut pending: Vec<u16> = Vec::with_capacity(utf16_all.len());
+            let mut result: Result<usize, String> = Ok(utf16_all.len());
+            for &unit in &utf16_all {
+                if unit == 0x000A || unit == 0x0009 {
+                    if !pending.is_empty() {
+                        if let Err(e) = post_unicode_buf(&pending) {
+                            result = Err(e);
+                            break;
+                        }
+                        pending.clear();
+                    }
+                    let kc = if unit == 0x000A { K_VK_RETURN } else { K_VK_TAB };
+                    if let Err(e) = post_keycode(kc) {
+                        result = Err(e);
+                        break;
+                    }
+                } else {
+                    pending.push(unit);
+                }
+            }
+            if result.is_ok() && !pending.is_empty() {
+                if let Err(e) = post_unicode_buf(&pending) {
+                    result = Err(e);
+                }
+            }
+
+            if !src.is_null() {
+                CFRelease(src);
+            }
+            result
+        }
     }
 
     pub fn has_screen_capture_permission() -> bool {
@@ -1974,6 +2245,34 @@ mod mac_native {
                 }
                 Ok(())
             }
+            "sleep" => {
+                let st = Command::new("/usr/bin/pmset")
+                    .arg("sleepnow")
+                    .status()
+                    .map_err(|e| format!("pmset sleepnow failed: {e}"))?;
+                if !st.success() {
+                    return Err("pmset sleepnow failed".into());
+                }
+                Ok(())
+            }
+            "reboot" => {
+                let osascript_ok = Command::new("/usr/bin/osascript")
+                    .args(["-e", "tell application \"System Events\" to restart"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if osascript_ok {
+                    return Ok(());
+                }
+                let st = Command::new("/sbin/shutdown")
+                    .args(["-r", "now"])
+                    .status()
+                    .map_err(|e| format!("shutdown -r now failed: {e}"))?;
+                if !st.success() {
+                    return Err("macOS reboot failed (requires interactive session or root privilege)".into());
+                }
+                Ok(())
+            }
             other => Err(format!("unknown macOS system action: {other}")),
         }
     }
@@ -2142,6 +2441,18 @@ fn execute_host_system_action(action: &str, enabled: Option<bool>) -> Result<(),
                 Ok(())
             }
             "mute_host" => win_native::set_host_mute(enabled.unwrap_or(true)),
+            "sleep" => win_native::suspend_system(),
+            "reboot" => {
+                let st = std::process::Command::new("shutdown.exe")
+                    .args(["/r", "/t", "2"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .map_err(|e| format!("shutdown.exe failed: {e}"))?;
+                if !st.success() {
+                    return Err(format!("shutdown.exe /r /t 2 exited with status {st}"));
+                }
+                Ok(())
+            }
             other => Err(format!("unknown system action: {other}")),
         }
     }
@@ -2634,6 +2945,301 @@ async fn download_file(
     ))
 }
 
+const MAX_INPUT_TEXT_BYTES: usize = 4096;
+
+#[derive(Deserialize)]
+struct InputTextReq {
+    text: String,
+}
+
+async fn input_text(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<InputTextReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    if req.text.len() > MAX_INPUT_TEXT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("text exceeds {MAX_INPUT_TEXT_BYTES} byte limit") })),
+        ));
+    }
+    let char_count = req.text.chars().count();
+    if req.text.is_empty() {
+        return Ok(Json(json!({ "ok": true, "chars": 0, "utf16_units": 0 })));
+    }
+    let text = req.text;
+    let utf16_units = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        #[cfg(target_os = "macos")]
+        {
+            mac_native::inject_unicode_text(&text)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            win_native::inject_unicode_text(&text)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = text;
+            Err("Unicode text input is supported on macOS and Windows hosts".into())
+        }
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "chars": char_count,
+        "utf16_units": utf16_units,
+    })))
+}
+
+#[derive(Deserialize)]
+struct WolReq {
+    mac_addrs: Vec<String>,
+    #[serde(default)]
+    broadcast: Option<String>,
+}
+
+async fn send_wol(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<WolReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    if req.mac_addrs.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "mac_addrs must not be empty" })),
+        ));
+    }
+    let macs: Vec<String> = req.mac_addrs.into_iter().take(16).collect();
+    let broadcast = req.broadcast;
+    let total_sent = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let mut total = 0usize;
+        let mut last_err: Option<String> = None;
+        for mac in macs {
+            match fastdesk_p2p::wol::send_magic_packet(&mac, broadcast.as_deref()) {
+                Ok(n) => total += n,
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if total > 0 {
+            Ok(total)
+        } else {
+            Err(last_err.unwrap_or_else(|| "no valid MAC address provided".into()))
+        }
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({ "ok": true, "sent": total_sent })))
+}
+
+#[derive(Deserialize, Default)]
+struct TokenQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct TerminalOutputQuery {
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+async fn list_terminal_sessions(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let sessions = st.terminals.list_sessions();
+    Ok(Json(json!({
+        "ok": true,
+        "host_os": terminal::host_os_name(),
+        "default_shell": terminal::default_shell_name(),
+        "available_shells": terminal::available_shells(),
+        "sessions": sessions,
+    })))
+}
+
+async fn create_terminal_session(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<terminal::CreateTerminalReq>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let st_bg = Arc::clone(&st);
+    let info = tokio::task::spawn_blocking(move || -> Result<terminal::TerminalSessionInfo, String> {
+        let home = default_home_dir();
+        let sess = st_bg.terminals.create_session(req, &home)?;
+        Ok(sess.info())
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "session": info,
+    })))
+}
+
+async fn terminal_ws(
+    State(st): State<Arc<SharedState>>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let session = st.terminals.get_session(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("terminal session '{id}' not found") })),
+        )
+    })?;
+    Ok(ws
+        .on_upgrade(move |socket| terminal::handle_terminal_ws(socket, session))
+        .into_response())
+}
+
+async fn terminal_input(
+    State(st): State<Arc<SharedState>>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<terminal::TerminalInputReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let session = st.terminals.get_session(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("terminal session '{id}' not found") })),
+        )
+    })?;
+    let bytes: Vec<u8> = if let Some(b64) = req.data_b64 {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("invalid base64 data_b64: {e}") })),
+                )
+            })?
+    } else if let Some(s) = req.data {
+        s.into_bytes()
+    } else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing 'data' or 'data_b64' field" })),
+        ));
+    };
+
+    let written = tokio::task::spawn_blocking(move || session.write_input(&bytes))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({ "ok": true, "written": written })))
+}
+
+async fn terminal_resize(
+    State(st): State<Arc<SharedState>>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<terminal::TerminalResizeReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let session = st.terminals.get_session(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("terminal session '{id}' not found") })),
+        )
+    })?;
+    let (cols, rows) = tokio::task::spawn_blocking(move || session.resize(req.cols, req.rows))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(json!({ "ok": true, "cols": cols, "rows": rows })))
+}
+
+async fn terminal_output(
+    State(st): State<Arc<SharedState>>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(q): Query<TerminalOutputQuery>,
+) -> Result<Json<terminal::TerminalOutputPage>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let session = st.terminals.get_session(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("terminal session '{id}' not found") })),
+        )
+    })?;
+    Ok(Json(session.read_output(q.offset.unwrap_or(0))))
+}
+
+async fn delete_terminal_session(
+    State(st): State<Arc<SharedState>>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
+    let st_bg = Arc::clone(&st);
+    let id_bg = id.clone();
+    let removed = tokio::task::spawn_blocking(move || st_bg.terminals.delete_session(&id_bg))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if removed.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("terminal session '{id}' not found") })),
+        ));
+    }
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
 async fn echo_connection_close(req: Request, next: Next) -> Response {
     let want_close = req
         .headers()
@@ -2642,11 +3248,45 @@ async fn echo_connection_close(req: Request, next: Next) -> Response {
         .map(|s| s.to_ascii_lowercase().contains("close"))
         .unwrap_or(false);
     let mut resp = next.run(req).await;
-    if want_close {
+    if want_close && resp.status() != StatusCode::SWITCHING_PROTOCOLS {
         resp.headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     resp
+}
+
+fn build_router(state: Arc<SharedState>) -> Router {
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/host/stop", post(host_stop))
+        .route("/v1/host/resume", post(host_resume))
+        .route("/v1/auto-pair", post(auto_pair))
+        .route("/v1/grant-full-perm", post(grant_full_perm))
+        .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
+        .route("/v1/privacy", post(set_privacy))
+        .route("/v1/preview", get(get_preview))
+        .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
+        .route("/v1/system-action", post(system_action))
+        .route("/v1/system/unlock", post(system_unlock))
+        .route("/v1/input/text", post(input_text))
+        .route("/v1/wol", post(send_wol))
+        .route(
+            "/v1/terminal/sessions",
+            get(list_terminal_sessions).post(create_terminal_session),
+        )
+        .route("/v1/terminal/sessions/{id}", delete(delete_terminal_session))
+        .route("/v1/terminal/sessions/{id}/ws", get(terminal_ws))
+        .route("/v1/terminal/sessions/{id}/input", post(terminal_input))
+        .route("/v1/terminal/sessions/{id}/resize", post(terminal_resize))
+        .route("/v1/terminal/sessions/{id}/output", get(terminal_output))
+        .route("/v1/files/list", get(list_files))
+        .route(
+            "/v1/files/upload",
+            post(upload_file).layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)),
+        )
+        .route("/v1/files/download", get(download_file))
+        .layer(middleware::from_fn(echo_connection_close))
+        .with_state(state)
 }
 
 fn main() {
@@ -2821,6 +3461,7 @@ async fn async_main() {
         clip_lock: tokio::sync::Mutex::new(()),
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
+        terminals: terminal::TerminalManager::new(),
         #[cfg(target_os = "macos")]
         mac_host,
         #[cfg(target_os = "windows")]
@@ -2836,26 +3477,7 @@ async fn async_main() {
         ));
     }
 
-    let app = Router::new()
-        .route("/v1/health", get(health))
-        .route("/v1/host/stop", post(host_stop))
-        .route("/v1/host/resume", post(host_resume))
-        .route("/v1/auto-pair", post(auto_pair))
-        .route("/v1/grant-full-perm", post(grant_full_perm))
-        .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
-        .route("/v1/privacy", post(set_privacy))
-        .route("/v1/preview", get(get_preview))
-        .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
-        .route("/v1/system-action", post(system_action))
-        .route("/v1/system/unlock", post(system_unlock))
-        .route("/v1/files/list", get(list_files))
-        .route(
-            "/v1/files/upload",
-            post(upload_file).layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)),
-        )
-        .route("/v1/files/download", get(download_file))
-        .layer(middleware::from_fn(echo_connection_close))
-        .with_state(state);
+    let app = build_router(state);
 
     println!("FastDesk Sidecar listening on http://{listen_addr}");
     axum::serve(
@@ -2990,7 +3612,7 @@ async fn run_sidecar_zk_p2p(
         Arc::clone(&active_conns),
         Arc::clone(&core_dispatcher),
     );
-    let make_ann = |ready: bool, engine: &str, mport: u16, addrs: Vec<String>| DeviceAnnouncement {
+    let make_ann = |ready: bool, engine: &str, mport: u16, addrs: Vec<String>, mac_addrs: Vec<String>| DeviceAnnouncement {
         device_id: ep_id.clone(),
         hostname: host_name.clone(),
         os: if cfg!(target_os = "windows") {
@@ -3013,10 +3635,20 @@ async fn run_sidecar_zk_p2p(
         media_ready: Some(ready),
         media_engine: engine.to_string(),
         ssh_user: local_username(),
+        mac_addrs,
         updated_at: 0,
     };
 
-    let ann = make_ann(media_ready, media_engine, active_media_port, node.direct_addrs());
+    let initial_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+        .await
+        .unwrap_or_default();
+    let ann = make_ann(
+        media_ready,
+        media_engine,
+        active_media_port,
+        node.direct_addrs(),
+        initial_macs,
+    );
     let mut beacon = if cfg.enable_lan_mdns {
         LanBeacon::start(&keys, Some(&ann)).ok()
     } else {
@@ -3056,7 +3688,10 @@ async fn run_sidecar_zk_p2p(
             tokio::task::spawn_blocking(detect_local_media_backend)
                 .await
                 .unwrap_or((false, "none", NATIVE_HOST_PORT));
-        let latest = make_ann(cur_ready, cur_engine, cur_port, node.direct_addrs());
+        let cur_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+            .await
+            .unwrap_or_default();
+        let latest = make_ann(cur_ready, cur_engine, cur_port, node.direct_addrs(), cur_macs);
 
         if resumed_now || (cur_ready, cur_port) != last_state {
             last_state = (cur_ready, cur_port);
@@ -3119,6 +3754,388 @@ mod tests {
 
         let empty = HeaderMap::new();
         assert!(check_auth(&empty, "sec-123").is_err());
+
+        // Query parameter fallback for terminal/WebSocket routes
+        assert!(check_auth_with_query(&empty, Some("sec-123"), "sec-123").is_ok());
+        assert!(check_auth_with_query(&empty, Some("wrong"), "sec-123").is_err());
+        assert!(check_auth_with_query(&empty, Some(""), "sec-123").is_err());
+    }
+
+    fn test_shared_state(token: &str) -> Arc<SharedState> {
+        let (tx, _rx) = tokio::sync::watch::channel(true);
+        Arc::new(SharedState {
+            cfg: SidecarConfig {
+                listen: "127.0.0.1:0".into(),
+                trust_token: token.into(),
+                engine_web_url: default_engine_web_url(),
+                engine_user: default_engine_user(),
+                engine_pass: String::new(),
+                workspace_passphrase: String::new(),
+                rendezvous_url: String::new(),
+                relay_url: String::new(),
+                invite_code: String::new(),
+                enable_lan_mdns: false,
+            },
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            engine_managed: false,
+            host_paused: Arc::new(AtomicBool::new(false)),
+            host_ctrl_tx: tx,
+            #[cfg(target_os = "windows")]
+            engine_child_pid: Arc::new(Mutex::new(None)),
+            engine_cookie: tokio::sync::Mutex::new(None),
+            last_remote_clip_sha: Mutex::new(String::new()),
+            clip_lock: tokio::sync::Mutex::new(()),
+            preview_cache: tokio::sync::Mutex::new(None),
+            transfer_sem: tokio::sync::Semaphore::new(2),
+            terminals: terminal::TerminalManager::new(),
+            #[cfg(target_os = "macos")]
+            mac_host: None,
+            #[cfg(target_os = "windows")]
+            win_host: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn terminal_http_ws_wol_and_input_text_routes_work_end_to_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let token = "test-trust-token-0123456789abcdef";
+        let state = test_shared_state(token);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        // 1. Auth enforcement
+        let unauth = client
+            .get(format!("{base}/v1/terminal/sessions"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. List sessions via ?token= query param
+        let list_resp: Value = client
+            .get(format!("{base}/v1/terminal/sessions?token={token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list_resp["ok"], true);
+        assert!(list_resp["available_shells"].is_array());
+        assert_eq!(list_resp["sessions"].as_array().unwrap().len(), 0);
+
+        // 3. Create PTY session
+        let create_resp: Value = client
+            .post(format!("{base}/v1/terminal/sessions"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({ "shell": "auto", "title": "E2E Shell", "cols": 100, "rows": 28 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(create_resp["ok"], true);
+        let sid = create_resp["session"]["id"].as_str().unwrap().to_string();
+        assert!(sid.starts_with("term-"));
+
+        // 4. Write input via REST and verify captured in /output?offset=...
+        let inp_resp: Value = client
+            .post(format!("{base}/v1/terminal/sessions/{sid}/input"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({ "data": "echo FASTDESK_HTTP_PTY_OK\n" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(inp_resp["ok"], true);
+        assert!(inp_resp["written"].as_u64().unwrap() > 0);
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut cursor = 0u64;
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            let page: Value = client
+                .get(format!("{base}/v1/terminal/sessions/{sid}/output?offset={cursor}&token={token}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(page["ok"], true);
+            let b64 = page["data_b64"].as_str().unwrap();
+            let raw = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+            captured.push_str(&String::from_utf8_lossy(&raw));
+            cursor = page["next_offset"].as_u64().unwrap();
+            if captured.contains("FASTDESK_HTTP_PTY_OK") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(captured.contains("FASTDESK_HTTP_PTY_OK"));
+
+        // 5. Resize session
+        let resize_resp: Value = client
+            .post(format!("{base}/v1/terminal/sessions/{sid}/resize"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({ "cols": 144, "rows": 42 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resize_resp["ok"], true);
+        assert_eq!(resize_resp["cols"], 144);
+        assert_eq!(resize_resp["rows"], 42);
+
+        // 6. WebSocket upgrade handshake & full protocol test:
+        //    - 101 Switching Protocols MUST NOT include Connection: close (even when request sent close)
+        //    - Receives Binary scrollback snapshot containing FASTDESK_HTTP_PTY_OK
+        //    - Receives Text JSON {"type":"meta","session":{...}} with attached_clients == 1
+        //    - Handles {"type":"ping"} -> {"type":"pong"}, {"type":"resize"}, and {"type":"input"}
+        //    - Disconnecting WS decrements attached_clients WITHOUT killing the PTY session!
+        {
+            let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req_raw = format!(
+                "GET /v1/terminal/sessions/{sid}/ws?token={token} HTTP/1.1\r\n\
+                 Host: {addr}\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade, close\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\n\r\n"
+            );
+            tcp.write_all(req_raw.as_bytes()).await.unwrap();
+
+            // Read HTTP 101 response header + any pipelined WS frames
+            let mut ws_buf: Vec<u8> = Vec::new();
+            let header_end = loop {
+                let mut tmp = [0u8; 4096];
+                let n = tokio::time::timeout(Duration::from_secs(3), tcp.read(&mut tmp))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(n > 0, "unexpected EOF during WS handshake");
+                ws_buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = ws_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head_str = String::from_utf8_lossy(&ws_buf[..header_end]);
+            assert!(
+                head_str.starts_with("HTTP/1.1 101"),
+                "expected 101 Switching Protocols, got: {head_str}"
+            );
+            assert!(
+                !head_str.to_ascii_lowercase().contains("connection: close"),
+                "101 Switching Protocols must never contain Connection: close: {head_str}"
+            );
+            ws_buf.drain(..header_end);
+
+            // Helper to read one unmasked server -> client RFC 6455 frame
+            async fn read_ws_frame(
+                tcp: &mut tokio::net::TcpStream,
+                buf: &mut Vec<u8>,
+            ) -> (u8, Vec<u8>) {
+                loop {
+                    if buf.len() >= 2 {
+                        let opcode = buf[0] & 0x0F;
+                        let len7 = (buf[1] & 0x7F) as usize;
+                        let (hdr_len, payload_len) = if len7 < 126 {
+                            (2usize, len7)
+                        } else if len7 == 126 {
+                            if buf.len() < 4 {
+                                (usize::MAX, 0)
+                            } else {
+                                (4usize, u16::from_be_bytes([buf[2], buf[3]]) as usize)
+                            }
+                        } else if buf.len() < 10 {
+                            (usize::MAX, 0)
+                        } else {
+                            let l = u64::from_be_bytes(buf[2..10].try_into().unwrap()) as usize;
+                            (10usize, l)
+                        };
+                        if hdr_len != usize::MAX && buf.len() >= hdr_len + payload_len {
+                            let payload = buf[hdr_len..hdr_len + payload_len].to_vec();
+                            buf.drain(..hdr_len + payload_len);
+                            return (opcode, payload);
+                        }
+                    }
+                    let mut tmp = [0u8; 4096];
+                    let n = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut tmp))
+                        .await
+                        .expect("WS frame timeout")
+                        .unwrap();
+                    assert!(n > 0, "unexpected EOF reading WS frame");
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+            }
+
+            // Helper to send one masked client -> server RFC 6455 text frame
+            async fn send_ws_text(tcp: &mut tokio::net::TcpStream, text: &str) {
+                let data = text.as_bytes();
+                let mask = [0x12u8, 0x34, 0x56, 0x78];
+                let mut frame = Vec::with_capacity(data.len() + 10);
+                frame.push(0x81); // FIN + Text
+                if data.len() < 126 {
+                    frame.push(0x80 | (data.len() as u8));
+                } else {
+                    frame.push(0x80 | 126);
+                    frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                }
+                frame.extend_from_slice(&mask);
+                for (i, &b) in data.iter().enumerate() {
+                    frame.push(b ^ mask[i % 4]);
+                }
+                tcp.write_all(&frame).await.unwrap();
+            }
+
+            // Frame 1: Binary scrollback snapshot
+            let (op1, snap) = read_ws_frame(&mut tcp, &mut ws_buf).await;
+            assert_eq!(op1, 2, "expected Binary snapshot frame");
+            assert!(
+                String::from_utf8_lossy(&snap).contains("FASTDESK_HTTP_PTY_OK"),
+                "WS snapshot should include prior scrollback"
+            );
+
+            // Frame 2: Text meta JSON
+            let (op2, meta_bytes) = read_ws_frame(&mut tcp, &mut ws_buf).await;
+            assert_eq!(op2, 1, "expected Text meta frame");
+            let meta_val: Value = serde_json::from_slice(&meta_bytes).unwrap();
+            assert_eq!(meta_val["type"], "meta");
+            assert_eq!(meta_val["session"]["id"], sid);
+            assert_eq!(meta_val["session"]["attached_clients"], 1);
+
+            // Send ping, resize, and input JSON commands over WS
+            send_ws_text(&mut tcp, r#"{"type":"ping"}"#).await;
+            send_ws_text(&mut tcp, r#"{"type":"resize","cols":132,"rows":36}"#).await;
+            send_ws_text(&mut tcp, r#"{"type":"input","data":"echo FASTDESK_WS_LIVE_OK\n"}"#).await;
+
+            let mut got_pong = false;
+            let mut ws_live = String::new();
+            let ws_deadline = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < ws_deadline && (!got_pong || !ws_live.contains("FASTDESK_WS_LIVE_OK")) {
+                let (op, payload) = read_ws_frame(&mut tcp, &mut ws_buf).await;
+                if op == 1 {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&payload) {
+                        if v["type"] == "pong" {
+                            got_pong = true;
+                        }
+                    }
+                } else if op == 2 {
+                    ws_live.push_str(&String::from_utf8_lossy(&payload));
+                }
+            }
+            assert!(got_pong, "expected pong response over WS");
+            assert!(
+                ws_live.contains("FASTDESK_WS_LIVE_OK"),
+                "expected live WS PTY output, got: {ws_live:?}"
+            );
+            drop(tcp);
+        }
+
+        // Give server a moment to observe WS disconnect, then verify session is still alive and resized!
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let after_ws: Value = client
+            .get(format!("{base}/v1/terminal/sessions/{sid}/output?offset={cursor}"))
+            .header("X-FastDesk-Token", token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after_ws["alive"], true);
+        assert_eq!(after_ws["cols"], 132);
+        assert_eq!(after_ws["rows"], 36);
+
+        // 7. Delete session -> cleanly terminates and returns 404 thereafter
+        let del_resp: Value = client
+            .delete(format!("{base}/v1/terminal/sessions/{sid}"))
+            .header("X-FastDesk-Token", token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(del_resp["ok"], true);
+        assert_eq!(del_resp["id"], sid);
+
+        let after_del = client
+            .get(format!("{base}/v1/terminal/sessions/{sid}/output?offset=0"))
+            .header("X-FastDesk-Token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after_del.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // 8. POST /v1/wol sends 102-byte magic packet to target UDP listener
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let udp_target = udp.local_addr().unwrap().to_string();
+        let wol_resp: Value = client
+            .post(format!("{base}/v1/wol"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({
+                "mac_addrs": ["AA:BB:CC:DD:EE:FF"],
+                "broadcast": udp_target,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wol_resp["ok"], true);
+        assert!(wol_resp["sent"].as_u64().unwrap() >= 1);
+        let mut pkt = [0u8; 256];
+        let (pkt_len, _) = udp.recv_from(&mut pkt).unwrap();
+        assert_eq!(pkt_len, 102);
+        assert_eq!(
+            &pkt[..102],
+            &fastdesk_p2p::wol::build_magic_packet([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF])
+        );
+
+        // 9. POST /v1/input/text enforces 4096-byte limit and handles empty payload cleanly
+        let empty_in: Value = client
+            .post(format!("{base}/v1/input/text"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({ "text": "" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(empty_in["ok"], true);
+        assert_eq!(empty_in["chars"], 0);
+
+        let too_big = client
+            .post(format!("{base}/v1/input/text"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({ "text": "a".repeat(4097) }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        server_task.abort();
     }
 
     #[test]

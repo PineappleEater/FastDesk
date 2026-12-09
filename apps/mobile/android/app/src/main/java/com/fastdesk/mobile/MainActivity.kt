@@ -76,14 +76,45 @@ class MainActivity : ComponentActivity() {
             var namespaceId by remember { mutableStateOf<String?>(null) }
             var activePeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
+            var activeTerminalPeer by remember { mutableStateOf<PeerDevice?>(null) }
+            var activeTerminalTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
 
-            fun mergeKnownPeer(peer: PeerDevice) {
-                val next = listOf(peer) + knownPeers.filter { it.endpoint_id != peer.endpoint_id }
+            fun mergeKnownPeers(incoming: List<PeerDevice>) {
+                if (incoming.isEmpty()) return
+                val byKey = LinkedHashMap<String, PeerDevice>()
+                for (existing in knownPeers) {
+                    val key = existing.endpoint_id.ifBlank { existing.device_id }
+                    byKey[key] = existing
+                }
+                for (peer in incoming) {
+                    val key = peer.endpoint_id.ifBlank { peer.device_id }
+                    val prev = byKey[key]
+                    val mergedMacs = linkedSetOf<String>().apply {
+                        peer.macAddrs.filter { it.isNotBlank() }.let(::addAll)
+                        prev?.macAddrs?.filter { it.isNotBlank() }?.let(::addAll)
+                    }.toList()
+                    val mergedAddrs = linkedSetOf<String>().apply {
+                        peer.direct_addrs.filter { it.isNotBlank() }.let(::addAll)
+                        if (peer.direct_addrs.isEmpty()) {
+                            prev?.direct_addrs?.filter { it.isNotBlank() }?.let(::addAll)
+                        }
+                    }.toList()
+                    byKey[key] = peer.copy(
+                        macAddrs = mergedMacs,
+                        direct_addrs = mergedAddrs,
+                        relay_url = peer.relay_url.ifBlank { prev?.relay_url.orEmpty() }
+                    )
+                }
+                val next = byKey.values.toList().take(32)
                 knownPeers = next
                 runCatching {
                     val raw = NativeCore.json.encodeToString(ListSerializer(PeerDevice.serializer()), next)
                     prefs.edit().putString("known_peers_json", raw).apply()
                 }
+            }
+
+            fun mergeKnownPeer(peer: PeerDevice) {
+                mergeKnownPeers(listOf(peer))
             }
 
             // Offload initial 100k PBKDF2 key derivation off the main UI thread
@@ -165,13 +196,29 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (darkTheme) FastDeskDarkColors else FastDeskLightColors) {
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
+                        config = config,
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
-                        trustToken = config.trustToken,
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             activePeer = null
                             activeTunnel = null
+                            scope.launch(Dispatchers.IO) {
+                                NativeCore.disconnectPeer(sid)
+                            }
+                        }
+                    )
+                } else if (activeTerminalPeer != null && activeTerminalTunnel != null) {
+                    // Lightweight Sidecar-only terminal route (no video stream started!)
+                    TerminalScreen(
+                        peer = activeTerminalPeer!!,
+                        baseUrl = activeTerminalTunnel!!.sidecarBaseUrl(),
+                        trustToken = config.trustToken,
+                        linkBadge = activeTerminalPeer!!.linkBadgeText(),
+                        onBack = {
+                            val sid = activeTerminalTunnel!!.session_id
+                            activeTerminalPeer = null
+                            activeTerminalTunnel = null
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -185,9 +232,14 @@ class MainActivity : ComponentActivity() {
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
                         onEditWorkspace = { namespaceId = null },
+                        onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
                         onConnectPeer = { peer, tunnel ->
                             activePeer = peer
                             activeTunnel = tunnel
+                        },
+                        onOpenTerminal = { peer, tunnel ->
+                            activeTerminalPeer = peer
+                            activeTerminalTunnel = tunnel
                         }
                     )
                 } else {

@@ -26,6 +26,10 @@ pub const FRAME_FLAG_CONFIG: u8 = 0x01;
 pub const FRAME_FLAG_IDR: u8 = 0x02;
 pub const FRAME_FLAG_HEVC: u8 = 0x04;
 
+const BACKEND_NONE: u8 = 0;
+const BACKEND_MOONLIGHT: u8 = 1;
+const BACKEND_CORE: u8 = 2;
+
 const VIDEO_FORMAT_MASK_H265: i32 = 0x0F00;
 const VIDEO_FORMAT_H265_REXT10_444: i32 = 0x0800;
 const VIDEO_FORMAT_H265_REXT8_444: i32 = 0x0400;
@@ -158,6 +162,18 @@ pub struct StreamStatusSnapshot {
     pub rtt_ms: u32,
     pub frames_received: u64,
     pub idr_frames: u64,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub link_mode: String,
+    #[serde(default)]
+    pub display_mode: String,
+    #[serde(default)]
+    pub active_display_id: String,
+    #[serde(default)]
+    pub desktop_state: String,
+    #[serde(default)]
+    pub core_fallback_recommended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,8 +254,15 @@ struct StatusState {
     target_fps: u32,
     live_fps: f32,
     bitrate_mbps: f32,
+    core_rtt_ms: u32,
     frames_received: u64,
     idr_frames: u64,
+    engine: String,
+    link_mode: String,
+    display_mode: String,
+    active_display_id: String,
+    desktop_state: String,
+    core_fallback_recommended: bool,
 }
 
 impl Default for StatusState {
@@ -255,14 +278,22 @@ impl Default for StatusState {
             target_fps: 60,
             live_fps: 0.0,
             bitrate_mbps: 0.0,
+            core_rtt_ms: 0,
             frames_received: 0,
             idr_frames: 0,
+            engine: String::new(),
+            link_mode: String::new(),
+            display_mode: String::new(),
+            active_display_id: String::new(),
+            desktop_state: "normal".into(),
+            core_fallback_recommended: false,
         }
     }
 }
 
 struct StreamEngine {
     session_gen: AtomicU64,
+    active_backend: AtomicU8,
     running: AtomicBool,
     connected: AtomicBool,
     wire_format: AtomicU8,
@@ -278,6 +309,7 @@ impl StreamEngine {
     fn new() -> Self {
         Self {
             session_gen: AtomicU64::new(0),
+            active_backend: AtomicU8::new(BACKEND_NONE),
             running: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             wire_format: AtomicU8::new(WIRE_HVCC_AVCC),
@@ -467,6 +499,31 @@ pub fn encode_access_unit(nals: &[&[u8]], wire_format: u8) -> Vec<u8> {
     out
 }
 
+/// Stateless helper converting a single Annex-B access unit into `(optional_config_blob, optional_slice_blob)`
+/// formatted for either iOS (`WIRE_HVCC_AVCC`) or Android (`WIRE_ANNEX_B`).
+pub fn annexb_to_avcc_or_hvcc(
+    data: &[u8],
+    is_hevc: bool,
+    wire_format: u8,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let mut parser = VideoParserState {
+        is_hevc,
+        ..Default::default()
+    };
+    match process_decode_unit_inner(&mut parser, data, true, 0, wire_format) {
+        Ok((cfg, slice)) => (cfg.map(|f| f.payload), slice.map(|f| f.payload)),
+        Err(()) => {
+            // Parameter-set-less slice fallback: still convert the NALs directly
+            let nals = split_annexb_nals(data);
+            if nals.is_empty() {
+                (None, None)
+            } else {
+                (None, Some(encode_access_unit(&nals, wire_format)))
+            }
+        }
+    }
+}
+
 /// Processes a contiguous Annex-B decode unit into optional config frame + access unit frame.
 /// Returns `Ok((optional_config_frame, optional_slice_frame))` or `Err(())` to signal `DR_NEED_IDR`.
 fn process_decode_unit_inner(
@@ -481,7 +538,17 @@ fn process_decode_unit_inner(
         return Ok((None, None));
     }
 
-    if is_idr {
+    let incoming_has_ps = nals.iter().any(|nal| {
+        if nal.is_empty() {
+            return false;
+        }
+        if parser.is_hevc {
+            matches!((nal[0] >> 1) & 0x3F, 32 | 33 | 34)
+        } else {
+            matches!(nal[0] & 0x1F, 7 | 8)
+        }
+    });
+    if is_idr && incoming_has_ps {
         parser.vps.clear();
         parser.sps.clear();
         parser.pps.clear();
@@ -764,8 +831,14 @@ pub fn poll_next_frame(timeout_ms: u64) -> Option<EncodedVideoFrame> {
 }
 
 pub fn request_idr_frame() {
-    if engine().connected.load(Ordering::Relaxed) {
-        unsafe { fd_mob_ml_request_idr() };
+    let eng = engine();
+    if !eng.connected.load(Ordering::Relaxed) {
+        return;
+    }
+    match eng.active_backend.load(Ordering::Relaxed) {
+        BACKEND_CORE => crate::core_client::core_force_idr_nonblocking("client_request"),
+        BACKEND_MOONLIGHT => unsafe { fd_mob_ml_request_idr() },
+        _ => {}
     }
 }
 
@@ -773,15 +846,19 @@ pub fn stream_status() -> StreamStatusSnapshot {
     let eng = engine();
     let running = eng.running.load(Ordering::Relaxed);
     let connected = eng.connected.load(Ordering::Relaxed);
+    let backend = eng.active_backend.load(Ordering::Relaxed);
     let mut rtt_ms = 0u32;
     let mut rtt_var = 0u32;
-    if connected {
+    if connected && backend == BACKEND_MOONLIGHT {
         let ok = unsafe { fd_mob_ml_get_rtt(&mut rtt_ms, &mut rtt_var) };
         if ok == 0 {
             rtt_ms = 0;
         }
     }
     let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if backend == BACKEND_CORE {
+        rtt_ms = st.core_rtt_ms;
+    }
     StreamStatusSnapshot {
         running,
         connected,
@@ -798,12 +875,22 @@ pub fn stream_status() -> StreamStatusSnapshot {
         rtt_ms,
         frames_received: st.frames_received,
         idr_frames: st.idr_frames,
+        engine: st.engine.clone(),
+        link_mode: st.link_mode.clone(),
+        display_mode: st.display_mode.clone(),
+        active_display_id: st.active_display_id.clone(),
+        desktop_state: st.desktop_state.clone(),
+        core_fallback_recommended: st.core_fallback_recommended,
     }
 }
 
 pub fn send_input_events(events: &[MoonlightInputEvent]) -> usize {
-    if !engine().connected.load(Ordering::Relaxed) || events.is_empty() {
+    let eng = engine();
+    if !eng.connected.load(Ordering::Relaxed) || events.is_empty() {
         return 0;
+    }
+    if eng.active_backend.load(Ordering::Relaxed) == BACKEND_CORE {
+        return crate::core_client::send_moonlight_input_events(events);
     }
     let mut sent = 0usize;
     for ev in events {
@@ -853,11 +940,334 @@ fn is_loopback_ip(ip: &str) -> bool {
     t == "127.0.0.1" || t == "::1" || t.eq_ignore_ascii_case("localhost")
 }
 
+/* =========================================================================
+ * FastDesk Core (`fastdesk-core/1`) Unified Video Output & Lifecycle Hooks
+ * ========================================================================= */
+
+pub(crate) fn current_session_gen() -> u64 {
+    engine().session_gen.load(Ordering::SeqCst)
+}
+
+pub(crate) fn begin_core_session(
+    wire_format: u8,
+    width: u32,
+    height: u32,
+    fps: u32,
+    codec_label: &str,
+    is_hevc: bool,
+) -> u64 {
+    let eng = engine();
+    let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.active_backend.store(BACKEND_CORE, Ordering::SeqCst);
+    eng.wire_format.store(wire_format, Ordering::SeqCst);
+    eng.running.store(true, Ordering::SeqCst);
+    eng.connected.store(false, Ordering::SeqCst);
+    eng.clear_queue(false);
+
+    {
+        let mut p = eng.parser.lock().unwrap_or_else(|e| e.into_inner());
+        p.video_format = 0;
+        p.is_hevc = is_hevc;
+        p.width = width;
+        p.height = height;
+        p.vps.clear();
+        p.sps.clear();
+        p.pps.clear();
+        p.last_config_blob.clear();
+        p.config_emitted = false;
+        p.stat_win_start = Instant::now();
+        p.stat_frames = 0;
+        p.stat_bytes = 0;
+    }
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.stage = "connecting".into();
+        st.status_text = "正在建立 FastDesk Core 原生连接...".into();
+        st.last_error = None;
+        st.codec = codec_label.to_string();
+        st.is_hevc = is_hevc;
+        st.width = width;
+        st.height = height;
+        st.target_fps = fps;
+        st.live_fps = 0.0;
+        st.bitrate_mbps = 0.0;
+        st.core_rtt_ms = 0;
+        st.frames_received = 0;
+        st.idr_frames = 0;
+        st.engine = "core".into();
+        st.link_mode.clear();
+        st.display_mode.clear();
+        st.active_display_id.clear();
+        st.desktop_state = "normal".into();
+        st.core_fallback_recommended = false;
+    }
+
+    // Ensure any previous Moonlight connection is interrupted & torn down cleanly
+    unsafe { fd_mob_ml_interrupt() };
+    shared_runtime().spawn_blocking(move || {
+        let mut active = eng.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *active {
+            unsafe {
+                fd_mob_ml_interrupt();
+                fd_mob_ml_stop();
+            }
+            *active = false;
+        }
+    });
+
+    my_gen
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_core_connected(
+    my_gen: u64,
+    is_hevc: bool,
+    codec_label: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    link_mode: &str,
+    rtt_ms: u32,
+    display_mode: &str,
+    active_display_id: &str,
+) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    {
+        let mut p = eng.parser.lock().unwrap_or_else(|e| e.into_inner());
+        p.is_hevc = is_hevc;
+        p.width = width;
+        p.height = height;
+        p.vps.clear();
+        p.sps.clear();
+        p.pps.clear();
+        p.last_config_blob.clear();
+        p.config_emitted = false;
+        p.stat_win_start = Instant::now();
+        p.stat_frames = 0;
+        p.stat_bytes = 0;
+    }
+    eng.connected.store(true, Ordering::SeqCst);
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.stage = "streaming".into();
+        st.status_text = "FastDesk Core 已连接，等待关键帧...".into();
+        st.last_error = None;
+        st.codec = codec_label.to_string();
+        st.is_hevc = is_hevc;
+        st.width = width;
+        st.height = height;
+        st.target_fps = fps;
+        st.core_rtt_ms = rtt_ms;
+        st.engine = "core".into();
+        st.link_mode = link_mode.to_string();
+        st.display_mode = display_mode.to_string();
+        st.active_display_id = active_display_id.to_string();
+        st.core_fallback_recommended = false;
+    }
+}
+
+pub(crate) fn update_core_display(
+    my_gen: u64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    display_mode: &str,
+    active_display_id: &str,
+) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    {
+        let mut p = eng.parser.lock().unwrap_or_else(|e| e.into_inner());
+        if p.width != width || p.height != height {
+            p.width = width;
+            p.height = height;
+            p.last_config_blob.clear();
+            p.config_emitted = false;
+        }
+    }
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        if width > 0 {
+            st.width = width;
+        }
+        if height > 0 {
+            st.height = height;
+        }
+        if fps > 0 {
+            st.target_fps = fps;
+        }
+        st.display_mode = display_mode.to_string();
+        if !active_display_id.is_empty() {
+            st.active_display_id = active_display_id.to_string();
+        }
+    }
+}
+
+pub(crate) fn update_core_metrics(
+    my_gen: u64,
+    link_mode: Option<&str>,
+    rtt_ms: Option<u32>,
+    desktop_state: Option<&str>,
+) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lm) = link_mode {
+        st.link_mode = lm.to_string();
+    }
+    if let Some(rtt) = rtt_ms {
+        st.core_rtt_ms = rtt;
+    }
+    if let Some(ds) = desktop_state {
+        st.desktop_state = ds.to_string();
+    }
+}
+
+pub(crate) fn set_core_error(my_gen: u64, msg: String, fallback_recommended: bool) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    eng.connected.store(false, Ordering::SeqCst);
+    eng.running.store(false, Ordering::SeqCst);
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    st.stage = "error".into();
+    st.status_text = msg.clone();
+    st.last_error = Some(msg);
+    st.core_fallback_recommended = fallback_recommended;
+}
+
+pub(crate) fn set_core_stopped(my_gen: u64, reason: &str) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    eng.connected.store(false, Ordering::SeqCst);
+    eng.running.store(false, Ordering::SeqCst);
+    eng.clear_queue(true);
+    eng.set_stage("stopped", reason, None);
+}
+
+/// Push a reassembled Annex-B HEVC/H.264 video frame from `core_client` through the exact same
+/// NAL parameter-set extractor, HVCC/AVCC or Annex-B wire formatter, and callback/queue path as
+/// Moonlight so iOS `AVSampleBufferDisplayLayer` and Android `MediaCodec` render seamlessly.
+/// Returns `false` if parameter sets are missing and the host should emit a fresh IDR.
+pub(crate) fn push_core_annexb_frame(
+    my_gen: u64,
+    is_hevc: bool,
+    width: u32,
+    height: u32,
+    is_idr: bool,
+    pts_us: u64,
+    annexb: &[u8],
+) -> bool {
+    let eng = engine();
+    if annexb.is_empty()
+        || !eng.running.load(Ordering::Relaxed)
+        || eng.session_gen.load(Ordering::Relaxed) != my_gen
+    {
+        return true;
+    }
+    let wire_format = eng.wire_format.load(Ordering::Relaxed);
+    let (cfg_opt, frame_opt, stats_update) = {
+        let mut p = eng.parser.lock().unwrap_or_else(|e| e.into_inner());
+        if p.is_hevc != is_hevc {
+            p.is_hevc = is_hevc;
+            p.vps.clear();
+            p.sps.clear();
+            p.pps.clear();
+            p.last_config_blob.clear();
+            p.config_emitted = false;
+        }
+        if width > 0 && height > 0 {
+            p.width = width;
+            p.height = height;
+        }
+        let Ok((cfg, frm)) = process_decode_unit_inner(&mut p, annexb, is_idr, pts_us, wire_format)
+        else {
+            return false;
+        };
+
+        p.stat_frames += 1;
+        p.stat_bytes += annexb.len() as u64;
+        let elapsed = p.stat_win_start.elapsed().as_secs_f32();
+        let update = if elapsed >= 0.5 {
+            let live_fps = p.stat_frames as f32 / elapsed;
+            let mbps = (p.stat_bytes as f32 * 8.0) / (elapsed * 1_000_000.0);
+            p.stat_win_start = Instant::now();
+            p.stat_frames = 0;
+            p.stat_bytes = 0;
+            Some((live_fps, mbps))
+        } else {
+            None
+        };
+        (cfg, frm, update)
+    };
+
+    if let Some(cfg) = cfg_opt {
+        eng.deliver_frame(cfg);
+    }
+    if let Some(frm) = frame_opt {
+        eng.deliver_frame(frm);
+    }
+
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.frames_received += 1;
+        if is_idr {
+            st.idr_frames += 1;
+        }
+        if st.stage != "streaming" || st.status_text.contains("等待关键帧") {
+            st.stage = "streaming".into();
+            st.status_text = "画面串流中".into();
+        }
+        if let Some((fps, mbps)) = stats_update {
+            st.live_fps = (fps * 10.0).round() / 10.0;
+            st.bitrate_mbps = (mbps * 10.0).round() / 10.0;
+        }
+    }
+
+    true
+}
+
+pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+    eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
+    eng.wire_format.store(req.wire_format, Ordering::SeqCst);
+    eng.running.store(true, Ordering::SeqCst);
+    eng.connected.store(false, Ordering::SeqCst);
+    eng.clear_queue(false);
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.engine = "moonlight".into();
+        st.stage = "pairing".into();
+        st.status_text = "远端不支持 Core，正在回退兼容串流...".into();
+        st.last_error = None;
+        st.core_fallback_recommended = false;
+        st.width = req.width;
+        st.height = req.height;
+        st.target_fps = req.fps;
+    }
+    spawn_moonlight_session_task(req, my_gen);
+}
+
 /// Starts (or hot-restarts) a live Moonlight stream asynchronously on the shared Tokio runtime.
 /// Returns the monotonically increasing `session_gen` immediately so mobile UI threads never block.
 pub fn start_stream(req: StreamStartRequest) -> u64 {
+    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
     eng.wire_format.store(req.wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
@@ -873,8 +1283,11 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
         st.target_fps = req.fps;
         st.live_fps = 0.0;
         st.bitrate_mbps = 0.0;
+        st.core_rtt_ms = 0;
         st.frames_received = 0;
         st.idr_frames = 0;
+        st.engine = "moonlight".into();
+        st.core_fallback_recommended = false;
         st.codec = if req.chroma444 {
             "HEVC 10-bit 4:4:4".into()
         } else {
@@ -883,7 +1296,12 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
     }
 
     unsafe { fd_mob_ml_interrupt() };
+    spawn_moonlight_session_task(req, my_gen);
+    my_gen
+}
 
+fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
+    let eng = engine();
     shared_runtime().spawn(async move {
         // 1. Ensure any previous Limelight connection is torn down cleanly first
         let _ = tokio::task::spawn_blocking(move || {
@@ -1060,14 +1478,14 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
         })
         .await;
     });
-
-    my_gen
 }
 
-/// Stops any active or in-progress Moonlight stream cleanly without blocking the UI thread.
+/// Stops any active or in-progress streaming session (FastDesk Core or Moonlight) cleanly without blocking the UI thread.
 pub fn stop_stream() {
+    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
     eng.session_gen.fetch_add(1, Ordering::SeqCst);
+    eng.active_backend.store(BACKEND_NONE, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
     eng.clear_queue(true);

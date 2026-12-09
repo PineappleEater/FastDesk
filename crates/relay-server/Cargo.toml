@@ -14,6 +14,8 @@ clap = { version = "4", features = ["derive", "env"] }
 dashmap = "6"
 iroh-base = { version = "1.6.0", default-features = false, features = ["key", "relay"] }
 iroh-relay = { version = "1.6.0", features = ["server"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["full"] }

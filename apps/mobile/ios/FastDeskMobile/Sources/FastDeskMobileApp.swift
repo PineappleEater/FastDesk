@@ -35,7 +35,7 @@ struct FastDeskMobileApp: App {
                     StreamView(
                         peer: session.peer,
                         tunnel: session.tunnel,
-                        trustToken: config.trustToken,
+                        config: config,
                         onDisconnect: {
                             RustCoreBridge.disconnectPeer(sessionId: session.tunnel.session_id)
                             activeSession = nil
@@ -49,6 +49,9 @@ struct FastDeskMobileApp: App {
                         themePreference: themePreference,
                         onEditWorkspace: {
                             activeNamespaceId = nil
+                        },
+                        onMergeKnownPeers: { discovered in
+                            mergeKnownPeers(discovered)
                         },
                         onConnectPeer: { peer, tunnel in
                             activeSession = ActiveSession(peer: peer, tunnel: tunnel)
@@ -115,13 +118,55 @@ struct FastDeskMobileApp: App {
         storedTrustToken = config.trustToken
     }
 
-    private func mergeKnownPeer(_ peer: PeerDevice) {
-        knownPeers.removeAll { $0.endpoint_id == peer.endpoint_id }
-        knownPeers.insert(peer, at: 0)
+    private func persistKnownPeers() {
         if let data = try? JSONEncoder().encode(knownPeers),
            let raw = String(data: data, encoding: .utf8)
         {
             storedKnownPeersJSON = raw
+        }
+    }
+
+    private func mergeKnownPeer(_ peer: PeerDevice) {
+        mergeKnownPeers([peer])
+    }
+
+    private func mergeKnownPeers(_ incoming: [PeerDevice]) {
+        guard !incoming.isEmpty else { return }
+        var updated = knownPeers
+        var changed = false
+
+        for fresh in incoming {
+            let key = fresh.endpoint_id.isEmpty ? fresh.device_id : fresh.endpoint_id
+            if let idx = updated.firstIndex(where: { ($0.endpoint_id.isEmpty ? $0.device_id : $0.endpoint_id) == key }) {
+                var merged = fresh
+                var macs = fresh.effectiveMacAddrs
+                for oldMac in updated[idx].effectiveMacAddrs where !macs.contains(where: { $0.caseInsensitiveCompare(oldMac) == .orderedSame }) {
+                    macs.append(oldMac)
+                }
+                merged.mac_addrs = macs
+                if merged.direct_addrs.isEmpty {
+                    merged.direct_addrs = updated[idx].direct_addrs
+                }
+                if merged.relay_url.isEmpty {
+                    merged.relay_url = updated[idx].relay_url
+                }
+                merged.lastSeenOnline = fresh.online || (updated[idx].lastSeenOnline ?? false)
+                if updated[idx] != merged {
+                    updated[idx] = merged
+                    changed = true
+                }
+            } else {
+                var copy = fresh
+                copy.mac_addrs = fresh.effectiveMacAddrs
+                copy.lastSeenOnline = fresh.online
+                updated.insert(copy, at: 0)
+                changed = true
+            }
+        }
+
+        if changed {
+            knownPeers = updated
+            persistKnownPeers()
         }
     }
 

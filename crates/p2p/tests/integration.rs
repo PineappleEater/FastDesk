@@ -101,6 +101,7 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
         sidecar_port,
         codec_summary: "HEVC 10-bit 4:4:4".into(),
         ssh_user: None,
+        mac_addrs: vec!["AA:BB:CC:DD:EE:FF".into()],
         media_ready: Some(true),
         media_engine: "FastDesk Native".into(),
         updated_at: 0,

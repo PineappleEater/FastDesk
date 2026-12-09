@@ -18,9 +18,11 @@ iroh = "1.6.0"
 iroh-base = { version = "1.6.0", default-features = false, features = ["key", "relay"] }
 iroh-relay = "1.6.0"
 mdns-sd = "0.22"
+netdev = "0.48"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

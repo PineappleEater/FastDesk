@@ -193,6 +193,8 @@ pub struct PeerDevice {
     pub routes: Vec<RouteCandidate>,
     #[serde(default)]
     pub preferred_route: RouteKind,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub struct KnownPeer {
     pub sidecar_port: u16,
     #[serde(default)]
     pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -346,6 +350,8 @@ pub struct DeviceAnnouncement {
     pub media_engine: String,
     #[serde(default)]
     pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -683,5 +689,65 @@ mod tests {
         assert!(tel.color_full_range);
         assert_eq!(tel.fec_group_size, 4);
         assert!(!tel.vfr_enabled);
+    }
+
+    #[test]
+    fn mac_addrs_defaults_are_backward_compatible() {
+        let ann: DeviceAnnouncement = serde_json::from_str(
+            r#"{
+                "device_id": "ep-1",
+                "hostname": "MacBook",
+                "os": "macos",
+                "endpoint_id": "ep-1",
+                "media_port": 37989,
+                "sidecar_port": 27995
+            }"#,
+        )
+        .unwrap();
+        assert!(ann.mac_addrs.is_empty());
+
+        let kp: KnownPeer = serde_json::from_str(
+            r#"{
+                "endpoint_id": "ep-1",
+                "name": "MacBook",
+                "os": "macos",
+                "media_port": 37989,
+                "sidecar_port": 27995
+            }"#,
+        )
+        .unwrap();
+        assert!(kp.mac_addrs.is_empty());
+
+        let peer: PeerDevice = serde_json::from_str(
+            r#"{
+                "id": "ep-1",
+                "name": "MacBook",
+                "os": "macos",
+                "ip": "ep-1",
+                "media_port": 37989,
+                "sidecar_port": 27995,
+                "online": true,
+                "is_self": false,
+                "host_ready": true,
+                "codec_summary": "HEVC",
+                "transport_kind": "P2P"
+            }"#,
+        )
+        .unwrap();
+        assert!(peer.mac_addrs.is_empty());
+
+        let ann_with_mac: DeviceAnnouncement = serde_json::from_str(
+            r#"{
+                "device_id": "ep-2",
+                "hostname": "Win-PC",
+                "os": "windows",
+                "endpoint_id": "ep-2",
+                "media_port": 37989,
+                "sidecar_port": 27995,
+                "mac_addrs": ["AA:BB:CC:DD:EE:FF"]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(ann_with_mac.mac_addrs, vec!["AA:BB:CC:DD:EE:FF"]);
     }
 }

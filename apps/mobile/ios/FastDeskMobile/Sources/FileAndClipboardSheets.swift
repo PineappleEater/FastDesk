@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -12,6 +13,10 @@ struct FileTransferSheet: View {
     @State private var isLoading: Bool = false
     @State private var statusText: String?
     @State private var showImporter: Bool = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var isUploading: Bool = false
+    @State private var uploadProgress: Double = 0
+    @State private var uploadLabel: String = ""
     @State private var exportedURL: URL?
     @State private var showExporter: Bool = false
 
@@ -40,6 +45,57 @@ struct FileTransferSheet: View {
                     .padding(.vertical, 10)
                 }
                 .background(Color(.secondarySystemGroupedBackground))
+
+                // Quick upload action bar (Photos Album + iOS Files)
+                HStack(spacing: 10) {
+                    PhotosPicker(
+                        selection: $selectedPhotoItems,
+                        maxSelectionCount: 10,
+                        matching: .images
+                    ) {
+                        Label("上传相册图片", systemImage: "photo.on.rectangle.angled")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(isUploading)
+
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("上传手机文件", systemImage: "doc.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isUploading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground).opacity(0.6))
+
+                if isUploading {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(uploadLabel)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(Int(uploadProgress * 100))%")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        ProgressView(value: uploadProgress)
+                            .tint(.accentColor)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.08))
+                }
 
                 if let cur = listing?.current_dir {
                     HStack {
@@ -105,16 +161,32 @@ struct FileTransferSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    PhotosPicker(
+                        selection: $selectedPhotoItems,
+                        maxSelectionCount: 10,
+                        matching: .images
+                    ) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                    }
+                    .disabled(isUploading)
+
                     Button {
                         showImporter = true
                     } label: {
-                        Label("上传", systemImage: "square.and.arrow.up")
+                        Image(systemName: "square.and.arrow.up")
                     }
+                    .disabled(isUploading)
                 }
             }
             .task {
                 await loadDir(currentPath)
+            }
+            .onChange(of: selectedPhotoItems) { items in
+                guard !items.isEmpty else { return }
+                let picked = items
+                selectedPhotoItems = []
+                Task { await uploadPhotos(items: picked) }
             }
             .fileImporter(
                 isPresented: $showImporter,
@@ -154,13 +226,92 @@ struct FileTransferSheet: View {
         }
     }
 
-    private func upload(urls: [URL]) async {
+    private func uploadPhotos(items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
         let targetDir = listing?.current_dir ?? "::desktop"
-        for url in urls {
+        isUploading = true
+        uploadProgress = 0
+        defer { isUploading = false }
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = df.string(from: Date())
+
+        var succeeded = 0
+        for (idx, item) in items.enumerated() {
+            let seq = idx + 1
+            uploadLabel = "正在读取相册图片 (\(seq)/\(items.count))..."
+            uploadProgress = Double(idx) / Double(items.count)
+            do {
+                guard let rawData = try await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
+                    statusText = "第 \(seq) 张图片无法读取"
+                    continue
+                }
+                let ext = inferPhotoExtension(item: item, data: rawData)
+                let filename = "IMG_\(stamp)_\(seq).\(ext)"
+                uploadLabel = "正在上传 \(filename) (\(seq)/\(items.count))..."
+                try await RustCoreBridge.uploadFile(
+                    baseURL: baseURL,
+                    trustToken: trustToken,
+                    remoteDir: targetDir,
+                    filename: filename,
+                    data: rawData
+                )
+                succeeded += 1
+                uploadProgress = Double(seq) / Double(items.count)
+                statusText = "已上传 \(filename) (\(seq)/\(items.count))"
+            } catch {
+                statusText = "上传图片失败: \(error.localizedDescription)"
+            }
+        }
+
+        if succeeded > 0 {
+            statusText = "已上传 \(succeeded) 张相册图片到当前目录"
+            await loadDir(targetDir)
+        }
+    }
+
+    private func inferPhotoExtension(item: PhotosPickerItem, data: Data) -> String {
+        if let ut = item.supportedContentTypes.first,
+           let ext = ut.preferredFilenameExtension,
+           !ext.isEmpty
+        {
+            return ext.lowercased()
+        }
+        if data.count >= 4 {
+            let b0 = data[data.startIndex]
+            let b1 = data[data.index(data.startIndex, offsetBy: 1)]
+            let b2 = data[data.index(data.startIndex, offsetBy: 2)]
+            let b3 = data[data.index(data.startIndex, offsetBy: 3)]
+            if b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 {
+                return "png"
+            }
+            if b0 == 0xFF && b1 == 0xD8 {
+                return "jpg"
+            }
+            if b0 == 0x47 && b1 == 0x49 && b2 == 0x46 {
+                return "gif"
+            }
+        }
+        return "jpg"
+    }
+
+    private func upload(urls: [URL]) async {
+        guard !urls.isEmpty else { return }
+        let targetDir = listing?.current_dir ?? "::desktop"
+        isUploading = true
+        uploadProgress = 0
+        defer { isUploading = false }
+
+        var succeeded = 0
+        for (idx, url) in urls.enumerated() {
+            let seq = idx + 1
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
+                uploadLabel = "正在上传 \(url.lastPathComponent) (\(seq)/\(urls.count))..."
+                uploadProgress = Double(idx) / Double(urls.count)
                 statusText = "正在上传 \(url.lastPathComponent)..."
                 try await RustCoreBridge.uploadFile(
                     baseURL: baseURL,
@@ -169,12 +320,17 @@ struct FileTransferSheet: View {
                     filename: url.lastPathComponent,
                     data: data
                 )
+                succeeded += 1
+                uploadProgress = Double(seq) / Double(urls.count)
                 statusText = "已上传 \(url.lastPathComponent)"
             } catch {
                 statusText = "上传失败: \(error.localizedDescription)"
             }
         }
-        await loadDir(targetDir)
+        if succeeded > 0 {
+            statusText = "已上传 \(succeeded) 个文件"
+            await loadDir(targetDir)
+        }
     }
 
     private func download(_ entry: RemoteFileEntry) async {

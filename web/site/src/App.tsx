@@ -6,7 +6,8 @@ import { DocsPage } from "./components/DocsPage";
 import { DOWNLOAD_ITEMS, DownloadSection } from "./components/DownloadSection";
 import { HeroDesktopDemo } from "./components/HeroDesktopDemo";
 import { MobileDeviceShowcase } from "./components/MobileDeviceShowcase";
-import { detectVisitorOs, Navbar, type PlatformKind } from "./components/Navbar";
+import { detectVisitorOs, Navbar, type PlatformKind, type SitePage } from "./components/Navbar";
+import { PrivacyPage } from "./components/PrivacyPage";
 import { COPY, type Lang } from "./i18n";
 import { runViewTransition } from "./lib/motion";
 
@@ -18,15 +19,18 @@ function detectInitialLang(): Lang {
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
-function readPageFromLocation(): "home" | "docs" {
-  return window.location.pathname.startsWith("/docs") ? "docs" : "home";
+function readPageFromLocation(): SitePage {
+  const path = window.location.pathname;
+  if (path.startsWith("/docs")) return "docs";
+  if (path.startsWith("/privacy")) return "privacy";
+  return "home";
 }
 
 export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [lang, setLang] = useState<Lang>(() => detectInitialLang());
   const [detectedOs] = useState<PlatformKind>(() => detectVisitorOs());
-  const [page, setPage] = useState<"home" | "docs">(() => readPageFromLocation());
+  const [page, setPage] = useState<SitePage>(() => readPageFromLocation());
 
   const copy = COPY[lang];
 
@@ -36,11 +40,11 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-    document.title = copy.pageTitle;
+    document.title = page === "privacy" ? copy.privacy.pageTitle : copy.pageTitle;
     try {
       localStorage.setItem("fastdesk_lang", lang);
     } catch {}
-  }, [lang, copy.pageTitle]);
+  }, [lang, page, copy.pageTitle, copy.privacy.pageTitle]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -50,9 +54,11 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const navigateTo = useCallback((targetPage: "home" | "docs", hash?: string) => {
+  const navigateTo = useCallback((targetPage: SitePage, hash?: string) => {
     const cleanHash = hash ? hash.replace(/^#/, "") : "";
-    const nextUrl = targetPage === "docs" ? `/docs${cleanHash ? `#${cleanHash}` : ""}` : `/${cleanHash ? `#${cleanHash}` : ""}`;
+    const basePath =
+      targetPage === "docs" ? "/docs" : targetPage === "privacy" ? "/privacy" : "/";
+    const nextUrl = `${basePath}${cleanHash ? `#${cleanHash}` : ""}`;
     window.history.pushState(null, "", nextUrl);
     const applyRoute = () => {
       setPage(targetPage);
@@ -91,6 +97,12 @@ export default function App() {
       <main>
         {page === "docs" ? (
           <DocsPage lang={lang} onBackHome={() => navigateTo("home")} />
+        ) : page === "privacy" ? (
+          <PrivacyPage
+            lang={lang}
+            onBackHome={() => navigateTo("home")}
+            onOpenDocs={() => navigateTo("docs")}
+          />
         ) : (
           <>
             <HeroDesktopDemo lang={lang} detectedOs={detectedOs} downloadHref={primaryItem.url} />
@@ -114,6 +126,16 @@ export default function App() {
               }}
             >
               {copy.footer.docsLink}
+            </a>
+            <a
+              href="/privacy"
+              className="footer-docs-link"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo("privacy");
+              }}
+            >
+              {copy.footer.privacyLink}
             </a>
             <span>{copy.footer.right}</span>
           </div>
