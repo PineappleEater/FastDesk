@@ -1929,6 +1929,46 @@ mod win_native {
         fn GlobalSize(hmem: *mut c_void) -> usize;
         fn GetModuleHandleA(module_name: *const i8) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, proc_name: *const i8) -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+
+    /// Exempt FastDeskSidecar & embedded Core QUIC host from Windows 11 Session 0 / background
+    /// timer-resolution throttling so high-rate pacing and timers never degrade to 15.6ms (64Hz).
+    pub fn disable_timer_resolution_throttling() {
+        unsafe {
+            let hmod = GetModuleHandleA(b"kernel32.dll\0".as_ptr() as *const i8);
+            if hmod.is_null() {
+                return;
+            }
+            let proc = GetProcAddress(hmod, b"SetProcessInformation\0".as_ptr() as *const i8);
+            if proc.is_null() {
+                return;
+            }
+            let set_proc_info: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                *const ProcessPowerThrottlingState,
+                u32,
+            ) -> i32 = std::mem::transmute(proc);
+            let state = ProcessPowerThrottlingState {
+                version: 1,
+                control_mask: 0x4, // PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+                state_mask: 0,
+            };
+            let _ = set_proc_info(
+                GetCurrentProcess(),
+                4, // ProcessPowerThrottling
+                &state,
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            );
+        }
     }
 
     pub fn enable_per_monitor_dpi_awareness() {
@@ -3733,6 +3773,7 @@ async fn async_main() {
     #[cfg(target_os = "windows")]
     {
         win_native::enable_per_monitor_dpi_awareness();
+        win_native::disable_timer_resolution_throttling();
         self_update::schedule_stale_update_cleanup();
     }
 

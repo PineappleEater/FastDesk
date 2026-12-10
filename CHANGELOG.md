@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.12] - 2026-12-10
+
+### Fixed
+- **Direct P2P 60 FPS Drop & macOS Dual-Display VSync (`crates/core-proto`, `crates/sidecar`, `crates/host-win`, `crates/render-mac`)**:
+  - Replaced per-frame `tokio::time::sleep` datagram micro-pacing in `CoreFrameSink` with cooperative non-blocking yields, eliminating 15.6ms Windows Session 0 timer-wheel quantization that throttled Direct QUIC P2P down to ~60–64 FPS.
+  - Enabled `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` in `fastdesk-sidecar` and `win_capture_encode.cpp` so Windows Session 0 processes honor 1ms timer resolution.
+  - Upgraded `crates/render-mac` (`metal_window.m`) from global `CVDisplayLinkCreateWithActiveCGDisplays` to per-screen `CADisplayLink` (`CAFrameRateRange` up to 120Hz+ with `windowDidChangeScreen:` re-sync and geometry caching), preventing multi-monitor / ProMotion 60Hz throttling.
+- **Stream Freeze After Remote Client Self-Update (`crates/core-proto`, `crates/render-mac`, `crates/render-win`, `apps/desktop`)**:
+  - Added `VideoReassembler::reset_for_new_stream`, reader-exit connection health tracking (`conn_broken`, `ms_since_last_control`, `ms_since_last_video`), and `CoreClientSession::reconnect_connection`.
+  - Added automatic Core session recovery (`reconnect_active_core_session`) on dropped or stalled QUIC sessions (re-discovering peer endpoints after remote restart and resetting sequence watermarks so frames starting at `1` decode immediately), stale FPS decay to `0` after `1.2s` of silence, and topbar `Reconnecting` / `Disconnected · Reconnect` controls (`OrbView.tsx`, `reconnect_active_stream`).
+
 ## [0.3.11] - 2026-12-10
 
 ### Added

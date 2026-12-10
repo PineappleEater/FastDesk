@@ -537,6 +537,7 @@ impl VideoStatAccum {
                 g.frame_time_p99_ms = p99_ms;
                 g.fps_1pct_low = low1_fps;
                 g.bitrate_mbps = (self.bytes_acc as f64 * 8.0) / (dt * 1_000_000.0);
+                g.last_video_frame_at = Some(now);
                 if live_rtt.is_some() {
                     g.live_net_rtt_ms = live_rtt;
                 }
@@ -544,6 +545,8 @@ impl VideoStatAccum {
             self.frame_cnt = 0;
             self.bytes_acc = 0;
             self.win_start = now;
+        } else if let Ok(mut g) = shared.lock() {
+            g.last_video_frame_at = Some(now);
         }
     }
 }

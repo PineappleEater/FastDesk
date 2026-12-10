@@ -36,6 +36,7 @@ import type {
   RouteKind,
   RouteSwitchedEvent,
   ScaleMode,
+  StreamHealthEvent,
   StreamTelemetry,
   WorkspaceConfig,
 } from "./types";
@@ -205,6 +206,13 @@ export default function OrbView() {
   const [betterRouteOffer, setBetterRouteOffer] = useState<BetterRouteEvent | null>(
     null
   );
+  const [streamHealth, setStreamHealth] = useState<StreamHealthEvent>({
+    status: "connected",
+    attempt: 0,
+    max_attempts: 20,
+    message: "",
+  });
+  const streamHealthStatusRef = useRef<StreamHealthEvent["status"]>("connected");
 
   const dragOrigin = useRef<{ x: number; y: number } | null>(null);
   const topbarRef = useRef<HTMLDivElement | null>(null);
@@ -667,6 +675,13 @@ export default function OrbView() {
             setSessionRoutes([]);
             setActiveRouteKind("");
             setActiveRelayUrl("");
+            streamHealthStatusRef.current = "connected";
+            setStreamHealth({
+              status: "connected",
+              attempt: 0,
+              max_attempts: 20,
+              message: "",
+            });
             invoke("set_topbar_hover", { hovered: false }).catch(() => {});
             syncOverlayBounds(false, false);
           }
@@ -778,6 +793,23 @@ export default function OrbView() {
       })
       .catch(() => {});
 
+    let unlistenHealth: (() => void) | null = null;
+    listen<StreamHealthEvent>("fastdesk-stream-health", (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      const prev = streamHealthStatusRef.current;
+      streamHealthStatusRef.current = p.status;
+      setStreamHealth(p);
+      if (p.status === "connected" && prev !== "connected") {
+        flashNotice(tr("已自动恢复连接", "Connection restored"));
+        refreshSessionRoutes(false);
+      }
+    })
+      .then((fn) => {
+        unlistenHealth = fn;
+      })
+      .catch(() => {});
+
     return () => {
       clearInterval(t);
       if (menuCloseTimerRef.current) {
@@ -794,6 +826,7 @@ export default function OrbView() {
       if (unlistenOrbState) unlistenOrbState();
       if (unlistenUnlockStatus) unlistenUnlockStatus();
       if (unlistenAliases) unlistenAliases();
+      if (unlistenHealth) unlistenHealth();
     };
   }, []);
 
@@ -1770,7 +1803,47 @@ export default function OrbView() {
         </div>
 
         <div className="topbar-drag-fill" onMouseDown={onDragStart}>
-          {notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
+          {streamHealth.status === "reconnecting" ? (
+            <span className="topbar-health-pill reconnecting" data-testid="topbar-health-reconnecting">
+              <RefreshCw size={11.5} className="fd-spin" />
+              <span>
+                {tr(
+                  `重连中 (${streamHealth.attempt || 1})...`,
+                  `Reconnecting (${streamHealth.attempt || 1})...`
+                )}
+              </span>
+            </span>
+          ) : streamHealth.status === "disconnected" ? (
+            <span className="topbar-health-pill disconnected" data-testid="topbar-health-disconnected">
+              <span>{tr("连接已断开", "Disconnected")}</span>
+              <button
+                type="button"
+                className="topbar-reconnect-btn"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  streamHealthStatusRef.current = "reconnecting";
+                  setStreamHealth({
+                    status: "reconnecting",
+                    attempt: 1,
+                    max_attempts: 20,
+                    message: "",
+                  });
+                  invoke("reconnect_active_stream").catch((err) => {
+                    streamHealthStatusRef.current = "disconnected";
+                    setStreamHealth({
+                      status: "disconnected",
+                      attempt: 20,
+                      max_attempts: 20,
+                      message: String(err),
+                    });
+                    flashNotice(String(err));
+                  });
+                }}
+              >
+                {tr("重连", "Reconnect")}
+              </button>
+            </span>
+          ) : notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {switchingRoute
                 ? tr("正在后台预热并切换链路...", "Prewarming & switching route...")

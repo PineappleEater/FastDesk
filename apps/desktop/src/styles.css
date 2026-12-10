@@ -5385,3 +5385,62 @@ select {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+
+.topbar-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  white-space: nowrap;
+  max-width: 100%;
+  border: 1px solid transparent;
+}
+
+.topbar-health-pill.reconnecting {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+:root[data-theme="dark"] .topbar-health-pill.reconnecting {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.topbar-health-pill.disconnected {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.32);
+  padding-right: 4px;
+}
+
+:root[data-theme="dark"] .topbar-health-pill.disconnected {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.topbar-reconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(239, 68, 68, 0.36);
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.topbar-reconnect-btn:hover {
+  filter: brightness(1.08);
+}

@@ -474,6 +474,8 @@ struct ActiveCoreSession {
     displays: Mutex<Vec<RemoteDisplayInfo>>,
     active_display_id: Mutex<String>,
     stop: Arc<AtomicBool>,
+    reconnecting: AtomicBool,
+    unlock_password: Mutex<Option<String>>,
     pending_unlock: Mutex<Option<tokio::sync::oneshot::Sender<(bool, String)>>>,
     pending_display: Mutex<Option<tokio::sync::oneshot::Sender<PendingDisplayReply>>>,
     clipboard: Option<Arc<CoreClipboardSync>>,
@@ -535,6 +537,32 @@ struct RouteSwitchedEvent {
     bitrate_kbps: u32,
     auto_triggered: bool,
     seamless: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StreamHealthEvent {
+    status: String,
+    attempt: u32,
+    max_attempts: u32,
+    message: String,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn emit_stream_health(
+    app: &AppHandle,
+    status: &str,
+    attempt: u32,
+    max_attempts: u32,
+    message: impl Into<String>,
+) {
+    let ev = StreamHealthEvent {
+        status: status.to_string(),
+        attempt,
+        max_attempts,
+        message: message.into(),
+    };
+    let _ = app.emit_to("orb", "fastdesk-stream-health", &ev);
+    let _ = app.emit_to("main", "fastdesk-stream-health", &ev);
 }
 
 #[derive(Clone, Serialize)]
@@ -6217,6 +6245,351 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
     });
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn reconnect_active_core_session(
+    app: &AppHandle,
+    state: &AppState,
+    expected_session_id: u64,
+) -> Result<(), String> {
+    struct ReconnectFlagReset<'a>(&'a AtomicBool);
+    impl Drop for ReconnectFlagReset<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    let (session_id, peer_name, cur_kind, cur_relay_url, cur_cfg, core_sess) = {
+        let g = state.meta.lock().map_err(|e| e.to_string())?;
+        let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+        if m.session_id != expected_session_id {
+            return Err("会话已切换".into());
+        }
+        let core_sess = m
+            .core
+            .clone()
+            .ok_or_else(|| "当前会话未使用 Core 内核".to_string())?;
+        (
+            m.session_id,
+            m.peer_name.clone(),
+            m.active_route_kind,
+            m.active_relay_url.clone(),
+            m.current_config.clone(),
+            core_sess,
+        )
+    };
+
+    if core_sess
+        .reconnecting
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("正在重连中".into());
+    }
+    let _reset_guard = ReconnectFlagReset(&core_sess.reconnecting);
+
+    let unlock_pw = core_sess
+        .unlock_password
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let rt = ensure_p2p_runtime(state).await?;
+    let max_attempts = 20u32;
+
+    for attempt in 1..=max_attempts {
+        if core_sess.stop.load(Ordering::Relaxed) {
+            return Err("会话已结束".into());
+        }
+        let still_active = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.session_id == session_id))
+            .unwrap_or(false);
+        if !still_active {
+            return Err("会话已结束".into());
+        }
+
+        emit_stream_health(
+            app,
+            "reconnecting",
+            attempt,
+            max_attempts,
+            format!("远端连接中断，正在自动重连 ({attempt}/{max_attempts})..."),
+        );
+
+        let _ = tokio::time::timeout(Duration::from_secs(4), rt.discover_workspace_peers()).await;
+        if core_sess.stop.load(Ordering::Relaxed) {
+            return Err("会话已结束".into());
+        }
+
+        let ws_cfg = state
+            .workspace_cfg
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let pinned_relay =
+            cur_kind == RouteKind::P2pRelay && cur_cfg.preferred_route == RouteKind::P2pRelay;
+        let dial_mode = if ws_cfg.direct_only {
+            TunnelDialMode::DirectPreferred
+        } else if attempt == 1 {
+            if cur_kind == RouteKind::P2pRelay {
+                TunnelDialMode::RelayOnly
+            } else {
+                TunnelDialMode::DirectPreferred
+            }
+        } else if pinned_relay {
+            TunnelDialMode::RelayOnly
+        } else {
+            TunnelDialMode::Auto
+        };
+        let relay_hint = if dial_mode != TunnelDialMode::DirectPreferred {
+            cur_relay_url
+                .as_deref()
+                .map(normalize_relay_url)
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        let dial_res = tokio::time::timeout(
+            Duration::from_secs(8),
+            rt.connect_core_for_peer_via_relay(
+                &core_sess.host_ep_id,
+                dial_mode,
+                relay_hint.as_deref(),
+            ),
+        )
+        .await;
+
+        if let Ok(Ok(dialed)) = dial_res {
+            let (new_conn, new_relay_ep, path_st, _) = dialed.into_parts();
+            let _op_guard = state.session_op_lock.lock().await;
+            let still_same = !core_sess.stop.load(Ordering::Relaxed)
+                && state
+                    .meta
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|m| m.session_id == session_id))
+                    .unwrap_or(false);
+            if !still_same {
+                new_conn.close(0u32.into(), b"reconnect_aborted");
+                if let Some(ep) = new_relay_ep {
+                    ep.close().await;
+                }
+                return Err("会话已结束".into());
+            }
+
+            let mut next_spec = core_sess
+                .spec
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let next_is_relay = path_st.is_relay || dial_mode == TunnelDialMode::RelayOnly;
+            let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+                cur_cfg.bitrate_kbps,
+                next_spec.chroma444,
+                next_is_relay,
+            )
+            .current_bitrate_kbps();
+            next_spec.bitrate_kbps = next_bitrate;
+            next_spec.fec_group_size =
+                fastdesk_core_proto::control::StreamSpec::sanitize_fec_group_size(
+                    cur_cfg.fec_group_size,
+                );
+
+            match core_sess
+                .client
+                .reconnect_connection(new_conn, next_spec.clone(), unlock_pw.clone())
+                .await
+            {
+                Ok(new_hello) => {
+                    let neg = new_hello.negotiated.clone();
+                    if let Ok(mut sg) = core_sess.spec.lock() {
+                        *sg = neg.clone();
+                    }
+                    if !new_hello.displays.is_empty() {
+                        if let Ok(mut dg) = core_sess.displays.lock() {
+                            *dg = new_hello.displays.clone();
+                        }
+                    }
+                    if !new_hello.active_display_id.is_empty() {
+                        if let Ok(mut ad) = core_sess.active_display_id.lock() {
+                            *ad = new_hello.active_display_id.clone();
+                        }
+                    }
+                    let prev_ep = core_sess
+                        .owned_relay_ep
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| std::mem::replace(&mut *g, new_relay_ep));
+                    if let Some(ep) = prev_ep {
+                        tauri::async_runtime::spawn(async move {
+                            ep.close().await;
+                        });
+                    }
+
+                    if neg.vfr_enabled {
+                        let _ = core_sess
+                            .client
+                            .send_control(fastdesk_core_proto::control::ControlMessage::SetVfr {
+                                enabled: true,
+                                min_idle_fps: 15,
+                            })
+                            .await;
+                    }
+                    let _ = core_sess
+                        .client
+                        .send_control(fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                            bitrate_kbps: next_bitrate,
+                        })
+                        .await;
+                    core_sess
+                        .client
+                        .request_idr_throttled("auto_reconnect")
+                        .await;
+
+                    let new_link_mode = if dial_mode == TunnelDialMode::RelayOnly {
+                        "relay".to_string()
+                    } else {
+                        path_st.link_mode.clone()
+                    };
+                    let actual_route = if new_link_mode == "relay" {
+                        RouteKind::P2pRelay
+                    } else {
+                        RouteKind::P2pDirect
+                    };
+                    let actual_relay = if actual_route == RouteKind::P2pRelay {
+                        path_st
+                            .remote_addr
+                            .as_deref()
+                            .map(normalize_relay_url)
+                            .filter(|s| !s.is_empty())
+                            .or(relay_hint.clone())
+                    } else {
+                        None
+                    };
+                    let new_region = if new_link_mode == "relay" {
+                        "p2p-relay".to_string()
+                    } else {
+                        "p2p-direct".to_string()
+                    };
+                    let ws_snap = state
+                        .workspace_cfg
+                        .lock()
+                        .map(|c| c.clone())
+                        .unwrap_or_default();
+                    let new_label = relay_route_label_for_cfg(
+                        &ws_snap,
+                        actual_route,
+                        &new_link_mode,
+                        actual_relay.as_deref(),
+                        &new_region,
+                    );
+
+                    if let Ok(slot) = state.stream.lock() {
+                        if let Some(handle) = slot.as_ref() {
+                            handle.set_route_info(
+                                new_link_mode.clone(),
+                                new_region.clone(),
+                                actual_route.as_str().into(),
+                                new_label.clone(),
+                                path_st.rtt_ms,
+                            );
+                            handle.set_display_mode(neg.display_mode);
+                            handle.update_video_size(neg.width, neg.height);
+                            handle.set_target_bitrate_kbps(next_bitrate);
+                            if let Some(r) = path_st.rtt_ms {
+                                handle.update_core_rtt(r);
+                            }
+                        }
+                    }
+                    if let Ok(mut g) = state.meta.lock() {
+                        if let Some(m) = g.as_mut().filter(|m| m.session_id == session_id) {
+                            m.link_mode = new_link_mode.clone();
+                            m._relay_region = new_region;
+                            m.active_route_kind = actual_route;
+                            m.active_route_label = new_label.clone();
+                            m.active_rtt_ms = path_st.rtt_ms;
+                            m.active_relay_url = actual_relay.clone();
+                            m.last_switch_at = Instant::now();
+                            m.current_config.width = neg.width;
+                            m.current_config.height = neg.height;
+                            m.current_config.fps = neg.fps;
+                            m.current_config.display_mode = neg.display_mode;
+                            m.current_config.virtual_display =
+                                neg.display_mode.uses_virtual_display();
+                            m.current_config.privacy_screen =
+                                neg.display_mode.hides_physical_displays();
+                            m.current_config.dpi_percent = neg.dpi_percent;
+                        }
+                    }
+
+                    emit_stream_health(app, "connected", attempt, max_attempts, "已自动恢复连接");
+                    let _ = app.emit(
+                        "fastdesk-route-switched",
+                        RouteSwitchedEvent {
+                            route_kind: actual_route,
+                            route_label: new_label,
+                            link_mode: new_link_mode,
+                            rtt_ms: path_st.rtt_ms,
+                            relay_url: actual_relay,
+                            bitrate_kbps: next_bitrate,
+                            auto_triggered: true,
+                            seamless: true,
+                        },
+                    );
+                    return Ok(());
+                }
+                Err(_) => {
+                    if let Some(ep) = new_relay_ep {
+                        ep.close().await;
+                    }
+                }
+            }
+        }
+
+        let wait_ms = if attempt <= 8 { 1500 } else { 2500 };
+        let steps = wait_ms / 250;
+        for _ in 0..steps {
+            if core_sess.stop.load(Ordering::Relaxed) {
+                return Err("会话已结束".into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    if !core_sess.stop.load(Ordering::Relaxed) {
+        emit_stream_health(
+            app,
+            "disconnected",
+            max_attempts,
+            max_attempts,
+            "远端未响应，连接已断开",
+        );
+    }
+    Err(format!("未能重连到 {peer_name}，请确认远端已恢复后点击重试"))
+}
+
+#[tauri::command]
+async fn reconnect_active_stream(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let sid = state
+            .meta
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .map(|m| m.session_id)
+            .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
+        reconnect_active_core_session(&app, &state, sid).await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, state);
+        Err("Desktop only".into())
+    }
+}
+
 #[tauri::command]
 async fn switch_active_route(
     app: AppHandle,
@@ -7077,6 +7450,8 @@ async fn open_stream_window(
                                         displays: Mutex::new(init_displays),
                                         active_display_id: Mutex::new(init_active_display_id),
                                         stop: Arc::clone(&core_stop),
+                                        reconnecting: AtomicBool::new(false),
+                                        unlock_password: Mutex::new(auto_unlock_pw.clone()),
                                         pending_unlock: Mutex::new(None),
                                         pending_display: Mutex::new(None),
                                         clipboard: core_clip.clone(),
@@ -7400,6 +7775,7 @@ async fn open_stream_window(
                                             tokio::time::sleep(Duration::from_millis(220));
                                         tokio::pin!(fallback_unlock_sleep);
                                         let mut ping_seq = 1u64;
+                                        let mut health_notified_disconnected = false;
                                         let mut tick =
                                             tokio::time::interval(Duration::from_secs(1));
                                         loop {
@@ -7426,6 +7802,48 @@ async fn open_stream_window(
                                                 _ = tick.tick() => {
                                                     if stop_c.load(Ordering::Relaxed) {
                                                         break;
+                                                    }
+                                                    if active_core_c.reconnecting.load(Ordering::Acquire) {
+                                                        continue;
+                                                    }
+                                                    if !cli_c.is_connection_broken()
+                                                        && cli_c.ms_since_last_control() < 3500
+                                                    {
+                                                        health_notified_disconnected = false;
+                                                    }
+                                                    let ping_res = cli_c
+                                                        .send_control(
+                                                            fastdesk_core_proto::control::ControlMessage::Ping {
+                                                                seq: ping_seq,
+                                                                client_ts_us: 0,
+                                                            },
+                                                        )
+                                                        .await;
+                                                    ping_seq = ping_seq.wrapping_add(1);
+                                                    let conn_dead = cli_c.is_connection_broken() || ping_res.is_err();
+                                                    let stalled = cli_c.ms_since_last_control() >= 4000
+                                                        && cli_c.ms_since_last_video() >= 3500;
+                                                    if (conn_dead || stalled) && !health_notified_disconnected {
+                                                        let st = app_c.state::<AppState>();
+                                                        match reconnect_active_core_session(&app_c, &st, core_session_id).await {
+                                                            Ok(()) => {
+                                                                health_notified_disconnected = false;
+                                                                if let Ok(g) = st.meta.lock() {
+                                                                    if let Some(m) = g.as_ref().filter(|m| m.session_id == core_session_id) {
+                                                                        last_link_mode = m.link_mode.clone();
+                                                                        last_is_relay = m.active_route_kind == RouteKind::P2pRelay;
+                                                                        last_reported_rtt = m.active_rtt_ms;
+                                                                    }
+                                                                }
+                                                            }
+                                                            Err(_) => {
+                                                                health_notified_disconnected = true;
+                                                            }
+                                                        }
+                                                        continue;
+                                                    }
+                                                    if health_notified_disconnected {
+                                                        continue;
                                                     }
                                                     let path = fastdesk_p2p::tunnel::inspect_connection_path(
                                                         &cli_c.current_connection(),
@@ -7621,15 +8039,6 @@ async fn open_stream_window(
                                                             }
                                                         }
                                                     }
-                                                    let _ = cli_c
-                                                        .send_control(
-                                                            fastdesk_core_proto::control::ControlMessage::Ping {
-                                                                seq: ping_seq,
-                                                                client_ts_us: 0,
-                                                            },
-                                                        )
-                                                        .await;
-                                                    ping_seq = ping_seq.wrapping_add(1);
                                                 }
                                                 msg_opt = streams.control_rx.recv() => {
                                                     let Some(msg) = msg_opt else {
@@ -11534,6 +11943,7 @@ fn main() {
             probe_peer_routes,
             get_active_session_routes,
             switch_active_route,
+            reconnect_active_stream,
             check_host_status,
             probe_device_rtt,
             generate_pair_pin,

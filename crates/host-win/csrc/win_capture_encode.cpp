@@ -2967,6 +2967,28 @@ struct WinCaptureSession {
     void run_video_loop() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION);
+        // Disable Windows 11 Session 0 / background process timer-resolution throttling so
+        // timeBeginPeriod(1) & Sleep/Wait granularity genuinely holds ~1ms (120Hz+ DXGI/QUIC).
+        {
+            typedef struct {
+                ULONG Version;
+                ULONG ControlMask;
+                ULONG StateMask;
+            } FD_PROCESS_POWER_THROTTLING_STATE;
+            typedef BOOL (WINAPI *PFN_SetProcessInformation)(HANDLE, INT, LPVOID, DWORD);
+            HMODULE hk32 = GetModuleHandleA("kernel32.dll");
+            if (hk32) {
+                PFN_SetProcessInformation pSetProcInfo =
+                    (PFN_SetProcessInformation)GetProcAddress(hk32, "SetProcessInformation");
+                if (pSetProcInfo) {
+                    FD_PROCESS_POWER_THROTTLING_STATE ppts = {};
+                    ppts.Version = 1;
+                    ppts.ControlMask = 0x4; // PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+                    ppts.StateMask = 0;
+                    pSetProcInfo(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &ppts, sizeof(ppts));
+                }
+            }
+        }
         // CRITICAL for 120Hz+: switch Windows timer from 15.6ms (64Hz) to 1ms & boost MMCSS priority!
         timeBeginPeriod(1);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);

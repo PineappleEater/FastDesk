@@ -91,6 +91,7 @@ pub struct WinSharedState {
     pub frame_time_p99_ms: f64,
     pub fps_1pct_low: f64,
     pub bitrate_mbps: f64,
+    pub last_video_frame_at: Option<Instant>,
     pub video_w: u32,
     pub video_h: u32,
     pub mouse_inside: bool,
@@ -128,14 +129,30 @@ impl WinSharedState {
             .last_shortcut_at
             .map(|t| t.elapsed() < Duration::from_millis(1800))
             .unwrap_or(false);
+        let stale_video = self
+            .last_video_frame_at
+            .map(|t| t.elapsed() > Duration::from_millis(1200))
+            .unwrap_or(false);
         StreamTelemetry {
             active: self.active && !self.closed,
             host_name: self.host_name.clone(),
-            measured_fps: (self.measured_fps * 10.0).round() / 10.0,
+            measured_fps: if stale_video {
+                0.0
+            } else {
+                (self.measured_fps * 10.0).round() / 10.0
+            },
             frame_time_ms: (self.frame_time_ms * 100.0).round() / 100.0,
             frame_time_p99_ms: (self.frame_time_p99_ms * 100.0).round() / 100.0,
-            fps_1pct_low: (self.fps_1pct_low * 10.0).round() / 10.0,
-            bitrate_mbps: (self.bitrate_mbps * 10.0).round() / 10.0,
+            fps_1pct_low: if stale_video {
+                0.0
+            } else {
+                (self.fps_1pct_low * 10.0).round() / 10.0
+            },
+            bitrate_mbps: if stale_video {
+                0.0
+            } else {
+                (self.bitrate_mbps * 10.0).round() / 10.0
+            },
             width: self.video_w,
             height: self.video_h,
             chroma: if !self.codec_label.is_empty() {

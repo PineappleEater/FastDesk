@@ -122,6 +122,7 @@ impl WinStreamHandle {
             frame_time_p99_ms: 0.0,
             fps_1pct_low: 0.0,
             bitrate_mbps: 0.0,
+            last_video_frame_at: None,
             video_w: vw,
             video_h: vh,
             mouse_inside: false,

@@ -406,3 +406,10 @@ export interface ConnectStageEvent {
   steps: ConnectStepItem[];
 }
 
+export interface StreamHealthEvent {
+  status: "connected" | "reconnecting" | "disconnected";
+  attempt: number;
+  max_attempts: number;
+  message: string;
+}
+

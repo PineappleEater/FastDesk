@@ -653,6 +653,18 @@ impl VideoReassembler {
         self.ready.clear();
     }
 
+    /// Reset frame-sequence watermark and jitter/reorder buffers after a remote host restart
+    /// where `frame_seq` restarts at 1. Preserves cumulative smoothness diagnostics.
+    pub fn reset_for_new_stream(&mut self) {
+        self.in_flight.clear();
+        self.ready.clear();
+        self.last_emitted_frame_id = None;
+        self.last_keyframe_id = None;
+        self.awaiting_keyframe = true;
+        self.interval_emitted = 0;
+        self.interval_dropped = 0;
+    }
+
     /// Return frame-loss ratio in parts-per-million over the last measurement interval and reset counters.
     pub fn take_loss_ppm(&mut self) -> u32 {
         let total = self.interval_emitted + self.interval_dropped;

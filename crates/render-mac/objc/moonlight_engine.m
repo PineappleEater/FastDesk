@@ -45,7 +45,7 @@ static char g_codec_label[64] = "HEVC 10-bit 4:4:4";
 static int g_video_format = 0;
 static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
 static _Atomic bool g_first_idr_shown = false;
-static uint64_t g_last_frame_tick = 0;
+static _Atomic uint64_t g_last_frame_tick = 0;
 static uint64_t g_stat_win_tick = 0;
 static uint64_t g_loss_win_tick = 0;
 static int g_stat_frames = 0;
@@ -323,9 +323,10 @@ static int ml_dr_setup(int videoFormat, int width, int height, int redrawRate, v
     g_vps_list = [NSMutableArray array];
     g_sps_list = [NSMutableArray array];
     g_pps_list = [NSMutableArray array];
-    g_last_frame_tick = mach_absolute_time();
-    g_stat_win_tick = g_last_frame_tick;
-    g_loss_win_tick = g_last_frame_tick;
+    uint64_t initTick = mach_absolute_time();
+    atomic_store(&g_last_frame_tick, initTick);
+    g_stat_win_tick = initTick;
+    g_loss_win_tick = initTick;
     g_stat_frames = 0;
     g_stat_bytes = 0;
     g_last_frame_num = -1;
@@ -721,8 +722,8 @@ static int ml_dr_submit_decode_unit(PDECODE_UNIT du) {
         // Update real decoded FPS, frame interval ms, bitrate Mbps, host encode latency,
         // frame receive/reassembly ms, and frame-gap loss %.
         uint64_t now = mach_absolute_time();
-        double dt = ml_ticks_ms(now - g_last_frame_tick);
-        g_last_frame_tick = now;
+        double dt = ml_ticks_ms(now - atomic_load(&g_last_frame_tick));
+        atomic_store(&g_last_frame_tick, now);
         if (dt > 0.2 && dt < 250.0) {
             double prev = atomic_load(&g_dec_frame_ms);
             atomic_store(&g_dec_frame_ms, prev > 0.0 ? (prev * 0.85 + dt * 0.15) : dt);
@@ -1409,9 +1410,11 @@ void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, doub
                             char *codec_buf, size_t codec_sz) {
     bool conn = atomic_load(&g_connected);
     if (connected) *connected = conn;
-    if (fps) *fps = atomic_load(&g_dec_fps);
+    uint64_t lastFt = atomic_load(&g_last_frame_tick);
+    bool stale = (lastFt > 0 && ml_ticks_ms(mach_absolute_time() - lastFt) > 1200.0);
+    if (fps) *fps = stale ? 0.0 : atomic_load(&g_dec_fps);
     if (frame_ms) *frame_ms = atomic_load(&g_dec_frame_ms);
-    if (mbps) *mbps = atomic_load(&g_dec_mbps);
+    if (mbps) *mbps = stale ? 0.0 : atomic_load(&g_dec_mbps);
     if (vid_w) *vid_w = atomic_load(&g_vid_w);
     if (vid_h) *vid_h = atomic_load(&g_vid_h);
     if (host_proc_ms) *host_proc_ms = atomic_load(&g_host_proc_ms);

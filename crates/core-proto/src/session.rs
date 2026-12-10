@@ -196,6 +196,7 @@ struct CoreFrameSinkInner {
     frame_seq: AtomicU32,
     audio_seq: AtomicU32,
     fec_group_size: AtomicU8,
+    #[allow(dead_code)]
     target_fps: AtomicU32,
     retransmit_ring: Mutex<VecDeque<(u32, Vec<Bytes>)>>,
     awaiting_clean_idr: AtomicBool,
@@ -304,26 +305,14 @@ impl CoreFrameSink {
                             ring.push_back((meta.frame_id, dgrams[..data_cnt].to_vec()));
                         }
                     }
-                    // Smooth sub-ms micro-pacing spread across <=40% of the active frame period
-                    // so Wi-Fi TX rings never suffer sudden multi-packet burst drops, while breaking
-                    // immediately if a fresher frame already waits in tx_queue.
-                    let fps_val = st.target_fps.load(Ordering::Relaxed).max(30);
-                    let budget_us = (((1_000_000u64 / fps_val as u64) * 40) / 100).clamp(1200, 4800);
-                    let frame_start = Instant::now();
-                    let batch = if total > 8 { (total / 4).clamp(4, 12) } else { total };
                     let mut all_sent = true;
                     for (i, pkt) in dgrams.into_iter().enumerate() {
                         if conn.send_datagram(pkt).is_err() {
                             all_sent = false;
                             break;
                         }
-                        if total > 8 && (i + 1) % batch == 0 && (i + 1) < total && rx_queue.is_empty() {
-                            let target_elapsed_us = (budget_us * (i as u64 + 1)) / (total as u64);
-                            let now_elapsed = frame_start.elapsed().as_micros() as u64;
-                            if target_elapsed_us > now_elapsed {
-                                let wait_us = (target_elapsed_us - now_elapsed).min(1200);
-                                tokio::time::sleep(Duration::from_micros(wait_us)).await;
-                            }
+                        if total > 24 && (i + 1) % 16 == 0 && (i + 1) < total {
+                            tokio::task::yield_now().await;
                         }
                     }
                     if all_sent {
@@ -1729,11 +1718,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
+    session_id: AtomicU64,
     auth_key: [u8; 32],
     client_ep_bytes: [u8; 32],
     client_name: String,
     client_os: OsKind,
     conn: Arc<RwLock<Connection>>,
+    conn_gen: Arc<AtomicU64>,
+    conn_broken: Arc<AtomicBool>,
+    started_at: Instant,
+    last_control_rx_ms: Arc<AtomicU64>,
+    last_video_rx_ms: Arc<AtomicU64>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
     input_journal: Arc<Mutex<ClientInputJournal>>,
@@ -1806,14 +1801,21 @@ impl CoreClientSession {
         let reassembler = Arc::new(Mutex::new(VideoReassembler::default()));
         let supports_input_seq = server_hello.capabilities.supports_input_seq;
         let supports_clipboard = server_hello.capabilities.supports_clipboard;
+        let init_session_id = server_hello.session_id;
 
         let sess = Self {
             server_hello,
+            session_id: AtomicU64::new(init_session_id),
             auth_key,
             client_ep_bytes,
             client_name,
             client_os,
             conn: Arc::new(RwLock::new(conn.clone())),
+            conn_gen: Arc::new(AtomicU64::new(0)),
+            conn_broken: Arc::new(AtomicBool::new(false)),
+            started_at: Instant::now(),
+            last_control_rx_ms: Arc::new(AtomicU64::new(0)),
+            last_video_rx_ms: Arc::new(AtomicU64::new(0)),
             ctrl_send: Arc::new(AsyncMutex::new(ctrl_send)),
             input_send: Arc::new(AsyncMutex::new(input_send)),
             input_journal: Arc::new(Mutex::new(ClientInputJournal::default())),
@@ -1905,11 +1907,20 @@ impl CoreClientSession {
     }
 
     fn spawn_connection_readers(&self, conn: Connection, mut ctrl_recv: RecvStream) {
+        let my_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let gen_arc_ctrl = Arc::clone(&self.conn_gen);
+        let broken_ctrl = Arc::clone(&self.conn_broken);
+        let started_at_ctrl = self.started_at;
+        let last_ctrl_rx = Arc::clone(&self.last_control_rx_ms);
         let ctrl_tx = self.control_tx.clone();
         let journal_ack = Arc::clone(&self.input_journal);
         let clip_acks = Arc::clone(&self.pending_clip_acks);
         let t_ctrl = tokio::spawn(async move {
             while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+                last_ctrl_rx.store(
+                    started_at_ctrl.elapsed().as_millis() as u64,
+                    Ordering::Relaxed,
+                );
                 match msg {
                     ControlMessage::InputAck { last_seq } => {
                         if let Ok(mut j) = journal_ack.lock() {
@@ -1938,9 +1949,16 @@ impl CoreClientSession {
                     }
                 }
             }
+            if gen_arc_ctrl.load(Ordering::Acquire) == my_gen {
+                broken_ctrl.store(true, Ordering::Release);
+            }
         });
 
         let conn_dg = conn.clone();
+        let gen_arc_dg = Arc::clone(&self.conn_gen);
+        let broken_dg = Arc::clone(&self.conn_broken);
+        let started_at_dg = self.started_at;
+        let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
         let v_tx = self.video_tx.clone();
         let a_tx = self.audio_tx.clone();
         let reasm_dg = Arc::clone(&self.reassembler);
@@ -1982,10 +2000,17 @@ impl CoreClientSession {
                     biased;
                     dg_res = conn_dg.read_datagram() => {
                         let Ok(raw) = dg_res else {
+                            if gen_arc_dg.load(Ordering::Acquire) == my_gen {
+                                broken_dg.store(true, Ordering::Release);
+                            }
                             break;
                         };
                         match parse_media_datagram(raw) {
                             Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
+                                last_vid_dg.store(
+                                    started_at_dg.elapsed().as_millis() as u64,
+                                    Ordering::Relaxed,
+                                );
                                 let (nacks, need_idr_reason) = {
                                     // CRITICAL: hold reassembler lock across v_tx.try_send so datagram and
                                     // uni-stream frames enter video_tx in strict monotonic frame_id order!
@@ -2036,6 +2061,10 @@ impl CoreClientSession {
         });
 
         let conn_uni = conn;
+        let gen_arc_uni = Arc::clone(&self.conn_gen);
+        let broken_uni = Arc::clone(&self.conn_broken);
+        let started_at_uni = self.started_at;
+        let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
         let v_tx_uni = self.video_tx.clone();
         let reasm_uni = Arc::clone(&self.reassembler);
         let ctrl_send_uni = Arc::clone(&self.ctrl_send);
@@ -2048,12 +2077,17 @@ impl CoreClientSession {
                 let ctrl_c = Arc::clone(&ctrl_send_uni);
                 let idr_gate = Arc::clone(&last_idr_uni);
                 let clip_tx_c = clip_tx_uni.clone();
+                let last_vid_task = Arc::clone(&last_vid_uni);
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
+                        last_vid_task.store(
+                            started_at_uni.elapsed().as_millis() as u64,
+                            Ordering::Relaxed,
+                        );
                         let mut g = reasm_c.lock().unwrap_or_else(|e| e.into_inner());
                         let ev = g.push_external_frame(frame);
                         let mut reason = if ev.request_idr {
@@ -2135,6 +2169,9 @@ impl CoreClientSession {
                     }
                 });
             }
+            if gen_arc_uni.load(Ordering::Acquire) == my_gen {
+                broken_uni.store(true, Ordering::Release);
+            }
         });
 
         if let Ok(mut tasks) = self.reader_tasks.lock() {
@@ -2147,14 +2184,34 @@ impl CoreClientSession {
         }
     }
 
-    /// Hot-migrate this live session onto a pre-dialed QUIC `new_conn` in <50ms.
+    pub fn current_session_id(&self) -> u64 {
+        self.session_id.load(Ordering::Acquire)
+    }
+
+    pub fn is_connection_broken(&self) -> bool {
+        self.conn_broken.load(Ordering::Acquire) || self.current_connection().close_reason().is_some()
+    }
+
+    pub fn ms_since_last_control(&self) -> u64 {
+        (self.started_at.elapsed().as_millis() as u64)
+            .saturating_sub(self.last_control_rx_ms.load(Ordering::Relaxed))
+    }
+
+    pub fn ms_since_last_video(&self) -> u64 {
+        (self.started_at.elapsed().as_millis() as u64)
+            .saturating_sub(self.last_video_rx_ms.load(Ordering::Relaxed))
+    }
+
+    /// Reconnect or hot-migrate this live session onto a freshly dialed QUIC `new_conn`.
     ///
-    /// Keeps `video_rx`, `audio_rx`, `control_rx`, and the remote hardware encoder / virtual
-    /// display completely intact — ZERO window recreation, ZERO encoder restart.
-    pub async fn hot_switch_connection(
+    /// Keeps `video_rx`, `audio_rx`, `control_rx`, and the native playback window intact.
+    /// If the remote host restarted (`!new_hello.resumed`), cleanly resets `VideoReassembler`
+    /// so frame sequence `1..` from the restarted host is accepted immediately without stalls.
+    pub async fn reconnect_connection(
         &self,
         new_conn: Connection,
         updated_spec: StreamSpec,
+        unlock_password: Option<String>,
     ) -> Result<ServerHello, String> {
         let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
             Self::handshake_on_conn(
@@ -2163,15 +2220,25 @@ impl CoreClientSession {
                 &self.auth_key,
                 &self.client_name,
                 self.client_os,
-                Some(self.server_hello.session_id),
+                Some(self.current_session_id()),
                 updated_spec,
-                None,
+                unlock_password,
             )
             .await?;
 
+        self.session_id
+            .store(new_hello.session_id, Ordering::Release);
+
         let mut input_guard = self.input_send.lock().await;
         let _ = new_input_send.set_priority(10);
-        if self.supports_input_seq {
+        if !new_hello.resumed {
+            if let Ok(mut g) = self.reassembler.lock() {
+                g.reset_for_new_stream();
+            }
+            if let Ok(mut j) = self.input_journal.lock() {
+                *j = ClientInputJournal::default();
+            }
+        } else if self.supports_input_seq {
             let replay = self
                 .input_journal
                 .lock()
@@ -2193,6 +2260,11 @@ impl CoreClientSession {
         *self.ctrl_send.lock().await = new_ctrl_send;
         *input_guard = new_input_send;
         drop(input_guard);
+
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        self.last_control_rx_ms.store(now_ms, Ordering::Relaxed);
+        self.last_video_rx_ms.store(now_ms, Ordering::Relaxed);
+        self.conn_broken.store(false, Ordering::Release);
         self.spawn_connection_readers(new_conn, new_ctrl_recv);
 
         tokio::spawn(async move {
@@ -2200,6 +2272,19 @@ impl CoreClientSession {
         });
 
         Ok(new_hello)
+    }
+
+    /// Hot-migrate this live session onto a pre-dialed QUIC `new_conn` in <50ms.
+    ///
+    /// Keeps `video_rx`, `audio_rx`, `control_rx`, and the remote hardware encoder / virtual
+    /// display completely intact — ZERO window recreation, ZERO encoder restart.
+    pub async fn hot_switch_connection(
+        &self,
+        new_conn: Connection,
+        updated_spec: StreamSpec,
+    ) -> Result<ServerHello, String> {
+        self.reconnect_connection(new_conn, updated_spec, None)
+            .await
     }
 
     pub fn current_connection(&self) -> Connection {
@@ -3516,5 +3601,281 @@ mod tests {
         accept_task.abort();
         client_ep.close().await;
         host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn direct_datagram_sink_sustains_high_fps_without_timer_sleep() {
+        let keys = derive_workspace_keys("high-fps-test-passphrase").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let host_id = *host_ep.id().as_bytes();
+        let client_id = *client_ep.id().as_bytes();
+        let starts = Arc::new(AtomicU32::new(0));
+        let bitrate = Arc::new(AtomicU32::new(0));
+        let idr_count = Arc::new(AtomicU32::new(0));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let last_sink = Arc::new(Mutex::new(None));
+        let backend = Arc::new(MockBackend {
+            starts: Arc::clone(&starts),
+            bitrate: Arc::clone(&bitrate),
+            idr_count: Arc::clone(&idr_count),
+            inputs: Arc::clone(&inputs),
+            last_sink: Arc::clone(&last_sink),
+        });
+        let srv = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let srv_accept = Arc::clone(&srv);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id).await });
+                }
+            }
+        });
+
+        let mut spec = StreamSpec::default();
+        spec.fps = 120;
+        spec.fec_group_size = 4;
+        let conn = client_ep
+            .connect(host_ep.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let (client, mut streams) = CoreClientSession::attach(
+            conn,
+            client_id,
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            spec,
+        )
+        .await
+        .expect("attach");
+
+        client.request_idr_throttled("fps_test_init").await;
+        let first = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+            .await
+            .expect("initial IDR")
+            .expect("initial frame");
+        let sink = last_sink.lock().unwrap().clone().expect("active sink");
+        sink.set_target_fps(120);
+
+        let payload = vec![0x5Au8; 45 * 1024];
+        let t0 = Instant::now();
+        let mut received = 0u32;
+        let mut next_fid = first.meta.frame_id + 1;
+        // Send 60 x 45KB frames (~42 datagrams each) across 15 batches of 4 frames without overflowing
+        // the 16-slot tx_queue; old timer-sleep pacing added >=12ms/frame (>720ms+ on macOS, ~1-3s on Win).
+        for batch in 0..15u32 {
+            for j in 0..4u32 {
+                let fid = next_fid;
+                next_fid += 1;
+                let flags = if batch == 0 && j == 0 {
+                    VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_CHROMA_444
+                } else {
+                    VIDEO_FLAG_CHROMA_444
+                };
+                sink.send_video_frame(
+                    VideoFrameMeta {
+                        frame_id: fid,
+                        codec: VideoCodec::Hevc,
+                        flags,
+                        capture_ts_us: fid * 8_000,
+                    },
+                    &payload,
+                )
+                .unwrap();
+            }
+            for _ in 0..4u32 {
+                let f = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+                    .await
+                    .expect("frame timeout")
+                    .expect("frame");
+                assert_eq!(f.payload.len(), payload.len());
+                received += 1;
+            }
+        }
+        let elapsed = t0.elapsed();
+        assert_eq!(received, 60, "expected all 60 direct frames received");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "direct datagram pacing took {:?} (>500ms suggests sleep throttle)",
+            elapsed
+        );
+
+        client.close(false).await;
+        accept_task.abort();
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn core_session_reconnects_cleanly_after_host_restart_resets_frame_seq() {
+        let keys = derive_workspace_keys("reconnect-test-passphrase").unwrap();
+        let host_ep1 = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let host_id1 = *host_ep1.id().as_bytes();
+        let client_id = *client_ep.id().as_bytes();
+
+        let make_backend = || {
+            let last_sink = Arc::new(Mutex::new(None));
+            let backend = Arc::new(MockBackend {
+                starts: Arc::new(AtomicU32::new(0)),
+                bitrate: Arc::new(AtomicU32::new(0)),
+                idr_count: Arc::new(AtomicU32::new(0)),
+                inputs: Arc::new(Mutex::new(Vec::new())),
+                last_sink: Arc::clone(&last_sink),
+            });
+            (backend, last_sink)
+        };
+
+        let (backend1, sink1_slot) = make_backend();
+        let srv1 = CoreHostServer::new(
+            Arc::clone(&backend1),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let srv1_c = Arc::clone(&srv1);
+        let ep1_c = host_ep1.clone();
+        let accept1 = tokio::spawn(async move {
+            while let Some(inc) = ep1_c.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv1_c);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id1).await });
+                }
+            }
+        });
+
+        let mut spec = StreamSpec::default();
+        spec.fps = 120;
+        let conn1 = client_ep
+            .connect(host_ep1.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let (client, mut streams) = CoreClientSession::attach(
+            conn1,
+            client_id,
+            keys.auth_key,
+            "Mac".into(),
+            OsKind::MacOS,
+            spec.clone(),
+        )
+        .await
+        .expect("attach host 1");
+
+        client.request_idr_throttled("init").await;
+        let init_f = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+            .await
+            .expect("initial frame from host 1")
+            .expect("frame");
+        let sink1 = sink1_slot.lock().unwrap().clone().expect("sink1");
+        let start_fid = init_f.meta.frame_id + 1;
+        for off in 0u32..10u32 {
+            let fid = start_fid + off;
+            sink1
+                .send_video_frame(
+                    VideoFrameMeta {
+                        frame_id: fid,
+                        codec: VideoCodec::Hevc,
+                        flags: 0,
+                        capture_ts_us: fid * 8_000,
+                    },
+                    &[0x11u8; 640],
+                )
+                .unwrap();
+        }
+        let mut last_host1_fid = init_f.meta.frame_id;
+        for _ in 0..10 {
+            let f = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(f.meta.frame_id > init_f.meta.frame_id);
+            last_host1_fid = f.meta.frame_id;
+        }
+        assert!(last_host1_fid >= 10);
+
+        // Abruptly tear down Host #1 (simulating remote service restart during update)
+        accept1.abort();
+        host_ep1.close().await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !client.is_connection_broken() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("client must detect broken connection when host stops");
+
+        // Fresh Host #2 starts up whose frame_seq resets back to 1
+        let host_ep2 = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let host_id2 = *host_ep2.id().as_bytes();
+        let (backend2, sink2_slot) = make_backend();
+        let srv2 = CoreHostServer::new(
+            Arc::clone(&backend2),
+            CoreHostConfig {
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let srv2_c = Arc::clone(&srv2);
+        let ep2_c = host_ep2.clone();
+        let accept2 = tokio::spawn(async move {
+            while let Some(inc) = ep2_c.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv2_c);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id2).await });
+                }
+            }
+        });
+
+        let conn2 = client_ep
+            .connect(host_ep2.addr(), crate::CORE_ALPN)
+            .await
+            .unwrap();
+        let new_hello = client
+            .reconnect_connection(conn2, spec, None)
+            .await
+            .expect("reconnect onto host 2");
+        assert!(!new_hello.resumed, "brand-new host process cannot resume prior session_id");
+        assert!(!client.is_connection_broken());
+
+        let sink2 = sink2_slot.lock().unwrap().clone().expect("sink2");
+        // Send IDR with frame_id = 1 (< prior frame_id 29!) and P-frames 2, 3
+        for fid in 1u32..=3u32 {
+            let flags = if fid == 1 { VIDEO_FLAG_KEYFRAME } else { 0 };
+            sink2
+                .send_video_frame(
+                    VideoFrameMeta {
+                        frame_id: fid,
+                        codec: VideoCodec::Hevc,
+                        flags,
+                        capture_ts_us: fid * 8_000,
+                    },
+                    &[0x22u8; 800],
+                )
+                .unwrap();
+        }
+        let mut recovered_ids = Vec::new();
+        for _ in 0..3 {
+            let f = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+                .await
+                .expect("video frame after reconnect")
+                .unwrap();
+            recovered_ids.push(f.meta.frame_id);
+        }
+        assert_eq!(recovered_ids, vec![1, 2, 3]);
+
+        client.close(false).await;
+        accept2.abort();
+        client_ep.close().await;
+        host_ep2.close().await;
     }
 }

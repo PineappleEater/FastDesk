@@ -376,6 +376,12 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
 }
 
 @class FastDeskWindowController;
+@class FastDeskMetalView;
+
+@interface FDDisplayLinkProxy : NSObject
+@property (nonatomic, weak) FastDeskMetalView *view;
+- (void)onTick:(id)sender;
+@end
 
 @interface FastDeskMetalView : NSView <FastDeskVideoTarget> {
 @public
@@ -389,7 +395,16 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     FastDeskPassThroughView *_videoView;
     AVSampleBufferDisplayLayer *_videoLayer;
     CVDisplayLinkRef _displayLink;
+    id _caDisplayLink;
+    FDDisplayLinkProxy *_caProxy;
+    NSThread *_dlThread;
+    CFRunLoopRef _dlRunLoop;
+    CGDirectDisplayID _dlDisplayId;
+    _Atomic uint64_t _dlGen;
     _Atomic bool _dlAlive;
+    os_unfair_lock _geomLock;
+    NSRect _cachedBounds;
+    NSRect _cachedVideoRect;
     os_unfair_lock _vidLock;
     CVPixelBufferRef _vidRing[4];
     int _vidHead;
@@ -398,7 +413,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     int _consecQ2;
     _Atomic bool _metalVideoActive;
     _Atomic bool _forceRedraw;
-    uint64_t _lastPresentNs;
+    _Atomic uint64_t _lastPresentNs;
     double _presentDts[120];
     int _presentDtCount;
     int _presentDtWrite;
@@ -453,7 +468,10 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
 }
 - (void)renderFrame;
 - (void)renderVideoVSync;
+- (void)onDisplayLinkTick:(id)sender;
+- (void)startOrSyncDisplayLink;
 - (void)stopDisplayLink;
+- (void)refreshCachedGeometry;
 - (void)applyVideoScaleLayout;
 - (void)setHudVisible:(BOOL)visible targetAlpha:(CGFloat)alpha animated:(BOOL)animated;
 - (void)updateLocalCursorVisibility;
@@ -685,6 +703,15 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     return true;
 }
 
+@implementation FDDisplayLinkProxy
+- (void)onTick:(id)sender {
+    FastDeskMetalView *v = self.view;
+    if (v) {
+        [v onDisplayLinkTick:sender];
+    }
+}
+@end
+
 @implementation FastDeskMetalView
 
 + (Class)layerClass { return [CAMetalLayer class]; }
@@ -757,6 +784,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     }
     [CATransaction commit];
     atomic_store(&_forceRedraw, true);
+    [self refreshCachedGeometry];
     [self updateLocalCursorVisibility];
 }
 
@@ -777,6 +805,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
             fade.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
             [self->_videoView.layer addAnimation:fade forKey:@"fdFirstFrameFade"];
         }
+        [self refreshCachedGeometry];
     });
 }
 
@@ -794,7 +823,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         _currentPB = NULL;
     }
     _consecQ2 = 0;
-    _lastPresentNs = 0;
+    atomic_store(&_lastPresentNs, 0);
     _presentDtCount = 0;
     _presentDtWrite = 0;
     _metalWinFrames = 0;
@@ -838,10 +867,139 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 }
 
 - (void)getMetalPacingStats:(double *)outFps frameMs:(double *)outFrameMs p99Ms:(double *)outP99Ms low1Fps:(double *)outLow1Fps {
-    if (outFps) *outFps = atomic_load(&_metalFps);
+    uint64_t lastNs = atomic_load(&_lastPresentNs);
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    bool stale = (lastNs > 0 && nowNs > lastNs && (nowNs - lastNs) > 1200000000ULL);
+    if (outFps) *outFps = stale ? 0.0 : atomic_load(&_metalFps);
     if (outFrameMs) *outFrameMs = atomic_load(&_metalFrameMs);
     if (outP99Ms) *outP99Ms = atomic_load(&_frameTimeP99Ms);
-    if (outLow1Fps) *outLow1Fps = atomic_load(&_fps1PctLow);
+    if (outLow1Fps) *outLow1Fps = stale ? 0.0 : atomic_load(&_fps1PctLow);
+}
+
+- (void)refreshCachedGeometry {
+    NSRect b = self.bounds;
+    NSRect vr = [self videoContentRect];
+    os_unfair_lock_lock(&_geomLock);
+    _cachedBounds = b;
+    _cachedVideoRect = vr;
+    os_unfair_lock_unlock(&_geomLock);
+}
+
+- (void)onDisplayLinkTick:(id)sender {
+    (void)sender;
+    if (!atomic_load(&_dlAlive)) return;
+    if (atomic_load(&_liveVideo) && atomic_load(&_metalVideoActive)) {
+        [self renderVideoVSync];
+    } else if (!atomic_load(&_liveVideo)) {
+        [self renderFrame];
+    }
+}
+
+- (void)stopDisplayLinkHandlesOnly {
+    atomic_fetch_add(&_dlGen, 1);
+    _caDisplayLink = nil;
+    _dlThread = nil;
+    os_unfair_lock_lock(&_geomLock);
+    CFRunLoopRef rl = _dlRunLoop;
+    _dlRunLoop = NULL;
+    os_unfair_lock_unlock(&_geomLock);
+    if (rl) {
+        CFRunLoopStop(rl);
+        CFRelease(rl);
+    }
+    if (_displayLink) {
+        CVDisplayLinkStop(_displayLink);
+        CVDisplayLinkRelease(_displayLink);
+        _displayLink = NULL;
+    }
+}
+
+- (void)startOrSyncDisplayLink {
+    if (!atomic_load(&_dlAlive)) return;
+    NSScreen *scr = self.window.screen ?: [NSScreen mainScreen];
+    NSNumber *scrNum = scr ? [scr.deviceDescription objectForKey:@"NSScreenNumber"] : nil;
+    CGDirectDisplayID dispId = scrNum ? (CGDirectDisplayID)[scrNum unsignedIntValue] : CGMainDisplayID();
+    if (@available(macOS 14.0, *)) {
+        if (scr && [scr respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
+            NSInteger maxHz = scr.maximumFramesPerSecond;
+            if (maxHz < 60) maxHz = 120;
+            float lo = (float)(maxHz > 80 ? 80 : maxHz);
+            float hi = (float)maxHz;
+            CAFrameRateRange rateRange = CAFrameRateRangeMake(lo, hi, hi);
+            if (_caDisplayLink && _dlDisplayId == dispId && _dlThread && !_dlThread.isFinished) {
+                ((CADisplayLink *)_caDisplayLink).preferredFrameRateRange = rateRange;
+                return;
+            }
+            [self stopDisplayLinkHandlesOnly];
+            if (!_caProxy) {
+                _caProxy = [[FDDisplayLinkProxy alloc] init];
+                _caProxy.view = self;
+            }
+            CADisplayLink *dl = [scr displayLinkWithTarget:_caProxy selector:@selector(onTick:)];
+            if (dl) {
+                dl.preferredFrameRateRange = rateRange;
+                _caDisplayLink = dl;
+                _dlDisplayId = dispId;
+                uint64_t myGen = atomic_load(&_dlGen);
+                __weak FastDeskMetalView *weakSelf = self;
+                NSThread *thr = [[NSThread alloc] initWithBlock:^{
+                    CFRunLoopRef cfRl = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+                    FastDeskMetalView *sInit = weakSelf;
+                    if (!sInit || !atomic_load(&sInit->_dlAlive) || atomic_load(&sInit->_dlGen) != myGen) {
+                        [dl invalidate];
+                        CFRelease(cfRl);
+                        return;
+                    }
+                    os_unfair_lock_lock(&sInit->_geomLock);
+                    if (sInit->_dlRunLoop) CFRelease(sInit->_dlRunLoop);
+                    sInit->_dlRunLoop = cfRl;
+                    os_unfair_lock_unlock(&sInit->_geomLock);
+                    [dl addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+                    sInit = nil;
+                    while (true) {
+                        FastDeskMetalView *s = weakSelf;
+                        if (!s || !atomic_load(&s->_dlAlive) || atomic_load(&s->_dlGen) != myGen) break;
+                        s = nil;
+                        @autoreleasepool {
+                            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+                        }
+                    }
+                    [dl invalidate];
+                    FastDeskMetalView *sEnd = weakSelf;
+                    if (sEnd) {
+                        os_unfair_lock_lock(&sEnd->_geomLock);
+                        if (sEnd->_dlRunLoop == cfRl) {
+                            CFRelease(sEnd->_dlRunLoop);
+                            sEnd->_dlRunLoop = NULL;
+                        }
+                        os_unfair_lock_unlock(&sEnd->_geomLock);
+                    }
+                }];
+                thr.name = @"FastDesk.VSync";
+                thr.qualityOfService = NSQualityOfServiceUserInteractive;
+                thr.threadPriority = 1.0;
+                _dlThread = thr;
+                [thr start];
+                return;
+            }
+        }
+    }
+    if (_displayLink) {
+        if (_dlDisplayId != dispId && dispId != 0) {
+            CVDisplayLinkSetCurrentCGDisplay(_displayLink, dispId);
+            _dlDisplayId = dispId;
+        }
+        return;
+    }
+    _dlDisplayId = dispId;
+    CVDisplayLinkCreateWithCGDisplay(dispId ? dispId : CGMainDisplayID(), &_displayLink);
+    if (!_displayLink) {
+        CVDisplayLinkCreateWithActiveCGDisplays(&_displayLink);
+    }
+    if (_displayLink) {
+        CVDisplayLinkSetOutputCallback(_displayLink, fd_display_link_cb, (__bridge void *)self);
+        CVDisplayLinkStart(_displayLink);
+    }
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -854,6 +1012,9 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         _lastFrameTick = _startTick;
         _fpsWindowTick = _startTick;
         _metalWinTick = _startTick;
+        _geomLock = OS_UNFAIR_LOCK_INIT;
+        _cachedBounds = frame;
+        _cachedVideoRect = frame;
         _vidLock = OS_UNFAIR_LOCK_INIT;
         atomic_store(&_chroma444, true);
         atomic_store(&_showHud, true);
@@ -1010,12 +1171,10 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
             if (mlConn && vw > 0) {
                 double p99Ms = 0, low1Fps = 0;
                 if (atomic_load(&s->_metalVideoActive)) {
-                    double mFps = atomic_load(&s->_metalFps);
-                    double mFrm = atomic_load(&s->_metalFrameMs);
-                    if (mFps > 0.5) mlFps = mFps;
+                    double mFps = 0, mFrm = 0;
+                    [s getMetalPacingStats:&mFps frameMs:&mFrm p99Ms:&p99Ms low1Fps:&low1Fps];
+                    mlFps = mFps;
                     if (mFrm > 0.2) mlFrm = mFrm;
-                    p99Ms = atomic_load(&s->_frameTimeP99Ms);
-                    low1Fps = atomic_load(&s->_fps1PctLow);
                 } else {
                     fd_ml_get_smoothness_stats(&p99Ms, &low1Fps);
                 }
@@ -1079,9 +1238,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 
         [self updateDrawableSize];
         atomic_store(&_dlAlive, true);
-        CVDisplayLinkCreateWithActiveCGDisplays(&_displayLink);
-        CVDisplayLinkSetOutputCallback(_displayLink, fd_display_link_cb, (__bridge void *)self);
-        CVDisplayLinkStart(_displayLink);
+        [self startOrSyncDisplayLink];
     }
     return self;
 }
@@ -1216,6 +1373,14 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     [[NSCursor arrowCursor] set];
 }
 
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (self.window && atomic_load(&_dlAlive)) {
+        [self updateDrawableSize];
+        [self startOrSyncDisplayLink];
+    }
+}
+
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     [super viewWillMoveToWindow:newWindow];
     if (!newWindow) {
@@ -1262,6 +1427,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     if (_videoView && _videoLayer) {
         [self applyVideoScaleLayout];
     }
+    [self refreshCachedGeometry];
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -1643,8 +1809,10 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
         return;
     }
 
-    NSRect b = self.bounds;
-    NSRect vr = [self videoContentRect];
+    os_unfair_lock_lock(&_geomLock);
+    NSRect b = _cachedBounds;
+    NSRect vr = _cachedVideoRect;
+    os_unfair_lock_unlock(&_geomLock);
     CGFloat bw = MAX(1.0, b.size.width);
     CGFloat bh = MAX(1.0, b.size.height);
     float lNorm = (float)(vr.origin.x / bw);
@@ -1669,8 +1837,9 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
     if (encoded && newPresentedFrame) {
         uint64_t nowTick = mach_absolute_time();
         uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (_lastPresentNs > 0 && nowNs > _lastPresentNs) {
-            double dtMs = (double)(nowNs - _lastPresentNs) / 1e6;
+        uint64_t prevNs = atomic_load(&_lastPresentNs);
+        if (prevNs > 0 && nowNs > prevNs) {
+            double dtMs = (double)(nowNs - prevNs) / 1e6;
             if (dtMs >= 0.5 && dtMs <= 120.0) {
                 double prevFrm = atomic_load(&_metalFrameMs);
                 atomic_store(&_metalFrameMs, prevFrm > 0.1 ? (prevFrm * 0.85 + dtMs * 0.15) : dtMs);
@@ -1679,7 +1848,7 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
                 if (_presentDtCount < 120) _presentDtCount++;
             }
         }
-        _lastPresentNs = nowNs;
+        atomic_store(&_lastPresentNs, nowNs);
         _metalWinFrames++;
         double winMs = fd_ticks_to_ms(nowTick - _metalWinTick);
         if (winMs >= 250.0) {
@@ -1709,11 +1878,7 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
 - (void)stopDisplayLink {
     atomic_store(&_dlAlive, false);
     if (_hudTimer) { [_hudTimer invalidate]; _hudTimer = nil; }
-    if (_displayLink) {
-        CVDisplayLinkStop(_displayLink);
-        CVDisplayLinkRelease(_displayLink);
-        _displayLink = NULL;
-    }
+    [self stopDisplayLinkHandlesOnly];
     [self resetMetalVideoQueue];
     if (_texCache) {
         CVMetalTextureCacheFlush(_texCache, 0);
@@ -2508,6 +2673,10 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     (void)n;
     if (_backgroundProbeMode || _closingAnimated || _morphingFrame || _isDragging) return;
     [self layoutViews];
+    if (_metalView) {
+        [_metalView updateDrawableSize];
+        [_metalView startOrSyncDisplayLink];
+    }
     [self schedulePresentationOptionsSync:0.08];
 }
 
