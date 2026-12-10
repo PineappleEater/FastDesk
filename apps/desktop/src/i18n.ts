@@ -30,6 +30,21 @@ export function saveLanguageLocal(lang: string): AppLang {
   return norm;
 }
 
+export function normalizeRelayUrl(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  const idx = trimmed.indexOf("://");
+  if (idx > 0) {
+    const scheme = trimmed.slice(0, idx).toLowerCase();
+    const rest = trimmed.slice(idx + 3);
+    const slash = rest.indexOf("/");
+    const host = slash >= 0 ? rest.slice(0, slash).toLowerCase() : rest.toLowerCase();
+    const path = slash >= 0 ? rest.slice(slash) : "";
+    return `${scheme}://${host}${path}`;
+  }
+  return trimmed;
+}
+
 const BACKEND_EXACT_EN: Record<string, string> = {
   "局域网直连": "LAN Direct",
   "FastDesk P2P · 局域网": "FastDesk P2P · LAN",
@@ -41,15 +56,35 @@ const BACKEND_EXACT_EN: Record<string, string> = {
   "加密中继 (Relay)": "Encrypted Relay",
   "私有中继 (Relay)": "Custom Relay",
   "默认中继 (香港)": "Default Relay (HK)",
+  "香港 · 阿里云": "Hong Kong · Aliyun",
+  "中继 · 香港 · 阿里云": "Relay · Hong Kong · Aliyun",
+  "香港": "HK",
   "经 FastDesk 香港默认中继（端到端加密）": "Via FastDesk HK default relay (E2E encrypted)",
   "当前活跃 QUIC 加密中继 (香港)": "Active QUIC encrypted relay (HK)",
   "当前活跃 Core QUIC 加密中继 (香港)": "Active Core QUIC encrypted relay (HK)",
+  "当前活跃加密中继": "Active encrypted relay",
   "FastDesk 香港默认中继可用（端到端加密）": "FastDesk HK default relay available (E2E encrypted)",
   "经 FastDesk 香港默认中继兜底": "Fallback via FastDesk HK default relay",
+  "可尝试 QUIC 直连打洞（当前 NAT 受限）": "QUIC P2P Direct retryable (NAT restricted)",
+  "可尝试 QUIC 直连打洞（当前会话走中继）": "QUIC P2P Direct available (session on relay)",
+  "QUIC 打洞直连（端到端加密）": "QUIC P2P Direct (E2E encrypted)",
+  "当前 NAT 未打通直连（将回退中继）": "Direct punch blocked by NAT (fallback to relay)",
+  "同步工作区密钥后启用免 Tailscale 打洞": "Sync workspace key to enable P2P Direct",
+  "工作区已开启「仅限纯直连」": "Direct P2P Only is enabled in workspace",
+  "已启用「仅使用点对点直连」": "Direct P2P Only enabled",
+  "纯直连模式（已禁用中继）": "Direct P2P Only (relay disabled)",
+  "已建立加密中继隧道": "Encrypted relay tunnel established",
+  "未启用任何中继服务器": "No relay servers enabled",
+  "设备当前离线": "Device offline",
+  "已停用": "Disabled",
+  "测速超时或不可达": "Probe timeout or unreachable",
   "云端发现": "Cloud Discovery",
   "私有信令": "Private Rendezvous",
   "自动优选": "Auto Best",
   "QUIC 直连": "QUIC Direct",
+  "当前活跃 Core QUIC 直连": "Active Core QUIC Direct",
+  "当前活跃 QUIC 直连": "Active QUIC Direct",
+  "QUIC 直连已就绪": "QUIC Direct ready",
   "超级屏": "Super Screen",
   "虚拟屏": "Virtual Display",
   "虚拟扩展屏": "Virtual Extended",
@@ -64,6 +99,31 @@ export function localizeBackendText(raw: string, lang: AppLang): string {
   const trimmed = raw.trim();
   if (BACKEND_EXACT_EN[trimmed]) {
     return BACKEND_EXACT_EN[trimmed];
+  }
+  if (trimmed.startsWith("中继 · ")) {
+    const inner = trimmed.slice("中继 · ".length).trim();
+    return `Relay · ${BACKEND_EXACT_EN[inner] ?? inner}`;
+  }
+  if (trimmed.startsWith("当前活跃 · ")) {
+    return trimmed.replace("当前活跃 · ", "Active · ");
+  }
+  if (trimmed.startsWith("在线 · ")) {
+    return trimmed.replace("在线 · ", "Online · ");
+  }
+  if (trimmed.startsWith("对端尚未启用此中继")) {
+    return trimmed.replace("对端尚未启用此中继", "Peer has not enabled this relay");
+  }
+  if (trimmed.startsWith("对端尚未接入此中继")) {
+    return trimmed.replace("对端尚未接入此中继", "Peer has not enabled this relay");
+  }
+  if (trimmed.startsWith("中继响应超时 · 可尝试切换")) {
+    return trimmed.replace("中继响应超时 · 可尝试切换", "Relay timeout · try switching");
+  }
+  if (trimmed.startsWith("经中继节点 ")) {
+    return trimmed.replace("经中继节点 ", "Via relay ");
+  }
+  if (trimmed.startsWith("QUIC 直连 · ")) {
+    return trimmed.replace("QUIC 直连 · ", "QUIC Direct · ");
   }
   if (trimmed.startsWith("Tailscale 中继 (")) {
     return trimmed.replace("Tailscale 中继 (", "Tailscale Relay (");

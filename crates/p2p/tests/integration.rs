@@ -1,9 +1,10 @@
 use fastdesk_p2p::crypto::{decrypt_meta, derive_workspace_keys, encrypt_meta};
 use fastdesk_p2p::rendezvous::{announce_self, fetch_workspace_peers};
 use fastdesk_p2p::tunnel::{
-    spawn_host_acceptor, HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge, TunnelDialMode,
+    inspect_connection_path, probe_relay_urls_rtt, spawn_host_acceptor, spawn_host_acceptor_full,
+    HostTunnelConfig, NodeOptions, P2pNode, TunnelBridge, TunnelDialMode,
 };
-use fastdesk_proto::{DeviceAnnouncement, OsKind};
+use fastdesk_proto::{normalize_relay_url, DeviceAnnouncement, OsKind};
 use fastdesk_relay_server::{start_fastdesk_server, RelayServerSettings};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -97,6 +98,7 @@ async fn end_to_end_zk_rendezvous_and_iroh_tcp_udp_tunnel() {
         endpoint_id: host_node.endpoint_id().to_string(),
         direct_addrs: host_node.direct_addrs(),
         relay_url: Some(relay_url.clone()),
+        relay_urls: vec![relay_url.clone()],
         media_port: fake_media_port,
         sidecar_port,
         codec_summary: "HEVC 10-bit 4:4:4".into(),
@@ -965,6 +967,7 @@ async fn verify_live_hk_public_relay_and_rendezvous() {
         endpoint_id: host.endpoint_id().to_string(),
         direct_addrs: vec![],
         relay_url: Some(relay_url.clone()),
+        relay_urls: vec![relay_url.clone()],
         media_port: fake_media_port,
         sidecar_port,
         codec_summary: "HEVC".into(),
@@ -1073,4 +1076,207 @@ async fn verify_live_hk_public_relay_and_rendezvous() {
     );
 
     bridge.close().await;
+}
+
+#[tokio::test]
+async fn multi_relay_auto_select_and_manual_relay_switching() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    let srv_a = start_fastdesk_server(RelayServerSettings {
+        relay_bind: "127.0.0.1:0".into(),
+        rendezvous_bind: "127.0.0.1:0".into(),
+        require_invite: true,
+        invite_codes: vec!["INV-RELAY-A".into()],
+        relay_client_max_mbps: 0,
+        monthly_quota_gb: 5,
+        ..Default::default()
+    })
+    .await
+    .expect("start relay A");
+
+    let srv_b = start_fastdesk_server(RelayServerSettings {
+        relay_bind: "127.0.0.1:0".into(),
+        rendezvous_bind: "127.0.0.1:0".into(),
+        require_invite: true,
+        invite_codes: vec!["INV-RELAY-B".into()],
+        relay_client_max_mbps: 0,
+        monthly_quota_gb: 5,
+        ..Default::default()
+    })
+    .await
+    .expect("start relay B");
+
+    let url_a = normalize_relay_url(srv_a.relay_url.as_str());
+    let url_b = normalize_relay_url(srv_b.relay_url.as_str());
+    let mut invites = HashMap::new();
+    invites.insert(url_a.clone(), "INV-RELAY-A".to_string());
+    invites.insert(url_b.clone(), "INV-RELAY-B".to_string());
+
+    let probed = probe_relay_urls_rtt(&[url_a.clone(), url_b.clone()], None).await;
+    assert!(probed.get(&url_a).copied().flatten().is_some(), "relay A should be reachable");
+    assert!(probed.get(&url_b).copied().flatten().is_some(), "relay B should be reachable");
+
+    let host_node = P2pNode::bind_multi(
+        NodeOptions {
+            relay_url: Some(url_a.clone()),
+            invite_code: Some("INV-RELAY-A".into()),
+            direct_only: false,
+            insecure_relay_tls: true,
+            key_path: None,
+            ephemeral_key: true,
+        },
+        vec![url_a.clone(), url_b.clone()],
+        "manual".into(),
+        invites.clone(),
+    )
+    .await
+    .expect("bind multi-relay host");
+
+    let standby_b = host_node
+        .bind_standby_relay_endpoint(&url_b, Some("INV-RELAY-B"))
+        .await
+        .expect("bind standby relay B endpoint");
+    assert_eq!(
+        standby_b.id(),
+        host_node.endpoint_id(),
+        "standby relay endpoint must share identical EndpointId"
+    );
+
+    let keys = derive_workspace_keys("multi-relay-test-2026").unwrap();
+    let echo_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sidecar_port = echo_tcp.local_addr().unwrap().port();
+    let _echo_task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = echo_tcp.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let body = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
+        keys.auth_key,
+        37989,
+        sidecar_port,
+        Some("MULTI-TOK".into()),
+    );
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let active_conns = Arc::new(StdMutex::new(Vec::new()));
+    let core_disp = Arc::new(StdMutex::new(None));
+    let punch_ctx = Arc::new(StdMutex::new(None));
+    let _acc_a = spawn_host_acceptor_full(
+        host_node.endpoint.clone(),
+        Arc::clone(&slot),
+        Arc::clone(&active_conns),
+        Arc::clone(&core_disp),
+        Arc::clone(&punch_ctx),
+    );
+    let _acc_b = spawn_host_acceptor_full(
+        standby_b.clone(),
+        Arc::clone(&slot),
+        Arc::clone(&active_conns),
+        Arc::clone(&core_disp),
+        Arc::clone(&punch_ctx),
+    );
+
+    let client_node = P2pNode::bind_multi(
+        NodeOptions {
+            relay_url: Some(url_a.clone()),
+            invite_code: Some("INV-RELAY-A".into()),
+            direct_only: false,
+            insecure_relay_tls: true,
+            key_path: None,
+            ephemeral_key: true,
+        },
+        vec![url_a.clone(), url_b.clone()],
+        "auto".into(),
+        invites,
+    )
+    .await
+    .expect("bind multi-relay client");
+
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let host_ep_str = host_node.endpoint_id().to_string();
+
+    // 1. Explicitly dial via Relay A and inspect active relay URL
+    let pw_a = TunnelBridge::prewarm_connect(
+        &client_node,
+        &host_ep_str,
+        &[],
+        Some(&url_a),
+        &keys.auth_key,
+        TunnelDialMode::RelayOnly,
+    )
+    .await
+    .expect("relay A prewarm");
+    let st_a = inspect_connection_path(&pw_a.conn);
+    assert!(st_a.is_relay);
+    assert_eq!(
+        st_a.remote_addr.as_deref().map(normalize_relay_url).as_deref(),
+        Some(url_a.as_str())
+    );
+    let br_a = TunnelBridge::activate_prewarmed(pw_a, 37989, sidecar_port)
+        .await
+        .expect("start bridge A");
+    let port_a = br_a.local_tcp_port(sidecar_port);
+    let mut s_a = tokio::net::TcpStream::connect(format!("{}:{port_a}", br_a.local_ip))
+        .await
+        .expect("tcp relay A");
+    s_a.write_all(b"GET /relay-a HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut r_a = [0u8; 1024];
+    let n_a = tokio::time::timeout(std::time::Duration::from_secs(5), s_a.read(&mut r_a))
+        .await
+        .expect("relay A read timeout")
+        .expect("relay A read ok");
+    let body_a = String::from_utf8_lossy(&r_a[..n_a]);
+    assert!(body_a.contains("GET /relay-a") && body_a.contains("X-FastDesk-Token: MULTI-TOK"), "unexpected relay A resp: {body_a}");
+    br_a.close().await;
+
+    // 2. Explicitly switch / dial via Standby Relay B (different invite code!) and inspect active relay URL
+    let pw_b = TunnelBridge::prewarm_connect(
+        &client_node,
+        &host_ep_str,
+        &[],
+        Some(&url_b),
+        &keys.auth_key,
+        TunnelDialMode::RelayOnly,
+    )
+    .await
+    .expect("relay B prewarm via standby endpoint");
+    let st_b = inspect_connection_path(&pw_b.conn);
+    assert!(st_b.is_relay);
+    assert_eq!(
+        st_b.remote_addr.as_deref().map(normalize_relay_url).as_deref(),
+        Some(url_b.as_str())
+    );
+    let br_b = TunnelBridge::activate_prewarmed(pw_b, 37989, sidecar_port)
+        .await
+        .expect("start bridge B");
+    let port_b = br_b.local_tcp_port(sidecar_port);
+    let mut s_b = tokio::net::TcpStream::connect(format!("{}:{port_b}", br_b.local_ip))
+        .await
+        .expect("tcp relay B");
+    s_b.write_all(b"GET /relay-b HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut r_b = [0u8; 1024];
+    let n_b = tokio::time::timeout(std::time::Duration::from_secs(5), s_b.read(&mut r_b))
+        .await
+        .expect("relay B read timeout")
+        .expect("relay B read ok");
+    let body_b = String::from_utf8_lossy(&r_b[..n_b]);
+    assert!(body_b.contains("GET /relay-b") && body_b.contains("X-FastDesk-Token: MULTI-TOK"), "unexpected relay B resp: {body_b}");
+    br_b.close().await;
+    standby_b.close().await;
 }

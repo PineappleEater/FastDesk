@@ -194,6 +194,8 @@ pub struct PeerDevice {
     #[serde(default)]
     pub preferred_route: RouteKind,
     #[serde(default)]
+    pub preferred_relay_url: Option<String>,
+    #[serde(default)]
     pub mac_addrs: Vec<String>,
 }
 
@@ -221,6 +223,38 @@ pub struct HiddenPeer {
     pub name: String,
     #[serde(default)]
     pub endpoint_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelayServerEntry {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub invite_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayServerStatus {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub region: String,
+    pub enabled: bool,
+    pub builtin: bool,
+    pub available: bool,
+    pub rtt_ms: Option<u32>,
+    pub detail: String,
+    pub active: bool,
+    pub selected: bool,
+    #[serde(default)]
+    pub has_invite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +326,21 @@ pub struct WorkspaceConfig {
     /// Desktop console overall zoom scale factor (`0.8..=1.5`, default `1.0`).
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f64,
+    /// Custom user-added relay servers (in addition to built-in public relays).
+    #[serde(default)]
+    pub relay_servers: Vec<RelayServerEntry>,
+    /// Normalized URLs of built-in relay servers explicitly disabled by the user.
+    #[serde(default)]
+    pub disabled_builtin_relays: Vec<String>,
+    /// Relay server selection mode: `"auto"` (lowest latency) or `"manual"` (`selected_relay_url`).
+    #[serde(default = "default_auto_string")]
+    pub relay_selection_mode: String,
+    /// Manually selected relay server URL when `relay_selection_mode == "manual"`.
+    #[serde(default)]
+    pub selected_relay_url: String,
+    /// Per-peer manual relay server override (`lowercase_hostname -> normalized relay url`).
+    #[serde(default)]
+    pub peer_relay_prefs: HashMap<String, String>,
 }
 
 impl Default for WorkspaceConfig {
@@ -327,6 +376,11 @@ impl Default for WorkspaceConfig {
             surface_color: default_surface_color(),
             language: default_language(),
             ui_zoom: default_ui_zoom(),
+            relay_servers: Vec::new(),
+            disabled_builtin_relays: Vec::new(),
+            relay_selection_mode: default_auto_string(),
+            selected_relay_url: String::new(),
+            peer_relay_prefs: HashMap::new(),
         }
     }
 }
@@ -346,13 +400,208 @@ fn default_ui_zoom() -> f64 {
 pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
 pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
 
+pub fn normalize_relay_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let (host, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, ""),
+        };
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            host.to_ascii_lowercase(),
+            path
+        )
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn relay_display_name_from_url(raw: &str) -> String {
+    let norm = normalize_relay_url(raw);
+    if norm == DEFAULT_PUBLIC_RELAY_URL {
+        return "香港 · 阿里云".into();
+    }
+    let without_scheme = norm
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&norm);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    if authority.is_empty() {
+        norm
+    } else {
+        authority.to_string()
+    }
+}
+
+pub fn builtin_relay_servers() -> Vec<RelayServerEntry> {
+    vec![RelayServerEntry {
+        id: "builtin-hk-aliyun".into(),
+        label: "香港 · 阿里云".into(),
+        url: DEFAULT_PUBLIC_RELAY_URL.into(),
+        region: "香港".into(),
+        enabled: true,
+        builtin: true,
+        invite_code: String::new(),
+    }]
+}
+
 impl WorkspaceConfig {
     pub fn has_custom_relay(&self) -> bool {
-        !self.relay_url.trim().is_empty()
+        !self.relay_url.trim().is_empty() || !self.relay_servers.is_empty()
     }
 
     pub fn has_custom_rendezvous(&self) -> bool {
         !self.rendezvous_url.trim().is_empty()
+    }
+
+    pub fn all_relay_servers(&self) -> Vec<RelayServerEntry> {
+        let mut out: Vec<RelayServerEntry> = Vec::new();
+        let disabled: Vec<String> = self
+            .disabled_builtin_relays
+            .iter()
+            .map(|u| normalize_relay_url(u))
+            .filter(|u| !u.is_empty())
+            .collect();
+
+        for mut b in builtin_relay_servers() {
+            let norm = normalize_relay_url(&b.url);
+            b.url = norm.clone();
+            b.enabled = !disabled.iter().any(|d| d == &norm);
+            out.push(b);
+        }
+
+        let legacy_norm = normalize_relay_url(&self.relay_url);
+        if !legacy_norm.is_empty()
+            && !out
+                .iter()
+                .any(|e| normalize_relay_url(&e.url) == legacy_norm)
+        {
+            out.push(RelayServerEntry {
+                id: format!("legacy-{}", out.len()),
+                label: relay_display_name_from_url(&legacy_norm),
+                url: legacy_norm,
+                region: String::new(),
+                enabled: true,
+                builtin: false,
+                invite_code: String::new(),
+            });
+        }
+
+        for (idx, entry) in self.relay_servers.iter().enumerate() {
+            let norm = normalize_relay_url(&entry.url);
+            if norm.is_empty() {
+                continue;
+            }
+            if let Some(existing) = out
+                .iter_mut()
+                .find(|e| normalize_relay_url(&e.url) == norm)
+            {
+                if existing.builtin {
+                    if !entry.invite_code.trim().is_empty() {
+                        existing.invite_code = entry.invite_code.trim().to_string();
+                    }
+                    if !entry.label.trim().is_empty() {
+                        existing.label = entry.label.trim().to_string();
+                    }
+                    if !entry.region.trim().is_empty() {
+                        existing.region = entry.region.trim().to_string();
+                    }
+                } else {
+                    if !entry.id.trim().is_empty() {
+                        existing.id = entry.id.trim().to_string();
+                    }
+                    if !entry.label.trim().is_empty() {
+                        existing.label = entry.label.trim().to_string();
+                    }
+                    if !entry.region.trim().is_empty() {
+                        existing.region = entry.region.trim().to_string();
+                    }
+                    existing.enabled = entry.enabled;
+                    if !entry.invite_code.trim().is_empty() {
+                        existing.invite_code = entry.invite_code.trim().to_string();
+                    }
+                }
+                continue;
+            }
+            let id = if entry.id.trim().is_empty() {
+                format!("custom-{idx}")
+            } else {
+                entry.id.trim().to_string()
+            };
+            let label = if entry.label.trim().is_empty() {
+                relay_display_name_from_url(&norm)
+            } else {
+                entry.label.trim().to_string()
+            };
+            out.push(RelayServerEntry {
+                id,
+                label,
+                url: norm,
+                region: entry.region.trim().to_string(),
+                enabled: entry.enabled,
+                builtin: false,
+                invite_code: entry.invite_code.trim().to_string(),
+            });
+        }
+
+        out
+    }
+
+    pub fn enabled_relay_servers(&self) -> Vec<RelayServerEntry> {
+        if self.direct_only {
+            return Vec::new();
+        }
+        self.all_relay_servers()
+            .into_iter()
+            .filter(|e| e.enabled && !e.url.is_empty())
+            .collect()
+    }
+
+    pub fn find_relay_server(&self, url: &str) -> Option<RelayServerEntry> {
+        let needle = normalize_relay_url(url);
+        if needle.is_empty() {
+            return None;
+        }
+        self.all_relay_servers()
+            .into_iter()
+            .find(|e| normalize_relay_url(&e.url) == needle)
+    }
+
+    pub fn primary_relay_url(&self) -> Option<String> {
+        if self.direct_only {
+            return None;
+        }
+        let enabled = self.enabled_relay_servers();
+        if enabled.is_empty() {
+            return None;
+        }
+        if self.relay_selection_mode.eq_ignore_ascii_case("manual") {
+            let sel = normalize_relay_url(&self.selected_relay_url);
+            if !sel.is_empty() {
+                if let Some(found) = enabled.iter().find(|r| normalize_relay_url(&r.url) == sel) {
+                    return Some(found.url.clone());
+                }
+            }
+        }
+        let legacy = normalize_relay_url(&self.relay_url);
+        if !legacy.is_empty() {
+            if let Some(found) = enabled
+                .iter()
+                .find(|r| normalize_relay_url(&r.url) == legacy)
+            {
+                return Some(found.url.clone());
+            }
+        }
+        Some(enabled[0].url.clone())
     }
 
     pub fn effective_relay_url(&self) -> Option<&str> {
@@ -360,11 +609,37 @@ impl WorkspaceConfig {
             None
         } else {
             let trimmed = self.relay_url.trim();
-            if trimmed.is_empty() {
-                Some(DEFAULT_PUBLIC_RELAY_URL)
-            } else {
-                Some(trimmed)
+            if !trimmed.is_empty() {
+                return Some(trimmed);
             }
+            if self.relay_selection_mode.eq_ignore_ascii_case("manual") {
+                let sel = self.selected_relay_url.trim();
+                if !sel.is_empty() {
+                    let norm_sel = normalize_relay_url(sel);
+                    if self
+                        .enabled_relay_servers()
+                        .iter()
+                        .any(|r| normalize_relay_url(&r.url) == norm_sel)
+                    {
+                        if norm_sel == DEFAULT_PUBLIC_RELAY_URL {
+                            return Some(DEFAULT_PUBLIC_RELAY_URL);
+                        }
+                        return Some(sel);
+                    }
+                }
+            }
+            let hk_norm = normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL);
+            let hk_disabled = self
+                .disabled_builtin_relays
+                .iter()
+                .any(|u| normalize_relay_url(u) == hk_norm);
+            if !hk_disabled {
+                return Some(DEFAULT_PUBLIC_RELAY_URL);
+            }
+            self.relay_servers
+                .iter()
+                .find(|s| s.enabled && !s.url.trim().is_empty())
+                .map(|s| s.url.trim())
         }
     }
 
@@ -411,6 +686,8 @@ pub struct DeviceAnnouncement {
     pub direct_addrs: Vec<String>,
     #[serde(default)]
     pub relay_url: Option<String>,
+    #[serde(default)]
+    pub relay_urls: Vec<String>,
     pub media_port: u16,
     pub sidecar_port: u16,
     #[serde(default)]
@@ -857,5 +1134,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ann_with_mac.mac_addrs, vec!["AA:BB:CC:DD:EE:FF"]);
+    }
+
+    #[test]
+    fn multi_relay_config_defaults_migration_and_selection() {
+        let mut ws = WorkspaceConfig::default();
+        assert_eq!(ws.relay_selection_mode, "auto");
+        assert!(ws.relay_servers.is_empty());
+        assert!(ws.disabled_builtin_relays.is_empty());
+        assert!(ws.peer_relay_prefs.is_empty());
+
+        // Built-in relay is present and enabled by default
+        let all = ws.all_relay_servers();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].url, DEFAULT_PUBLIC_RELAY_URL);
+        assert!(all[0].builtin);
+        assert!(all[0].enabled);
+
+        // Legacy relay_url is deduplicated if normalized URL matches built-in, added if distinct
+        ws.relay_url = "HTTPS://Relay.Alex-Liang.COM/".into();
+        assert_eq!(ws.all_relay_servers().len(), 1);
+        ws.relay_url = "https://custom-sh.example.com/".into();
+        let with_legacy = ws.all_relay_servers();
+        assert_eq!(with_legacy.len(), 2);
+        assert_eq!(with_legacy[1].url, "https://custom-sh.example.com");
+        assert_eq!(ws.primary_relay_url().as_deref(), Some("https://custom-sh.example.com"));
+
+        // Manual mode selects explicit enabled server; disabling built-in hides it from enabled list
+        ws.relay_url.clear();
+        ws.relay_servers.push(RelayServerEntry {
+            id: "sh-1".into(),
+            label: "上海电信".into(),
+            url: "https://sh.example.com/".into(),
+            region: "上海".into(),
+            enabled: true,
+            builtin: false,
+            invite_code: "fd-invite-1".into(),
+        });
+        ws.disabled_builtin_relays
+            .push("https://relay.alex-liang.com/".into());
+        ws.relay_selection_mode = "manual".into();
+        ws.selected_relay_url = "https://sh.example.com/".into();
+        let enabled = ws.enabled_relay_servers();
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].url, "https://sh.example.com");
+        assert_eq!(ws.primary_relay_url().as_deref(), Some("https://sh.example.com"));
+        assert_eq!(ws.effective_relay_url(), Some("https://sh.example.com/"));
+
+        // Direct-only yields zero enabled relays
+        ws.direct_only = true;
+        assert!(ws.enabled_relay_servers().is_empty());
+        assert_eq!(ws.primary_relay_url(), None);
+
+        // DeviceAnnouncement.relay_urls is backward-compatible with old JSON payloads
+        let ann: DeviceAnnouncement = serde_json::from_str(
+            r#"{
+                "device_id": "ep-1",
+                "hostname": "MacBook",
+                "os": "macos",
+                "endpoint_id": "ep-1",
+                "media_port": 37989,
+                "sidecar_port": 27995
+            }"#,
+        )
+        .unwrap();
+        assert!(ann.relay_urls.is_empty());
     }
 }

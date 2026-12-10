@@ -19,13 +19,15 @@ use fastdesk_p2p::rendezvous::verify_invite_and_quota_via;
 use fastdesk_p2p::tunnel::{TunnelBridge, TunnelDialMode, TunnelPathStatus};
 use fastdesk_p2p::{detect_local_media_status, P2pRuntime};
 use fastdesk_proto::{
-    DisplayMode, HiddenPeer, KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset,
-    RemoteDisplayInfo, RouteCandidate, RouteKind, StreamConfig, StreamTelemetry, WorkspaceConfig,
+    builtin_relay_servers, normalize_relay_url, relay_display_name_from_url, DisplayMode,
+    HiddenPeer, KeymapMode, KnownPeer, MouseMode, OsKind, PeerDevice, QualityPreset,
+    RelayServerEntry, RelayServerStatus, RemoteDisplayInfo, RouteCandidate, RouteKind,
+    StreamConfig, StreamTelemetry, WorkspaceConfig, DEFAULT_PUBLIC_RELAY_URL,
 };
 use fastdesk_transport::{
     discover_tailscale_peers, get_tailscale_relay_summary, inspect_live_tailscale_peer,
-    merge_discovered_peers_with_prefs, probe_fast_lan_candidate_verified, probe_host_media,
-    probe_single_tailscale_peer, select_best_route,
+    merge_discovered_peers_with_relay_prefs, probe_fast_lan_candidate_verified, probe_host_media,
+    probe_single_tailscale_peer, select_best_route_with_relay,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -505,6 +507,7 @@ struct ActiveSessionMeta {
     active_route_kind: RouteKind,
     active_route_label: String,
     active_rtt_ms: Option<u32>,
+    active_relay_url: Option<String>,
     last_switch_at: Instant,
     _bridge: Option<Arc<TunnelBridge>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -528,6 +531,7 @@ struct RouteSwitchedEvent {
     route_label: String,
     link_mode: String,
     rtt_ms: Option<u32>,
+    relay_url: Option<String>,
     bitrate_kbps: u32,
     auto_triggered: bool,
     seamless: bool,
@@ -634,12 +638,77 @@ fn apply_selected_route(dev: &mut PeerDevice, best: RouteCandidate) {
     if !best.relay_region.is_empty() {
         dev.relay_region = best.relay_region;
     }
+    if best.relay_url.is_some() {
+        dev.relay_url = best.relay_url;
+    }
     if best.media_port > 0 {
         dev.media_port = best.media_port;
     }
     if best.sidecar_port > 0 {
         dev.sidecar_port = best.sidecar_port;
     }
+}
+
+fn relay_route_label_for_cfg(
+    cfg: &WorkspaceConfig,
+    kind: RouteKind,
+    link_mode: &str,
+    relay_url: Option<&str>,
+    relay_region: &str,
+) -> String {
+    if kind == RouteKind::P2pRelay {
+        if let Some(norm) = relay_url.map(normalize_relay_url).filter(|s| !s.is_empty()) {
+            if let Some(entry) = cfg.find_relay_server(&norm) {
+                return format!("中继 · {}", entry.label);
+            }
+            return format!("中继 · {}", relay_display_name_from_url(&norm));
+        }
+    }
+    routing::route_label_for_kind(kind, link_mode, relay_region)
+}
+
+fn resolve_target_relay_for_peer(
+    cfg: &WorkspaceConfig,
+    peer_name: &str,
+    peer_dev: Option<&PeerDevice>,
+) -> Option<String> {
+    if cfg.direct_only {
+        return None;
+    }
+    let key = peer_name.trim().to_lowercase();
+    if let Some(pref) = cfg
+        .peer_relay_prefs
+        .get(&key)
+        .map(|u| normalize_relay_url(u))
+        .filter(|u| !u.is_empty())
+    {
+        if cfg
+            .enabled_relay_servers()
+            .iter()
+            .any(|e| normalize_relay_url(&e.url) == pref)
+        {
+            return Some(pref);
+        }
+    }
+    if cfg.relay_selection_mode.eq_ignore_ascii_case("manual") {
+        if let Some(sel) = cfg.primary_relay_url() {
+            return Some(sel);
+        }
+    }
+    if let Some(dev) = peer_dev {
+        if let Some(best_relay) = dev
+            .routes
+            .iter()
+            .filter(|r| r.kind == RouteKind::P2pRelay && r.available)
+            .min_by_key(|r| fastdesk_transport::route_auto_score(r))
+            .and_then(|r| r.relay_url.as_deref())
+            .map(normalize_relay_url)
+            .filter(|u| !u.is_empty())
+        {
+            return Some(best_relay);
+        }
+    }
+    cfg.primary_relay_url()
 }
 
 struct PortForwardProc {
@@ -1412,7 +1481,13 @@ async fn resolve_peer_endpoint(
                     r.rtt_ms = rtt_ms;
                     r.link_mode = link_mode.clone();
                 }
-                if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                if let Some(best) = select_best_route_with_relay(
+                    &dev.routes,
+                    dev.preferred_route,
+                    dev.preferred_relay_url.as_deref(),
+                )
+                .cloned()
+                {
                     apply_selected_route(dev, best);
                 }
             }
@@ -1471,7 +1546,7 @@ async fn save_workspace_config(
     state: State<'_, AppState>,
     mut config: WorkspaceConfig,
 ) -> Result<WorkspaceConfig, String> {
-    // Validate custom relay_url syntax BEFORE persisting or tearing down the live P2P runtime!
+    // Validate custom relay_url & relay_servers syntax BEFORE persisting or tearing down the live P2P runtime!
     let relay_trim = config.relay_url.trim();
     if !relay_trim.is_empty() {
         let lower = relay_trim.to_ascii_lowercase();
@@ -1481,6 +1556,78 @@ async fn save_workspace_config(
             return Err(format!("无效的中继地址（需为合法 http(s):// URL）: {relay_trim}"));
         }
     }
+    let mut normalized_servers: Vec<RelayServerEntry> = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+    let builtin_urls: std::collections::HashSet<String> = builtin_relay_servers()
+        .into_iter()
+        .map(|b| normalize_relay_url(&b.url))
+        .collect();
+    for (idx, mut entry) in config.relay_servers.into_iter().enumerate() {
+        let url_trim = entry.url.trim().to_string();
+        if url_trim.is_empty() {
+            continue;
+        }
+        let lower = url_trim.to_ascii_lowercase();
+        if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+            || reqwest::Url::parse(&url_trim).is_err()
+        {
+            return Err(format!("无效的中继地址（需为合法 http(s):// URL）: {url_trim}"));
+        }
+        let norm = normalize_relay_url(&url_trim);
+        if builtin_urls.contains(&norm) || !seen_urls.insert(norm.clone()) {
+            continue;
+        }
+        entry.url = norm.clone();
+        entry.builtin = false;
+        entry.label = if entry.label.trim().is_empty() {
+            relay_display_name_from_url(&norm)
+        } else {
+            entry.label.trim().to_string()
+        };
+        entry.region = entry.region.trim().to_string();
+        entry.invite_code = entry.invite_code.trim().to_string();
+        if entry.id.trim().is_empty() {
+            entry.id = format!("custom-{idx}");
+        }
+        normalized_servers.push(entry);
+    }
+    config.relay_servers = normalized_servers;
+    config.disabled_builtin_relays = config
+        .disabled_builtin_relays
+        .into_iter()
+        .map(|u| normalize_relay_url(&u))
+        .filter(|u| !u.is_empty())
+        .collect();
+    config.relay_selection_mode = if config.relay_selection_mode.trim().eq_ignore_ascii_case("manual") {
+        "manual".into()
+    } else {
+        "auto".into()
+    };
+    let sel_trim = config.selected_relay_url.trim().to_string();
+    if !sel_trim.is_empty() {
+        let lower = sel_trim.to_ascii_lowercase();
+        if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+            || reqwest::Url::parse(&sel_trim).is_err()
+        {
+            return Err(format!("无效的首选中继地址: {sel_trim}"));
+        }
+        config.selected_relay_url = normalize_relay_url(&sel_trim);
+    } else {
+        config.selected_relay_url.clear();
+    }
+    config.peer_relay_prefs = config
+        .peer_relay_prefs
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let nk = k.trim().to_lowercase();
+            let nv = normalize_relay_url(&v);
+            if nk.is_empty() || nv.is_empty() {
+                None
+            } else {
+                Some((nk, nv))
+            }
+        })
+        .collect();
     config.preferred_codec =
         fastdesk_core_proto::control::StreamSpec::normalize_preferred_codec(&config.preferred_codec)
             .to_string();
@@ -1533,6 +1680,8 @@ async fn save_workspace_config(
         if let Some(rt) = p2p_guard.as_ref() {
             let prev = rt.cfg.lock().await.clone();
             if prev.relay_url != config.relay_url
+                || prev.primary_relay_url() != config.primary_relay_url()
+                || prev.relay_selection_mode != config.relay_selection_mode
                 || prev.rendezvous_url != config.rendezvous_url
                 || prev.direct_only != config.direct_only
                 || prev.invite_code != config.invite_code
@@ -1811,6 +1960,289 @@ async fn import_workspace_qr(
     save_workspace_config(state, cfg).await
 }
 
+fn validate_relay_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("中继地址不能为空".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+        || reqwest::Url::parse(trimmed).is_err()
+    {
+        return Err(format!("无效的中继地址（需为合法 http(s):// URL）: {trimmed}"));
+    }
+    Ok(normalize_relay_url(trimmed))
+}
+
+#[tauri::command]
+async fn list_relay_servers(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Value, String> {
+    let cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+    let entries = cfg.all_relay_servers();
+    let enabled_urls: Vec<String> = entries
+        .iter()
+        .filter(|e| e.enabled)
+        .map(|e| normalize_relay_url(&e.url))
+        .filter(|u| !u.is_empty())
+        .collect();
+    let force_refresh = refresh.unwrap_or(false);
+    let rtts = if cfg.direct_only || enabled_urls.is_empty() {
+        HashMap::new()
+    } else if let Some(rt) = state.p2p.lock().await.clone() {
+        rt.probe_enabled_relays_cached(force_refresh).await
+    } else {
+        fastdesk_p2p::tunnel::probe_relay_urls_rtt(&enabled_urls, None).await
+    };
+
+    let active_session_relay = state.meta.lock().ok().and_then(|g| {
+        g.as_ref()
+            .filter(|m| m.active_route_kind == RouteKind::P2pRelay || m.link_mode == "relay")
+            .and_then(|m| m.active_relay_url.clone())
+    });
+    let active_node_relay = if let Some(rt) = state.p2p.lock().await.clone() {
+        rt.node
+            .relay_url
+            .as_ref()
+            .map(|u| normalize_relay_url(u.as_str()))
+    } else {
+        None
+    };
+    let active_norm = active_session_relay
+        .map(|u| normalize_relay_url(&u))
+        .or(active_node_relay);
+
+    let manual_mode = cfg.relay_selection_mode.eq_ignore_ascii_case("manual");
+    let selected_norm = if manual_mode {
+        Some(normalize_relay_url(&cfg.selected_relay_url))
+            .filter(|s| !s.is_empty())
+            .or_else(|| cfg.primary_relay_url())
+    } else {
+        entries
+            .iter()
+            .filter(|e| e.enabled)
+            .filter_map(|e| {
+                let n = normalize_relay_url(&e.url);
+                rtts.get(&n).copied().flatten().map(|rtt| (n, rtt))
+            })
+            .min_by_key(|(_, rtt)| *rtt)
+            .map(|(n, _)| n)
+            .or_else(|| cfg.primary_relay_url())
+    };
+
+    let mut statuses: Vec<RelayServerStatus> = entries
+        .into_iter()
+        .map(|e| {
+            let norm = normalize_relay_url(&e.url);
+            let rtt = if e.enabled && !cfg.direct_only {
+                rtts.get(&norm).copied().flatten()
+            } else {
+                None
+            };
+            let available = !cfg.direct_only && e.enabled && rtt.is_some();
+            let active = !cfg.direct_only && active_norm.as_deref() == Some(norm.as_str());
+            let selected = !cfg.direct_only && e.enabled && selected_norm.as_deref() == Some(norm.as_str());
+            let detail = if cfg.direct_only {
+                "已开启「仅使用点对点直连」".into()
+            } else if !e.enabled {
+                "已停用".into()
+            } else if let Some(ms) = rtt {
+                if active {
+                    format!("当前活跃 · {ms} ms")
+                } else {
+                    format!("在线 · {ms} ms")
+                }
+            } else {
+                "测速超时或不可达".into()
+            };
+            RelayServerStatus {
+                id: e.id,
+                label: e.label,
+                url: norm,
+                region: e.region,
+                enabled: e.enabled,
+                builtin: e.builtin,
+                available,
+                rtt_ms: rtt,
+                detail,
+                active,
+                selected,
+                has_invite: !e.invite_code.trim().is_empty(),
+            }
+        })
+        .collect();
+    statuses.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.enabled.cmp(&a.enabled))
+            .then_with(|| b.available.cmp(&a.available))
+            .then_with(|| {
+                a.rtt_ms
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.rtt_ms.unwrap_or(u32::MAX))
+            })
+            .then_with(|| b.builtin.cmp(&a.builtin))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    Ok(json!({
+        "mode": cfg.relay_selection_mode,
+        "selected_relay_url": cfg.selected_relay_url,
+        "direct_only": cfg.direct_only,
+        "servers": statuses,
+    }))
+}
+
+#[tauri::command]
+async fn add_relay_server(
+    state: State<'_, AppState>,
+    label: String,
+    url: String,
+    region: Option<String>,
+    invite_code: Option<String>,
+) -> Result<WorkspaceConfig, String> {
+    let norm = validate_relay_http_url(&url)?;
+    let clean_label = if label.trim().is_empty() {
+        relay_display_name_from_url(&norm)
+    } else {
+        label.trim().to_string()
+    };
+    let clean_region = region.unwrap_or_default().trim().to_string();
+    let clean_invite = invite_code.unwrap_or_default().trim().to_string();
+    let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+    let is_builtin = builtin_relay_servers()
+        .into_iter()
+        .any(|b| normalize_relay_url(&b.url) == norm);
+    if is_builtin {
+        cfg.disabled_builtin_relays
+            .retain(|u| normalize_relay_url(u) != norm);
+    } else {
+        if let Some(existing) = cfg
+            .relay_servers
+            .iter_mut()
+            .find(|e| normalize_relay_url(&e.url) == norm)
+        {
+            existing.label = clean_label;
+            existing.region = clean_region;
+            existing.enabled = true;
+            if !clean_invite.is_empty() {
+                existing.invite_code = clean_invite;
+            }
+        } else {
+            let id = format!(
+                "custom-{}",
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            cfg.relay_servers.push(RelayServerEntry {
+                id,
+                label: clean_label,
+                url: norm,
+                region: clean_region,
+                enabled: true,
+                builtin: false,
+                invite_code: clean_invite,
+            });
+        }
+    }
+    cfg.direct_only = false;
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn remove_relay_server(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<WorkspaceConfig, String> {
+    let norm = normalize_relay_url(&url);
+    if norm.is_empty() {
+        return Err("无效的中继地址".into());
+    }
+    if builtin_relay_servers()
+        .into_iter()
+        .any(|b| normalize_relay_url(&b.url) == norm)
+    {
+        return Err("内置公共中继不支持删除，可点击停用开关暂时关闭".into());
+    }
+    let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+    cfg.relay_servers
+        .retain(|e| normalize_relay_url(&e.url) != norm);
+    if normalize_relay_url(&cfg.relay_url) == norm {
+        cfg.relay_url.clear();
+    }
+    if normalize_relay_url(&cfg.selected_relay_url) == norm {
+        cfg.selected_relay_url.clear();
+        if cfg.relay_selection_mode == "manual" {
+            cfg.relay_selection_mode = "auto".into();
+        }
+    }
+    cfg.peer_relay_prefs
+        .retain(|_, v| normalize_relay_url(v) != norm);
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn set_relay_server_enabled(
+    state: State<'_, AppState>,
+    url: String,
+    enabled: bool,
+) -> Result<WorkspaceConfig, String> {
+    let norm = normalize_relay_url(&url);
+    if norm.is_empty() {
+        return Err("无效的中继地址".into());
+    }
+    let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+    let is_builtin = builtin_relay_servers()
+        .into_iter()
+        .any(|b| normalize_relay_url(&b.url) == norm);
+    if is_builtin {
+        cfg.disabled_builtin_relays
+            .retain(|u| normalize_relay_url(u) != norm);
+        if !enabled {
+            cfg.disabled_builtin_relays.push(norm.clone());
+        }
+    } else if let Some(entry) = cfg
+        .relay_servers
+        .iter_mut()
+        .find(|e| normalize_relay_url(&e.url) == norm)
+    {
+        entry.enabled = enabled;
+    } else if normalize_relay_url(&cfg.relay_url) == norm && !enabled {
+        cfg.relay_url.clear();
+    } else {
+        return Err(format!("未找到中继节点: {norm}"));
+    }
+    if !enabled && normalize_relay_url(&cfg.selected_relay_url) == norm {
+        cfg.selected_relay_url.clear();
+    }
+    save_workspace_config(state, cfg).await
+}
+
+#[tauri::command]
+async fn set_relay_selection(
+    state: State<'_, AppState>,
+    mode: String,
+    selected_relay_url: Option<String>,
+) -> Result<WorkspaceConfig, String> {
+    let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
+    let norm_mode = if mode.trim().eq_ignore_ascii_case("manual") {
+        "manual".to_string()
+    } else {
+        "auto".to_string()
+    };
+    cfg.relay_selection_mode = norm_mode.clone();
+    if let Some(raw_sel) = selected_relay_url {
+        let norm_sel = validate_relay_http_url(&raw_sel)?;
+        cfg.selected_relay_url = norm_sel;
+    } else if norm_mode == "auto" {
+        cfg.selected_relay_url.clear();
+    }
+    cfg.direct_only = false;
+    save_workspace_config(state, cfg).await
+}
+
 #[tauri::command]
 async fn import_relay_uri(
     state: State<'_, AppState>,
@@ -1829,12 +2261,53 @@ async fn import_relay_uri(
         uri.trim().to_string()
     };
     let parsed = RelayConfigPayload::decode_uri_or_json(&extracted)?;
+    let norm_url = validate_relay_http_url(&parsed.relay_url)?;
     let mut cfg = state.workspace_cfg.lock().unwrap().clone();
-    cfg.relay_url = parsed.relay_url.trim().to_string();
+    let is_builtin = builtin_relay_servers()
+        .into_iter()
+        .any(|b| normalize_relay_url(&b.url) == norm_url);
+    if is_builtin {
+        cfg.disabled_builtin_relays
+            .retain(|u| normalize_relay_url(u) != norm_url);
+    } else {
+        let label = if !parsed.region_label.trim().is_empty() {
+            parsed.region_label.trim().to_string()
+        } else {
+            relay_display_name_from_url(&norm_url)
+        };
+        if let Some(existing) = cfg
+            .relay_servers
+            .iter_mut()
+            .find(|e| normalize_relay_url(&e.url) == norm_url)
+        {
+            existing.label = label;
+            existing.region = parsed.region_label.trim().to_string();
+            existing.enabled = true;
+            if !parsed.access_token.trim().is_empty() {
+                existing.invite_code = parsed.access_token.trim().to_string();
+            }
+        } else {
+            cfg.relay_servers.push(RelayServerEntry {
+                id: format!(
+                    "import-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                ),
+                label,
+                url: norm_url.clone(),
+                region: parsed.region_label.trim().to_string(),
+                enabled: true,
+                builtin: false,
+                invite_code: parsed.access_token.trim().to_string(),
+            });
+        }
+    }
     if !parsed.rendezvous_url.trim().is_empty() {
         cfg.rendezvous_url = parsed.rendezvous_url.trim().to_string();
     }
-    if !parsed.access_token.trim().is_empty() {
+    if !parsed.access_token.trim().is_empty() && cfg.invite_code.trim().is_empty() {
         cfg.invite_code = parsed.access_token.trim().to_string();
     }
     cfg.direct_only = false;
@@ -1842,17 +2315,33 @@ async fn import_relay_uri(
 }
 
 #[tauri::command]
-fn export_relay_uri(state: State<'_, AppState>) -> Result<String, String> {
+fn export_relay_uri(
+    state: State<'_, AppState>,
+    relay_url: Option<String>,
+) -> Result<String, String> {
     let cfg = state.workspace_cfg.lock().unwrap().clone();
-    if cfg.relay_url.trim().is_empty() {
-        return Err("当前未配置私有中继服务器".into());
-    }
+    let target_url = relay_url
+        .as_deref()
+        .map(normalize_relay_url)
+        .filter(|u| !u.is_empty())
+        .or_else(|| cfg.primary_relay_url())
+        .ok_or_else(|| "当前未配置可分享的中继服务器".to_string())?;
+    let entry = cfg.find_relay_server(&target_url);
+    let access_token = entry
+        .as_ref()
+        .map(|e| e.invite_code.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| cfg.invite_code.trim().to_string());
+    let region_label = entry
+        .as_ref()
+        .map(|e| e.label.clone())
+        .unwrap_or_default();
     let payload = RelayConfigPayload {
         v: 1,
-        relay_url: cfg.relay_url.trim().to_string(),
+        relay_url: target_url,
         rendezvous_url: cfg.rendezvous_url.trim().to_string(),
-        access_token: cfg.invite_code.trim().to_string(),
-        region_label: String::new(),
+        access_token,
+        region_label,
     };
     payload.encode_uri()
 }
@@ -2575,8 +3064,9 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
     };
 
     let prefs = cfg.peer_route_prefs.clone();
+    let relay_prefs = cfg.peer_relay_prefs.clone();
     let mut list = tauri::async_runtime::spawn_blocking(move || {
-        merge_discovered_peers_with_prefs(p2p_peers, ts_peers, &prefs, true)
+        merge_discovered_peers_with_relay_prefs(p2p_peers, ts_peers, &prefs, &relay_prefs, true)
     })
     .await
     .unwrap_or_default();
@@ -2635,6 +3125,13 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
             if matches_active_stream {
                 dev.online = true;
                 dev.host_ready = true;
+                if dev.endpoint_id.is_some() {
+                    for r in &mut dev.routes {
+                        if r.kind == RouteKind::P2pDirect {
+                            r.available = true;
+                        }
+                    }
+                }
                 continue;
             }
             let lan_verified = dev
@@ -2708,7 +3205,25 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                         dev.host_ready = true;
                     }
                     if st.is_relay {
-                        if let Some(r_rel) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pRelay) {
+                        let st_relay_norm = st
+                            .remote_addr
+                            .as_deref()
+                            .map(normalize_relay_url)
+                            .filter(|s| !s.is_empty());
+                        let rel_idx = st_relay_norm
+                            .as_ref()
+                            .and_then(|norm_u| {
+                                dev.routes.iter().position(|r| {
+                                    r.kind == RouteKind::P2pRelay
+                                        && r.relay_url
+                                            .as_deref()
+                                            .map(normalize_relay_url)
+                                            .as_deref()
+                                            == Some(norm_u.as_str())
+                                })
+                            })
+                            .or_else(|| dev.routes.iter().position(|r| r.kind == RouteKind::P2pRelay));
+                        if let Some(r_rel) = rel_idx.and_then(|i| dev.routes.get_mut(i)) {
                             r_rel.available = !cfg.direct_only;
                             r_rel.rtt_ms = st.rtt_ms;
                             r_rel.link_mode = "relay".into();
@@ -2718,9 +3233,9 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                         }
                         if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
                             r_dir.available = true;
-                            r_dir.rtt_ms = st.rtt_ms;
-                            r_dir.link_mode = st.link_mode.clone();
-                            r_dir.detail = "当前 NAT 未打通直连（经中继连通）".into();
+                            r_dir.rtt_ms = None;
+                            r_dir.link_mode = "direct".into();
+                            r_dir.detail = "可尝试 QUIC 直连打洞（当前 NAT 受限）".into();
                         }
                     } else {
                         if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
@@ -2731,14 +3246,20 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                                 r_dir.detail = format!("QUIC 直连 · {addr}");
                             }
                         }
-                        if let Some(r_rel) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pRelay) {
-                            r_rel.available = !cfg.direct_only;
+                        for r_rel in dev.routes.iter_mut().filter(|r| r.kind == RouteKind::P2pRelay) {
+                            r_rel.available = !cfg.direct_only && !r_rel.detail.starts_with("对端尚未");
                         }
                     }
                     if dev.codec_summary == "已配对 · 当前离线" || dev.codec_summary == "设备已离线" {
                         dev.codec_summary = "HEVC 10-bit 4:4:4 · P2P".into();
                     }
-                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                    if let Some(best) = select_best_route_with_relay(
+                        &dev.routes,
+                        dev.preferred_route,
+                        dev.preferred_relay_url.as_deref(),
+                    )
+                    .cloned()
+                    {
                         apply_selected_route(dev, best);
                     }
                     record_peer_probe_time(&dev.name.to_lowercase());
@@ -2753,7 +3274,13 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                                 r.rtt_ms = None;
                             }
                         }
-                        if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                        if let Some(best) = select_best_route_with_relay(
+                            &dev.routes,
+                            dev.preferred_route,
+                            dev.preferred_relay_url.as_deref(),
+                        )
+                        .cloned()
+                        {
                             apply_selected_route(dev, best);
                         }
                         record_peer_probe_time(&dev.name.to_lowercase());
@@ -2807,11 +3334,13 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                         if r.kind == RouteKind::P2pDirect && ep_on_relay {
                             continue;
                         }
-                        if let Some(old_r) = prev
-                            .routes
-                            .iter()
-                            .find(|pr| pr.kind == r.kind && pr.rtt_ms.is_some())
-                        {
+                        if let Some(old_r) = prev.routes.iter().find(|pr| {
+                            pr.kind == r.kind
+                                && pr.rtt_ms.is_some()
+                                && (r.kind != RouteKind::P2pRelay
+                                    || r.relay_url.as_deref().map(normalize_relay_url)
+                                        == pr.relay_url.as_deref().map(normalize_relay_url))
+                        }) {
                             r.rtt_ms = old_r.rtt_ms;
                             if r.kind == RouteKind::P2pDirect {
                                 // Preserve relay-fallback truth too so we never stamp a Relay RTT onto "direct"
@@ -2826,7 +3355,13 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                         }
                     }
                 }
-                if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned() {
+                if let Some(best) = select_best_route_with_relay(
+                    &dev.routes,
+                    dev.preferred_route,
+                    dev.preferred_relay_url.as_deref(),
+                )
+                .cloned()
+                {
                     apply_selected_route(dev, best);
                 }
             }
@@ -2997,6 +3532,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
             ssh_user: None,
             routes: Vec::new(),
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: local_macs,
         });
     }
@@ -3049,17 +3585,32 @@ async fn set_peer_route_preference(
     state: State<'_, AppState>,
     peer_name: String,
     route_kind: RouteKind,
+    relay_url: Option<String>,
 ) -> Result<WorkspaceConfig, String> {
     let key = peer_name.trim().to_lowercase();
     if key.is_empty() {
         return Err("无效的设备名".into());
     }
+    let norm_relay = relay_url
+        .as_deref()
+        .map(normalize_relay_url)
+        .filter(|u| !u.is_empty());
     let next_cfg = {
         let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
         if route_kind == RouteKind::Auto {
             cfg.peer_route_prefs.remove(&key);
+            cfg.peer_relay_prefs.remove(&key);
         } else {
             cfg.peer_route_prefs.insert(key.clone(), route_kind);
+            if route_kind == RouteKind::P2pRelay {
+                if let Some(ref ru) = norm_relay {
+                    cfg.peer_relay_prefs.insert(key.clone(), ru.clone());
+                } else {
+                    cfg.peer_relay_prefs.remove(&key);
+                }
+            } else {
+                cfg.peer_relay_prefs.remove(&key);
+            }
         }
         persist_workspace_config(&cfg)?;
         cfg.clone()
@@ -3067,7 +3618,18 @@ async fn set_peer_route_preference(
     if let Ok(mut cat) = state.peer_catalog.lock() {
         if let Some(dev) = cat.get_mut(&key) {
             dev.preferred_route = route_kind;
-            if let Some(best) = select_best_route(&dev.routes, route_kind).cloned() {
+            dev.preferred_relay_url = if route_kind == RouteKind::P2pRelay {
+                norm_relay.clone()
+            } else {
+                None
+            };
+            if let Some(best) = select_best_route_with_relay(
+                &dev.routes,
+                route_kind,
+                dev.preferred_relay_url.as_deref(),
+            )
+            .cloned()
+            {
                 apply_selected_route(dev, best);
             }
         }
@@ -3095,6 +3657,7 @@ async fn probe_peer_routes_inner(
     state: &AppState,
     peer_key: &str,
     live_p2p_probe: bool,
+    force_relay_probe: bool,
 ) -> Result<Vec<RouteCandidate>, String> {
     let mut dev = {
         let cat = state.peer_catalog.lock().map_err(|e| e.to_string())?;
@@ -3187,12 +3750,27 @@ async fn probe_peer_routes_inner(
     });
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let active_core_info: Option<(RouteKind, TunnelPathStatus, String)> = None;
+    let active_meta_relay: Option<String> = state.meta.lock().ok().and_then(|g| {
+        let m = g.as_ref()?;
+        if m.peer_name.to_lowercase() != norm_name {
+            return None;
+        }
+        m.active_relay_url.clone()
+    });
 
     let ep_opt = dev.endpoint_id.clone();
     let direct_only = cfg.direct_only;
-    let custom_relay = cfg.relay_url.trim().to_string();
+    let peer_is_live_or_active = dev.online || active_bridge_info.is_some() || active_core_info.is_some();
+    let active_bridge_is_relay = active_bridge_info
+        .as_ref()
+        .map(|(dm, st, _)| *dm == TunnelDialMode::RelayOnly || st.is_relay)
+        .unwrap_or(false);
+    let active_core_is_relay = active_core_info
+        .as_ref()
+        .map(|(rk, st, _)| *rk == RouteKind::P2pRelay || st.is_relay)
+        .unwrap_or(false);
 
-    // Probe P2P direct & relay concurrently when requested
+    // Probe P2P direct & all enabled relays concurrently
     let p2p_direct_fut = async {
         let Some(ref ep) = ep_opt else {
             return RouteCandidate {
@@ -3226,11 +3804,7 @@ async fn probe_peer_routes_inner(
                     rtt_ms: st.rtt_ms,
                     media_port: mport,
                     sidecar_port: sport,
-                    relay_url: if custom_relay.is_empty() {
-                        None
-                    } else {
-                        Some(custom_relay.clone())
-                    },
+                    relay_url: cfg.primary_relay_url(),
                     relay_region: "p2p-direct".into(),
                     direct_addrs: dev.direct_addrs.clone(),
                 };
@@ -3251,65 +3825,69 @@ async fn probe_peer_routes_inner(
                     rtt_ms: st.rtt_ms,
                     media_port: mport,
                     sidecar_port: sport,
-                    relay_url: if custom_relay.is_empty() {
-                        None
-                    } else {
-                        Some(custom_relay.clone())
-                    },
+                    relay_url: cfg.primary_relay_url(),
                     relay_region: "p2p-direct".into(),
                     direct_addrs: dev.direct_addrs.clone(),
                 };
             }
         }
-        if live_p2p_probe {
+        // When streaming on Core Relay (owned_relay_ep), rt.node.endpoint is idle and can safely
+        // run a non-disruptive DirectPreferred NAT probe without disturbing the active stream.
+        if live_p2p_probe && (!active_bridge_is_relay || active_core_is_relay) {
             if let Ok(rt) = ensure_p2p_runtime(state).await {
                 if let Ok(Ok(pw)) = tokio::time::timeout(
-                    Duration::from_millis(4200),
-                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::DirectPreferred),
+                    Duration::from_millis(3600),
+                    rt.prewarm_tunnel_for_peer_via_relay(ep, TunnelDialMode::DirectPreferred, None),
                 )
                 .await
                 {
                     let st = pw.status.clone();
                     if !st.is_relay {
                         rt.store_prewarmed_tunnel(pw).await;
-                    } else {
-                        pw.close();
+                        return RouteCandidate {
+                            id: "p2p_direct".into(),
+                            kind: RouteKind::P2pDirect,
+                            label: routing::route_label_for_kind(
+                                RouteKind::P2pDirect,
+                                &st.link_mode,
+                                "",
+                            ),
+                            target: ep.clone(),
+                            detail: st
+                                .remote_addr
+                                .map(|a| format!("QUIC 直连 · {a}"))
+                                .unwrap_or_else(|| "QUIC 直连已就绪".into()),
+                            link_mode: st.link_mode,
+                            available: true,
+                            rtt_ms: st.rtt_ms,
+                            media_port: mport,
+                            sidecar_port: sport,
+                            relay_url: cfg.primary_relay_url(),
+                            relay_region: "p2p-direct".into(),
+                            direct_addrs: dev.direct_addrs.clone(),
+                        };
                     }
-                    let label = routing::route_label_for_kind(
-                        RouteKind::P2pDirect,
-                        &st.link_mode,
-                        "",
-                    );
-                    let detail = if st.is_relay {
-                        "当前 NAT 未打通直连（将回退中继）".into()
-                    } else {
-                        st.remote_addr
-                            .map(|a| format!("QUIC 直连 · {a}"))
-                            .unwrap_or_else(|| "QUIC 直连已就绪".into())
-                    };
+                    pw.close();
                     return RouteCandidate {
                         id: "p2p_direct".into(),
                         kind: RouteKind::P2pDirect,
-                        label,
+                        label: "FastDesk P2P".into(),
                         target: ep.clone(),
-                        detail,
-                        link_mode: st.link_mode,
+                        detail: "可尝试 QUIC 直连打洞（当前 NAT 受限）".into(),
+                        link_mode: "direct".into(),
                         available: true,
-                        rtt_ms: st.rtt_ms,
+                        rtt_ms: None,
                         media_port: mport,
                         sidecar_port: sport,
-                        relay_url: if custom_relay.is_empty() {
-                            None
-                        } else {
-                            Some(custom_relay.clone())
-                        },
-                        relay_region: if st.is_relay { "iroh-relay".into() } else { "p2p-direct".into() },
+                        relay_url: cfg.primary_relay_url(),
+                        relay_region: "p2p-direct".into(),
                         direct_addrs: dev.direct_addrs.clone(),
                     };
                 }
             }
         }
-        dev.routes
+        let mut cached_cand = dev
+            .routes
             .iter()
             .find(|r| r.kind == RouteKind::P2pDirect)
             .cloned()
@@ -3318,29 +3896,49 @@ async fn probe_peer_routes_inner(
                 kind: RouteKind::P2pDirect,
                 label: "FastDesk P2P".into(),
                 target: ep.clone(),
-                detail: "QUIC 打洞直连（端到端加密）".into(),
+                detail: if active_core_is_relay || active_bridge_is_relay {
+                    "可尝试 QUIC 直连打洞（当前会话走中继）".into()
+                } else {
+                    "QUIC 打洞直连（端到端加密）".into()
+                },
                 link_mode: "direct".into(),
-                available: true,
+                available: peer_is_live_or_active,
                 rtt_ms: None,
                 media_port: mport,
                 sidecar_port: sport,
-                relay_url: None,
+                relay_url: cfg.primary_relay_url(),
                 relay_region: "p2p-direct".into(),
                 direct_addrs: dev.direct_addrs.clone(),
-            })
+            });
+        if peer_is_live_or_active {
+            cached_cand.available = true;
+            if active_core_is_relay || active_bridge_is_relay {
+                cached_cand.rtt_ms = None;
+                cached_cand.link_mode = "direct".into();
+                if cached_cand.detail.is_empty() || cached_cand.detail.contains("离线") {
+                    cached_cand.detail = "可尝试 QUIC 直连打洞（当前会话走中继）".into();
+                }
+            }
+        }
+        cached_cand
     };
 
     let p2p_relay_fut = async {
         let Some(ref ep) = ep_opt else {
-            return None;
+            return Vec::new();
         };
-        if direct_only {
-            return Some(RouteCandidate {
+        let enabled_relays = cfg.enabled_relay_servers();
+        if direct_only || enabled_relays.is_empty() {
+            return vec![RouteCandidate {
                 id: "p2p_relay".into(),
                 kind: RouteKind::P2pRelay,
                 label: "加密中继 (Relay)".into(),
                 target: ep.clone(),
-                detail: "工作区已开启「仅限纯直连」".into(),
+                detail: if direct_only {
+                    "工作区已开启「仅限纯直连」".into()
+                } else {
+                    "未启用任何中继服务器".into()
+                },
                 link_mode: "relay".into(),
                 available: false,
                 rtt_ms: None,
@@ -3349,135 +3947,149 @@ async fn probe_peer_routes_inner(
                 relay_url: None,
                 relay_region: String::new(),
                 direct_addrs: Vec::new(),
+            }];
+        }
+
+        let urls: Vec<String> = enabled_relays
+            .iter()
+            .map(|r| normalize_relay_url(&r.url))
+            .filter(|u| !u.is_empty())
+            .collect();
+        let (probed_rtts, peer_ann_relays, peer_sole_relay) =
+            if let Ok(rt) = ensure_p2p_runtime(state).await {
+                let rtts = rt.probe_enabled_relays_cached(force_relay_probe).await;
+                let (ann_list, ann_sole) = {
+                    let cache = rt.cached_peers.lock().await;
+                    cache
+                        .iter()
+                        .find(|(a, _)| a.endpoint_id == *ep)
+                        .map(|(a, _)| {
+                            (
+                                a.relay_urls
+                                    .iter()
+                                    .map(|u| normalize_relay_url(u))
+                                    .filter(|u| !u.is_empty())
+                                    .collect::<Vec<_>>(),
+                                a.relay_url
+                                    .as_deref()
+                                    .map(normalize_relay_url)
+                                    .filter(|u| !u.is_empty()),
+                            )
+                        })
+                        .unwrap_or_default()
+                };
+                (rtts, ann_list, ann_sole)
+            } else {
+                (
+                    fastdesk_p2p::tunnel::probe_relay_urls_rtt(&urls, None).await,
+                    Vec::new(),
+                    None,
+                )
+            };
+
+        let active_relay_info: Option<(Option<String>, Option<u32>)> =
+            if let Some((rk, st, c_ep)) = active_core_info.clone() {
+                if &c_ep == ep && (rk == RouteKind::P2pRelay || st.is_relay) {
+                    let u = st
+                        .remote_addr
+                        .as_deref()
+                        .map(normalize_relay_url)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| active_meta_relay.as_deref().map(normalize_relay_url));
+                    Some((u, st.rtt_ms))
+                } else {
+                    None
+                }
+            } else if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
+                if &b_ep == ep && (dm == TunnelDialMode::RelayOnly || st.is_relay) {
+                    let u = st
+                        .remote_addr
+                        .as_deref()
+                        .map(normalize_relay_url)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| active_meta_relay.as_deref().map(normalize_relay_url));
+                    Some((u, st.rtt_ms))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+        let mut cands = Vec::new();
+        for (idx, entry) in enabled_relays.iter().enumerate() {
+            let norm = normalize_relay_url(&entry.url);
+            let is_active_server = active_relay_info
+                .as_ref()
+                .map(|(act_u, _)| match act_u {
+                    Some(u) => u == &norm,
+                    None => idx == 0,
+                })
+                .unwrap_or(false);
+            let probed_rtt = probed_rtts.get(&norm).copied().flatten();
+            let eff_rtt = if is_active_server {
+                active_relay_info
+                    .as_ref()
+                    .and_then(|(_, quic_rtt)| *quic_rtt)
+                    .or(probed_rtt)
+            } else {
+                probed_rtt
+            };
+            let peer_supports = if !peer_ann_relays.is_empty() {
+                peer_ann_relays.iter().any(|u| u == &norm)
+                    || peer_sole_relay.as_deref() == Some(norm.as_str())
+            } else if let Some(ref sole) = peer_sole_relay {
+                sole == &norm || norm == normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL)
+            } else {
+                true
+            };
+            let detail = if !peer_is_live_or_active {
+                "设备当前离线".into()
+            } else if is_active_server {
+                "当前活跃加密中继".into()
+            } else if !peer_supports {
+                format!("对端尚未启用此中继 ({norm})")
+            } else if eff_rtt.is_none() {
+                format!("中继响应超时 · 可尝试切换 ({norm})")
+            } else if entry.builtin && norm == normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL) {
+                "经 FastDesk 香港默认中继（端到端加密）".into()
+            } else {
+                format!("经中继节点 {norm}")
+            };
+            cands.push(RouteCandidate {
+                id: format!("p2p_relay:{norm}"),
+                kind: RouteKind::P2pRelay,
+                label: format!("中继 · {}", entry.label),
+                target: ep.clone(),
+                detail,
+                link_mode: "relay".into(),
+                available: peer_is_live_or_active && (peer_supports || is_active_server),
+                rtt_ms: eff_rtt,
+                media_port: mport,
+                sidecar_port: sport,
+                relay_url: Some(norm),
+                relay_region: if !entry.region.is_empty() {
+                    entry.region.clone()
+                } else {
+                    entry.label.clone()
+                },
+                direct_addrs: Vec::new(),
             });
         }
-        let relay_label = || {
-            if custom_relay.is_empty() {
-                "默认中继 (香港)".into()
-            } else {
-                "私有中继 (Relay)".into()
-            }
-        };
-        let relay_url_val = || {
-            if custom_relay.is_empty() {
-                Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.to_string())
-            } else {
-                Some(custom_relay.clone())
-            }
-        };
-        let relay_region_val = || {
-            if custom_relay.is_empty() {
-                "hk-aliyun".into()
-            } else {
-                "custom-relay".into()
-            }
-        };
-        if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
-            if &b_ep == ep && (dm == TunnelDialMode::RelayOnly || st.is_relay) {
-                return Some(RouteCandidate {
-                    id: "p2p_relay".into(),
-                    kind: RouteKind::P2pRelay,
-                    label: relay_label(),
-                    target: ep.clone(),
-                    detail: if custom_relay.is_empty() {
-                        "当前活跃 QUIC 加密中继 (香港)".into()
-                    } else {
-                        format!("经 {custom_relay}")
-                    },
-                    link_mode: "relay".into(),
-                    available: true,
-                    rtt_ms: st.rtt_ms,
-                    media_port: mport,
-                    sidecar_port: sport,
-                    relay_url: relay_url_val(),
-                    relay_region: relay_region_val(),
-                    direct_addrs: Vec::new(),
-                });
-            }
-        }
-        if let Some((rk, st, c_ep)) = active_core_info.clone() {
-            if &c_ep == ep && (rk == RouteKind::P2pRelay || st.is_relay) {
-                return Some(RouteCandidate {
-                    id: "p2p_relay".into(),
-                    kind: RouteKind::P2pRelay,
-                    label: relay_label(),
-                    target: ep.clone(),
-                    detail: if custom_relay.is_empty() {
-                        "当前活跃 Core QUIC 加密中继 (香港)".into()
-                    } else {
-                        format!("经 {custom_relay}")
-                    },
-                    link_mode: "relay".into(),
-                    available: true,
-                    rtt_ms: st.rtt_ms,
-                    media_port: mport,
-                    sidecar_port: sport,
-                    relay_url: relay_url_val(),
-                    relay_region: relay_region_val(),
-                    direct_addrs: Vec::new(),
-                });
-            }
-        }
-        if live_p2p_probe {
-            if let Ok(rt) = ensure_p2p_runtime(state).await {
-                if let Ok(Ok(pw)) = tokio::time::timeout(
-                    Duration::from_millis(5000),
-                    rt.prewarm_tunnel_for_peer(ep, TunnelDialMode::RelayOnly),
-                )
-                .await
-                {
-                    let st = pw.status.clone();
-                    pw.close();
-                    return Some(RouteCandidate {
-                        id: "p2p_relay".into(),
-                        kind: RouteKind::P2pRelay,
-                        label: relay_label(),
-                        target: ep.clone(),
-                        detail: if custom_relay.is_empty() {
-                            "FastDesk 香港默认中继可用（端到端加密）".into()
-                        } else {
-                            format!("经私有中继 {custom_relay}")
-                        },
-                        link_mode: "relay".into(),
-                        available: true,
-                        rtt_ms: st.rtt_ms,
-                        media_port: mport,
-                        sidecar_port: sport,
-                        relay_url: relay_url_val(),
-                        relay_region: relay_region_val(),
-                        direct_addrs: Vec::new(),
-                    });
-                }
-            }
-        }
-        Some(
-            dev.routes
-                .iter()
-                .find(|r| r.kind == RouteKind::P2pRelay)
-                .cloned()
-                .unwrap_or_else(|| RouteCandidate {
-                    id: "p2p_relay".into(),
-                    kind: RouteKind::P2pRelay,
-                    label: relay_label(),
-                    target: ep.clone(),
-                    detail: if custom_relay.is_empty() {
-                        "经 FastDesk 香港默认中继兜底".into()
-                    } else {
-                        format!("经自建节点 {custom_relay}")
-                    },
-                    link_mode: "relay".into(),
-                    available: true,
-                    rtt_ms: None,
-                    media_port: mport,
-                    sidecar_port: sport,
-                    relay_url: relay_url_val(),
-                    relay_region: relay_region_val(),
-                    direct_addrs: Vec::new(),
-                }),
-        )
+        cands.sort_by(|a, b| {
+            b.available
+                .cmp(&a.available)
+                .then_with(|| {
+                    a.rtt_ms
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.rtt_ms.unwrap_or(u32::MAX))
+                })
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        cands
     };
 
-    let (lan_res, ts_res, p2p_direct_cand, p2p_relay_opt) =
+    let (lan_res, ts_res, p2p_direct_cand, p2p_relay_cands) =
         tokio::join!(lan_fut, ts_fut, p2p_direct_fut, p2p_relay_fut);
 
     let mut routes = Vec::new();
@@ -3490,9 +4102,7 @@ async fn probe_peer_routes_inner(
     } else if let Some(old_ts) = dev.routes.iter().find(|r| r.kind == RouteKind::Tailscale) {
         routes.push(old_ts.clone());
     }
-    if let Some(relay_c) = p2p_relay_opt {
-        routes.push(relay_c);
-    }
+    routes.extend(p2p_relay_cands);
 
     dev.routes = routes.clone();
     let pref = cfg
@@ -3501,7 +4111,18 @@ async fn probe_peer_routes_inner(
         .copied()
         .unwrap_or(dev.preferred_route);
     dev.preferred_route = pref;
-    if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
+    dev.preferred_relay_url = cfg
+        .peer_relay_prefs
+        .get(&norm_name)
+        .map(|u| normalize_relay_url(u))
+        .filter(|u| !u.is_empty());
+    if let Some(best) = select_best_route_with_relay(
+        &dev.routes,
+        pref,
+        dev.preferred_relay_url.as_deref(),
+    )
+    .cloned()
+    {
         apply_selected_route(&mut dev, best);
     }
     record_peer_probe_time(&norm_name);
@@ -3516,7 +4137,7 @@ async fn probe_peer_routes(
     state: State<'_, AppState>,
     peer_key: String,
 ) -> Result<Vec<RouteCandidate>, String> {
-    probe_peer_routes_inner(&state, &peer_key, true).await
+    probe_peer_routes_inner(&state, &peer_key, true, true).await
 }
 
 #[tauri::command]
@@ -3531,15 +4152,35 @@ async fn get_active_session_routes(
             m.active_route_label.clone(),
             m.link_mode.clone(),
             m.active_rtt_ms,
+            m.active_relay_url.clone(),
+            {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                {
+                    m.core.is_some()
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    false
+                }
+            },
         )
     });
-    let Some((peer_name, active_kind, active_label, link_mode, active_rtt)) = meta_snap else {
+    let Some((
+        peer_name,
+        active_kind,
+        active_label,
+        link_mode,
+        active_rtt,
+        active_relay_url,
+        is_core_session,
+    )) = meta_snap
+    else {
         return Err("当前没有活跃远控会话".into());
     };
     let routes = if refresh.unwrap_or(false) {
-        // Lightweight probe during active stream: reads live bridge status + LAN/Tailscale TCP RTT
-        // without spawning disposable QUIC handshakes that contend with the running video stream.
-        probe_peer_routes_inner(&state, &peer_name, false).await?
+        let active_is_core_relay =
+            is_core_session && (active_kind == RouteKind::P2pRelay || link_mode == "relay");
+        probe_peer_routes_inner(&state, &peer_name, active_is_core_relay, true).await?
     } else {
         let cached = state
             .peer_catalog
@@ -3549,7 +4190,7 @@ async fn get_active_session_routes(
             .map(|d| d.routes);
         match cached {
             Some(r) if !r.is_empty() => r,
-            _ => probe_peer_routes_inner(&state, &peer_name, false).await?,
+            _ => probe_peer_routes_inner(&state, &peer_name, false, true).await?,
         }
     };
     let auto_switch = state
@@ -3561,6 +4202,7 @@ async fn get_active_session_routes(
         "peer_name": peer_name,
         "active_route_kind": active_kind.as_str(),
         "active_route_label": active_label,
+        "active_relay_url": active_relay_url,
         "link_mode": link_mode,
         "active_rtt_ms": active_rtt,
         "auto_switch_better_route": auto_switch,
@@ -3663,7 +4305,12 @@ async fn probe_device_rtt(
                         r.relay_region = live_ts_region.clone();
                     }
                     dev.online = true;
-                    if let Some(best) = select_best_route(&dev.routes, dev.preferred_route).cloned()
+                    if let Some(best) = select_best_route_with_relay(
+                        &dev.routes,
+                        dev.preferred_route,
+                        dev.preferred_relay_url.as_deref(),
+                    )
+                    .cloned()
                     {
                         apply_selected_route(dev, best);
                     }
@@ -3998,6 +4645,7 @@ struct ResolvedSessionRoute {
     remote_sidecar_port: u16,
     link_mode: String,
     relay_region: String,
+    relay_url: Option<String>,
     route_kind: RouteKind,
     route_label: String,
     rtt_ms: Option<u32>,
@@ -4029,13 +4677,38 @@ async fn resolve_route_for_session(
         });
     }
 
+    let ws_cfg = state.workspace_cfg.lock().unwrap().clone();
+    let pref_relay_url = dev
+        .as_ref()
+        .and_then(|d| d.preferred_relay_url.clone())
+        .or_else(|| resolve_target_relay_for_peer(&ws_cfg, peer_name, dev.as_ref()));
     let chosen_opt = dev
         .as_ref()
-        .and_then(|d| select_best_route(&d.routes, requested).cloned());
+        .and_then(|d| {
+            select_best_route_with_relay(&d.routes, requested, pref_relay_url.as_deref()).cloned()
+        });
 
     if requested != RouteKind::Auto {
         if let Some(ref d) = dev {
-            if let Some(exact) = d.routes.iter().find(|r| r.kind == requested) {
+            let exact_opt = if requested == RouteKind::P2pRelay {
+                pref_relay_url
+                    .as_deref()
+                    .and_then(|pu| {
+                        let pn = normalize_relay_url(pu);
+                        d.routes.iter().find(|r| {
+                            r.kind == RouteKind::P2pRelay
+                                && r.relay_url
+                                    .as_deref()
+                                    .map(normalize_relay_url)
+                                    .as_deref()
+                                    == Some(pn.as_str())
+                        })
+                    })
+                    .or_else(|| d.routes.iter().find(|r| r.kind == RouteKind::P2pRelay))
+            } else {
+                d.routes.iter().find(|r| r.kind == requested)
+            };
+            if let Some(exact) = exact_opt {
                 if !exact.available {
                     return Err(format!(
                         "{} 当前不可用：{}",
@@ -4116,6 +4789,7 @@ async fn resolve_route_for_session(
                     remote_sidecar_port: r_sport,
                     link_mode: eff_link_mode,
                     relay_region: eff_relay_region,
+                    relay_url: None,
                     route_kind: cand.kind,
                     route_label: label,
                     rtt_ms: rtt,
@@ -4128,8 +4802,25 @@ async fn resolve_route_for_session(
                 } else {
                     TunnelDialMode::DirectPreferred
                 };
+                let cand_relay_override = if cand.kind == RouteKind::P2pRelay {
+                    cand.relay_url.clone().or_else(|| pref_relay_url.clone())
+                } else {
+                    None
+                };
                 let rt = ensure_p2p_runtime(state).await?;
-                let prewarmed = rt.prewarm_tunnel_for_peer(&cand.target, dial_mode).await?;
+                let prewarmed = rt
+                    .prewarm_tunnel_for_peer_via_relay(
+                        &cand.target,
+                        dial_mode,
+                        cand_relay_override.as_deref(),
+                    )
+                    .await?;
+                let pw_relay_addr = prewarmed
+                    .status
+                    .remote_addr
+                    .as_deref()
+                    .map(normalize_relay_url)
+                    .filter(|s| !s.is_empty());
                 let install_res = rt
                     .install_prewarmed_tunnel_for_stream(prewarmed, r_mport, r_sport)
                     .await;
@@ -4169,6 +4860,7 @@ async fn resolve_route_for_session(
                                         remote_sidecar_port: fb_sport,
                                         link_mode: direct_fb.link_mode.clone(),
                                         relay_region: direct_fb.relay_region.clone(),
+                                        relay_url: None,
                                         route_kind: direct_fb.kind,
                                         route_label: fb_label,
                                         rtt_ms: direct_fb.rtt_ms,
@@ -4182,22 +4874,28 @@ async fn resolve_route_for_session(
                 };
                 let eff_sport = bridge.local_tcp_port(r_sport);
                 let eff_mport = bridge.local_tcp_port(r_mport);
-                let actual_kind = if dial_mode == TunnelDialMode::RelayOnly {
+                let actual_kind = if dial_mode == TunnelDialMode::RelayOnly || link_mode == "relay" {
                     RouteKind::P2pRelay
                 } else {
                     RouteKind::P2pDirect
                 };
-                let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+                let active_relay = if actual_kind == RouteKind::P2pRelay {
+                    pw_relay_addr.or(cand_relay_override)
+                } else {
+                    None
+                };
                 let r_reg = if link_mode == "relay" {
-                    if has_custom {
-                        "custom-relay".to_string()
-                    } else {
-                        "iroh-relay".to_string()
-                    }
+                    "p2p-relay".to_string()
                 } else {
                     "p2p-direct".to_string()
                 };
-                let label = routing::route_label_for_kind(actual_kind, &link_mode, &r_reg);
+                let label = relay_route_label_for_cfg(
+                    &ws_cfg,
+                    actual_kind,
+                    &link_mode,
+                    active_relay.as_deref(),
+                    &r_reg,
+                );
                 return Ok(ResolvedSessionRoute {
                     eff_ip: local_ip,
                     eff_sport,
@@ -4206,6 +4904,7 @@ async fn resolve_route_for_session(
                     remote_sidecar_port: r_sport,
                     link_mode,
                     relay_region: r_reg,
+                    relay_url: active_relay,
                     route_kind: actual_kind,
                     route_label: label,
                     rtt_ms,
@@ -4221,7 +4920,7 @@ async fn resolve_route_for_session(
     if is_loopback_target(fallback_clean) {
         return Err("拒绝访问本机回环地址".into());
     }
-    let (eff_ip, eff_sport, eff_mport, link_mode, rtt_live, bridge) =
+    let (eff_ip, eff_sport, eff_mport, link_mode, rtt_live, fb_relay, bridge) =
         if let Ok(parsed) = fallback_clean.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
             let host_fmt = parsed.to_string();
             let link = state
@@ -4230,18 +4929,28 @@ async fn resolve_route_for_session(
                 .ok()
                 .and_then(|m| m.get(&host_fmt).or_else(|| m.get(fallback_clean)).map(|(lm, _)| lm.clone()))
                 .unwrap_or_else(|| "direct".into());
-            (host_fmt, sidecar_port, media_port, link, None, None)
+            (host_fmt, sidecar_port, media_port, link, None, None, None)
         } else {
             let rt = ensure_p2p_runtime(state).await?;
             let pw = rt
-                .prewarm_tunnel_for_peer(fallback_clean, TunnelDialMode::Auto)
+                .prewarm_tunnel_for_peer_via_relay(
+                    fallback_clean,
+                    TunnelDialMode::Auto,
+                    pref_relay_url.as_deref(),
+                )
                 .await?;
+            let pw_relay = pw
+                .status
+                .remote_addr
+                .as_deref()
+                .map(normalize_relay_url)
+                .filter(|s| !s.is_empty());
             let (local_ip, lm, rtt_ms, br) = rt
                 .install_prewarmed_tunnel_for_stream(pw, media_port, sidecar_port)
                 .await?;
             let sp = br.local_tcp_port(sidecar_port);
             let mp = br.local_tcp_port(media_port);
-            (local_ip, sp, mp, lm, rtt_ms, Some(br))
+            (local_ip, sp, mp, lm, rtt_ms, pw_relay, Some(br))
         };
     let inferred_kind = if bridge.is_some() {
         if link_mode == "relay" {
@@ -4255,20 +4964,26 @@ async fn resolve_route_for_session(
         RouteKind::LanDirect
     };
     let rtt = rtt_live.or_else(|| dev.as_ref().and_then(|d| d.rtt_ms));
-    let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+    let active_relay = if inferred_kind == RouteKind::P2pRelay {
+        fb_relay.or(pref_relay_url)
+    } else {
+        None
+    };
     let r_reg = if link_mode == "relay" {
-        if has_custom {
-            "custom-relay".into()
-        } else {
-            "iroh-relay".into()
-        }
+        "p2p-relay".into()
     } else {
         dev.as_ref()
             .map(|d| d.relay_region.clone())
             .filter(|s| !s.is_empty() && s != "custom-relay")
             .unwrap_or_else(|| "p2p-direct".into())
     };
-    let label = routing::route_label_for_kind(inferred_kind, &link_mode, &r_reg);
+    let label = relay_route_label_for_cfg(
+        &ws_cfg,
+        inferred_kind,
+        &link_mode,
+        active_relay.as_deref(),
+        &r_reg,
+    );
     Ok(ResolvedSessionRoute {
         eff_ip,
         eff_sport,
@@ -4277,6 +4992,7 @@ async fn resolve_route_for_session(
         remote_sidecar_port: sidecar_port,
         link_mode,
         relay_region: r_reg,
+        relay_url: active_relay,
         route_kind: inferred_kind,
         route_label: label,
         rtt_ms: rtt,
@@ -4304,6 +5020,7 @@ enum PreparedRouteSwitch {
         link_mode: String,
         rtt_ms: Option<u32>,
         relay_region: String,
+        relay_url: Option<String>,
         kind: RouteKind,
         server_info: HostServerInfo,
     },
@@ -4325,6 +5042,7 @@ async fn execute_route_switch(
     app: &AppHandle,
     state: &AppState,
     target_route: RouteKind,
+    target_relay_url: Option<String>,
     auto_triggered: bool,
     expected_session_id: Option<u64>,
     expected_cur_kind: Option<RouteKind>,
@@ -4332,6 +5050,11 @@ async fn execute_route_switch(
     if target_route == RouteKind::Auto {
         return Err("请指定具体的目标链路".into());
     }
+
+    let target_relay_norm = target_relay_url
+        .as_deref()
+        .map(normalize_relay_url)
+        .filter(|s| !s.is_empty());
 
     // Snapshot session metadata WITHOUT holding session_op_lock during Stage A network prewarm
     // so the live 120fps stream and UI controls remain 100% responsive while prewarming.
@@ -4341,6 +5064,7 @@ async fn execute_route_switch(
         remote_mport,
         remote_sport,
         cur_kind,
+        cur_relay_url,
         cur_cfg,
         cur_bridge_snap,
         cur_core_snap,
@@ -4363,15 +5087,24 @@ async fn execute_route_switch(
             m.remote_media_port,
             m.remote_sidecar_port,
             m.active_route_kind,
+            m.active_relay_url.clone(),
             m.current_config.clone(),
             m._bridge.clone(),
             m.core.clone(),
         )
     };
+    let cur_relay_norm = cur_relay_url
+        .as_deref()
+        .map(normalize_relay_url)
+        .filter(|s| !s.is_empty());
 
     // FastDesk Core v1 <50ms zero-restart hot path migration (NO encoder/window restart!)
     if let Some(core_sess) = cur_core_snap {
-        if target_route == cur_kind {
+        let same_route = target_route == cur_kind
+            && (target_route != RouteKind::P2pRelay
+                || target_relay_norm.is_none()
+                || target_relay_norm == cur_relay_norm);
+        if same_route {
             return Err("当前已在使用该链路".into());
         }
         let target_dial = match target_route {
@@ -4382,9 +5115,14 @@ async fn execute_route_switch(
             RouteKind::Auto => TunnelDialMode::Auto,
         };
         let rt = ensure_p2p_runtime(state).await?;
+        let relay_hint = if target_route == RouteKind::P2pRelay {
+            target_relay_norm.as_deref()
+        } else {
+            None
+        };
         // Stage A: lock-free background pre-dial while current Core path keeps streaming at full fps!
         let dialed = rt
-            .connect_core_for_peer(&core_sess.host_ep_id, target_dial)
+            .connect_core_for_peer_via_relay(&core_sess.host_ep_id, target_dial, relay_hint)
             .await?;
         let (new_conn, new_relay_ep, path_st, _) = dialed.into_parts();
 
@@ -4451,18 +5189,40 @@ async fn execute_route_switch(
         } else {
             path_st.link_mode.clone()
         };
+        let actual_route = if new_link_mode == "relay" {
+            RouteKind::P2pRelay
+        } else {
+            target_route
+        };
+        let actual_relay = if actual_route == RouteKind::P2pRelay {
+            path_st
+                .remote_addr
+                .as_deref()
+                .map(normalize_relay_url)
+                .filter(|s| !s.is_empty())
+                .or(target_relay_norm.clone())
+        } else {
+            None
+        };
         let new_region = if new_link_mode == "relay" {
             "p2p-relay".to_string()
         } else {
             "p2p-direct".to_string()
         };
-        let new_label = routing::route_label_for_kind(target_route, &new_link_mode, "");
+        let ws_snap = state.workspace_cfg.lock().unwrap().clone();
+        let new_label = relay_route_label_for_cfg(
+            &ws_snap,
+            actual_route,
+            &new_link_mode,
+            actual_relay.as_deref(),
+            &new_region,
+        );
         if let Ok(slot) = state.stream.lock() {
             if let Some(handle) = slot.as_ref() {
                 handle.set_route_info(
                     new_link_mode.clone(),
                     new_region.clone(),
-                    target_route.as_str().into(),
+                    actual_route.as_str().into(),
                     new_label.clone(),
                     path_st.rtt_ms,
                 );
@@ -4476,27 +5236,30 @@ async fn execute_route_switch(
             if let Some(m) = g.as_mut().filter(|m| m.session_id == session_id) {
                 m.link_mode = new_link_mode.clone();
                 m._relay_region = new_region;
-                m.active_route_kind = target_route;
+                m.active_route_kind = actual_route;
                 m.active_route_label = new_label.clone();
                 m.active_rtt_ms = path_st.rtt_ms;
+                m.active_relay_url = actual_relay.clone();
                 m.last_switch_at = Instant::now();
             }
         }
         let _ = app.emit(
             "fastdesk-route-switched",
             RouteSwitchedEvent {
-                route_kind: target_route,
+                route_kind: actual_route,
                 route_label: new_label.clone(),
                 link_mode: new_link_mode.clone(),
                 rtt_ms: path_st.rtt_ms,
+                relay_url: actual_relay.clone(),
                 bitrate_kbps: next_bitrate,
                 auto_triggered,
                 seamless: true,
             },
         );
         return Ok(json!({
-            "route_kind": target_route.as_str(),
+            "route_kind": actual_route.as_str(),
             "route_label": new_label,
+            "relay_url": actual_relay,
             "link_mode": new_link_mode,
             "rtt_ms": path_st.rtt_ms,
             "bitrate_kbps": next_bitrate,
@@ -4528,6 +5291,7 @@ async fn execute_route_switch(
                         m.active_route_kind = RouteKind::P2pDirect;
                         m.active_route_label = label.clone();
                         m.active_rtt_ms = st.rtt_ms;
+                        m.active_relay_url = None;
                         m.last_switch_at = Instant::now();
                     }
                 }
@@ -4538,6 +5302,7 @@ async fn execute_route_switch(
                         route_label: label.clone(),
                         link_mode: st.link_mode.clone(),
                         rtt_ms: st.rtt_ms,
+                        relay_url: None,
                         bitrate_kbps: cur_cfg.bitrate_kbps,
                         auto_triggered,
                         seamless: true,
@@ -4546,6 +5311,7 @@ async fn execute_route_switch(
                 return Ok(json!({
                     "route_kind": RouteKind::P2pDirect.as_str(),
                     "route_label": label,
+                    "relay_url": Value::Null,
                     "link_mode": st.link_mode,
                     "rtt_ms": st.rtt_ms,
                     "seamless": true,
@@ -4555,7 +5321,11 @@ async fn execute_route_switch(
     }
     drop(cur_bridge_snap);
 
-    if target_route == cur_kind {
+    let same_legacy = target_route == cur_kind
+        && (target_route != RouteKind::P2pRelay
+            || target_relay_norm.is_none()
+            || target_relay_norm == cur_relay_norm);
+    if same_legacy {
         return Err("当前已在使用该链路".into());
     }
 
@@ -4574,12 +5344,27 @@ async fn execute_route_switch(
             .and_then(|c| routing::find_peer_in_catalog(&c, &peer_name));
     }
     let peer = peer_opt.ok_or_else(|| format!("未找到主机 {peer_name} 的路由清单"))?;
-    let cand = peer
-        .routes
-        .iter()
-        .find(|r| r.kind == target_route)
-        .cloned()
-        .ok_or_else(|| format!("该主机暂不支持 {}", target_route.display_name()))?;
+    let cand = if target_route == RouteKind::P2pRelay {
+        if let Some(ref tr) = target_relay_norm {
+            peer.routes
+                .iter()
+                .find(|r| {
+                    r.kind == RouteKind::P2pRelay
+                        && r.relay_url
+                            .as_deref()
+                            .map(normalize_relay_url)
+                            .as_deref()
+                            == Some(tr.as_str())
+                })
+                .or_else(|| peer.routes.iter().find(|r| r.kind == RouteKind::P2pRelay))
+                .cloned()
+        } else {
+            peer.routes.iter().find(|r| r.kind == RouteKind::P2pRelay).cloned()
+        }
+    } else {
+        peer.routes.iter().find(|r| r.kind == target_route).cloned()
+    }
+    .ok_or_else(|| format!("该主机暂不支持 {}", target_route.display_name()))?;
     if !cand.available || cand.target.trim().is_empty() {
         return Err(format!(
             "{} 当前不可用：{}",
@@ -4688,18 +5473,24 @@ async fn execute_route_switch(
             } else {
                 TunnelDialMode::DirectPreferred
             };
+            let leg_relay_ovr = if target_route == RouteKind::P2pRelay {
+                cand.relay_url.clone().or(target_relay_norm.clone())
+            } else {
+                None
+            };
             let rt = ensure_p2p_runtime(state).await?;
             let pw = rt
-                .prewarm_tunnel_for_peer(&cand.target, dial_mode)
+                .prewarm_tunnel_for_peer_via_relay(&cand.target, dial_mode, leg_relay_ovr.as_deref())
                 .await
                 .map_err(|e| format!("预热 {} 失败（原会话保持不变）：{e}", cand.label))?;
-            let has_custom = !state.workspace_cfg.lock().unwrap().relay_url.trim().is_empty();
+            let pw_relay_addr = pw
+                .status
+                .remote_addr
+                .as_deref()
+                .map(normalize_relay_url)
+                .filter(|s| !s.is_empty());
             let r_reg = if pw.status.is_relay {
-                if has_custom {
-                    "custom-relay".to_string()
-                } else {
-                    "iroh-relay".to_string()
-                }
+                "p2p-relay".to_string()
             } else {
                 "p2p-direct".to_string()
             };
@@ -4767,6 +5558,11 @@ async fn execute_route_switch(
                 link_mode: st.link_mode,
                 rtt_ms: st.rtt_ms,
                 relay_region: r_reg,
+                relay_url: if target_route == RouteKind::P2pRelay {
+                    pw_relay_addr.or(leg_relay_ovr)
+                } else {
+                    None
+                },
                 kind: target_route,
                 server_info: info,
             }
@@ -4816,6 +5612,7 @@ async fn execute_route_switch(
         new_mport,
         new_link_mode,
         new_relay_region,
+        new_relay_url,
         new_kind,
         new_rtt,
         new_bridge,
@@ -4844,6 +5641,7 @@ async fn execute_route_switch(
                 remote_media_port,
                 link_mode,
                 relay_region,
+                None,
                 kind,
                 rtt_ms,
                 None,
@@ -4858,6 +5656,7 @@ async fn execute_route_switch(
             link_mode,
             rtt_ms,
             relay_region,
+            relay_url,
             kind,
             server_info,
         } => {
@@ -4871,6 +5670,7 @@ async fn execute_route_switch(
                 eff_mport,
                 link_mode,
                 relay_region,
+                relay_url,
                 kind,
                 rtt_ms,
                 Some(bridge),
@@ -4952,7 +5752,14 @@ async fn execute_route_switch(
         launched.local_udp_audio_port = ua;
     }
 
-    let new_label = routing::route_label_for_kind(new_kind, &new_link_mode, &new_relay_region);
+    let ws_snap = state.workspace_cfg.lock().unwrap().clone();
+    let new_label = relay_route_label_for_cfg(
+        &ws_snap,
+        new_kind,
+        &new_link_mode,
+        new_relay_url.as_deref(),
+        &new_relay_region,
+    );
 
     if let Ok(slot) = state.stream.lock() {
         if let Some(handle) = slot.as_ref() {
@@ -4996,6 +5803,7 @@ async fn execute_route_switch(
             active_route_kind: new_kind,
             active_route_label: new_label.clone(),
             active_rtt_ms: new_rtt,
+            active_relay_url: new_relay_url.clone(),
             last_switch_at: Instant::now(),
             _bridge: new_bridge,
             core: None,
@@ -5031,6 +5839,7 @@ async fn execute_route_switch(
             route_label: new_label.clone(),
             link_mode: new_link_mode.clone(),
             rtt_ms: new_rtt,
+            relay_url: new_relay_url.clone(),
             bitrate_kbps: eff_bitrate,
             auto_triggered,
             seamless: false,
@@ -5040,6 +5849,7 @@ async fn execute_route_switch(
     Ok(json!({
         "route_kind": new_kind.as_str(),
         "route_label": new_label,
+        "relay_url": new_relay_url,
         "link_mode": new_link_mode,
         "rtt_ms": new_rtt,
         "bitrate_kbps": eff_bitrate,
@@ -5112,6 +5922,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                     &app,
                     &st,
                     fallback_target,
+                    None,
                     true,
                     Some(expected_session_id),
                     Some(cur_kind),
@@ -5160,6 +5971,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                                     route_label: new_label,
                                     link_mode: pst.link_mode,
                                     rtt_ms: pst.rtt_ms,
+                                    relay_url: None,
                                     bitrate_kbps: cur_bitrate_kbps,
                                     auto_triggered: true,
                                     seamless: true,
@@ -5290,6 +6102,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                                     route_label: new_label,
                                     link_mode: live_mode,
                                     rtt_ms: cur_rtt,
+                                    relay_url: None,
                                     bitrate_kbps: cur_bitrate_kbps,
                                     auto_triggered: true,
                                     seamless: true,
@@ -5321,7 +6134,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
 
             // Lightweight TCP/LAN/Tailscale probe only — never dial disposable P2P QUIC handshakes
             // on the shared iroh endpoint while video is actively streaming (iroh hole-punches natively).
-            let Ok(routes) = probe_peer_routes_inner(&st, &peer_name, false).await else {
+            let Ok(routes) = probe_peer_routes_inner(&st, &peer_name, false, false).await else {
                 continue;
             };
             if stop_flag.load(Ordering::Relaxed) {
@@ -5369,6 +6182,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                     &app,
                     &st,
                     cand.kind,
+                    cand.relay_url.clone(),
                     true,
                     Some(expected_session_id),
                     Some(cur_kind),
@@ -5408,14 +6222,15 @@ async fn switch_active_route(
     app: AppHandle,
     state: State<'_, AppState>,
     route_kind: RouteKind,
+    relay_url: Option<String>,
 ) -> Result<Value, String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        execute_route_switch(&app, &state, route_kind, false, None, None).await
+        execute_route_switch(&app, &state, route_kind, relay_url, false, None, None).await
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (app, state, route_kind);
+        let _ = (app, state, route_kind, relay_url);
         Err("Desktop only".into())
     }
 }
@@ -5886,7 +6701,32 @@ async fn open_stream_window(
                             "正在通过 FastDesk Core 原生单路 QUIC 建连...".into(),
                             &steps,
                         );
-                        if let Ok(dialed) = rt.connect_core_for_peer(&peer_ep_id, dial_mode).await {
+                        let ws_cfg_snap = state.workspace_cfg.lock().unwrap().clone();
+                        let peer_dev_snap = state
+                            .peer_catalog
+                            .lock()
+                            .ok()
+                            .and_then(|cat| {
+                                routing::find_peer_in_catalog(&cat, &config.host_name)
+                                    .or_else(|| routing::find_peer_in_catalog(&cat, &peer_ep_id))
+                            });
+                        let target_relay_opt = if requested_route == RouteKind::P2pRelay {
+                            resolve_target_relay_for_peer(
+                                &ws_cfg_snap,
+                                &config.host_name,
+                                peer_dev_snap.as_ref(),
+                            )
+                        } else {
+                            None
+                        };
+                        if let Ok(dialed) = rt
+                            .connect_core_for_peer_via_relay(
+                                &peer_ep_id,
+                                dial_mode,
+                                target_relay_opt.as_deref(),
+                            )
+                            .await
+                        {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
                             if dial_mode != TunnelDialMode::RelayOnly && path_st.is_relay {
                                 let rt_punch = Arc::clone(&rt);
@@ -5903,8 +6743,7 @@ async fn open_stream_window(
                                     .workspace_cfg
                                     .lock()
                                     .ok()
-                                    .map(|c| c.relay_url.clone())
-                                    .filter(|s| !s.trim().is_empty());
+                                    .and_then(|c| c.primary_relay_url());
                                 tauri::async_runtime::spawn(async move {
                                     let _ = rt_punch
                                         .node
@@ -5927,8 +6766,23 @@ async fn open_stream_window(
                             } else {
                                 RouteKind::P2pDirect
                             };
-                            let core_route_label =
-                                routing::route_label_for_kind(core_route_kind, &core_link_mode, "");
+                            let core_active_relay = if core_route_kind == RouteKind::P2pRelay {
+                                path_st
+                                    .remote_addr
+                                    .as_deref()
+                                    .map(normalize_relay_url)
+                                    .filter(|s| !s.is_empty())
+                                    .or(target_relay_opt.clone())
+                            } else {
+                                None
+                            };
+                            let core_route_label = relay_route_label_for_cfg(
+                                &ws_cfg_snap,
+                                core_route_kind,
+                                &core_link_mode,
+                                core_active_relay.as_deref(),
+                                "",
+                            );
                             let core_lane = routing::ui_lane_for_route(core_route_kind, &core_link_mode);
                             let eff_fps = if config.fps == 0 { 60 } else { config.fps };
                             let req_fec = config.fec_group_size;
@@ -6393,6 +7247,7 @@ async fn open_stream_window(
                                             active_route_kind: core_route_kind,
                                             active_route_label: core_route_label.clone(),
                                             active_rtt_ms: path_st.rtt_ms,
+                                            active_relay_url: core_active_relay.clone(),
                                             last_switch_at: Instant::now(),
                                             _bridge: None,
                                             core: Some(Arc::clone(&active_core)),
@@ -6603,9 +7458,24 @@ async fn open_stream_window(
                                                         } else {
                                                             "p2p-direct".to_string()
                                                         };
-                                                        let new_label = routing::route_label_for_kind(
+                                                        let path_relay = if path.is_relay {
+                                                            path.remote_addr
+                                                                .as_deref()
+                                                                .map(normalize_relay_url)
+                                                                .filter(|s| !s.is_empty())
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let ws_cfg_loop = st
+                                                            .workspace_cfg
+                                                            .lock()
+                                                            .map(|c| c.clone())
+                                                            .unwrap_or_default();
+                                                        let new_label = relay_route_label_for_cfg(
+                                                            &ws_cfg_loop,
                                                             actual_kind,
                                                             &path.link_mode,
+                                                            path_relay.as_deref(),
                                                             &region,
                                                         );
                                                         let mut meta_matched = false;
@@ -6620,6 +7490,9 @@ async fn open_stream_window(
                                                                 m.active_route_label =
                                                                     new_label.clone();
                                                                 m.active_rtt_ms = path.rtt_ms;
+                                                                if path_relay.is_some() || !path.is_relay {
+                                                                    m.active_relay_url = path_relay.clone();
+                                                                }
                                                                 if upgraded_to_direct {
                                                                     m.last_switch_at = Instant::now();
                                                                 }
@@ -6662,21 +7535,31 @@ async fn open_stream_window(
                                                                                 );
                                                                             }
                                                                         }
-                                                                    } else if let Some(r_rel) = dev
-                                                                        .routes
-                                                                        .iter_mut()
-                                                                        .find(|r| r.kind == RouteKind::P2pRelay)
-                                                                    {
-                                                                        r_rel.available = true;
-                                                                        r_rel.rtt_ms = path.rtt_ms;
-                                                                        r_rel.link_mode = "relay".into();
+                                                                    } else {
+                                                                        let rel_idx = path_relay
+                                                                            .as_ref()
+                                                                            .and_then(|pr| {
+                                                                                dev.routes.iter().position(|r| {
+                                                                                    r.kind == RouteKind::P2pRelay
+                                                                                        && r.relay_url.as_deref().map(normalize_relay_url).as_deref() == Some(pr.as_str())
+                                                                                })
+                                                                            })
+                                                                            .or_else(|| {
+                                                                                dev.routes.iter().position(|r| r.kind == RouteKind::P2pRelay)
+                                                                            });
+                                                                        if let Some(r_rel) = rel_idx.and_then(|i| dev.routes.get_mut(i)) {
+                                                                            r_rel.available = true;
+                                                                            r_rel.rtt_ms = path.rtt_ms;
+                                                                            r_rel.link_mode = "relay".into();
+                                                                        }
                                                                     }
                                                                     if dev.preferred_route == RouteKind::Auto
                                                                         || dev.preferred_route == actual_kind
                                                                     {
-                                                                        if let Some(best) = select_best_route(
+                                                                        if let Some(best) = select_best_route_with_relay(
                                                                             &dev.routes,
                                                                             dev.preferred_route,
+                                                                            dev.preferred_relay_url.as_deref(),
                                                                         )
                                                                         .cloned()
                                                                         {
@@ -6693,6 +7576,7 @@ async fn open_stream_window(
                                                                         route_label: new_label,
                                                                         link_mode: path.link_mode.clone(),
                                                                         rtt_ms: path.rtt_ms,
+                                                                        relay_url: None,
                                                                         bitrate_kbps: meta_bitrate_kbps,
                                                                         auto_triggered: true,
                                                                         seamless: true,
@@ -6975,6 +7859,7 @@ async fn open_stream_window(
             mut remote_sidecar_port,
             mut link_mode,
             mut relay_region,
+            relay_url: mut leg_relay_url,
             mut route_kind,
             mut route_label,
             rtt_ms: mut known_rtt,
@@ -7090,6 +7975,7 @@ async fn open_stream_window(
                         remote_sidecar_port = fb_res.remote_sidecar_port;
                         link_mode = fb_res.link_mode;
                         relay_region = fb_res.relay_region;
+                        leg_relay_url = fb_res.relay_url;
                         route_kind = fb_res.route_kind;
                         route_label = fb_res.route_label;
                         known_rtt = fb_res.rtt_ms;
@@ -7484,6 +8370,7 @@ async fn open_stream_window(
                     active_route_kind: route_kind,
                     active_route_label: route_label,
                     active_rtt_ms: known_rtt,
+                    active_relay_url: leg_relay_url,
                     last_switch_at: Instant::now(),
                     _bridge: bridge_opt,
                     core: None,
@@ -8466,8 +9353,17 @@ async fn open_aux_display_window(
             }
             RouteKind::Auto => TunnelDialMode::Auto,
         };
+        let aux_relay_override = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|m| m.active_relay_url.clone()));
         let dialed = rt
-            .connect_core_for_peer(&core_sess.host_ep_id, dial_mode)
+            .connect_core_for_peer_via_relay(
+                &core_sess.host_ep_id,
+                dial_mode,
+                aux_relay_override.as_deref(),
+            )
             .await?;
         let (conn, owned_relay_ep, _path_st, _) = dialed.into_parts();
 
@@ -10616,6 +11512,11 @@ fn main() {
             import_workspace_qr,
             import_relay_uri,
             export_relay_uri,
+            list_relay_servers,
+            add_relay_server,
+            remove_relay_server,
+            set_relay_server_enabled,
+            set_relay_selection,
             get_local_host_status,
             set_autostart_enabled,
             restart_local_host_service,
@@ -10739,6 +11640,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         }
     }
@@ -10873,5 +11775,53 @@ mod tests {
         assert!((normalize_ui_zoom(2.2) - 1.5).abs() < 1e-9);
         assert!((normalize_ui_zoom(1.124) - 1.1).abs() < 1e-9);
         assert!((normalize_ui_zoom(1.251) - 1.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn multi_relay_validation_label_and_target_resolution() {
+        assert!(validate_relay_http_url("").is_err());
+        assert!(validate_relay_http_url("ftp://bad.example.com").is_err());
+        assert_eq!(
+            validate_relay_http_url("HTTPS://Sh.Example.COM/").unwrap(),
+            "https://sh.example.com"
+        );
+
+        let mut ws = WorkspaceConfig::default();
+        ws.relay_servers.push(RelayServerEntry {
+            id: "sh-1".into(),
+            label: "上海电信".into(),
+            url: "https://sh.example.com".into(),
+            region: "上海".into(),
+            enabled: true,
+            builtin: false,
+            invite_code: String::new(),
+        });
+        assert_eq!(
+            relay_route_label_for_cfg(
+                &ws,
+                RouteKind::P2pRelay,
+                "relay",
+                Some("https://sh.example.com/"),
+                ""
+            ),
+            "中继 · 上海电信"
+        );
+        assert_eq!(
+            relay_route_label_for_cfg(
+                &ws,
+                RouteKind::P2pRelay,
+                "relay",
+                Some(DEFAULT_PUBLIC_RELAY_URL),
+                ""
+            ),
+            "中继 · 香港 · 阿里云"
+        );
+
+        ws.peer_relay_prefs
+            .insert("studio-pc".into(), "https://sh.example.com/".into());
+        assert_eq!(
+            resolve_target_relay_for_peer(&ws, "Studio-PC", None).as_deref(),
+            Some("https://sh.example.com")
+        );
     }
 }

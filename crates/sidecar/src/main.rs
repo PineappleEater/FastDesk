@@ -23,10 +23,11 @@ use fastdesk_p2p::rendezvous::announce_self_via;
 use fastdesk_p2p::tunnel::{
     spawn_host_acceptor_full, CoreConnDispatcher, HostTunnelConfig, NodeOptions, P2pNode,
 };
-use fastdesk_proto::{DeviceAnnouncement, OsKind};
+use fastdesk_proto::{normalize_relay_url, DeviceAnnouncement, OsKind, RelayServerEntry, WorkspaceConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,18 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 const NATIVE_HOST_PORT: u16 = 37989;
 const NATIVE_FULL_PERM: u32 = 119_480_064;
 const MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
+
+fn default_auto_mode() -> String {
+    "auto".into()
+}
+
+fn normalize_relay_selection_mode(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("manual") {
+        "manual".into()
+    } else {
+        "auto".into()
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct SidecarConfig {
@@ -61,6 +74,14 @@ struct SidecarConfig {
     direct_only: bool,
     #[serde(default = "default_true_flag")]
     enable_lan_mdns: bool,
+    #[serde(default)]
+    relay_servers: Vec<RelayServerEntry>,
+    #[serde(default)]
+    disabled_builtin_relays: Vec<String>,
+    #[serde(default = "default_auto_mode")]
+    relay_selection_mode: String,
+    #[serde(default)]
+    selected_relay_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +93,10 @@ struct SidecarP2pConfig {
     direct_only: bool,
     enable_lan_mdns: bool,
     trust_token: String,
+    relay_servers: Vec<RelayServerEntry>,
+    disabled_builtin_relays: Vec<String>,
+    relay_selection_mode: String,
+    selected_relay_url: String,
 }
 
 impl SidecarP2pConfig {
@@ -84,19 +109,50 @@ impl SidecarP2pConfig {
             direct_only: cfg.direct_only,
             enable_lan_mdns: cfg.enable_lan_mdns,
             trust_token: cfg.trust_token.clone(),
+            relay_servers: cfg.relay_servers.clone(),
+            disabled_builtin_relays: cfg.disabled_builtin_relays.clone(),
+            relay_selection_mode: normalize_relay_selection_mode(&cfg.relay_selection_mode),
+            selected_relay_url: normalize_relay_url(&cfg.selected_relay_url),
         }
+    }
+
+    fn to_workspace_relay_view(&self) -> WorkspaceConfig {
+        WorkspaceConfig {
+            passphrase: self.workspace_passphrase.clone(),
+            rendezvous_url: self.rendezvous_url.clone(),
+            relay_url: self.relay_url.clone(),
+            invite_code: self.invite_code.clone(),
+            direct_only: self.direct_only,
+            enable_lan_mdns: self.enable_lan_mdns,
+            relay_servers: self.relay_servers.clone(),
+            disabled_builtin_relays: self.disabled_builtin_relays.clone(),
+            relay_selection_mode: self.relay_selection_mode.clone(),
+            selected_relay_url: self.selected_relay_url.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn enabled_relay_servers(&self) -> Vec<RelayServerEntry> {
+        self.to_workspace_relay_view().enabled_relay_servers()
+    }
+
+    fn relay_invites_map(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        for entry in self.to_workspace_relay_view().all_relay_servers() {
+            let norm = normalize_relay_url(&entry.url);
+            let inv = entry.invite_code.trim().to_string();
+            if !norm.is_empty() && !inv.is_empty() {
+                map.insert(norm, inv);
+            }
+        }
+        map
     }
 
     fn effective_relay_url(&self) -> Option<String> {
         if self.direct_only {
             return None;
         }
-        let trimmed = self.relay_url.trim();
-        if trimmed.is_empty() {
-            Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.to_string())
-        } else {
-            Some(trimmed.to_string())
-        }
+        self.to_workspace_relay_view().primary_relay_url()
     }
 
     fn effective_rendezvous_url(&self) -> String {
@@ -819,6 +875,14 @@ struct UpdateP2pConfigReq {
     direct_only: bool,
     #[serde(default)]
     enable_lan_mdns: Option<bool>,
+    #[serde(default)]
+    relay_servers: Option<Vec<RelayServerEntry>>,
+    #[serde(default)]
+    disabled_builtin_relays: Option<Vec<String>>,
+    #[serde(default)]
+    relay_selection_mode: Option<String>,
+    #[serde(default)]
+    selected_relay_url: Option<String>,
 }
 
 fn validate_optional_http_url(
@@ -884,6 +948,20 @@ fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
     obj.insert("invite_code".into(), Value::String(next.invite_code.clone()));
     obj.insert("direct_only".into(), Value::Bool(next.direct_only));
     obj.insert("enable_lan_mdns".into(), Value::Bool(next.enable_lan_mdns));
+    if let Ok(rs_val) = serde_json::to_value(&next.relay_servers) {
+        obj.insert("relay_servers".into(), rs_val);
+    }
+    if let Ok(db_val) = serde_json::to_value(&next.disabled_builtin_relays) {
+        obj.insert("disabled_builtin_relays".into(), db_val);
+    }
+    obj.insert(
+        "relay_selection_mode".into(),
+        Value::String(next.relay_selection_mode.clone()),
+    );
+    obj.insert(
+        "selected_relay_url".into(),
+        Value::String(next.selected_relay_url.clone()),
+    );
     if let Ok(pretty) = serde_json::to_string_pretty(&sc) {
         let _ = fs::write(cfg_path, pretty);
     }
@@ -934,13 +1012,35 @@ fn sync_p2p_fields_from_workspace_json(
         .get("enable_lan_mdns")
         .and_then(|v| v.as_bool())
         .unwrap_or(cfg.enable_lan_mdns);
+    let next_relay_servers: Vec<RelayServerEntry> = ws
+        .get("relay_servers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let next_disabled_builtins: Vec<String> = ws
+        .get("disabled_builtin_relays")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let next_sel_mode = ws
+        .get("relay_selection_mode")
+        .and_then(|v| v.as_str())
+        .map(normalize_relay_selection_mode)
+        .unwrap_or_else(default_auto_mode);
+    let next_sel_url = ws
+        .get("selected_relay_url")
+        .and_then(|v| v.as_str())
+        .map(normalize_relay_url)
+        .unwrap_or_default();
 
     let changed = cfg.workspace_passphrase != pass
         || cfg.rendezvous_url != next_rv
         || cfg.relay_url != next_relay
         || cfg.invite_code != next_invite
         || cfg.direct_only != next_direct_only
-        || cfg.enable_lan_mdns != next_lan_mdns;
+        || cfg.enable_lan_mdns != next_lan_mdns
+        || cfg.relay_servers != next_relay_servers
+        || cfg.disabled_builtin_relays != next_disabled_builtins
+        || cfg.relay_selection_mode != next_sel_mode
+        || cfg.selected_relay_url != next_sel_url;
     if !changed {
         return false;
     }
@@ -950,6 +1050,10 @@ fn sync_p2p_fields_from_workspace_json(
     cfg.invite_code = next_invite;
     cfg.direct_only = next_direct_only;
     cfg.enable_lan_mdns = next_lan_mdns;
+    cfg.relay_servers = next_relay_servers;
+    cfg.disabled_builtin_relays = next_disabled_builtins;
+    cfg.relay_selection_mode = next_sel_mode;
+    cfg.selected_relay_url = next_sel_url;
     let p2p_snap = SidecarP2pConfig::from_sidecar_config(cfg);
     persist_p2p_fields_to_json(cfg_path, &p2p_snap);
     true
@@ -967,6 +1071,39 @@ async fn update_p2p_config(
     let rendezvous_url = validate_optional_http_url("信令地址", &req.rendezvous_url, false)?;
 
     let prev = st.p2p_cfg_tx.borrow().clone();
+    let relay_servers = if let Some(list) = req.relay_servers {
+        let mut out = Vec::new();
+        for mut item in list {
+            let valid = validate_optional_http_url("中继节点地址", &item.url, false)?;
+            item.url = normalize_relay_url(&valid);
+            if !item.url.is_empty() {
+                out.push(item);
+            }
+        }
+        out
+    } else {
+        prev.relay_servers.clone()
+    };
+    let disabled_builtin_relays = if let Some(list) = req.disabled_builtin_relays {
+        list.into_iter()
+            .map(|u| normalize_relay_url(&u))
+            .filter(|u| !u.is_empty())
+            .collect()
+    } else {
+        prev.disabled_builtin_relays.clone()
+    };
+    let relay_selection_mode = req
+        .relay_selection_mode
+        .as_deref()
+        .map(normalize_relay_selection_mode)
+        .unwrap_or_else(|| prev.relay_selection_mode.clone());
+    let selected_relay_url = if let Some(ref sel) = req.selected_relay_url {
+        let valid = validate_optional_http_url("首选节点地址", sel, false)?;
+        normalize_relay_url(&valid)
+    } else {
+        prev.selected_relay_url.clone()
+    };
+
     let next_pass = req
         .workspace_passphrase
         .as_deref()
@@ -982,6 +1119,10 @@ async fn update_p2p_config(
         direct_only: req.direct_only,
         enable_lan_mdns: req.enable_lan_mdns.unwrap_or(prev.enable_lan_mdns),
         trust_token: prev.trust_token.clone(),
+        relay_servers,
+        disabled_builtin_relays,
+        relay_selection_mode,
+        selected_relay_url,
     };
     persist_p2p_fields_to_json(&st.cfg_path, &next);
     let changed = st.p2p_cfg_tx.send_if_modified(|cur| {
@@ -3809,6 +3950,9 @@ async fn run_sidecar_zk_p2p(
             continue;
         };
 
+        let enabled_relays = cfg.enabled_relay_servers();
+        let relay_candidates: Vec<String> = enabled_relays.iter().map(|r| r.url.clone()).collect();
+        let relay_invites = cfg.relay_invites_map();
         let relay_opt = cfg.effective_relay_url();
         let rv_url = cfg.effective_rendezvous_url();
         #[cfg(target_os = "windows")]
@@ -3819,18 +3963,23 @@ async fn run_sidecar_zk_p2p(
         #[cfg(not(target_os = "windows"))]
         let sidecar_key_path: Option<PathBuf> = None;
 
-        let node = match P2pNode::bind(NodeOptions {
-            relay_url: relay_opt.clone(),
-            invite_code: if cfg.invite_code.trim().is_empty() {
-                None
-            } else {
-                Some(cfg.invite_code.clone())
+        let node = match P2pNode::bind_multi(
+            NodeOptions {
+                relay_url: relay_opt.clone(),
+                invite_code: if cfg.invite_code.trim().is_empty() {
+                    None
+                } else {
+                    Some(cfg.invite_code.clone())
+                },
+                direct_only: cfg.direct_only,
+                insecure_relay_tls: false,
+                key_path: sidecar_key_path,
+                ephemeral_key: false,
             },
-            direct_only: cfg.direct_only,
-            insecure_relay_tls: false,
-            key_path: sidecar_key_path,
-            ephemeral_key: false,
-        })
+            relay_candidates,
+            cfg.relay_selection_mode.clone(),
+            relay_invites,
+        )
         .await
         {
             Ok(n) => n,
@@ -3931,6 +4080,69 @@ async fn run_sidecar_zk_p2p(
             Arc::clone(&core_dispatcher),
             Arc::clone(&punch_ctx),
         );
+        let mut standby_acceptors: Vec<(fastdesk_p2p::iroh::Endpoint, tokio::task::JoinHandle<()>)> =
+            Vec::new();
+        if !cfg.direct_only {
+            let primary_norm = node
+                .relay_url
+                .as_ref()
+                .map(|u| normalize_relay_url(u.as_str()))
+                .or_else(|| relay_opt.as_deref().map(normalize_relay_url));
+            let mut seen_standby = HashSet::new();
+            for entry in &enabled_relays {
+                let norm = normalize_relay_url(&entry.url);
+                if norm.is_empty() || primary_norm.as_deref() == Some(norm.as_str()) {
+                    continue;
+                }
+                if !seen_standby.insert(norm.clone()) {
+                    continue;
+                }
+                let inv = if entry.invite_code.trim().is_empty() {
+                    None
+                } else {
+                    Some(entry.invite_code.as_str())
+                };
+                match node.bind_standby_relay_endpoint(&norm, inv).await {
+                    Ok(ep) => {
+                        let task = spawn_host_acceptor_full(
+                            ep.clone(),
+                            Arc::clone(&slot),
+                            Arc::clone(&active_conns),
+                            Arc::clone(&core_dispatcher),
+                            Arc::clone(&punch_ctx),
+                        );
+                        standby_acceptors.push((ep, task));
+                        if standby_acceptors.len() >= 4 {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Sidecar standby relay bind ({norm}) skipped: {e}");
+                    }
+                }
+            }
+        }
+        let mut ann_relay_urls: Vec<String> = Vec::new();
+        if !cfg.direct_only {
+            let resolved_primary = node
+                .relay_url
+                .as_ref()
+                .map(|u| normalize_relay_url(u.as_str()))
+                .or_else(|| relay_opt.as_deref().map(normalize_relay_url))
+                .filter(|u| !u.is_empty());
+            if let Some(ref p) = resolved_primary {
+                ann_relay_urls.push(p.clone());
+            }
+            for entry in &enabled_relays {
+                let norm = normalize_relay_url(&entry.url);
+                if !norm.is_empty() && !ann_relay_urls.contains(&norm) {
+                    ann_relay_urls.push(norm);
+                    if ann_relay_urls.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
         let make_ann = |ready: bool,
                         engine: &str,
                         mport: u16,
@@ -3948,6 +4160,7 @@ async fn run_sidecar_zk_p2p(
             endpoint_id: ep_id.clone(),
             direct_addrs: addrs,
             relay_url: relay_opt.clone(),
+            relay_urls: ann_relay_urls.clone(),
             media_port: mport,
             sidecar_port,
             codec_summary: if ready {
@@ -4105,6 +4318,10 @@ async fn run_sidecar_zk_p2p(
         }
         drop(beacon.take());
         acceptor.abort();
+        for (sep, task) in standby_acceptors.drain(..) {
+            task.abort();
+            sep.close().await;
+        }
         node.endpoint.close().await;
         if should_exit {
             return;
@@ -4155,6 +4372,10 @@ mod tests {
             invite_code: String::new(),
             direct_only: false,
             enable_lan_mdns: false,
+            relay_servers: Vec::new(),
+            disabled_builtin_relays: Vec::new(),
+            relay_selection_mode: default_auto_mode(),
+            selected_relay_url: String::new(),
         };
         let (p2p_cfg_tx, _p2p_rx) =
             tokio::sync::watch::channel(SidecarP2pConfig::from_sidecar_config(&cfg));
@@ -4632,6 +4853,10 @@ mod tests {
             invite_code: "old-inv".into(),
             direct_only: false,
             enable_lan_mdns: true,
+            relay_servers: Vec::new(),
+            disabled_builtin_relays: Vec::new(),
+            relay_selection_mode: default_auto_mode(),
+            selected_relay_url: String::new(),
         };
         let p2p_custom = SidecarP2pConfig::from_sidecar_config(&cfg);
         assert_eq!(
@@ -4732,6 +4957,10 @@ mod tests {
             direct_only: false,
             enable_lan_mdns: false,
             trust_token: token.into(),
+            relay_servers: Vec::new(),
+            disabled_builtin_relays: Vec::new(),
+            relay_selection_mode: default_auto_mode(),
+            selected_relay_url: String::new(),
         });
         let _ = rx.borrow_and_update();
 
@@ -4822,6 +5051,123 @@ mod tests {
         assert_eq!(persisted["rendezvous_url"], "");
 
         server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn multi_relay_sync_from_workspace_json_and_p2p_config_endpoint() {
+        let dir = std::env::temp_dir().join(format!("fastdesk-sc-multi-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let sc_path = dir.join("sidecar.json");
+        let ws_path = dir.join("workspace.json");
+        let token = "test-trust-token-multi-relay";
+        fs::write(
+            &sc_path,
+            json!({
+                "listen": "127.0.0.1:27995",
+                "trust_token": token,
+                "workspace_passphrase": "PASS-1",
+                "media_port": 37989
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &ws_path,
+            json!({
+                "passphrase": "PASS-1",
+                "relay_selection_mode": "manual",
+                "selected_relay_url": "https://sh.example.com/",
+                "disabled_builtin_relays": ["https://relay.alex-liang.com/"],
+                "relay_servers": [{
+                    "id": "sh-1",
+                    "label": "上海电信",
+                    "url": "https://sh.example.com/",
+                    "region": "上海",
+                    "enabled": true,
+                    "builtin": false,
+                    "invite_code": "INV-SH"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut cfg = SidecarConfig {
+            listen: "127.0.0.1:27995".into(),
+            trust_token: token.into(),
+            engine_web_url: default_engine_web_url(),
+            engine_user: default_engine_user(),
+            engine_pass: String::new(),
+            workspace_passphrase: "PASS-1".into(),
+            rendezvous_url: String::new(),
+            relay_url: String::new(),
+            invite_code: String::new(),
+            direct_only: false,
+            enable_lan_mdns: true,
+            relay_servers: Vec::new(),
+            disabled_builtin_relays: Vec::new(),
+            relay_selection_mode: default_auto_mode(),
+            selected_relay_url: String::new(),
+        };
+        assert!(sync_p2p_fields_from_workspace_json(&mut cfg, &sc_path, &ws_path));
+        assert_eq!(cfg.relay_selection_mode, "manual");
+        assert_eq!(cfg.selected_relay_url, "https://sh.example.com");
+        let p2p = SidecarP2pConfig::from_sidecar_config(&cfg);
+        assert_eq!(p2p.effective_relay_url().as_deref(), Some("https://sh.example.com"));
+        assert_eq!(p2p.enabled_relay_servers().len(), 1);
+        assert_eq!(p2p.relay_invites_map().get("https://sh.example.com").map(String::as_str), Some("INV-SH"));
+
+        let state = test_shared_state_with_path(token, sc_path.clone());
+        let mut rx = state.p2p_cfg_tx.subscribe();
+        let _ = rx.borrow_and_update();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp: Value = client
+            .post(format!("http://{addr}/v1/p2p-config"))
+            .header("X-FastDesk-Token", token)
+            .json(&json!({
+                "workspace_passphrase": "PASS-1",
+                "relay_url": "",
+                "rendezvous_url": "",
+                "invite_code": "",
+                "direct_only": false,
+                "enable_lan_mdns": true,
+                "relay_selection_mode": "manual",
+                "selected_relay_url": "https://bj.example.com/",
+                "disabled_builtin_relays": [],
+                "relay_servers": [{
+                    "id": "bj-1",
+                    "label": "北京联通",
+                    "url": "https://bj.example.com/",
+                    "region": "北京",
+                    "enabled": true,
+                    "builtin": false,
+                    "invite_code": "INV-BJ"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["effective_relay_url"], "https://bj.example.com");
+
+        rx.changed().await.unwrap();
+        let updated = rx.borrow().clone();
+        assert_eq!(updated.relay_selection_mode, "manual");
+        assert_eq!(updated.selected_relay_url, "https://bj.example.com");
+        assert_eq!(updated.enabled_relay_servers().len(), 2);
+
+        srv.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }

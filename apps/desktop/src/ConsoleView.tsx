@@ -64,6 +64,8 @@ import type {
   UpdateProgressEvent,
   ConnectStageEvent,
   DisplayMode,
+  RelayServerStatus,
+  RelayServersResponse,
   RouteCandidate,
   RouteKind,
 } from "./types";
@@ -78,7 +80,7 @@ import {
   resolveAccentHex,
   resolveSurfaceHex,
 } from "./theme";
-import { useI18n } from "./i18n";
+import { normalizeRelayUrl, useI18n } from "./i18n";
 
 interface ConsoleViewProps {
   localOs?: string;
@@ -510,8 +512,12 @@ export default function ConsoleView({
   function openSettings(tab: SettingsTab = "stream") {
     setTerminalPopover(false);
     setSettingsTab(tab);
+    setRelayImportText("");
     setDrawer("settings");
     refreshLocalHostStatus();
+    if (tab === "network") {
+      void loadRelayServers(false);
+    }
     invoke<WorkspaceConfig>("get_workspace_config")
       .then((c) => {
         if (c) {
@@ -842,6 +848,14 @@ export default function ConsoleView({
   const [quickJoinText, setQuickJoinText] = useState("");
   const [quickJoining, setQuickJoining] = useState(false);
   const [relayImportText, setRelayImportText] = useState("");
+  const [relayServersData, setRelayServersData] = useState<RelayServersResponse | null>(null);
+  const [relayLoading, setRelayLoading] = useState(false);
+  const [relayMutating, setRelayMutating] = useState(false);
+  const [relayShowAdd, setRelayShowAdd] = useState(false);
+  const [relayNewLabel, setRelayNewLabel] = useState("");
+  const [relayNewUrl, setRelayNewUrl] = useState("");
+  const [relayNewRegion, setRelayNewRegion] = useState("");
+  const [relayNewInvite, setRelayNewInvite] = useState("");
   const [wsQuotaMsg, setWsQuotaMsg] = useState("");
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [keyStrength, setKeyStrength] = useState<PassphraseStrength | null>(null);
@@ -865,6 +879,127 @@ export default function ConsoleView({
     setProbeVisible(false);
     setDirListing(null);
   }, [selectedId]);
+
+  useEffect(() => {
+    if (drawer === "settings" && settingsTab === "network") {
+      void loadRelayServers(false);
+    }
+  }, [drawer, settingsTab]);
+
+  async function loadRelayServers(forceRefresh = false) {
+    setRelayLoading(true);
+    try {
+      const res = await invoke<RelayServersResponse>("list_relay_servers", {
+        refresh: forceRefresh,
+      });
+      if (res && Array.isArray(res.servers)) {
+        setRelayServersData(res);
+      }
+    } catch {
+      // ignore if backend not ready
+    } finally {
+      setRelayLoading(false);
+    }
+  }
+
+  async function handleSetRelaySelection(
+    mode: "auto" | "manual",
+    selectedUrl?: string | null
+  ) {
+    if (relayMutating) return;
+    setRelayMutating(true);
+    try {
+      const updated = await invoke<WorkspaceConfig>("set_relay_selection", {
+        mode,
+        selectedRelayUrl: selectedUrl ?? null,
+      });
+      savedWsRef.current = updated;
+      setWsConfig(updated);
+      await loadRelayServers(false);
+      await refreshDevices(true);
+      showToast(
+        mode === "manual"
+          ? tr("已切换为手动指定中继节点", "Switched to manual relay selection")
+          : tr("已切换为自动优选最低延迟中继", "Switched to automatic lowest-latency relay")
+      );
+    } catch (e) {
+      showToast(tr(`切换中继策略失败: ${String(e)}`, `Relay selection failed: ${String(e)}`));
+    } finally {
+      setRelayMutating(false);
+    }
+  }
+
+  async function handleToggleRelayEnabled(srv: RelayServerStatus) {
+    if (relayMutating) return;
+    setRelayMutating(true);
+    try {
+      const nextEnabled = !srv.enabled;
+      const updated = await invoke<WorkspaceConfig>("set_relay_server_enabled", {
+        url: srv.url,
+        enabled: nextEnabled,
+      });
+      savedWsRef.current = updated;
+      setWsConfig(updated);
+      await loadRelayServers(true);
+      await refreshDevices(true);
+      showToast(
+        nextEnabled
+          ? tr(`已启用 ${loc(srv.label)}`, `Enabled ${loc(srv.label)}`)
+          : tr(`已停用 ${loc(srv.label)}`, `Disabled ${loc(srv.label)}`)
+      );
+    } catch (e) {
+      showToast(tr(`修改中继状态失败: ${String(e)}`, `Toggle relay failed: ${String(e)}`));
+    } finally {
+      setRelayMutating(false);
+    }
+  }
+
+  async function handleAddCustomRelay() {
+    const cleanUrl = relayNewUrl.trim();
+    if (!cleanUrl || relayMutating) return;
+    setRelayMutating(true);
+    try {
+      const updated = await invoke<WorkspaceConfig>("add_relay_server", {
+        label: relayNewLabel.trim(),
+        url: cleanUrl,
+        region: relayNewRegion.trim() || null,
+        inviteCode: relayNewInvite.trim() || null,
+      });
+      savedWsRef.current = updated;
+      setWsConfig(updated);
+      setRelayNewLabel("");
+      setRelayNewUrl("");
+      setRelayNewRegion("");
+      setRelayNewInvite("");
+      setRelayShowAdd(false);
+      await loadRelayServers(true);
+      await refreshDevices(true);
+      showToast(tr("已添加中继服务器并完成测速", "Added relay server & probed latency"));
+    } catch (e) {
+      showToast(tr(`添加中继失败: ${String(e)}`, `Add relay failed: ${String(e)}`));
+    } finally {
+      setRelayMutating(false);
+    }
+  }
+
+  async function handleRemoveCustomRelay(srv: RelayServerStatus) {
+    if (relayMutating || srv.builtin) return;
+    setRelayMutating(true);
+    try {
+      const updated = await invoke<WorkspaceConfig>("remove_relay_server", {
+        url: srv.url,
+      });
+      savedWsRef.current = updated;
+      setWsConfig(updated);
+      await loadRelayServers(true);
+      await refreshDevices(true);
+      showToast(tr(`已移除中继 ${loc(srv.label)}`, `Removed relay ${loc(srv.label)}`));
+    } catch (e) {
+      showToast(tr(`移除中继失败: ${String(e)}`, `Remove relay failed: ${String(e)}`));
+    } finally {
+      setRelayMutating(false);
+    }
+  }
 
   async function checkAppUpdate(manual = false) {
     if (updateChecking || updateInstalling) return;
@@ -1067,8 +1202,14 @@ export default function ConsoleView({
         prev.map((item) => {
           if (item.name.toLowerCase() !== dev.name.toLowerCase()) return item;
           const pref = item.preferred_route ?? "auto";
+          const prefRelay = normalizeRelayUrl(item.preferred_relay_url);
           const avail = routes.filter((r) => r.available);
           const chosen =
+            (pref === "p2p_relay" && prefRelay
+              ? avail.find(
+                  (r) => r.kind === "p2p_relay" && normalizeRelayUrl(r.relay_url) === prefRelay
+                )
+              : undefined) ??
             (pref !== "auto" ? avail.find((r) => r.kind === pref) : undefined) ??
             [...avail].sort(
               (a, b) =>
@@ -1080,6 +1221,7 @@ export default function ConsoleView({
             routes,
             link_mode: chosen?.link_mode ?? item.link_mode,
             rtt_ms: chosen?.rtt_ms ?? item.rtt_ms,
+            relay_url: chosen?.relay_url ?? item.relay_url,
             ip: chosen?.target || item.ip,
           };
         })
@@ -1096,32 +1238,52 @@ export default function ConsoleView({
     }
   }
 
-  async function selectPeerRoute(dev: PeerDevice, kind: RouteKind) {
+  async function selectPeerRoute(
+    dev: PeerDevice,
+    kind: RouteKind,
+    relayUrl?: string | null,
+    candLabel?: string
+  ) {
     try {
       const updated = await invoke<WorkspaceConfig>("set_peer_route_preference", {
         peerName: dev.name,
         routeKind: kind,
+        relayUrl: relayUrl ?? null,
       });
       if (savedWsRef.current) {
         savedWsRef.current = {
           ...savedWsRef.current,
           peer_route_prefs: updated.peer_route_prefs,
+          peer_relay_prefs: updated.peer_relay_prefs,
         };
       }
       setWsConfig((cur) => ({
         ...cur,
         peer_route_prefs: updated.peer_route_prefs,
+        peer_relay_prefs: updated.peer_relay_prefs,
       }));
+      if (
+        telemetry?.active &&
+        telemetry.host_name.toLowerCase() === dev.name.toLowerCase() &&
+        kind !== "auto"
+      ) {
+        try {
+          await invoke("switch_active_route", {
+            routeKind: kind,
+            relayUrl: relayUrl ?? null,
+          });
+        } catch {
+          // If already on that exact route or hot-switch declined, preference is still persisted
+        }
+      }
       await refreshDevices();
       setRoutePopoverOpen(false);
       const displayLabel = getDeviceDisplayName(dev);
+      const chosenName = candLabel ? loc(candLabel) : routeKindShortName(kind, isEn);
       showToast(
         kind === "auto"
           ? tr(`${displayLabel} 已恢复自动优选链路`, `${displayLabel}: Auto Best route restored`)
-          : tr(
-              `${displayLabel} 已选择：${routeKindShortName(kind, false)}`,
-              `${displayLabel}: Selected ${routeKindShortName(kind, true)}`
-            )
+          : tr(`${displayLabel} 已选择：${chosenName}`, `${displayLabel}: Selected ${chosenName}`)
       );
     } catch (e) {
       showToast(tr(`设置链路失败: ${String(e)}`, `Failed to set route: ${String(e)}`));
@@ -1477,8 +1639,9 @@ export default function ConsoleView({
         setWsImportText("");
         setRelayImportText("");
         if (updated.passphrase) await renderWorkspaceQr();
+        await loadRelayServers(true);
         await refreshDevices();
-        showToast(tr("已接入私有中继加速节点", "Connected private relay accelerator"));
+        showToast(tr("已添加中继加速节点", "Added relay accelerator"));
         return;
       }
       const imported = await invoke<WorkspaceConfig>("import_workspace_qr", {
@@ -1523,6 +1686,7 @@ export default function ConsoleView({
       await renderWorkspaceQr();
       await refreshLocalHostStatus();
       await refreshDevices();
+      void loadRelayServers(true);
       showToast(tr("私密工作区已更新，正在搜索同组设备", "Workspace saved; scanning peers..."));
     } catch (e) {
       showToast(tr(`保存工作区失败: ${String(e)}`, `Failed to save workspace: ${String(e)}`));
@@ -1569,6 +1733,9 @@ export default function ConsoleView({
       await renderWorkspaceQr();
       await refreshLocalHostStatus();
       await refreshDevices();
+      if ("direct_only" in patch || "relay_url" in patch) {
+        void loadRelayServers(true);
+      }
       if (!silentToast) {
         showToast(tr("设置已保存", "Settings saved"));
       }
@@ -2597,13 +2764,45 @@ export default function ConsoleView({
                     currentDevice.preferred_route !== "auto"
                       ? currentDevice.preferred_route
                       : null;
+                  const lockedRelayUrl = normalizeRelayUrl(currentDevice.preferred_relay_url);
                   const lockedCand = lockedKind
-                    ? (currentDevice.routes || []).find((r) => r.kind === lockedKind)
+                    ? (lockedKind === "p2p_relay" && lockedRelayUrl
+                        ? (currentDevice.routes || []).find(
+                            (r) =>
+                              r.kind === "p2p_relay" &&
+                              normalizeRelayUrl(r.relay_url) === lockedRelayUrl
+                          )
+                        : (currentDevice.routes || []).find((r) => r.kind === lockedKind))
                     : undefined;
                   const lockedUnavailable = Boolean(lockedKind && lockedCand && !lockedCand.available);
                   const isRelayPill =
                     lockedUnavailable ||
                     (lockedCand ? lockedCand.link_mode === "relay" : currentDevice.link_mode === "relay");
+                  const activeAutoRelayCand =
+                    !lockedKind && currentDevice.link_mode === "relay"
+                      ? (currentDevice.routes || []).find(
+                          (r) =>
+                            r.kind === "p2p_relay" &&
+                            normalizeRelayUrl(r.relay_url) ===
+                              normalizeRelayUrl(currentDevice.relay_url)
+                        )
+                      : undefined;
+                  const lockedTitle = lockedKind
+                    ? lockedKind === "p2p_relay" && lockedCand
+                      ? loc(lockedCand.label)
+                      : routeKindShortName(lockedKind, isEn)
+                    : "";
+                  const lockedRttVal =
+                    lockedCand?.rtt_ms != null
+                      ? lockedCand.rtt_ms
+                      : currentDevice.rtt_ms;
+                  const autoPillLabel = activeAutoRelayCand
+                    ? `${loc(activeAutoRelayCand.label)}${
+                        (activeAutoRelayCand.rtt_ms ?? currentDevice.rtt_ms) != null
+                          ? ` ${activeAutoRelayCand.rtt_ms ?? currentDevice.rtt_ms}ms`
+                          : ""
+                      }`
+                    : linkLabel(currentDevice, isEn);
                   return (
                   <div
                     className="fd-route-picker-anchor"
@@ -2635,26 +2834,18 @@ export default function ConsoleView({
                         {lockedKind
                           ? lockedUnavailable
                             ? tr(
-                                `锁定 · ${routeKindShortName(lockedKind, false)}（不可用）`,
-                                `Pinned · ${routeKindShortName(lockedKind, true)} (N/A)`
+                                `锁定 · ${lockedTitle}（不可用）`,
+                                `Pinned · ${lockedTitle} (N/A)`
                               )
                             : tr(
-                                `锁定 · ${routeKindShortName(lockedKind, false)}${
-                                  lockedCand?.rtt_ms != null
-                                    ? ` ${lockedCand.rtt_ms}ms`
-                                    : currentDevice.rtt_ms != null
-                                    ? ` ${currentDevice.rtt_ms}ms`
-                                    : ""
+                                `锁定 · ${lockedTitle}${
+                                  lockedRttVal != null ? ` ${lockedRttVal}ms` : ""
                                 }`,
-                                `Pinned · ${routeKindShortName(lockedKind, true)}${
-                                  lockedCand?.rtt_ms != null
-                                    ? ` ${lockedCand.rtt_ms}ms`
-                                    : currentDevice.rtt_ms != null
-                                    ? ` ${currentDevice.rtt_ms}ms`
-                                    : ""
+                                `Pinned · ${lockedTitle}${
+                                  lockedRttVal != null ? ` ${lockedRttVal}ms` : ""
                                 }`
                               )
-                          : tr(`自动 · ${linkLabel(currentDevice, false)}`, `Auto · ${linkLabel(currentDevice, true)}`)}
+                          : tr(`自动 · ${autoPillLabel}`, `Auto · ${autoPillLabel}`)}
                       </span>
                       <ChevronDown size={11.5} strokeWidth={2} />
                     </button>
@@ -2693,8 +2884,8 @@ export default function ConsoleView({
                               </span>
                               <span className="fd-route-row-sub">
                                 {tr(
-                                  `按实测延迟自动选路 · 当前命中 ${linkLabel(currentDevice, false)}`,
-                                  `Auto-picks lowest latency · Current: ${linkLabel(currentDevice, true)}`
+                                  `按实测延迟自动选路 · 当前命中 ${autoPillLabel}`,
+                                  `Auto-picks lowest latency · Current: ${autoPillLabel}`
                                 )}
                               </span>
                             </div>
@@ -2708,7 +2899,11 @@ export default function ConsoleView({
                         <div className="fd-route-divider" />
 
                         {(currentDevice.routes || []).map((r) => {
-                          const isLocked = currentDevice.preferred_route === r.kind;
+                          const isLocked =
+                            currentDevice.preferred_route === r.kind &&
+                            (r.kind !== "p2p_relay" ||
+                              !lockedRelayUrl ||
+                              normalizeRelayUrl(r.relay_url) === lockedRelayUrl);
                           return (
                             <button
                               key={r.id}
@@ -2716,7 +2911,14 @@ export default function ConsoleView({
                                 !r.available ? "disabled" : ""
                               }`}
                               disabled={!r.available}
-                              onClick={() => selectPeerRoute(currentDevice, r.kind)}
+                              onClick={() =>
+                                selectPeerRoute(
+                                  currentDevice,
+                                  r.kind,
+                                  r.relay_url ?? null,
+                                  r.label
+                                )
+                              }
                             >
                               <div className="fd-route-row-left">
                                 <span
@@ -5628,112 +5830,300 @@ export default function ConsoleView({
                     </>
                   )}
 
-                  {settingsTab === "network" && (
+                  {settingsTab === "network" && (() => {
+                    const relayMode =
+                      relayServersData?.mode === "manual" ||
+                      wsConfig.relay_selection_mode === "manual"
+                        ? "manual"
+                        : "auto";
+                    const relayList: RelayServerStatus[] = relayServersData?.servers ?? [];
+                    const formatRttClass = (srv: RelayServerStatus) => {
+                      if (!srv.enabled || wsConfig.direct_only) return "";
+                      if (srv.rtt_ms == null) return "bad";
+                      if (srv.rtt_ms <= 60) return "good";
+                      return "mid";
+                    };
+                    return (
                     <>
                       <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("中继加速", "Relay Acceleration")}</span>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          <span className="fd-settings-group-title" style={{ marginBottom: 0 }}>
+                            {tr("多中继节点调度", "Multi-Relay Servers")}
+                          </span>
+                          <button
+                            className="fd-btn-sm"
+                            style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                            disabled={relayLoading || wsConfig.direct_only}
+                            onClick={() => void loadRelayServers(true)}
+                          >
+                            <RefreshCw
+                              size={11}
+                              className={relayLoading ? "fd-spin" : ""}
+                            />
+                            <span>
+                              {relayLoading
+                                ? tr("测速中", "Probing")
+                                : tr("全部测速", "Probe All")}
+                            </span>
+                          </button>
+                        </div>
+
                         <div className="fd-settings-card">
-                          <div className="fd-settings-item col">
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "center",
-                                gap: 8,
-                              }}
-                            >
-                              <span style={{ fontWeight: 500 }}>{tr("中继状态", "Relay Status")}</span>
-                              <span
-                                className={`fd-status-chip ${
-                                  !wsConfig.direct_only ? "ok" : ""
-                                }`}
-                              >
-                                {wsConfig.direct_only
-                                  ? tr("已禁用", "Disabled")
-                                  : wsConfig.relay_url.trim()
-                                  ? tr("私有中继", "Custom Relay")
-                                  : tr("默认节点 · 香港", "Default · HK")}
-                              </span>
-                            </div>
-
-                            {wsConfig.relay_url.trim() ? (
-                              <>
-                                <span
-                                  className="fd-mono fd-settings-sub"
-                                  style={{ wordBreak: "break-all" }}
-                                >
-                                  {wsConfig.relay_url}
-                                </span>
-                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                  <button
-                                    className="fd-btn-sm"
-                                    onClick={async () => {
-                                      try {
-                                        const uri = await invoke<string>("export_relay_uri");
-                                        await navigator.clipboard.writeText(uri);
-                                        showToast(tr("已复制中继码", "Copied relay code"));
-                                      } catch (e) {
-                                        showToast(tr(`复制失败: ${String(e)}`, `Copy failed: ${String(e)}`));
-                                      }
-                                    }}
-                                  >
-                                    <Copy size={11.5} />
-                                    <span>{tr("分享中继码", "Share Relay")}</span>
-                                  </button>
-                                  <button
-                                    className="fd-btn-sm"
-                                    disabled={wsSaving}
-                                    onClick={() =>
-                                      patchWorkspaceToggle({
-                                        relay_url: "",
-                                        rendezvous_url: "",
-                                        invite_code: "",
-                                      })
-                                    }
-                                  >
-                                    <span>{tr("恢复默认", "Reset")}</span>
-                                  </button>
-                                </div>
-                              </>
-                            ) : (
-                              <>
-                                <span
-                                  className="fd-mono fd-settings-sub"
-                                  style={{ wordBreak: "break-all" }}
-                                >
-                                  https://relay.alex-liang.com · https://rv.alex-liang.com
-                                </span>
-                                <span className="fd-settings-sub">
-                                  {tr(
-                                    "已内置香港默认节点（直连优先、中继兜底）；也可粘贴私有中继码切换。",
-                                    "Built-in Hong Kong node active (P2P-first with relay fallback); paste a private relay link anytime to override."
-                                  )}
-                                </span>
-                              </>
-                            )}
-
-                            <div style={{ display: "flex", gap: 6 }}>
-                              <input
-                                className="fd-input fd-mono"
-                                style={{ flex: 1, minWidth: 0 }}
-                                value={relayImportText}
-                                onChange={(e) => setRelayImportText(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && relayImportText.trim()) {
-                                    quickImportPairCode(relayImportText);
-                                  }
-                                }}
-                                placeholder={tr("粘贴 fastdesk://relay?...", "Paste fastdesk://relay?...")}
-                              />
+                          <div className="fd-settings-item col" style={{ gap: 10 }}>
+                            <div className="fd-relay-mode-bar" role="tablist">
                               <button
-                                className="fd-btn-primary"
-                                style={{ height: 30, fontSize: 12 }}
-                                disabled={quickJoining || !relayImportText.trim()}
-                                onClick={() => quickImportPairCode(relayImportText)}
+                                type="button"
+                                className={`fd-relay-mode-btn ${
+                                  relayMode === "auto" ? "active" : ""
+                                }`}
+                                disabled={relayMutating || wsConfig.direct_only}
+                                onClick={() => void handleSetRelaySelection("auto", null)}
                               >
-                                {tr("加入", "Join")}
+                                {tr("自动最低延迟 (Auto)", "Auto Lowest Latency")}
+                              </button>
+                              <button
+                                type="button"
+                                className={`fd-relay-mode-btn ${
+                                  relayMode === "manual" ? "active" : ""
+                                }`}
+                                disabled={relayMutating || wsConfig.direct_only}
+                                onClick={() => {
+                                  const pick =
+                                    normalizeRelayUrl(wsConfig.selected_relay_url) ||
+                                    relayList.find((s) => s.enabled && s.available)?.url ||
+                                    relayList.find((s) => s.enabled)?.url ||
+                                    "https://relay.alex-liang.com";
+                                  void handleSetRelaySelection("manual", pick);
+                                }}
+                              >
+                                {tr("手动指定中继 (Manual)", "Manual Selection")}
                               </button>
                             </div>
+
+                            <div className="fd-relay-list">
+                              {relayList.length === 0 ? (
+                                <span className="fd-settings-sub">
+                                  {relayLoading
+                                    ? tr("正在探测内置及自定义中继节点延迟...", "Probing built-in and custom relay latencies...")
+                                    : tr("暂无中继节点，可在下方添加或粘贴分享链接。", "No relays configured. Add one or paste a share link below.")}
+                                </span>
+                              ) : (
+                                relayList.map((srv) => {
+                                  const isSelected = srv.selected;
+                                  const rttCls = formatRttClass(srv);
+                                  const rttLabel = wsConfig.direct_only
+                                    ? tr("直连模式", "Direct Only")
+                                    : !srv.enabled
+                                    ? tr("已停用", "Off")
+                                    : srv.rtt_ms != null
+                                    ? `${srv.rtt_ms} ms`
+                                    : tr("超时", "Timeout");
+                                  return (
+                                    <div
+                                      key={srv.url}
+                                      className={`fd-relay-card ${
+                                        srv.active || isSelected ? "active" : ""
+                                      } ${!srv.enabled || wsConfig.direct_only ? "disabled" : ""}`}
+                                    >
+                                      <div className="fd-relay-card-main">
+                                        <span
+                                          className={`fd-route-dot ${
+                                            !srv.enabled || wsConfig.direct_only
+                                              ? "off"
+                                              : srv.rtt_ms != null
+                                              ? "direct"
+                                              : "relay"
+                                          }`}
+                                          style={{ marginTop: 4 }}
+                                        />
+                                        <div className="fd-relay-card-copy">
+                                          <div className="fd-relay-card-title-row">
+                                            <span className="fd-relay-card-name">
+                                              {loc(srv.label)}
+                                            </span>
+                                            {srv.builtin && (
+                                              <span className="fd-relay-tag">
+                                                {tr("内置", "Built-in")}
+                                              </span>
+                                            )}
+                                            {srv.active && (
+                                              <span className="fd-relay-tag active">
+                                                {tr("使用中", "Active")}
+                                              </span>
+                                            )}
+                                            {!srv.active && relayMode === "manual" && isSelected && (
+                                              <span className="fd-relay-tag active">
+                                                {tr("已锁定", "Pinned")}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="fd-relay-card-url fd-mono">
+                                            {srv.url}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      <div className="fd-relay-card-actions">
+                                        <span className={`fd-relay-rtt fd-mono ${rttCls}`}>
+                                          {rttLabel}
+                                        </span>
+                                        {srv.enabled && !wsConfig.direct_only && (
+                                          <button
+                                            type="button"
+                                            className="fd-btn-sm"
+                                            style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                                            disabled={
+                                              relayMutating ||
+                                              (relayMode === "manual" && isSelected)
+                                            }
+                                            title={tr("手动优先使用该中继", "Select this relay manually")}
+                                            onClick={() =>
+                                              void handleSetRelaySelection("manual", srv.url)
+                                            }
+                                          >
+                                            {relayMode === "manual" && isSelected
+                                              ? tr("已选", "Selected")
+                                              : tr("选用", "Use")}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="fd-relay-icon-btn"
+                                          title={tr("复制该中继分享链接", "Copy relay share link")}
+                                          onClick={async () => {
+                                            try {
+                                              const uri = await invoke<string>("export_relay_uri", {
+                                                relayUrl: srv.url,
+                                              });
+                                              await navigator.clipboard.writeText(uri);
+                                              showToast(tr("已复制中继分享链接", "Copied relay share link"));
+                                            } catch (e) {
+                                              showToast(
+                                                tr(`复制失败: ${String(e)}`, `Copy failed: ${String(e)}`)
+                                              );
+                                            }
+                                          }}
+                                        >
+                                          <Copy size={11.5} />
+                                        </button>
+                                        {!srv.builtin && (
+                                          <button
+                                            type="button"
+                                            className="fd-relay-icon-btn danger"
+                                            disabled={relayMutating}
+                                            title={tr("移除此自定义中继", "Remove custom relay")}
+                                            onClick={() => void handleRemoveCustomRelay(srv)}
+                                          >
+                                            <Trash2 size={11.5} />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className={`fd-switch ${srv.enabled ? "on" : ""}`}
+                                          disabled={relayMutating}
+                                          title={
+                                            srv.enabled
+                                              ? tr("停用此中继", "Disable relay")
+                                              : tr("启用此中继", "Enable relay")
+                                          }
+                                          onClick={() => void handleToggleRelayEnabled(srv)}
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+
+                            {relayShowAdd ? (
+                              <div className="fd-relay-add-form">
+                                <div className="fd-relay-add-grid">
+                                  <input
+                                    className="fd-input"
+                                    value={relayNewLabel}
+                                    onChange={(e) => setRelayNewLabel(e.target.value)}
+                                    placeholder={tr("节点名称（如 上海电信）", "Label (e.g. Shanghai Node)")}
+                                  />
+                                  <input
+                                    className="fd-input"
+                                    value={relayNewRegion}
+                                    onChange={(e) => setRelayNewRegion(e.target.value)}
+                                    placeholder={tr("地区（可选，如 上海）", "Region (optional)")}
+                                  />
+                                </div>
+                                <input
+                                  className="fd-input fd-mono"
+                                  value={relayNewUrl}
+                                  onChange={(e) => setRelayNewUrl(e.target.value)}
+                                  placeholder="https://relay-sh.example.com"
+                                />
+                                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                                  <input
+                                    className="fd-input fd-mono"
+                                    style={{ flex: 1 }}
+                                    value={relayNewInvite}
+                                    onChange={(e) => setRelayNewInvite(e.target.value)}
+                                    placeholder={tr("访问邀请码（可选）", "Access invite code (optional)")}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="fd-btn-primary"
+                                    style={{ height: 30, fontSize: 12 }}
+                                    disabled={relayMutating || !relayNewUrl.trim()}
+                                    onClick={() => void handleAddCustomRelay()}
+                                  >
+                                    {tr("保存并测速", "Save & Probe")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fd-btn-sm"
+                                    style={{ height: 30 }}
+                                    onClick={() => setRelayShowAdd(false)}
+                                  >
+                                    {tr("取消", "Cancel")}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                                <button
+                                  type="button"
+                                  className="fd-btn-sm"
+                                  style={{ height: 30 }}
+                                  onClick={() => setRelayShowAdd(true)}
+                                >
+                                  <Plus size={12} />
+                                  <span>{tr("添加中继", "Add Relay")}</span>
+                                </button>
+                                <input
+                                  className="fd-input fd-mono"
+                                  style={{ flex: 1, minWidth: 0 }}
+                                  value={relayImportText}
+                                  onChange={(e) => setRelayImportText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && relayImportText.trim()) {
+                                      quickImportPairCode(relayImportText);
+                                    }
+                                  }}
+                                  placeholder={tr("粘贴 fastdesk://relay?...", "Paste fastdesk://relay?...")}
+                                />
+                                <button
+                                  className="fd-btn-primary"
+                                  style={{ height: 30, fontSize: 12 }}
+                                  disabled={quickJoining || !relayImportText.trim()}
+                                  onClick={() => quickImportPairCode(relayImportText)}
+                                >
+                                  {tr("导入", "Import")}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -6012,7 +6402,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.10"}
+                                FastDesk v{appVer?.version || "0.3.11"}
                               </span>
                             </div>
                             <button
@@ -6037,7 +6427,8 @@ export default function ConsoleView({
                         </div>
                       </div>
                     </>
-                  )}
+                    );
+                  })()}
                 </div>
               </>
             )}
@@ -6605,7 +6996,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.10"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.11"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6707,8 +7098,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.10"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.10"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.11"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.11"})`
                           )}
                         </span>
                       </div>

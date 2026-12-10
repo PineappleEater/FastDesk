@@ -43,9 +43,42 @@ export interface RouteSwitchedEvent {
   route_label: string;
   link_mode: string;
   rtt_ms: number | null;
+  relay_url?: string | null;
   bitrate_kbps: number;
   auto_triggered: boolean;
   seamless: boolean;
+}
+
+export interface RelayServerEntry {
+  id: string;
+  label: string;
+  url: string;
+  region: string;
+  enabled: boolean;
+  builtin: boolean;
+  invite_code: string;
+}
+
+export interface RelayServerStatus {
+  id: string;
+  label: string;
+  url: string;
+  region: string;
+  enabled: boolean;
+  builtin: boolean;
+  available: boolean;
+  rtt_ms: number | null;
+  detail: string;
+  active: boolean;
+  selected: boolean;
+  has_invite: boolean;
+}
+
+export interface RelayServersResponse {
+  mode: "auto" | "manual" | string;
+  selected_relay_url: string;
+  direct_only: boolean;
+  servers: RelayServerStatus[];
 }
 
 export interface PeerDevice {
@@ -69,6 +102,7 @@ export interface PeerDevice {
   ssh_user?: string | null;
   routes?: RouteCandidate[];
   preferred_route?: RouteKind;
+  preferred_relay_url?: string | null;
   mac_addrs?: string[];
 }
 
@@ -117,7 +151,12 @@ export interface WorkspaceConfig {
   mute_host_on_connect?: boolean;
   peer_unlock_secrets?: Record<string, string>;
   peer_route_prefs?: Record<string, RouteKind>;
+  peer_relay_prefs?: Record<string, string>;
   peer_aliases?: Record<string, string>;
+  relay_servers?: RelayServerEntry[];
+  disabled_builtin_relays?: string[];
+  relay_selection_mode?: "auto" | "manual" | string;
+  selected_relay_url?: string;
   preferred_codec?: "auto" | "hevc" | "h264" | "av1" | string;
   chroma_profile?: "auto" | "444_10" | "444_8" | "420_10" | "420_8" | string;
   color_full_range?: boolean;
@@ -231,6 +270,7 @@ export interface StreamTelemetry {
   target_bitrate_kbps: number;
   active_route_kind?: string;
   active_route_label?: string;
+  active_relay_url?: string | null;
   active_rtt_ms?: number | null;
   auto_switch_better_route?: boolean;
   audio_muted?: boolean;

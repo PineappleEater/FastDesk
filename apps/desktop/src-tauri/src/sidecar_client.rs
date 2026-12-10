@@ -111,6 +111,10 @@ pub async fn sync_local_p2p_config(
         "invite_code": cfg.invite_code,
         "direct_only": cfg.direct_only,
         "enable_lan_mdns": cfg.enable_lan_mdns,
+        "relay_servers": cfg.relay_servers,
+        "disabled_builtin_relays": cfg.disabled_builtin_relays,
+        "relay_selection_mode": cfg.relay_selection_mode,
+        "selected_relay_url": cfg.selected_relay_url,
     });
     match client
         .post(&url)

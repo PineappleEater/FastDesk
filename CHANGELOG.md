@@ -2,6 +2,20 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.11] - 2026-12-10
+
+### Added
+- **Transparent Multi-Relay Support (`auto` Lowest-Latency & `manual` Pinning + Host Standby)**:
+  - Extended `crates/proto`, `crates/transport`, `crates/p2p`, `crates/sidecar`, and `apps/desktop` with multi-relay configuration (`relay_servers`, `disabled_builtin_relays`, `relay_selection_mode`, `selected_relay_url`, per-peer `preferred_relay_url`), keeping built-in `香港 · 阿里云` (`https://relay.alex-liang.com`) enabled by default while migrating legacy `relay_url` cleanly.
+  - Updated `P2pNode::bind_multi` and `fastdesk-sidecar` to spawn standby QUIC relay endpoints on up to 4 additional enabled relays sharing the same `EndpointId` and advertise `DeviceAnnouncement.relay_urls` so controllers can select or hot-switch between relays without restarting the host.
+  - Added **Settings → Network → Multi-Relay Servers**, non-destructive `import_relay_uri` / per-relay `export_relay_uri`, per-relay rows in the Console route dropdown, and live Core Relay A <-> Relay B hot-switching in the Stream Control Center **Network Route** submenu.
+
+### Fixed
+- **Keep `FastDesk P2P` Available While on Relay**:
+  - Prevented active relay sessions from marking `FastDesk P2P` (`p2p_direct`) unavailable; instead runs a non-disruptive `DirectPreferred` punch probe and preserves clickable `available: true` retry status with transparent NAT detail and without polluting `FastDesk P2P` with relay RTT.
+- **Show Live Relay Latency Even During Direct P2P Sessions**:
+  - Added concurrent HTTP RTT probing (`probe_relay_http_rtt`, `probe_enabled_relays_cached`) across all enabled relay servers so both the Console route dropdown, Settings multi-relay manager, and Stream Control Center **Network Route** display real-time `rtt_ms` while connected via Direct P2P or Relay.
+
 ## [0.3.10] - 2026-12-10
 
 ### Fixed

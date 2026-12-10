@@ -243,9 +243,20 @@ fn is_insecure_relay_url(url: &RelayUrl, force_insecure: bool) -> bool {
     force_insecure || url.as_str().to_ascii_lowercase().starts_with("http://") || host_is_ip
 }
 
-async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) -> Option<u32> {
+async fn send_relay_probe_get(client: &reqwest::Client, url: &str) -> Option<u32> {
+    let t0 = Instant::now();
+    let resp = client.get(url).send().await.ok()?;
+    let status = resp.status().as_u16();
+    if status < 500 && status != 404 && status != 405 {
+        Some((t0.elapsed().as_millis() as u32).max(1))
+    } else {
+        None
+    }
+}
+
+pub async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) -> Option<u32> {
     let mut b = reqwest::Client::builder()
-        .timeout(Duration::from_millis(800))
+        .timeout(Duration::from_millis(1200))
         .danger_accept_invalid_certs(true);
     if let Some(pu) = proxy_url {
         if let Ok(p) = reqwest::Proxy::all(pu.as_str()) {
@@ -255,6 +266,11 @@ async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) 
         b = b.no_proxy();
     }
     let client = b.build().ok()?;
+    let base = url.as_str().trim_end_matches('/');
+    let probe_204 = format!("{base}/generate_204");
+    if let Some(rtt) = send_relay_probe_get(&client, &probe_204).await {
+        return Some(rtt);
+    }
     let t0 = Instant::now();
     let resp = client.get(url.as_str()).send().await.ok()?;
     let status = resp.status().as_u16();
@@ -265,9 +281,60 @@ async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) 
     }
 }
 
+pub async fn probe_relay_urls_rtt(
+    urls: &[String],
+    proxy_url: Option<&reqwest::Url>,
+) -> HashMap<String, Option<u32>> {
+    let mut unique: Vec<String> = Vec::new();
+    for raw in urls {
+        let norm = fastdesk_proto::normalize_relay_url(raw);
+        if !norm.is_empty() && !unique.contains(&norm) {
+            unique.push(norm);
+        }
+    }
+    let mut out = HashMap::new();
+    let mut set = tokio::task::JoinSet::new();
+    for norm in unique {
+        let parsed = norm.parse::<RelayUrl>().ok();
+        let pc = proxy_url.cloned();
+        set.spawn(async move {
+            let Some(u) = parsed else {
+                return (norm, None);
+            };
+            if is_loopback_relay_url(&u) {
+                return (norm, Some(1));
+            }
+            let rtt = probe_relay_http_rtt(&u, pc.as_ref()).await;
+            (norm, rtt)
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok((norm, rtt)) = res {
+            out.insert(norm, rtt);
+        }
+    }
+    out
+}
+
+fn lookup_relay_invite<'a>(
+    url: &RelayUrl,
+    relay_invites: &'a HashMap<String, String>,
+    fallback: Option<&'a str>,
+) -> Option<&'a str> {
+    let norm = fastdesk_proto::normalize_relay_url(url.as_str());
+    relay_invites
+        .get(&norm)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(fallback)
+}
+
 async fn select_custom_or_default_relay(
     candidates: &[RelayUrl],
     invite_code: Option<&str>,
+    relay_selection_mode: &str,
+    relay_invites: &HashMap<String, String>,
     force_insecure: bool,
     proxy_url: Option<&reqwest::Url>,
 ) -> (RelayMode, Option<RelayUrl>, Option<String>, bool) {
@@ -279,10 +346,12 @@ async fn select_custom_or_default_relay(
             false,
         );
     }
-    if candidates.len() == 1 && is_loopback_relay_url(&candidates[0]) {
+    if relay_selection_mode.eq_ignore_ascii_case("manual")
+        || (candidates.len() == 1 && is_loopback_relay_url(&candidates[0]))
+    {
         let u = candidates[0].clone();
         let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
-        if let Some(code) = invite_code {
+        if let Some(code) = lookup_relay_invite(&u, relay_invites, invite_code) {
             rcfg = rcfg.with_auth_token(code);
         }
         let insecure = is_insecure_relay_url(&u, force_insecure);
@@ -317,14 +386,14 @@ async fn select_custom_or_default_relay(
 
     if let Some((_, u, rtt)) = best {
         let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
-        if let Some(code) = invite_code {
+        if let Some(code) = lookup_relay_invite(&u, relay_invites, invite_code) {
             rcfg = rcfg.with_auth_token(code);
         }
         let insecure = is_insecure_relay_url(&u, force_insecure);
         let label = Some(format!("{u} ({rtt}ms)"));
         (RelayMode::Custom(rcfg.into()), Some(u), label, insecure)
     } else {
-        tracing::warn!("custom relay candidate(s) unreachable within 800ms; falling back to default iroh relays");
+        tracing::warn!("custom relay candidate(s) unreachable within 1200ms; falling back to default iroh relays");
         (
             RelayMode::Default,
             None,
@@ -339,6 +408,7 @@ pub struct P2pNode {
     pub relay_url: Option<RelayUrl>,
     pub secret_key: SecretKey,
     pub invite_code: Option<String>,
+    pub relay_invites: Arc<Mutex<HashMap<String, String>>>,
     pub direct_only: bool,
     pub bound_physical_nic: Option<String>,
     pub bound_physical_ip: Option<Ipv4Addr>,
@@ -374,6 +444,15 @@ impl Drop for P2pNode {
 
 impl P2pNode {
     pub async fn bind(opts: NodeOptions) -> Result<Self, String> {
+        Self::bind_multi(opts, Vec::new(), "auto".into(), HashMap::new()).await
+    }
+
+    pub async fn bind_multi(
+        opts: NodeOptions,
+        relay_candidates: Vec<String>,
+        relay_selection_mode: String,
+        relay_invites: HashMap<String, String>,
+    ) -> Result<Self, String> {
         let secret_key = if opts.ephemeral_key {
             SecretKey::from_bytes(&rand::random::<[u8; 32]>())
         } else {
@@ -402,28 +481,47 @@ impl P2pNode {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let parsed_candidates: Vec<RelayUrl> = if opts.direct_only {
-            Vec::new()
-        } else if let Some(raw_list) = opts.relay_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let mut urls = Vec::new();
-            for item in raw_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut normalized_invites = HashMap::new();
+        for (raw_u, inv) in relay_invites {
+            let nu = fastdesk_proto::normalize_relay_url(&raw_u);
+            let ci = inv.trim().to_string();
+            if !nu.is_empty() && !ci.is_empty() {
+                normalized_invites.insert(nu, ci);
+            }
+        }
+
+        let mut parsed_candidates: Vec<RelayUrl> = Vec::new();
+        let mut seen_urls: HashSet<String> = HashSet::new();
+        if !opts.direct_only {
+            let mut raw_entries: Vec<String> = Vec::new();
+            if let Some(raw_list) = opts.relay_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                for item in raw_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    raw_entries.push(item.to_string());
+                }
+            }
+            for item in relay_candidates {
+                let t = item.trim();
+                if !t.is_empty() {
+                    raw_entries.push(t.to_string());
+                }
+            }
+            for item in &raw_entries {
                 match item.parse::<RelayUrl>() {
-                    Ok(u) => urls.push(u),
+                    Ok(u) => {
+                        let norm = fastdesk_proto::normalize_relay_url(u.as_str());
+                        if seen_urls.insert(norm) {
+                            parsed_candidates.push(u);
+                        }
+                    }
                     Err(e) => {
-                        if urls.is_empty() && !raw_list.contains(',') {
+                        if parsed_candidates.is_empty() && raw_entries.len() == 1 {
                             return Err(format!("invalid relay url {item}: {e}"));
                         }
                         tracing::warn!(url = item, error = %e, "ignoring invalid relay URL candidate");
                     }
                 }
             }
-            if urls.is_empty() {
-                return Err(format!("invalid relay url {raw_list}"));
-            }
-            urls
-        } else {
-            Vec::new()
-        };
+        }
 
         let all_loopback_relays = !parsed_candidates.is_empty()
             && parsed_candidates.iter().all(is_loopback_relay_url);
@@ -456,6 +554,8 @@ impl P2pNode {
                 select_custom_or_default_relay(
                     &parsed_candidates,
                     clean_invite.as_deref(),
+                    &relay_selection_mode,
+                    &normalized_invites,
                     opts.insecure_relay_tls,
                     relay_proxy_url.as_ref(),
                 )
@@ -1154,6 +1254,7 @@ impl P2pNode {
             relay_url: custom_relay_url,
             secret_key,
             invite_code: clean_invite,
+            relay_invites: Arc::new(Mutex::new(normalized_invites)),
             direct_only: opts.direct_only,
             bound_physical_nic,
             bound_physical_ip,
@@ -1262,6 +1363,32 @@ impl P2pNode {
         self.relay_proxy.as_ref().map(|p| &p.url)
     }
 
+    pub fn update_relay_invites(&self, invites: HashMap<String, String>) {
+        if let Ok(mut g) = self.relay_invites.lock() {
+            g.clear();
+            for (k, v) in invites {
+                let nk = fastdesk_proto::normalize_relay_url(&k);
+                let tv = v.trim().to_string();
+                if !nk.is_empty() && !tv.is_empty() {
+                    g.insert(nk, tv);
+                }
+            }
+        }
+    }
+
+    fn effective_invite_for_relay(&self, url: &RelayUrl, explicit: Option<&str>) -> Option<String> {
+        if let Some(c) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(c.to_string());
+        }
+        let norm = fastdesk_proto::normalize_relay_url(url.as_str());
+        if let Ok(g) = self.relay_invites.lock() {
+            if let Some(found) = g.get(&norm).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(found.to_string());
+            }
+        }
+        self.invite_code.clone()
+    }
+
     /// Spawn a temporary relay-only client Endpoint reusing this node's Ed25519 identity
     /// so it passes peer allowlists while strictly disabling direct IP UDP transports.
     pub async fn bind_relay_only_client(
@@ -1289,7 +1416,7 @@ impl P2pNode {
 
         let relay_mode = if let Some(ref url) = target_relay {
             let mut rcfg = RelayConfig::new(url.clone(), None);
-            if let Some(ref code) = self.invite_code {
+            if let Some(code) = self.effective_invite_for_relay(url, None) {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
@@ -1303,6 +1430,13 @@ impl P2pNode {
             .clear_ip_transports()
             .relay_mode(relay_mode)
             .transport_config(transport_cfg.build());
+        if target_relay
+            .as_ref()
+            .map(|u| is_insecure_relay_url(u, false))
+            .unwrap_or(false)
+        {
+            ep_builder = ep_builder.ca_tls_config(insecure_qad_tls_config());
+        }
         let target_is_loopback = target_relay
             .as_ref()
             .and_then(|u| u.host_str())
@@ -1319,6 +1453,58 @@ impl P2pNode {
             .map_err(|e| format!("bind relay-only iroh endpoint: {e:#}"))?;
         let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
         Ok((ep, target_relay))
+    }
+
+    /// Spawn a host-side standby relay endpoint sharing this node's Ed25519 identity so clients
+    /// can reach the host via an additional enabled relay server without touching primary UDP.
+    pub async fn bind_standby_relay_endpoint(
+        &self,
+        relay_url_str: &str,
+        invite_code: Option<&str>,
+    ) -> Result<Endpoint, String> {
+        let url: RelayUrl = relay_url_str
+            .trim()
+            .parse()
+            .map_err(|e| format!("invalid standby relay url {relay_url_str}: {e}"))?;
+        let mut rcfg = RelayConfig::new(url.clone(), Some(RelayQuicConfig::default()));
+        if let Some(code) = self.effective_invite_for_relay(&url, invite_code) {
+            rcfg = rcfg.with_auth_token(code);
+        }
+        let rmap: RelayMap = rcfg.into();
+        let transport_cfg = iroh::endpoint::QuicTransportConfig::builder()
+            .stream_receive_window((16 * 1024 * 1024u32).into())
+            .receive_window((32 * 1024 * 1024u32).into())
+            .send_window(16 * 1024 * 1024)
+            .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+            .datagram_send_buffer_size(2 * 1024 * 1024)
+            .max_concurrent_uni_streams(512u32.into())
+            .default_path_keep_alive_interval(Duration::from_secs(4))
+            .allow_spin(true)
+            .build();
+        let mut ep_builder = Endpoint::builder(presets::N0)
+            .secret_key(self.secret_key.clone())
+            .alpns(vec![
+                TUNNEL_ALPN.to_vec(),
+                CORE_ALPN.to_vec(),
+                PUNCH_ALPN.to_vec(),
+            ])
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(rmap))
+            .transport_config(transport_cfg);
+        if is_insecure_relay_url(&url, false) {
+            ep_builder = ep_builder.ca_tls_config(insecure_qad_tls_config());
+        }
+        if !is_loopback_relay_url(&url) {
+            if let Some(ref p) = self.relay_proxy {
+                ep_builder = ep_builder.proxy_url(p.url.clone());
+            }
+        }
+        let ep = ep_builder
+            .bind()
+            .await
+            .map_err(|e| format!("bind standby relay endpoint: {e:#}"))?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
+        Ok(ep)
     }
 
     pub fn endpoint_id(&self) -> EndpointId {
@@ -1985,10 +2171,14 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
                 best_fallback = Some(st);
             }
         } else if p.is_relay() && (selected || best_fallback.is_none()) {
+            let relay_addr = match p.remote_addr() {
+                TransportAddr::Relay(u) => Some(fastdesk_proto::normalize_relay_url(u.as_str())),
+                _ => None,
+            };
             let st = TunnelPathStatus {
                 link_mode: "relay".into(),
                 rtt_ms: rtt,
-                remote_addr: None,
+                remote_addr: relay_addr,
                 is_relay: true,
             };
             if selected {

@@ -40,7 +40,7 @@ import type {
   WorkspaceConfig,
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
-import { useI18n } from "./i18n";
+import { normalizeRelayUrl, useI18n } from "./i18n";
 
 type SubmenuKey =
   | null
@@ -63,7 +63,7 @@ type TopbarTipState = {
 };
 
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
-  network: 388,
+  network: 440,
   screen: 452,
   quality: 336,
   window: 312,
@@ -198,6 +198,7 @@ export default function OrbView() {
   // Live multi-route state & better-route upgrade prompt
   const [sessionRoutes, setSessionRoutes] = useState<RouteCandidate[]>([]);
   const [activeRouteKind, setActiveRouteKind] = useState<string>("");
+  const [activeRelayUrl, setActiveRelayUrl] = useState<string>("");
   const [autoSwitchBetter, setAutoSwitchBetter] = useState(false);
   const [probingRoutes, setProbingRoutes] = useState(false);
   const [switchingRoute, setSwitchingRoute] = useState<string | null>(null);
@@ -342,12 +343,14 @@ export default function OrbView() {
     try {
       const res = await invoke<{
         active_route_kind: string;
+        active_relay_url?: string | null;
         auto_switch_better_route: boolean;
         routes: RouteCandidate[];
       }>("get_active_session_routes", { refresh: forceProbe });
       if (res) {
         setSessionRoutes(res.routes || []);
         setActiveRouteKind(res.active_route_kind || "");
+        setActiveRelayUrl(normalizeRelayUrl(res.active_relay_url));
         setAutoSwitchBetter(Boolean(res.auto_switch_better_route));
       }
     } catch {
@@ -357,10 +360,15 @@ export default function OrbView() {
     }
   }
 
-  async function handleSwitchRoute(kind: RouteKind, label?: string) {
+  async function handleSwitchRoute(
+    kind: RouteKind,
+    label?: string,
+    relayUrl?: string | null,
+    routeId?: string
+  ) {
     if (switchingRoute || reconfiguring) return;
     markPending("route", 2500);
-    setSwitchingRoute(kind);
+    setSwitchingRoute(routeId || kind);
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
     invoke("set_topbar_hover", { hovered: false }).catch(() => {});
@@ -371,11 +379,13 @@ export default function OrbView() {
     try {
       const res = await invoke<{
         route_label: string;
+        relay_url?: string | null;
         rtt_ms: number | null;
         bitrate_kbps?: number;
         seamless?: boolean;
-      }>("switch_active_route", { routeKind: kind });
+      }>("switch_active_route", { routeKind: kind, relayUrl: relayUrl ?? null });
       setActiveRouteKind(kind);
+      setActiveRelayUrl(kind === "p2p_relay" ? normalizeRelayUrl(res?.relay_url ?? relayUrl) : "");
       markPending("route", 1000);
       const rttTxt = res?.rtt_ms != null ? ` (${res.rtt_ms}ms)` : "";
       const mbpsTxt =
@@ -393,6 +403,7 @@ export default function OrbView() {
       const msg = String(e);
       if (msg.includes("当前已在使用该链路")) {
         setActiveRouteKind(kind);
+        setActiveRelayUrl(kind === "p2p_relay" ? normalizeRelayUrl(relayUrl) : "");
         flashNotice(tr(`当前已处于 ${loc(label || kind)}`, `Already on ${loc(label || kind)}`));
         refreshSessionRoutes(false);
       } else {
@@ -655,6 +666,7 @@ export default function OrbView() {
             setNotice("");
             setSessionRoutes([]);
             setActiveRouteKind("");
+            setActiveRelayUrl("");
             invoke("set_topbar_hover", { hovered: false }).catch(() => {});
             syncOverlayBounds(false, false);
           }
@@ -686,6 +698,9 @@ export default function OrbView() {
       setBetterRouteOffer(null);
       invoke("set_topbar_hover", { hovered: false }).catch(() => {});
       setActiveRouteKind(info.route_kind);
+      setActiveRelayUrl(
+        info.route_kind === "p2p_relay" ? normalizeRelayUrl(info.relay_url) : ""
+      );
       if (info.bitrate_kbps && info.bitrate_kbps > 0) {
         setBitrateKbps(info.bitrate_kbps);
       }
@@ -1541,6 +1556,9 @@ export default function OrbView() {
       return "Tailscale";
     }
     if (rk === "p2p_relay" || lm === "relay") {
+      if (tel?.active_route_label && tel.active_route_label.trim().length > 0) {
+        return loc(tel.active_route_label.trim());
+      }
       return tr("加密中继", "Relay");
     }
     if (tel?.active_route_label && tel.active_route_label.trim().length > 0) {
@@ -2141,8 +2159,12 @@ export default function OrbView() {
                   <div className="cc-route-empty">{tr("正在检测可用链路...", "Probing available routes...")}</div>
                 ) : (
                   sessionRoutes.map((r) => {
-                    const isCurrent = activeRouteKind === r.kind;
-                    const isBusy = switchingRoute === r.kind;
+                    const isCurrent =
+                      activeRouteKind === r.kind &&
+                      (r.kind !== "p2p_relay" ||
+                        !activeRelayUrl ||
+                        normalizeRelayUrl(r.relay_url) === activeRelayUrl);
+                    const isBusy = switchingRoute === r.id || switchingRoute === r.kind;
                     return (
                       <button
                         key={r.id}
@@ -2154,7 +2176,7 @@ export default function OrbView() {
                           betterOfferRef.current = null;
                           setBetterRouteOffer(null);
                           await setControlCenter(false);
-                          handleSwitchRoute(r.kind, r.label);
+                          handleSwitchRoute(r.kind, r.label, r.relay_url ?? null, r.id);
                         }}
                       >
                         <div className="cc-route-item-left">
@@ -3133,7 +3155,7 @@ export default function OrbView() {
                 className={`cc-item ${submenu === "network" ? "active" : ""}`}
                 onMouseEnter={(e) =>
                   scheduleSubmenuAt("network", e.currentTarget, () => {
-                    if (sessionRoutes.length === 0) refreshSessionRoutes(false);
+                    refreshSessionRoutes(true);
                   })
                 }
                 onClick={(e) => {

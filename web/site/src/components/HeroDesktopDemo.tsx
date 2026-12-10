@@ -571,7 +571,7 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                     <div className="sidebar-brand-head">
                       <FastDeskMark size={18} />
                       <span className="sidebar-brand-name">FastDesk</span>
-                      <span className="sidebar-brand-ver mono">0.3.10</span>
+                      <span className="sidebar-brand-ver mono">0.3.11</span>
                     </div>
 
                     <div>

@@ -712,6 +712,7 @@ fn build_tailscale_peer_device(node: TsNode, is_self: bool) -> Option<PeerDevice
         ssh_user: None,
         routes,
         preferred_route: RouteKind::Auto,
+        preferred_relay_url: None,
         mac_addrs: Vec::new(),
     })
 }
@@ -827,7 +828,40 @@ pub fn select_best_route<'a>(
     routes: &'a [RouteCandidate],
     preferred: RouteKind,
 ) -> Option<&'a RouteCandidate> {
-    if preferred != RouteKind::Auto {
+    select_best_route_with_relay(routes, preferred, None)
+}
+
+/// Choose the active route while also honoring an optional per-peer preferred relay URL.
+pub fn select_best_route_with_relay<'a>(
+    routes: &'a [RouteCandidate],
+    preferred: RouteKind,
+    preferred_relay_url: Option<&str>,
+) -> Option<&'a RouteCandidate> {
+    if preferred == RouteKind::P2pRelay {
+        if let Some(pref_url) = preferred_relay_url
+            .map(fastdesk_proto::normalize_relay_url)
+            .filter(|u| !u.is_empty())
+        {
+            if let Some(chosen) = routes.iter().find(|r| {
+                r.kind == RouteKind::P2pRelay
+                    && r.available
+                    && r.relay_url
+                        .as_deref()
+                        .map(fastdesk_proto::normalize_relay_url)
+                        .as_deref()
+                        == Some(pref_url.as_str())
+            }) {
+                return Some(chosen);
+            }
+        }
+        if let Some(chosen) = routes
+            .iter()
+            .filter(|r| r.kind == RouteKind::P2pRelay && r.available)
+            .min_by_key(|r| route_auto_score(r))
+        {
+            return Some(chosen);
+        }
+    } else if preferred != RouteKind::Auto {
         if let Some(chosen) = routes.iter().find(|r| r.kind == preferred && r.available) {
             return Some(chosen);
         }
@@ -877,8 +911,31 @@ fn ensure_default_route_from_peer(dev: &mut PeerDevice) {
     }
 }
 
+fn route_candidates_match(a: &RouteCandidate, b: &RouteCandidate) -> bool {
+    if a.kind != b.kind {
+        return false;
+    }
+    if a.kind == RouteKind::P2pRelay {
+        let au = a
+            .relay_url
+            .as_deref()
+            .map(fastdesk_proto::normalize_relay_url)
+            .unwrap_or_default();
+        let bu = b
+            .relay_url
+            .as_deref()
+            .map(fastdesk_proto::normalize_relay_url)
+            .unwrap_or_default();
+        if !au.is_empty() && !bu.is_empty() {
+            return au == bu;
+        }
+        return a.id == b.id;
+    }
+    true
+}
+
 fn upsert_route(routes: &mut Vec<RouteCandidate>, cand: RouteCandidate) {
-    if let Some(existing) = routes.iter_mut().find(|r| r.kind == cand.kind) {
+    if let Some(existing) = routes.iter_mut().find(|r| route_candidates_match(r, &cand)) {
         let replace = (!existing.available && cand.available)
             || (existing.available
                 && cand.available
@@ -901,13 +958,35 @@ pub fn merge_discovered_peers(
     p2p_peers: Vec<PeerDevice>,
     tailscale_peers: Vec<PeerDevice>,
 ) -> Vec<PeerDevice> {
-    merge_discovered_peers_with_prefs(p2p_peers, tailscale_peers, &HashMap::new(), false)
+    merge_discovered_peers_with_relay_prefs(
+        p2p_peers,
+        tailscale_peers,
+        &HashMap::new(),
+        &HashMap::new(),
+        false,
+    )
 }
 
 pub fn merge_discovered_peers_with_prefs(
     p2p_peers: Vec<PeerDevice>,
     tailscale_peers: Vec<PeerDevice>,
     prefs: &HashMap<String, RouteKind>,
+    probe_lan: bool,
+) -> Vec<PeerDevice> {
+    merge_discovered_peers_with_relay_prefs(
+        p2p_peers,
+        tailscale_peers,
+        prefs,
+        &HashMap::new(),
+        probe_lan,
+    )
+}
+
+pub fn merge_discovered_peers_with_relay_prefs(
+    p2p_peers: Vec<PeerDevice>,
+    tailscale_peers: Vec<PeerDevice>,
+    prefs: &HashMap<String, RouteKind>,
+    relay_prefs: &HashMap<String, String>,
     probe_lan: bool,
 ) -> Vec<PeerDevice> {
     let mut out: Vec<PeerDevice> = Vec::new();
@@ -1044,13 +1123,28 @@ pub fn merge_discovered_peers_with_prefs(
             });
         }
 
-        dev.routes.sort_by_key(|r| route_display_order(r.kind));
+        dev.routes.sort_by(|a, b| {
+            route_display_order(a.kind)
+                .cmp(&route_display_order(b.kind))
+                .then_with(|| {
+                    a.rtt_ms
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.rtt_ms.unwrap_or(u32::MAX))
+                })
+                .then_with(|| a.label.cmp(&b.label))
+        });
 
         let pref = prefs
             .get(&dev.name.to_lowercase())
             .copied()
             .unwrap_or(dev.preferred_route);
         dev.preferred_route = pref;
+        let relay_pref = relay_prefs
+            .get(&dev.name.to_lowercase())
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| dev.preferred_relay_url.clone());
+        dev.preferred_relay_url = relay_pref.clone();
 
         if !dev.online {
             for r in &mut dev.routes {
@@ -1059,7 +1153,10 @@ pub fn merge_discovered_peers_with_prefs(
             }
         }
 
-        if let Some(best) = select_best_route(&dev.routes, pref).cloned() {
+        if let Some(best) =
+            select_best_route_with_relay(&dev.routes, pref, dev.preferred_relay_url.as_deref())
+                .cloned()
+        {
             if !best.target.is_empty() {
                 dev.ip = best.target.clone();
             }
@@ -1067,6 +1164,9 @@ pub fn merge_discovered_peers_with_prefs(
             dev.rtt_ms = best.rtt_ms;
             if !best.relay_region.is_empty() {
                 dev.relay_region = best.relay_region.clone();
+            }
+            if best.relay_url.is_some() {
+                dev.relay_url = best.relay_url.clone();
             }
             if best.media_port > 0 {
                 dev.media_port = best.media_port;
@@ -1197,6 +1297,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         }];
         let ts = vec![PeerDevice {
@@ -1220,6 +1321,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         }];
         let merged = merge_discovered_peers(p2p.clone(), ts.clone());
@@ -1260,6 +1362,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         };
 
@@ -1317,6 +1420,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         };
         let mk_ts = |online: bool, host_ready: bool, summary: &str| PeerDevice {
@@ -1340,6 +1444,7 @@ mod tests {
             ssh_user: None,
             routes: vec![],
             preferred_route: RouteKind::Auto,
+            preferred_relay_url: None,
             mac_addrs: vec![],
         };
 
@@ -1427,5 +1532,63 @@ mod tests {
             Some("CORE-HOST")
         );
         let _ = jh.join();
+    }
+
+    #[test]
+    fn multi_relay_routes_coexist_and_honor_manual_relay_url() {
+        let mut routes = Vec::new();
+        upsert_route(
+            &mut routes,
+            RouteCandidate {
+                id: "p2p_relay:https://relay.alex-liang.com".into(),
+                kind: RouteKind::P2pRelay,
+                label: "香港 · 阿里云".into(),
+                target: "ep-1".into(),
+                detail: "经中继转发".into(),
+                link_mode: "relay".into(),
+                available: true,
+                rtt_ms: Some(38),
+                media_port: 37989,
+                sidecar_port: 27995,
+                relay_url: Some("https://relay.alex-liang.com".into()),
+                relay_region: "香港".into(),
+                direct_addrs: Vec::new(),
+            },
+        );
+        upsert_route(
+            &mut routes,
+            RouteCandidate {
+                id: "p2p_relay:https://sh.example.com".into(),
+                kind: RouteKind::P2pRelay,
+                label: "上海电信".into(),
+                target: "ep-1".into(),
+                detail: "经中继转发".into(),
+                link_mode: "relay".into(),
+                available: true,
+                rtt_ms: Some(14),
+                media_port: 37989,
+                sidecar_port: 27995,
+                relay_url: Some("https://sh.example.com".into()),
+                relay_region: "上海".into(),
+                direct_addrs: Vec::new(),
+            },
+        );
+        assert_eq!(routes.len(), 2);
+
+        // Auto / P2pRelay without specific URL picks fastest relay (14ms SH)
+        let fastest = select_best_route_with_relay(&routes, RouteKind::P2pRelay, None).unwrap();
+        assert_eq!(fastest.relay_url.as_deref(), Some("https://sh.example.com"));
+
+        // Manual relay URL picks explicit HK relay even when slower
+        let manual = select_best_route_with_relay(
+            &routes,
+            RouteKind::P2pRelay,
+            Some("HTTPS://Relay.Alex-Liang.com/"),
+        )
+        .unwrap();
+        assert_eq!(
+            manual.relay_url.as_deref(),
+            Some("https://relay.alex-liang.com")
+        );
     }
 }
