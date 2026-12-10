@@ -57,8 +57,56 @@ struct SidecarConfig {
     relay_url: String,
     #[serde(default)]
     invite_code: String,
+    #[serde(default)]
+    direct_only: bool,
     #[serde(default = "default_true_flag")]
     enable_lan_mdns: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarP2pConfig {
+    workspace_passphrase: String,
+    rendezvous_url: String,
+    relay_url: String,
+    invite_code: String,
+    direct_only: bool,
+    enable_lan_mdns: bool,
+    trust_token: String,
+}
+
+impl SidecarP2pConfig {
+    fn from_sidecar_config(cfg: &SidecarConfig) -> Self {
+        Self {
+            workspace_passphrase: cfg.workspace_passphrase.trim().to_string(),
+            rendezvous_url: cfg.rendezvous_url.trim().to_string(),
+            relay_url: cfg.relay_url.trim().to_string(),
+            invite_code: cfg.invite_code.trim().to_string(),
+            direct_only: cfg.direct_only,
+            enable_lan_mdns: cfg.enable_lan_mdns,
+            trust_token: cfg.trust_token.clone(),
+        }
+    }
+
+    fn effective_relay_url(&self) -> Option<String> {
+        if self.direct_only {
+            return None;
+        }
+        let trimmed = self.relay_url.trim();
+        if trimmed.is_empty() {
+            Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.to_string())
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    fn effective_rendezvous_url(&self) -> String {
+        let trimmed = self.rendezvous_url.trim();
+        if trimmed.is_empty() {
+            fastdesk_proto::DEFAULT_PUBLIC_RENDEZVOUS_URL.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
 }
 
 fn default_engine_web_url() -> String {
@@ -88,10 +136,12 @@ struct PreviewResp {
 
 struct SharedState {
     cfg: SidecarConfig,
+    cfg_path: PathBuf,
     http: reqwest::Client,
     engine_managed: bool,
     host_paused: Arc<AtomicBool>,
     host_ctrl_tx: tokio::sync::watch::Sender<bool>,
+    p2p_cfg_tx: tokio::sync::watch::Sender<SidecarP2pConfig>,
     #[cfg(target_os = "windows")]
     engine_child_pid: Arc<Mutex<Option<u32>>>,
     engine_cookie: tokio::sync::Mutex<Option<String>>,
@@ -272,47 +322,6 @@ mod embedded_engine {
         let conf_dir = PathBuf::from(&pd).join("FastDesk").join("engine-config");
         let cred_dir = conf_dir.join("credentials");
         fs::create_dir_all(&cred_dir).map_err(|e| format!("create engine-config dir: {e}"))?;
-
-        // Also auto-sync workspace P2P fields from interactive console user's workspace.json
-        // when FastDeskService runs under LocalSystem with an incomplete ProgramData\sidecar.json.
-        if cfg.workspace_passphrase.trim().is_empty() {
-            if let Some(user) = local_username().filter(|u| !u.is_empty()) {
-                let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-                let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
-                let ws_path = PathBuf::from(root)
-                    .join("Users")
-                    .join(&user)
-                    .join("AppData")
-                    .join("Roaming")
-                    .join("FastDesk")
-                    .join("workspace.json");
-                if let Ok(raw_ws) = fs::read_to_string(&ws_path) {
-                    if let Ok(ws) = serde_json::from_str::<Value>(raw_ws.trim_start_matches('\u{feff}')) {
-                        let pass = ws.get("passphrase").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        if !pass.is_empty() {
-                            cfg.workspace_passphrase = pass.to_string();
-                            cfg.rendezvous_url = ws.get("rendezvous_url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                            cfg.relay_url = ws.get("relay_url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                            cfg.invite_code = ws.get("invite_code").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                            if let Ok(raw_sc) = fs::read_to_string(cfg_path) {
-                                if let Ok(mut sc) = serde_json::from_str::<Value>(raw_sc.trim_start_matches('\u{feff}')) {
-                                    if let Some(obj) = sc.as_object_mut() {
-                                        obj.insert("workspace_passphrase".into(), Value::String(cfg.workspace_passphrase.clone()));
-                                        obj.insert("rendezvous_url".into(), Value::String(cfg.rendezvous_url.clone()));
-                                        obj.insert("relay_url".into(), Value::String(cfg.relay_url.clone()));
-                                        obj.insert("invite_code".into(), Value::String(cfg.invite_code.clone()));
-                                        if let Ok(pretty) = serde_json::to_string_pretty(&sc) {
-                                            let _ = fs::write(cfg_path, pretty);
-                                        }
-                                    }
-                                }
-                            }
-                            println!("Synced workspace P2P config from {}", ws_path.display());
-                        }
-                    }
-                }
-            }
-        }
 
         if cfg.engine_pass.trim().is_empty() {
             let generated = gen_hex_secret(16);
@@ -794,6 +803,202 @@ async fn host_resume(
     st.host_paused.store(false, Ordering::SeqCst);
     let _ = st.host_ctrl_tx.send(true);
     Ok(Json(json!({ "ok": true, "host_paused": false })))
+}
+
+#[derive(Deserialize)]
+struct UpdateP2pConfigReq {
+    #[serde(default)]
+    workspace_passphrase: Option<String>,
+    #[serde(default)]
+    relay_url: String,
+    #[serde(default)]
+    rendezvous_url: String,
+    #[serde(default)]
+    invite_code: String,
+    #[serde(default)]
+    direct_only: bool,
+    #[serde(default)]
+    enable_lan_mdns: Option<bool>,
+}
+
+fn validate_optional_http_url(
+    label: &str,
+    raw: &str,
+    allow_comma_list: bool,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let items: Vec<&str> = if allow_comma_list {
+        trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        vec![trimmed]
+    };
+    if items.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("无效的{label}: {trimmed}") })),
+        ));
+    }
+    for item in items {
+        let lower = item.to_ascii_lowercase();
+        if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+            || reqwest::Url::parse(item).is_err()
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("无效的{label}（需为合法 http(s):// URL）: {item}") })),
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
+    if cfg_path.as_os_str().is_empty() {
+        return;
+    }
+    let Ok(raw_sc) = fs::read_to_string(cfg_path) else {
+        return;
+    };
+    let Ok(mut sc) = serde_json::from_str::<Value>(raw_sc.trim_start_matches('\u{feff}')) else {
+        return;
+    };
+    let Some(obj) = sc.as_object_mut() else {
+        return;
+    };
+    obj.insert(
+        "workspace_passphrase".into(),
+        Value::String(next.workspace_passphrase.clone()),
+    );
+    obj.insert("relay_url".into(), Value::String(next.relay_url.clone()));
+    obj.insert(
+        "rendezvous_url".into(),
+        Value::String(next.rendezvous_url.clone()),
+    );
+    obj.insert("invite_code".into(), Value::String(next.invite_code.clone()));
+    obj.insert("direct_only".into(), Value::Bool(next.direct_only));
+    obj.insert("enable_lan_mdns".into(), Value::Bool(next.enable_lan_mdns));
+    if let Ok(pretty) = serde_json::to_string_pretty(&sc) {
+        let _ = fs::write(cfg_path, pretty);
+    }
+}
+
+fn sync_p2p_fields_from_workspace_json(
+    cfg: &mut SidecarConfig,
+    cfg_path: &Path,
+    ws_path: &Path,
+) -> bool {
+    let Ok(raw_ws) = fs::read_to_string(ws_path) else {
+        return false;
+    };
+    let Ok(ws) = serde_json::from_str::<Value>(raw_ws.trim_start_matches('\u{feff}')) else {
+        return false;
+    };
+    let pass = ws
+        .get("passphrase")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if pass.is_empty() {
+        return false;
+    }
+    let next_rv = ws
+        .get("rendezvous_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let next_relay = ws
+        .get("relay_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let next_invite = ws
+        .get("invite_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let next_direct_only = ws
+        .get("direct_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(cfg.direct_only);
+    let next_lan_mdns = ws
+        .get("enable_lan_mdns")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(cfg.enable_lan_mdns);
+
+    let changed = cfg.workspace_passphrase != pass
+        || cfg.rendezvous_url != next_rv
+        || cfg.relay_url != next_relay
+        || cfg.invite_code != next_invite
+        || cfg.direct_only != next_direct_only
+        || cfg.enable_lan_mdns != next_lan_mdns;
+    if !changed {
+        return false;
+    }
+    cfg.workspace_passphrase = pass.to_string();
+    cfg.rendezvous_url = next_rv;
+    cfg.relay_url = next_relay;
+    cfg.invite_code = next_invite;
+    cfg.direct_only = next_direct_only;
+    cfg.enable_lan_mdns = next_lan_mdns;
+    let p2p_snap = SidecarP2pConfig::from_sidecar_config(cfg);
+    persist_p2p_fields_to_json(cfg_path, &p2p_snap);
+    true
+}
+
+async fn update_p2p_config(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(st): State<Arc<SharedState>>,
+    Json(req): Json<UpdateP2pConfigReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers)?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    let relay_url = validate_optional_http_url("中继地址", &req.relay_url, true)?;
+    let rendezvous_url = validate_optional_http_url("信令地址", &req.rendezvous_url, false)?;
+
+    let prev = st.p2p_cfg_tx.borrow().clone();
+    let next_pass = req
+        .workspace_passphrase
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| prev.workspace_passphrase.clone());
+    let next = SidecarP2pConfig {
+        workspace_passphrase: next_pass,
+        rendezvous_url,
+        relay_url,
+        invite_code: req.invite_code.trim().to_string(),
+        direct_only: req.direct_only,
+        enable_lan_mdns: req.enable_lan_mdns.unwrap_or(prev.enable_lan_mdns),
+        trust_token: prev.trust_token.clone(),
+    };
+    persist_p2p_fields_to_json(&st.cfg_path, &next);
+    let changed = st.p2p_cfg_tx.send_if_modified(|cur| {
+        if *cur != next {
+            *cur = next.clone();
+            true
+        } else {
+            false
+        }
+    });
+    Ok(Json(json!({
+        "ok": true,
+        "reloaded": changed,
+        "direct_only": next.direct_only,
+        "effective_relay_url": next.effective_relay_url(),
+        "effective_rendezvous_url": next.effective_rendezvous_url(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3327,6 +3532,7 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
+        .route("/v1/p2p-config", post(update_p2p_config))
         .route("/v1/auto-pair", post(auto_pair))
         .route("/v1/grant-full-perm", post(grant_full_perm))
         .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
@@ -3402,6 +3608,22 @@ async fn async_main() {
     if cfg.trust_token.trim().len() < 16 {
         eprintln!("Refusing to start FastDesk Sidecar: trust_token must be at least 16 characters");
         std::process::exit(1);
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(user) = local_username().filter(|u| !u.is_empty()) {
+        let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
+        let ws_path = PathBuf::from(root)
+            .join("Users")
+            .join(&user)
+            .join("AppData")
+            .join("Roaming")
+            .join("FastDesk")
+            .join("workspace.json");
+        if sync_p2p_fields_from_workspace_json(&mut cfg, &path, &ws_path) {
+            println!("Synced workspace P2P config from {}", ws_path.display());
+        }
     }
 
     let listen_addr: SocketAddr = cfg.listen.parse().expect("invalid listen address");
@@ -3525,13 +3747,16 @@ async fn async_main() {
     #[cfg(not(target_os = "windows"))]
     let engine_managed = false;
 
-    let cfg_p2p = cfg.clone();
+    let init_p2p_cfg = SidecarP2pConfig::from_sidecar_config(&cfg);
+    let (p2p_cfg_tx, p2p_cfg_rx) = tokio::sync::watch::channel(init_p2p_cfg);
     let state = Arc::new(SharedState {
         cfg,
+        cfg_path: path.clone(),
         http,
         engine_managed,
         host_paused: Arc::clone(&host_paused),
         host_ctrl_tx,
+        p2p_cfg_tx,
         #[cfg(target_os = "windows")]
         engine_child_pid,
         engine_cookie: tokio::sync::Mutex::new(None),
@@ -3548,14 +3773,12 @@ async fn async_main() {
         win_host,
     });
 
-    if !cfg_p2p.workspace_passphrase.trim().is_empty() {
-        tokio::spawn(run_sidecar_zk_p2p(
-            cfg_p2p,
-            listen_addr.port(),
-            Arc::clone(&host_paused),
-            host_ctrl_rx,
-        ));
-    }
+    tokio::spawn(run_sidecar_zk_p2p(
+        listen_addr.port(),
+        Arc::clone(&host_paused),
+        host_ctrl_rx,
+        p2p_cfg_rx,
+    ));
 
     let app = build_router(state);
 
@@ -3569,241 +3792,279 @@ async fn async_main() {
 }
 
 async fn run_sidecar_zk_p2p(
-    cfg: SidecarConfig,
     sidecar_port: u16,
     host_paused: Arc<AtomicBool>,
     mut host_ctrl_rx: tokio::sync::watch::Receiver<bool>,
+    mut p2p_cfg_rx: tokio::sync::watch::Receiver<SidecarP2pConfig>,
 ) {
-    let Ok(keys) = derive_workspace_keys(&cfg.workspace_passphrase) else {
-        eprintln!("Sidecar P2P skipped: invalid workspace_passphrase");
-        return;
-    };
-    let relay_opt = if cfg.relay_url.trim().is_empty() {
-        None
-    } else {
-        Some(cfg.relay_url.trim().to_string())
-    };
-    #[cfg(target_os = "windows")]
-    let sidecar_key_path = {
-        let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
-        Some(PathBuf::from(pd).join("FastDesk").join("p2p_identity.key"))
-    };
-    #[cfg(not(target_os = "windows"))]
-    let sidecar_key_path: Option<PathBuf> = None;
+    loop {
+        let cfg = p2p_cfg_rx.borrow_and_update().clone();
+        let Ok(keys) = derive_workspace_keys(&cfg.workspace_passphrase) else {
+            if !cfg.workspace_passphrase.trim().is_empty() {
+                eprintln!("Sidecar P2P waiting: invalid workspace_passphrase");
+            }
+            if p2p_cfg_rx.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
 
-    let node = match P2pNode::bind(NodeOptions {
-        relay_url: relay_opt.clone(),
-        invite_code: if cfg.invite_code.trim().is_empty() {
-            None
-        } else {
-            Some(cfg.invite_code.trim().to_string())
-        },
-        direct_only: false,
-        insecure_relay_tls: false,
-        key_path: sidecar_key_path,
-        ephemeral_key: false,
-    })
-    .await
-    {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("Sidecar P2P bind failed: {e}");
-            return;
-        }
-    };
+        let relay_opt = cfg.effective_relay_url();
+        let rv_url = cfg.effective_rendezvous_url();
+        #[cfg(target_os = "windows")]
+        let sidecar_key_path = {
+            let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+            Some(PathBuf::from(pd).join("FastDesk").join("p2p_identity.key"))
+        };
+        #[cfg(not(target_os = "windows"))]
+        let sidecar_key_path: Option<PathBuf> = None;
 
-    let (media_ready, media_engine, active_media_port) =
-        tokio::task::spawn_blocking(detect_local_media_backend)
-            .await
-            .unwrap_or((false, "none", NATIVE_HOST_PORT));
-
-    let host_name = local_hostname();
-    let ep_id = node.endpoint_id().to_string();
-
-    // Attach native FastDesk Core v1 single-QUIC server on the exact same iroh::Endpoint (`fastdesk-core/1`),
-    // coexisting alongside legacy headless `fastdesk-engine.exe` (`fastdesk/tunnel/1`).
-    #[cfg(target_os = "windows")]
-    let core_server = {
-        let hn = host_name.clone();
-        let backend = tokio::task::spawn_blocking(move || {
-            Arc::new(fastdesk_host_win::WinCoreBackend::new(hn))
+        let node = match P2pNode::bind(NodeOptions {
+            relay_url: relay_opt.clone(),
+            invite_code: if cfg.invite_code.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.invite_code.clone())
+            },
+            direct_only: cfg.direct_only,
+            insecure_relay_tls: false,
+            key_path: sidecar_key_path,
+            ephemeral_key: false,
         })
         .await
-        .ok();
-        backend.map(|b| {
+        {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Sidecar P2P bind failed: {e}");
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    res = p2p_cfg_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+
+        let (media_ready, media_engine, active_media_port) =
+            tokio::task::spawn_blocking(detect_local_media_backend)
+                .await
+                .unwrap_or((false, "none", NATIVE_HOST_PORT));
+
+        let host_name = local_hostname();
+        let ep_id = node.endpoint_id().to_string();
+
+        #[cfg(target_os = "windows")]
+        let core_server = {
+            let hn = host_name.clone();
+            let backend = tokio::task::spawn_blocking(move || {
+                Arc::new(fastdesk_host_win::WinCoreBackend::new(hn))
+            })
+            .await
+            .ok();
+            backend.map(|b| {
+                let srv = fastdesk_core_proto::session::CoreHostServer::new(
+                    b,
+                    fastdesk_core_proto::session::CoreHostConfig {
+                        auth_key: keys.auth_key,
+                        allowed_clients: None,
+                    },
+                );
+                srv.set_enabled(!host_paused.load(Ordering::Relaxed));
+                srv
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let core_server = {
+            let hn = host_name.clone();
+            let backend = Arc::new(fastdesk_host_mac::MacCoreBackend::new(hn));
             let srv = fastdesk_core_proto::session::CoreHostServer::new(
-                b,
+                backend,
                 fastdesk_core_proto::session::CoreHostConfig {
                     auth_key: keys.auth_key,
                     allowed_clients: None,
                 },
             );
             srv.set_enabled(!host_paused.load(Ordering::Relaxed));
-            srv
-        })
-    };
-    #[cfg(target_os = "macos")]
-    let core_server = {
-        let hn = host_name.clone();
-        let backend = Arc::new(fastdesk_host_mac::MacCoreBackend::new(hn));
-        let srv = fastdesk_core_proto::session::CoreHostServer::new(
-            backend,
-            fastdesk_core_proto::session::CoreHostConfig {
-                auth_key: keys.auth_key,
-                allowed_clients: None,
-            },
+            Some(srv)
+        };
+
+        let core_dispatcher: Arc<Mutex<Option<CoreConnDispatcher>>> = {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                let disp = core_server.as_ref().map(|srv| {
+                    let s = Arc::clone(srv);
+                    Arc::new(
+                        move |conn: fastdesk_p2p::iroh::endpoint::Connection, local_ep: [u8; 32]| {
+                            let s2 = Arc::clone(&s);
+                            tokio::spawn(async move {
+                                s2.handle_connection(conn, local_ep).await;
+                            });
+                        },
+                    ) as CoreConnDispatcher
+                });
+                Arc::new(Mutex::new(disp))
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            {
+                Arc::new(Mutex::new(None))
+            }
+        };
+
+        let host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
+            keys.auth_key,
+            active_media_port,
+            sidecar_port,
+            Some(cfg.trust_token.clone()),
         );
-        srv.set_enabled(!host_paused.load(Ordering::Relaxed));
-        Some(srv)
-    };
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+        let punch_ctx: Arc<Mutex<Option<PunchContext>>> =
+            Arc::new(Mutex::new(node.punch_context(keys.auth_key, None)));
+        let active_conns: Arc<Mutex<Vec<fastdesk_p2p::iroh::endpoint::Connection>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let acceptor = spawn_host_acceptor_full(
+            node.endpoint.clone(),
+            Arc::clone(&slot),
+            Arc::clone(&active_conns),
+            Arc::clone(&core_dispatcher),
+            Arc::clone(&punch_ctx),
+        );
+        let make_ann = |ready: bool,
+                        engine: &str,
+                        mport: u16,
+                        addrs: Vec<String>,
+                        mac_addrs: Vec<String>| DeviceAnnouncement {
+            device_id: ep_id.clone(),
+            hostname: host_name.clone(),
+            os: if cfg!(target_os = "windows") {
+                OsKind::Windows
+            } else if cfg!(target_os = "macos") {
+                OsKind::MacOS
+            } else {
+                OsKind::Linux
+            },
+            endpoint_id: ep_id.clone(),
+            direct_addrs: addrs,
+            relay_url: relay_opt.clone(),
+            media_port: mport,
+            sidecar_port,
+            codec_summary: if ready {
+                format!("HEVC 10-bit 4:4:4 · {engine}")
+            } else {
+                "未检测到媒体服务（仅文件/剪贴板）".into()
+            },
+            media_ready: Some(ready),
+            media_engine: engine.to_string(),
+            ssh_user: local_username(),
+            mac_addrs,
+            updated_at: 0,
+        };
 
-    let core_dispatcher: Arc<Mutex<Option<CoreConnDispatcher>>> = {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            let disp = core_server.as_ref().map(|srv| {
-                let s = Arc::clone(srv);
-                Arc::new(move |conn: fastdesk_p2p::iroh::endpoint::Connection, local_ep: [u8; 32]| {
-                    let s2 = Arc::clone(&s);
-                    tokio::spawn(async move {
-                        s2.handle_connection(conn, local_ep).await;
-                    });
-                }) as CoreConnDispatcher
-            });
-            Arc::new(Mutex::new(disp))
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            Arc::new(Mutex::new(None))
-        }
-    };
-
-    let host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
-        keys.auth_key,
-        active_media_port,
-        sidecar_port,
-        Some(cfg.trust_token.clone()),
-    );
-    let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
-    let punch_ctx: Arc<Mutex<Option<PunchContext>>> =
-        Arc::new(Mutex::new(node.punch_context(keys.auth_key, None)));
-    let active_conns: Arc<Mutex<Vec<fastdesk_p2p::iroh::endpoint::Connection>>> =
-        Arc::new(Mutex::new(Vec::new()));
-    let _acceptor = spawn_host_acceptor_full(
-        node.endpoint.clone(),
-        Arc::clone(&slot),
-        Arc::clone(&active_conns),
-        Arc::clone(&core_dispatcher),
-        Arc::clone(&punch_ctx),
-    );
-    let make_ann = |ready: bool, engine: &str, mport: u16, addrs: Vec<String>, mac_addrs: Vec<String>| DeviceAnnouncement {
-        device_id: ep_id.clone(),
-        hostname: host_name.clone(),
-        os: if cfg!(target_os = "windows") {
-            OsKind::Windows
-        } else if cfg!(target_os = "macos") {
-            OsKind::MacOS
+        let initial_macs =
+            tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+                .await
+                .unwrap_or_default();
+        let ann = make_ann(
+            media_ready,
+            media_engine,
+            active_media_port,
+            node.direct_addrs(),
+            initial_macs,
+        );
+        let mut beacon = if cfg.enable_lan_mdns {
+            LanBeacon::start(&keys, Some(&ann)).ok()
         } else {
-            OsKind::Linux
-        },
-        endpoint_id: ep_id.clone(),
-        direct_addrs: addrs,
-        relay_url: relay_opt.clone(),
-        media_port: mport,
-        sidecar_port,
-        codec_summary: if ready {
-            format!("HEVC 10-bit 4:4:4 · {engine}")
-        } else {
-            "未检测到媒体服务（仅文件/剪贴板）".into()
-        },
-        media_ready: Some(ready),
-        media_engine: engine.to_string(),
-        ssh_user: local_username(),
-        mac_addrs,
-        updated_at: 0,
-    };
+            None
+        };
+        let mut last_state = (media_ready, active_media_port);
 
-    let initial_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
-        .await
-        .unwrap_or_default();
-    let ann = make_ann(
-        media_ready,
-        media_engine,
-        active_media_port,
-        node.direct_addrs(),
-        initial_macs,
-    );
-    let mut beacon = if cfg.enable_lan_mdns {
-        LanBeacon::start(&keys, Some(&ann)).ok()
-    } else {
-        None
-    };
-    let mut last_state = (media_ready, active_media_port);
-
-    let mut was_paused = false;
-    println!("FastDesk Sidecar ZK-P2P active: endpoint={ep_id} media_ready={media_ready} ({media_engine}:{active_media_port})");
-    loop {
-        if host_paused.load(Ordering::Relaxed) {
-            if !was_paused {
-                was_paused = true;
-                *slot.lock().await = None;
-                *punch_ctx.lock().unwrap() = None;
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                if let Some(ref srv) = core_server {
-                    srv.set_enabled(false);
-                    srv.stop_active_session().await;
+        let mut was_paused = false;
+        let mut should_exit = false;
+        println!(
+            "FastDesk Sidecar ZK-P2P active: endpoint={ep_id} relay={:?} rv={rv_url} media_ready={media_ready} ({media_engine}:{active_media_port})",
+            relay_opt
+        );
+        loop {
+            if host_paused.load(Ordering::Relaxed) {
+                if !was_paused {
+                    was_paused = true;
+                    *slot.lock().await = None;
+                    *punch_ctx.lock().unwrap() = None;
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    if let Some(ref srv) = core_server {
+                        srv.set_enabled(false);
+                        srv.stop_active_session().await;
+                    }
+                    if let Ok(mut g) = active_conns.lock() {
+                        for c in g.drain(..) {
+                            c.close(1u32.into(), b"host_paused");
+                        }
+                    }
+                    drop(beacon.take());
+                    println!("FastDesk Sidecar ZK-P2P paused (host stopped)");
                 }
-                if let Ok(mut g) = active_conns.lock() {
-                    for c in g.drain(..) {
-                        c.close(1u32.into(), b"host_paused");
+                tokio::select! {
+                    res = host_ctrl_rx.changed() => {
+                        if res.is_err() {
+                            should_exit = true;
+                            break;
+                        }
+                    }
+                    res = p2p_cfg_rx.changed() => {
+                        if res.is_err() {
+                            should_exit = true;
+                        }
+                        break;
                     }
                 }
-                drop(beacon.take());
-                println!("FastDesk Sidecar ZK-P2P paused (host stopped)");
+                continue;
             }
-            if host_ctrl_rx.changed().await.is_err() {
-                break;
-            }
-            continue;
-        }
-        let resumed_now = was_paused;
-        was_paused = false;
+            let resumed_now = was_paused;
+            was_paused = false;
 
-        let (cur_ready, cur_engine, cur_port) =
-            tokio::task::spawn_blocking(detect_local_media_backend)
-                .await
-                .unwrap_or((false, "none", NATIVE_HOST_PORT));
-        let cur_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
-            .await
-            .unwrap_or_default();
-        let latest = make_ann(cur_ready, cur_engine, cur_port, node.direct_addrs(), cur_macs);
+            let (cur_ready, cur_engine, cur_port) =
+                tokio::task::spawn_blocking(detect_local_media_backend)
+                    .await
+                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
+            let cur_macs =
+                tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+                    .await
+                    .unwrap_or_default();
+            let latest = make_ann(
+                cur_ready,
+                cur_engine,
+                cur_port,
+                node.direct_addrs(),
+                cur_macs,
+            );
 
-        if resumed_now || (cur_ready, cur_port) != last_state {
-            last_state = (cur_ready, cur_port);
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            if resumed_now {
-                if let Some(ref srv) = core_server {
-                    srv.set_enabled(true);
+            if resumed_now || (cur_ready, cur_port) != last_state {
+                last_state = (cur_ready, cur_port);
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                if resumed_now {
+                    if let Some(ref srv) = core_server {
+                        srv.set_enabled(true);
+                    }
+                }
+                *punch_ctx.lock().unwrap() = node.punch_context(keys.auth_key, None);
+                *slot.lock().await = Some(HostTunnelConfig::for_native_host_and_sidecar(
+                    keys.auth_key,
+                    cur_port,
+                    sidecar_port,
+                    Some(cfg.trust_token.clone()),
+                ));
+                if cfg.enable_lan_mdns {
+                    drop(beacon.take());
+                    beacon = LanBeacon::start(&keys, Some(&latest)).ok();
                 }
             }
-            *punch_ctx.lock().unwrap() = node.punch_context(keys.auth_key, None);
-            *slot.lock().await = Some(HostTunnelConfig::for_native_host_and_sidecar(
-                keys.auth_key,
-                cur_port,
-                sidecar_port,
-                Some(cfg.trust_token.clone()),
-            ));
-            if cfg.enable_lan_mdns {
-                // Drop old beacon FIRST so its mDNS goodbye packet precedes the new registration!
-                drop(beacon.take());
-                beacon = LanBeacon::start(&keys, Some(&latest)).ok();
-            }
-        }
-        let _ = &beacon;
+            let _ = &beacon;
 
-        if !cfg.rendezvous_url.trim().is_empty() {
             if let Err(e) = announce_self_via(
                 node.bypass_proxy_url(),
-                &cfg.rendezvous_url,
+                &rv_url,
                 &cfg.invite_code,
                 &keys,
                 &latest,
@@ -3813,10 +4074,40 @@ async fn run_sidecar_zk_p2p(
             {
                 eprintln!("Sidecar announce error: {e}");
             }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                res = host_ctrl_rx.changed() => {
+                    if res.is_err() {
+                        should_exit = true;
+                        break;
+                    }
+                }
+                res = p2p_cfg_rx.changed() => {
+                    if res.is_err() {
+                        should_exit = true;
+                    }
+                    break;
+                }
+            }
         }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(20)) => {}
-            _ = host_ctrl_rx.changed() => {}
+
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Some(ref srv) = core_server {
+            srv.set_enabled(false);
+            srv.stop_active_session().await;
+        }
+        *slot.lock().await = None;
+        *punch_ctx.lock().unwrap() = None;
+        if let Ok(mut g) = active_conns.lock() {
+            for c in g.drain(..) {
+                c.close(1u32.into(), b"p2p_config_reloaded");
+            }
+        }
+        drop(beacon.take());
+        acceptor.abort();
+        node.endpoint.close().await;
+        if should_exit {
+            return;
         }
     }
 }
@@ -3847,24 +4138,34 @@ mod tests {
     }
 
     fn test_shared_state(token: &str) -> Arc<SharedState> {
+        test_shared_state_with_path(token, PathBuf::new())
+    }
+
+    fn test_shared_state_with_path(token: &str, cfg_path: PathBuf) -> Arc<SharedState> {
         let (tx, _rx) = tokio::sync::watch::channel(true);
+        let cfg = SidecarConfig {
+            listen: "127.0.0.1:0".into(),
+            trust_token: token.into(),
+            engine_web_url: default_engine_web_url(),
+            engine_user: default_engine_user(),
+            engine_pass: String::new(),
+            workspace_passphrase: String::new(),
+            rendezvous_url: String::new(),
+            relay_url: String::new(),
+            invite_code: String::new(),
+            direct_only: false,
+            enable_lan_mdns: false,
+        };
+        let (p2p_cfg_tx, _p2p_rx) =
+            tokio::sync::watch::channel(SidecarP2pConfig::from_sidecar_config(&cfg));
         Arc::new(SharedState {
-            cfg: SidecarConfig {
-                listen: "127.0.0.1:0".into(),
-                trust_token: token.into(),
-                engine_web_url: default_engine_web_url(),
-                engine_user: default_engine_user(),
-                engine_pass: String::new(),
-                workspace_passphrase: String::new(),
-                rendezvous_url: String::new(),
-                relay_url: String::new(),
-                invite_code: String::new(),
-                enable_lan_mdns: false,
-            },
+            cfg,
+            cfg_path,
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             engine_managed: false,
             host_paused: Arc::new(AtomicBool::new(false)),
             host_ctrl_tx: tx,
+            p2p_cfg_tx,
             #[cfg(target_os = "windows")]
             engine_child_pid: Arc::new(Mutex::new(None)),
             engine_cookie: tokio::sync::Mutex::new(None),
@@ -4315,5 +4616,212 @@ mod tests {
         assert_eq!(ok_status["running"], false);
 
         server_task.abort();
+    }
+
+    #[test]
+    fn sidecar_p2p_defaults_and_workspace_json_resync() {
+        let mut cfg = SidecarConfig {
+            listen: "127.0.0.1:27995".into(),
+            trust_token: "test-trust-token-0123456789abcdef".into(),
+            engine_web_url: default_engine_web_url(),
+            engine_user: default_engine_user(),
+            engine_pass: String::new(),
+            workspace_passphrase: "old-passphrase-value".into(),
+            rendezvous_url: "http://52.220.1.233:3341".into(),
+            relay_url: "http://52.220.1.233:3340".into(),
+            invite_code: "old-inv".into(),
+            direct_only: false,
+            enable_lan_mdns: true,
+        };
+        let p2p_custom = SidecarP2pConfig::from_sidecar_config(&cfg);
+        assert_eq!(
+            p2p_custom.effective_relay_url().as_deref(),
+            Some("http://52.220.1.233:3340")
+        );
+        assert_eq!(
+            p2p_custom.effective_rendezvous_url(),
+            "http://52.220.1.233:3341"
+        );
+
+        let dir = std::env::temp_dir().join(format!("fastdesk-sc-sync-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let sc_path = dir.join("sidecar.json");
+        let ws_path = dir.join("workspace.json");
+        fs::write(
+            &sc_path,
+            json!({
+                "listen": "127.0.0.1:27995",
+                "trust_token": "test-trust-token-0123456789abcdef",
+                "workspace_passphrase": "old-passphrase-value",
+                "relay_url": "http://52.220.1.233:3340",
+                "rendezvous_url": "http://52.220.1.233:3341",
+                "invite_code": "old-inv",
+                "media_port": 37989
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &ws_path,
+            json!({
+                "passphrase": "NEW-VALID-WORKSPACE-KEY-2026",
+                "relay_url": "",
+                "rendezvous_url": "",
+                "invite_code": "",
+                "direct_only": false,
+                "enable_lan_mdns": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert!(sync_p2p_fields_from_workspace_json(&mut cfg, &sc_path, &ws_path));
+        assert_eq!(cfg.relay_url, "");
+        assert_eq!(cfg.rendezvous_url, "");
+        let p2p_hk = SidecarP2pConfig::from_sidecar_config(&cfg);
+        assert_eq!(
+            p2p_hk.effective_relay_url().as_deref(),
+            Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL)
+        );
+        assert_eq!(
+            p2p_hk.effective_rendezvous_url(),
+            fastdesk_proto::DEFAULT_PUBLIC_RENDEZVOUS_URL
+        );
+
+        let direct_only_cfg = SidecarP2pConfig {
+            direct_only: true,
+            ..p2p_hk
+        };
+        assert_eq!(direct_only_cfg.effective_relay_url(), None);
+
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(&sc_path).unwrap()).unwrap();
+        assert_eq!(persisted["media_port"], 37989);
+        assert_eq!(persisted["relay_url"], "");
+        assert_eq!(persisted["rendezvous_url"], "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn p2p_config_endpoint_validates_persists_and_notifies_watch() {
+        let dir = std::env::temp_dir().join(format!("fastdesk-sc-api-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let sc_path = dir.join("sidecar.json");
+        let token = "test-trust-token-0123456789abcdef";
+        fs::write(
+            &sc_path,
+            json!({
+                "listen": "127.0.0.1:27995",
+                "trust_token": token,
+                "workspace_passphrase": "EXISTING-SECRET-PASSPHRASE",
+                "relay_url": "http://52.220.1.233:3340",
+                "rendezvous_url": "http://52.220.1.233:3341",
+                "media_port": 37989
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state = test_shared_state_with_path(token, sc_path.clone());
+        let mut rx = state.p2p_cfg_tx.subscribe();
+        state.p2p_cfg_tx.send_replace(SidecarP2pConfig {
+            workspace_passphrase: "EXISTING-SECRET-PASSPHRASE".into(),
+            rendezvous_url: "http://52.220.1.233:3341".into(),
+            relay_url: "http://52.220.1.233:3340".into(),
+            invite_code: String::new(),
+            direct_only: false,
+            enable_lan_mdns: false,
+            trust_token: token.into(),
+        });
+        let _ = rx.borrow_and_update();
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/v1/p2p-config");
+
+        let unauth = client.post(&url).json(&json!({})).send().await.unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let tunneled = client
+            .post(&url)
+            .header("X-FastDesk-Token", token)
+            .header("X-FastDesk-Tunneled", "1")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tunneled.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let invalid_url = client
+            .post(&url)
+            .header("X-FastDesk-Token", token)
+            .json(&json!({
+                "relay_url": "ftp://bad.example.com",
+                "rendezvous_url": ""
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_url.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let resp: Value = client
+            .post(&url)
+            .header("X-FastDesk-Token", token)
+            .json(&json!({
+                "workspace_passphrase": "",
+                "relay_url": "",
+                "rendezvous_url": "",
+                "invite_code": "",
+                "direct_only": false,
+                "enable_lan_mdns": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["reloaded"], true);
+        assert_eq!(
+            resp["effective_relay_url"],
+            fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL
+        );
+        assert_eq!(
+            resp["effective_rendezvous_url"],
+            fastdesk_proto::DEFAULT_PUBLIC_RENDEZVOUS_URL
+        );
+
+        rx.changed().await.unwrap();
+        let updated = rx.borrow().clone();
+        assert_eq!(updated.workspace_passphrase, "EXISTING-SECRET-PASSPHRASE");
+        assert_eq!(
+            updated.effective_relay_url().as_deref(),
+            Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL)
+        );
+        assert!(updated.enable_lan_mdns);
+
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(&sc_path).unwrap()).unwrap();
+        assert_eq!(persisted["media_port"], 37989);
+        assert_eq!(
+            persisted["workspace_passphrase"],
+            "EXISTING-SECRET-PASSPHRASE"
+        );
+        assert_eq!(persisted["relay_url"], "");
+        assert_eq!(persisted["rendezvous_url"], "");
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

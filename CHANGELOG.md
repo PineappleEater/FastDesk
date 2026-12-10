@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.10] - 2026-12-10
+
+### Fixed
+- **Windows `FastDeskService` HK Defaults & Live Config Hot-Reload (`crates/sidecar`)**:
+  - Updated `crates/sidecar/src/main.rs` with `direct_only` support and `SidecarP2pConfig` so blank `relay_url`/`rendezvous_url` default to `https://relay.alex-liang.com` and `https://rv.alex-liang.com`.
+  - Unconditionally synced `workspace.json` P2P fields into `sidecar.json` on Windows service startup and added loopback-only authenticated `POST /v1/p2p-config` live rebinding so `save_workspace_config` updates `FastDeskService` immediately without UAC or restart.
+- **Stale `known_peers` Relay Hint Isolation & Fallback Retry (`crates/p2p`)**:
+  - Added `effective_known_peer_relay_url` to ignore stale custom `known_peers[].relay_url` entries in default-HK workspaces, updated live mDNS merge to refresh `relay_url`, restricted `cached_peers` caching to live discoveries only, and added automatic fallback dial retry onto the workspace's default relay in `prewarm_tunnel_for_peer` and `connect_core_for_peer`.
+- **Desktop Sync, 30s Rendezvous Heartbeat & Unified HK Route Labels (`apps/desktop`)**:
+  - Synced Windows `FastDeskService` on launch and settings save (`sync_local_p2p_config`), cleared stale `known_peers[].relay_url` on relay change, added a 30s background `announce_controller_presence` heartbeat loop, and updated `probe_peer_routes_inner` & `i18n.ts` (`Default Relay (HK)` / `hk-aliyun`).
+
 ## [0.3.9] - 2026-12-10
 
 ### Added

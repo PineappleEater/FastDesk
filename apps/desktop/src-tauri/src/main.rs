@@ -1495,18 +1495,32 @@ async fn save_workspace_config(
     config.ui_zoom = normalize_ui_zoom(config.ui_zoom);
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        let prev_relay = cfg_guard.relay_url.trim().to_string();
+        let next_relay = config.relay_url.trim().to_string();
+        if prev_relay != next_relay {
+            for kp in &mut config.known_peers {
+                let kp_match = kp
+                    .relay_url
+                    .as_deref()
+                    .map(|u| u.trim() == prev_relay)
+                    .unwrap_or(false);
+                if next_relay.is_empty() || kp_match {
+                    kp.relay_url = None;
+                }
+            }
+        }
         // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
         config.peer_unlock_secrets = cfg_guard.peer_unlock_secrets.clone();
         persist_workspace_config(&config)?;
         *cfg_guard = config.clone();
     }
     let sidecar_tok = ensure_local_sidecar(&state);
-    if let Some(ctrl_tok) = sidecar_tok
+    let ctrl_tok_opt = sidecar_tok
         .clone()
-        .or_else(|| local_sidecar_token_for_control(&state))
-    {
+        .or_else(|| local_sidecar_token_for_control(&state));
+    if let Some(ref ctrl_tok) = ctrl_tok_opt {
         let _ = sidecar_client::set_local_host_active(
-            &ctrl_tok,
+            ctrl_tok,
             config.host_mode_enabled,
             !config.host_mode_enabled,
         )
@@ -1514,31 +1528,44 @@ async fn save_workspace_config(
     }
     sync_tray_host_status(&state, config.host_mode_enabled);
 
-    let mut p2p_guard = state.p2p.lock().await;
-    if let Some(rt) = p2p_guard.as_ref() {
-        let prev = rt.cfg.lock().await.clone();
-        if prev.relay_url != config.relay_url
-            || prev.direct_only != config.direct_only
-            || prev.invite_code != config.invite_code
-        {
-            rt.close_all_tunnels().await;
-            rt.close_incoming_host_conns();
-            if let Some(old_rt) = p2p_guard.take() {
-                old_rt.node.endpoint.close().await;
-                drop(old_rt);
+    let active_rt = {
+        let mut p2p_guard = state.p2p.lock().await;
+        if let Some(rt) = p2p_guard.as_ref() {
+            let prev = rt.cfg.lock().await.clone();
+            if prev.relay_url != config.relay_url
+                || prev.rendezvous_url != config.rendezvous_url
+                || prev.direct_only != config.direct_only
+                || prev.invite_code != config.invite_code
+            {
+                rt.close_all_tunnels().await;
+                rt.close_incoming_host_conns();
+                if let Some(old_rt) = p2p_guard.take() {
+                    old_rt.node.endpoint.close().await;
+                    drop(old_rt);
+                }
+                let new_rt = P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?;
+                sync_local_core_host(&state, &new_rt, &config).await;
+                *p2p_guard = Some(new_rt);
+            } else {
+                rt.set_local_sidecar_token(sidecar_tok).await;
+                rt.apply_config(config.clone()).await?;
+                sync_local_core_host(&state, rt, &config).await;
             }
+        } else if !config.passphrase.trim().is_empty() {
             let new_rt = P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?;
             sync_local_core_host(&state, &new_rt, &config).await;
             *p2p_guard = Some(new_rt);
-        } else {
-            rt.set_local_sidecar_token(sidecar_tok).await;
-            rt.apply_config(config.clone()).await?;
-            sync_local_core_host(&state, rt, &config).await;
         }
-    } else if !config.passphrase.trim().is_empty() {
-        let new_rt = P2pRuntime::start_with_sidecar(config.clone(), sidecar_tok).await?;
-        sync_local_core_host(&state, &new_rt, &config).await;
-        *p2p_guard = Some(new_rt);
+        p2p_guard.clone()
+    };
+    if let Some(rt) = active_rt {
+        if config.host_mode_enabled && !config.passphrase.trim().is_empty() {
+            let _ = rt.announce_controller_presence(&config.device_name).await;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(ref ctrl_tok) = ctrl_tok_opt {
+        let _ = sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await;
     }
 
     Ok(redact_workspace_config(config))
@@ -3324,19 +3351,36 @@ async fn probe_peer_routes_inner(
                 direct_addrs: Vec::new(),
             });
         }
+        let relay_label = || {
+            if custom_relay.is_empty() {
+                "默认中继 (香港)".into()
+            } else {
+                "私有中继 (Relay)".into()
+            }
+        };
+        let relay_url_val = || {
+            if custom_relay.is_empty() {
+                Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.to_string())
+            } else {
+                Some(custom_relay.clone())
+            }
+        };
+        let relay_region_val = || {
+            if custom_relay.is_empty() {
+                "hk-aliyun".into()
+            } else {
+                "custom-relay".into()
+            }
+        };
         if let Some((dm, st, b_ep)) = active_bridge_info.clone() {
             if &b_ep == ep && (dm == TunnelDialMode::RelayOnly || st.is_relay) {
                 return Some(RouteCandidate {
                     id: "p2p_relay".into(),
                     kind: RouteKind::P2pRelay,
-                    label: if custom_relay.is_empty() {
-                        "加密中继 (Relay)".into()
-                    } else {
-                        "私有中继 (Relay)".into()
-                    },
+                    label: relay_label(),
                     target: ep.clone(),
                     detail: if custom_relay.is_empty() {
-                        "当前活跃 QUIC 加密中继".into()
+                        "当前活跃 QUIC 加密中继 (香港)".into()
                     } else {
                         format!("经 {custom_relay}")
                     },
@@ -3345,12 +3389,8 @@ async fn probe_peer_routes_inner(
                     rtt_ms: st.rtt_ms,
                     media_port: mport,
                     sidecar_port: sport,
-                    relay_url: if custom_relay.is_empty() {
-                        None
-                    } else {
-                        Some(custom_relay.clone())
-                    },
-                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    relay_url: relay_url_val(),
+                    relay_region: relay_region_val(),
                     direct_addrs: Vec::new(),
                 });
             }
@@ -3360,14 +3400,10 @@ async fn probe_peer_routes_inner(
                 return Some(RouteCandidate {
                     id: "p2p_relay".into(),
                     kind: RouteKind::P2pRelay,
-                    label: if custom_relay.is_empty() {
-                        "加密中继 (Relay)".into()
-                    } else {
-                        "私有中继 (Relay)".into()
-                    },
+                    label: relay_label(),
                     target: ep.clone(),
                     detail: if custom_relay.is_empty() {
-                        "当前活跃 Core QUIC 加密中继".into()
+                        "当前活跃 Core QUIC 加密中继 (香港)".into()
                     } else {
                         format!("经 {custom_relay}")
                     },
@@ -3376,12 +3412,8 @@ async fn probe_peer_routes_inner(
                     rtt_ms: st.rtt_ms,
                     media_port: mport,
                     sidecar_port: sport,
-                    relay_url: if custom_relay.is_empty() {
-                        None
-                    } else {
-                        Some(custom_relay.clone())
-                    },
-                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    relay_url: relay_url_val(),
+                    relay_region: relay_region_val(),
                     direct_addrs: Vec::new(),
                 });
             }
@@ -3399,14 +3431,10 @@ async fn probe_peer_routes_inner(
                     return Some(RouteCandidate {
                         id: "p2p_relay".into(),
                         kind: RouteKind::P2pRelay,
-                        label: if custom_relay.is_empty() {
-                            "加密中继 (Relay)".into()
-                        } else {
-                            "私有中继 (Relay)".into()
-                        },
+                        label: relay_label(),
                         target: ep.clone(),
                         detail: if custom_relay.is_empty() {
-                            "QUIC 端到端加密中继可用".into()
+                            "FastDesk 香港默认中继可用（端到端加密）".into()
                         } else {
                             format!("经私有中继 {custom_relay}")
                         },
@@ -3415,12 +3443,8 @@ async fn probe_peer_routes_inner(
                         rtt_ms: st.rtt_ms,
                         media_port: mport,
                         sidecar_port: sport,
-                        relay_url: if custom_relay.is_empty() {
-                            None
-                        } else {
-                            Some(custom_relay.clone())
-                        },
-                        relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                        relay_url: relay_url_val(),
+                        relay_region: relay_region_val(),
                         direct_addrs: Vec::new(),
                     });
                 }
@@ -3434,24 +3458,20 @@ async fn probe_peer_routes_inner(
                 .unwrap_or_else(|| RouteCandidate {
                     id: "p2p_relay".into(),
                     kind: RouteKind::P2pRelay,
-                    label: if custom_relay.is_empty() {
-                        "加密中继 (Relay)".into()
-                    } else {
-                        "私有中继 (Relay)".into()
-                    },
+                    label: relay_label(),
                     target: ep.clone(),
-                    detail: "QUIC 端到端加密中继兜底".into(),
+                    detail: if custom_relay.is_empty() {
+                        "经 FastDesk 香港默认中继兜底".into()
+                    } else {
+                        format!("经自建节点 {custom_relay}")
+                    },
                     link_mode: "relay".into(),
                     available: true,
                     rtt_ms: None,
                     media_port: mport,
                     sidecar_port: sport,
-                    relay_url: if custom_relay.is_empty() {
-                        None
-                    } else {
-                        Some(custom_relay.clone())
-                    },
-                    relay_region: if custom_relay.is_empty() { "iroh-relay".into() } else { "custom-relay".into() },
+                    relay_url: relay_url_val(),
+                    relay_region: relay_region_val(),
                     direct_addrs: Vec::new(),
                 }),
         )
@@ -10534,16 +10554,17 @@ fn main() {
                 spawn_single_instance_listener(app.handle().clone(), listener, tok);
             }
 
-            // 4. Start P2P runtime & sync local host engine active state with host_mode_enabled
+            // 4. Start P2P runtime, sync local host engine/sidecar config & keep rendezvous warm
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = handle.state::<AppState>();
-                let host_enabled = st
-                    .workspace_cfg
-                    .lock()
-                    .map(|c| c.host_mode_enabled)
-                    .unwrap_or(true);
-                let _ = ensure_p2p_runtime(&st).await;
+                let cfg_snap = st.workspace_cfg.lock().unwrap().clone();
+                let host_enabled = cfg_snap.host_mode_enabled;
+                if let Ok(rt) = ensure_p2p_runtime(&st).await {
+                    if host_enabled && !cfg_snap.passphrase.trim().is_empty() {
+                        let _ = rt.announce_controller_presence(&cfg_snap.device_name).await;
+                    }
+                }
                 if let Some(ctrl_tok) = local_sidecar_token_for_control(&st) {
                     let _ = sidecar_client::set_local_host_active(
                         &ctrl_tok,
@@ -10551,6 +10572,22 @@ fn main() {
                         !host_enabled,
                     )
                     .await;
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = sidecar_client::sync_local_p2p_config(&ctrl_tok, &cfg_snap).await;
+                    }
+                }
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    if st.exiting.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let cfg_cur = st.workspace_cfg.lock().unwrap().clone();
+                    if cfg_cur.host_mode_enabled && !cfg_cur.passphrase.trim().is_empty() {
+                        if let Ok(rt) = ensure_p2p_runtime(&st).await {
+                            let _ = rt.announce_controller_presence(&cfg_cur.device_name).await;
+                        }
+                    }
                 }
             });
             Ok(())

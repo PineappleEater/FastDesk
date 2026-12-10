@@ -64,7 +64,7 @@ jobs:
             exit 0
           fi
           VER="${FASTDESK_VERSION#v}"
-          VER="${VER:-0.3.9}"
+          VER="${VER:-0.3.10}"
           ARCH="$(uname -m)"
           DMG_PATH="dist-release/FastDesk_${VER}_${ARCH}.dmg"
           EVERGREEN_DMG="dist-release/FastDesk-macOS-${ARCH}.dmg"
@@ -169,7 +169,7 @@ jobs:
             choco install innosetup -y
           }
           $appVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if (-not $appVer) { $appVer = "0.3.9" }
+          if (-not $appVer) { $appVer = "0.3.10" }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$appVer" installers\windows\FastDesk-Setup.iss
           $exe = Get-ChildItem dist-release\FastDesk-Setup-*-x64.exe | Select-Object -First 1
           if ($exe) {

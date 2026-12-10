@@ -42,6 +42,10 @@ const BACKEND_EXACT_EN: Record<string, string> = {
   "私有中继 (Relay)": "Custom Relay",
   "默认中继 (香港)": "Default Relay (HK)",
   "经 FastDesk 香港默认中继（端到端加密）": "Via FastDesk HK default relay (E2E encrypted)",
+  "当前活跃 QUIC 加密中继 (香港)": "Active QUIC encrypted relay (HK)",
+  "当前活跃 Core QUIC 加密中继 (香港)": "Active Core QUIC encrypted relay (HK)",
+  "FastDesk 香港默认中继可用（端到端加密）": "FastDesk HK default relay available (E2E encrypted)",
+  "经 FastDesk 香港默认中继兜底": "Fallback via FastDesk HK default relay",
   "云端发现": "Cloud Discovery",
   "私有信令": "Private Rendezvous",
   "自动优选": "Auto Best",
@@ -66,6 +70,15 @@ export function localizeBackendText(raw: string, lang: AppLang): string {
   }
   if (trimmed.startsWith("加密中继 (")) {
     return trimmed.replace("加密中继 (", "Encrypted Relay (");
+  }
+  if (trimmed.startsWith("经私有中继 ")) {
+    return trimmed.replace("经私有中继 ", "Via custom relay ");
+  }
+  if (trimmed.startsWith("经自建节点 ")) {
+    return trimmed.replace("经自建节点 ", "Via custom node ");
+  }
+  if (trimmed.startsWith("经 ")) {
+    return trimmed.replace("经 ", "Via ");
   }
   if (trimmed.startsWith("截图")) {
     return trimmed.replace(/^截图\s*·?\s*/, "Screenshot · ");

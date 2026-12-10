@@ -93,6 +93,38 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub async fn sync_local_p2p_config(
+    token: &str,
+    cfg: &fastdesk_proto::WorkspaceConfig,
+) -> bool {
+    if token.trim().is_empty() {
+        return false;
+    }
+    let Ok(client) = build_http(3) else {
+        return false;
+    };
+    let url = sidecar_url("127.0.0.1", 27995, "/v1/p2p-config");
+    let body = json!({
+        "workspace_passphrase": cfg.passphrase,
+        "relay_url": cfg.relay_url,
+        "rendezvous_url": cfg.rendezvous_url,
+        "invite_code": cfg.invite_code,
+        "direct_only": cfg.direct_only,
+        "enable_lan_mdns": cfg.enable_lan_mdns,
+    });
+    match client
+        .post(&url)
+        .header("X-FastDesk-Token", token.trim())
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub async fn local_sidecar_supports_silent_update() -> bool {
     let Some(val) = fetch_sidecar_health("127.0.0.1", 27995).await else {
         return false;

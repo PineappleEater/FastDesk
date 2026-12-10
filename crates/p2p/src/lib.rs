@@ -57,6 +57,23 @@ fn relay_region_from_cfg(cfg: &WorkspaceConfig) -> String {
     }
 }
 
+fn effective_known_peer_relay_url(
+    cfg: &WorkspaceConfig,
+    kp_relay_url: Option<&str>,
+) -> Option<String> {
+    if cfg.direct_only {
+        None
+    } else if !cfg.has_custom_relay() && cfg.invite_code.trim().is_empty() {
+        cfg.effective_relay_url().map(str::to_string)
+    } else {
+        kp_relay_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cfg.effective_relay_url().map(str::to_string))
+    }
+}
+
 /// Shared desktop P2P coordinator managing the persistent `iroh` node, workspace keys,
 /// cached peer tunnels (`TunnelBridge`), persistent LAN mDNS beacon, and optional local host acceptor.
 pub struct P2pRuntime {
@@ -430,11 +447,7 @@ impl P2pRuntime {
                 os: kp.os,
                 endpoint_id: kp.endpoint_id.clone(),
                 direct_addrs: kp.direct_addrs.clone(),
-                relay_url: if cfg.direct_only {
-                    None
-                } else {
-                    kp.relay_url.clone()
-                },
+                relay_url: effective_known_peer_relay_url(&cfg, kp.relay_url.as_deref()),
                 media_port: if matches!(kp.media_port, 0 | 27989 | 47989) {
                     37989
                 } else {
@@ -537,6 +550,7 @@ impl P2pRuntime {
                         if !ann.codec_summary.is_empty() {
                             existing.codec_summary = ann.codec_summary.clone();
                         }
+                        existing.relay_url = ann.relay_url.clone();
                         *label = "局域网直连".into();
                         *live = true;
                     })
@@ -549,7 +563,10 @@ impl P2pRuntime {
             let mut cache = self.cached_peers.lock().await;
             let now = Instant::now();
             cache.retain(|(_, ts)| now.duration_since(*ts) < Duration::from_secs(180));
-            for (ann, _, _) in by_id.values() {
+            for (ann, _, has_live_signal) in by_id.values() {
+                if !*has_live_signal {
+                    continue;
+                }
                 cache.retain(|(old, _)| old.device_id != ann.device_id);
                 cache.push((ann.clone(), now));
             }
@@ -742,14 +759,7 @@ impl P2pRuntime {
             return (addrs, eff_r);
         }
         if let Some(kp) = cfg.known_peers.iter().find(|k| k.endpoint_id == endpoint_id) {
-            let eff_r = if cfg.direct_only {
-                None
-            } else {
-                kp.relay_url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| cfg.effective_relay_url().map(str::to_string))
-            };
+            let eff_r = effective_known_peer_relay_url(&cfg, kp.relay_url.as_deref());
             return (kp.direct_addrs.clone(), eff_r);
         }
         let eff_r = cfg.effective_relay_url().map(str::to_string);
@@ -855,7 +865,7 @@ impl P2pRuntime {
         let cfg = self.cfg.lock().await.clone();
         let keys = derive_workspace_keys(&cfg.passphrase)?;
         let (direct_addrs, relay_url) = self.peer_dial_hints(&ep_clean).await;
-        TunnelBridge::prewarm_connect(
+        let first = TunnelBridge::prewarm_connect(
             &self.node,
             &ep_clean,
             &direct_addrs,
@@ -863,7 +873,24 @@ impl P2pRuntime {
             &keys.auth_key,
             dial_mode,
         )
-        .await
+        .await;
+        if first.is_err() && dial_mode != TunnelDialMode::DirectPreferred {
+            if let Some(ws_relay) = cfg
+                .effective_relay_url()
+                .filter(|u| Some(*u) != relay_url.as_deref())
+            {
+                return TunnelBridge::prewarm_connect(
+                    &self.node,
+                    &ep_clean,
+                    &direct_addrs,
+                    Some(ws_relay),
+                    &keys.auth_key,
+                    dial_mode,
+                )
+                .await;
+            }
+        }
+        first
     }
 
     /// Verify peer liveness via an active 1-RTT Sidecar health probe when reusing a cached
@@ -951,9 +978,25 @@ impl P2pRuntime {
         dial_mode: TunnelDialMode,
     ) -> Result<DialedCoreConnection, String> {
         let (direct_addrs, relay_url) = self.peer_dial_hints(endpoint_id).await;
-        self.node
+        let first = self
+            .node
             .connect_core(endpoint_id, &direct_addrs, relay_url.as_deref(), dial_mode)
-            .await
+            .await;
+        if first.is_err() && dial_mode != TunnelDialMode::DirectPreferred {
+            let ws_relay = {
+                let cfg = self.cfg.lock().await;
+                cfg.effective_relay_url()
+                    .map(str::to_string)
+                    .filter(|u| relay_url.as_deref() != Some(u.as_str()))
+            };
+            if let Some(ws_r) = ws_relay {
+                return self
+                    .node
+                    .connect_core(endpoint_id, &direct_addrs, Some(&ws_r), dial_mode)
+                    .await;
+            }
+        }
+        first
     }
 
     pub async fn install_prewarmed_tunnel(
@@ -1174,5 +1217,121 @@ impl P2pRuntime {
             90,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastdesk_proto::KnownPeer;
+
+    #[test]
+    fn effective_known_peer_relay_ignores_stale_url_on_default_hk() {
+        let default_cfg = WorkspaceConfig::default();
+        assert_eq!(
+            effective_known_peer_relay_url(&default_cfg, Some("http://52.220.1.233:3340"))
+                .as_deref(),
+            Some(DEFAULT_PUBLIC_RELAY_URL)
+        );
+
+        let direct_cfg = WorkspaceConfig {
+            direct_only: true,
+            ..WorkspaceConfig::default()
+        };
+        assert_eq!(
+            effective_known_peer_relay_url(&direct_cfg, Some("http://52.220.1.233:3340")),
+            None
+        );
+
+        let custom_cfg = WorkspaceConfig {
+            relay_url: "https://custom.example.com".into(),
+            ..WorkspaceConfig::default()
+        };
+        assert_eq!(
+            effective_known_peer_relay_url(&custom_cfg, Some("https://peer.example.com"))
+                .as_deref(),
+            Some("https://peer.example.com")
+        );
+        assert_eq!(
+            effective_known_peer_relay_url(&custom_cfg, None).as_deref(),
+            Some("https://custom.example.com")
+        );
+
+        let invited_cfg = WorkspaceConfig {
+            invite_code: "TEAM-2026".into(),
+            ..WorkspaceConfig::default()
+        };
+        assert_eq!(
+            effective_known_peer_relay_url(&invited_cfg, Some("http://52.220.1.233:3340"))
+                .as_deref(),
+            Some("http://52.220.1.233:3340")
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_known_peers_do_not_pollute_live_cache_and_dial_hints_use_hk_default() {
+        let mut cfg = WorkspaceConfig::default();
+        cfg.passphrase = "TEST-P2P-CACHE-ISOLATION-2026".into();
+        cfg.rendezvous_url = "http://127.0.0.1:9".into();
+        cfg.enable_lan_mdns = false;
+        cfg.host_mode_enabled = false;
+        let peer_ep = "75fa290a8dbb5dfb47c5a5c05dc49d3200a21d683d92176f9f876bd2e0d71086";
+        cfg.known_peers.push(KnownPeer {
+            endpoint_id: peer_ep.into(),
+            name: "LAPTOP-0TDEH0M7".into(),
+            os: OsKind::Windows,
+            direct_addrs: vec!["10.0.0.2:37989".into()],
+            relay_url: Some("http://52.220.1.233:3340".into()),
+            media_port: 37989,
+            sidecar_port: 27995,
+            ssh_user: None,
+            mac_addrs: Vec::new(),
+        });
+
+        let node = P2pNode::bind(NodeOptions {
+            direct_only: true,
+            ephemeral_key: true,
+            ..Default::default()
+        })
+        .await
+        .expect("bind ephemeral node");
+        let host_slot = Arc::new(AsyncMutex::new(None));
+        let core_disp = Arc::new(StdMutex::new(None));
+        let punch_ctx = Arc::new(StdMutex::new(None));
+        let active_conns = Arc::new(StdMutex::new(Vec::new()));
+        let accept_task = spawn_host_acceptor_full(
+            node.endpoint.clone(),
+            Arc::clone(&host_slot),
+            Arc::clone(&active_conns),
+            Arc::clone(&core_disp),
+            Arc::clone(&punch_ctx),
+        );
+        let rt = P2pRuntime {
+            node,
+            host_endpoint_id_override: None,
+            cfg: AsyncMutex::new(cfg),
+            host_cfg_slot: host_slot,
+            core_dispatcher: core_disp,
+            punch_ctx,
+            active_host_conns: active_conns,
+            tunnels: AsyncMutex::new(HashMap::new()),
+            prewarm_cache: AsyncMutex::new(HashMap::new()),
+            install_lock: AsyncMutex::new(()),
+            cached_peers: AsyncMutex::new(Vec::new()),
+            lan_beacon: AsyncMutex::new(None),
+            local_sidecar_token: AsyncMutex::new(None),
+            local_media_port: AsyncMutex::new(37989),
+            last_announced_media: AsyncMutex::new((false, 37989)),
+            _accept_task: accept_task,
+        };
+
+        let peers = rt.discover_workspace_peers().await;
+        assert_eq!(peers.len(), 1);
+        assert!(!peers[0].online);
+        assert!(rt.cached_peers.lock().await.is_empty());
+
+        let (addrs, relay) = rt.peer_dial_hints(peer_ep).await;
+        assert_eq!(addrs, vec!["10.0.0.2:37989".to_string()]);
+        assert_eq!(relay.as_deref(), Some(DEFAULT_PUBLIC_RELAY_URL));
     }
 }
