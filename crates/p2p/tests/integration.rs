@@ -879,3 +879,198 @@ async fn verify_live_zero_tailscale_direct_p2p() {
         "Expected Zero-Tailscale Direct P2P (is_relay=false), but both Core and Bridge stayed on Relay"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn verify_live_hk_public_relay_and_rendezvous() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, UdpSocket};
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let pass = format!("LIVE-HK-DEFAULT-{nonce:x}");
+    let keys = derive_workspace_keys(&pass).expect("derive keys");
+    let wrong_keys = derive_workspace_keys("WRONG-LIVE-HK-PASSPHRASE-000").expect("wrong keys");
+
+    let tcp_mock = TcpListener::bind("127.0.0.1:0").await.expect("bind tcp mock");
+    let sidecar_port = tcp_mock.local_addr().unwrap().port();
+    let _tcp_task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = tcp_mock.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let body = String::from_utf8_lossy(&buf[..n]).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let udp_mock = UdpSocket::bind("127.0.0.1:0").await.expect("bind udp mock");
+    let udp_port = udp_mock.local_addr().unwrap().port();
+    let _udp_task = tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        while let Ok((n, src)) = udp_mock.recv_from(&mut buf).await {
+            let mut reply = b"ACK:".to_vec();
+            reply.extend_from_slice(&buf[..n]);
+            let _ = udp_mock.send_to(&reply, src).await;
+        }
+    });
+    let fake_media_port = udp_port.saturating_sub(9);
+
+    let relay_url = fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.to_string();
+    let rv_url = fastdesk_proto::DEFAULT_PUBLIC_RENDEZVOUS_URL.to_string();
+
+    let host = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        direct_only: false,
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind host against HK public relay");
+
+    let client = P2pNode::bind(NodeOptions {
+        relay_url: Some(relay_url.clone()),
+        direct_only: false,
+        ephemeral_key: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind client against HK public relay");
+
+    // Allow iroh home relay TLS/WebSocket connection to settle on both endpoints.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+
+    let mut host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
+        keys.auth_key,
+        fake_media_port,
+        sidecar_port,
+        Some("HK-LIVE-TOK".into()),
+    );
+    host_cfg.allowed_udp_ports.insert(udp_port);
+    let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
+    let _accept = spawn_host_acceptor(host.endpoint.clone(), slot);
+
+    let ann = DeviceAnnouncement {
+        device_id: host.endpoint_id().to_string(),
+        hostname: format!("HK-E2E-Host-{nonce:x}"),
+        os: OsKind::MacOS,
+        endpoint_id: host.endpoint_id().to_string(),
+        direct_addrs: vec![],
+        relay_url: Some(relay_url.clone()),
+        media_port: fake_media_port,
+        sidecar_port,
+        codec_summary: "HEVC".into(),
+        ssh_user: None,
+        mac_addrs: vec![],
+        media_ready: Some(true),
+        media_engine: "FastDesk Native".into(),
+        updated_at: 0,
+    };
+    let t_rv = std::time::Instant::now();
+    announce_self(&rv_url, "", &keys, &ann, 30)
+        .await
+        .expect("announce to HK public rendezvous");
+
+    let wrong_peers = fetch_workspace_peers(&rv_url, "", &wrong_keys)
+        .await
+        .expect("wrong key fetch");
+    assert!(wrong_peers.is_empty(), "wrong workspace key must yield 0 peers");
+
+    let peers = fetch_workspace_peers(&rv_url, "", &keys)
+        .await
+        .expect("fetch from HK public rendezvous");
+    let rv_ms = t_rv.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(peers.len(), 1, "expected 1 decrypted peer from HK rendezvous");
+    assert_eq!(peers[0].endpoint_id, ann.endpoint_id);
+    println!(
+        "[LIVE HK RV] url={} peers={} rtt={rv_ms:.1}ms",
+        rv_url,
+        peers.len()
+    );
+
+    let t_conn = std::time::Instant::now();
+    let bridge = TunnelBridge::connect_with_mode(
+        &client,
+        &ann.endpoint_id,
+        &[],
+        Some(&relay_url),
+        &keys.auth_key,
+        fake_media_port,
+        sidecar_port,
+        TunnelDialMode::RelayOnly,
+    )
+    .await
+    .expect("live HK RelayOnly TunnelBridge connect");
+    let conn_ms = t_conn.elapsed().as_secs_f64() * 1000.0;
+    let st = bridge.path_status();
+    println!(
+        "[LIVE HK RELAY] url={} link_mode={} is_relay={} rtt_ms={:?} remote={:?} connect_ms={conn_ms:.1}ms",
+        relay_url, st.link_mode, st.is_relay, st.rtt_ms, st.remote_addr
+    );
+    assert!(st.is_relay, "RelayOnly live test must traverse HK relay");
+
+    let t_tcp = std::time::Instant::now();
+    let local_tcp = bridge.local_tcp_port(sidecar_port);
+    let mut tcp = tokio::net::TcpStream::connect(format!("{}:{local_tcp}", bridge.local_ip))
+        .await
+        .expect("connect bridged tcp");
+    tcp.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = vec![0u8; 1024];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read(&mut resp))
+        .await
+        .expect("tcp read timeout")
+        .expect("tcp read ok");
+    let tcp_ms = t_tcp.elapsed().as_secs_f64() * 1000.0;
+    let resp_str = String::from_utf8_lossy(&resp[..n]);
+    assert!(
+        resp_str.contains("X-FastDesk-Token: HK-LIVE-TOK"),
+        "expected injected sidecar token in TCP echo over HK relay, got {resp_str}"
+    );
+    println!("[LIVE HK TCP ECHO] rtt={tcp_ms:.1}ms bytes={n}");
+
+    let local_udp = bridge.local_udp_port(udp_port);
+    let cli_udp = UdpSocket::bind(format!("{}:0", bridge.local_ip))
+        .await
+        .unwrap();
+    cli_udp
+        .connect(format!("{}:{local_udp}", bridge.local_ip))
+        .await
+        .unwrap();
+    let mut ok_count = 0usize;
+    let payload = vec![0xCDu8; 1000];
+    let t_udp = std::time::Instant::now();
+    for seq in 0u8..12 {
+        let mut msg = vec![seq];
+        msg.extend_from_slice(&payload);
+        cli_udp.send(&msg).await.unwrap();
+        let mut rbuf = vec![0u8; 1500];
+        if let Ok(Ok(rn)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            cli_udp.recv(&mut rbuf),
+        )
+        .await
+        {
+            if &rbuf[..4] == b"ACK:" && rbuf[4] == seq && rn == 4 + 1001 {
+                ok_count += 1;
+            }
+        }
+    }
+    let udp_ms = t_udp.elapsed().as_secs_f64() * 1000.0;
+    println!("[LIVE HK UDP ECHO] ok={ok_count}/12 total_ms={udp_ms:.1}ms");
+    assert!(
+        ok_count >= 10,
+        "expected >=10/12 echoed UDP datagrams through live HK relay, got {ok_count}"
+    );
+
+    bridge.close().await;
+}

@@ -343,6 +343,41 @@ fn default_ui_zoom() -> f64 {
     1.0
 }
 
+pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
+pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
+
+impl WorkspaceConfig {
+    pub fn has_custom_relay(&self) -> bool {
+        !self.relay_url.trim().is_empty()
+    }
+
+    pub fn has_custom_rendezvous(&self) -> bool {
+        !self.rendezvous_url.trim().is_empty()
+    }
+
+    pub fn effective_relay_url(&self) -> Option<&str> {
+        if self.direct_only {
+            None
+        } else {
+            let trimmed = self.relay_url.trim();
+            if trimmed.is_empty() {
+                Some(DEFAULT_PUBLIC_RELAY_URL)
+            } else {
+                Some(trimmed)
+            }
+        }
+    }
+
+    pub fn effective_rendezvous_url(&self) -> &str {
+        let trimmed = self.rendezvous_url.trim();
+        if trimmed.is_empty() {
+            DEFAULT_PUBLIC_RENDEZVOUS_URL
+        } else {
+            trimmed
+        }
+    }
+}
+
 fn default_language() -> String {
     "zh-CN".into()
 }
@@ -675,6 +710,22 @@ mod tests {
         assert_eq!(ws.language, "zh-CN");
         assert!(ws.mute_host_on_connect);
         assert!((ws.ui_zoom - 1.0).abs() < 1e-9);
+        assert_eq!(ws.effective_relay_url(), Some(DEFAULT_PUBLIC_RELAY_URL));
+        assert_eq!(ws.effective_rendezvous_url(), DEFAULT_PUBLIC_RENDEZVOUS_URL);
+        assert!(!ws.has_custom_relay());
+        assert!(!ws.has_custom_rendezvous());
+
+        let mut ws_direct = ws.clone();
+        ws_direct.direct_only = true;
+        assert_eq!(ws_direct.effective_relay_url(), None);
+
+        let mut ws_custom = ws.clone();
+        ws_custom.relay_url = " https://custom-relay.example ".into();
+        ws_custom.rendezvous_url = " https://custom-rv.example ".into();
+        assert!(ws_custom.has_custom_relay());
+        assert!(ws_custom.has_custom_rendezvous());
+        assert_eq!(ws_custom.effective_relay_url(), Some("https://custom-relay.example"));
+        assert_eq!(ws_custom.effective_rendezvous_url(), "https://custom-rv.example");
 
         let ws_alias: WorkspaceConfig = serde_json::from_str(
             r#"{"peer_aliases":{"ep-123":"Studio Mac"}}"#,

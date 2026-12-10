@@ -2,6 +2,17 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.9] - 2026-12-10
+
+### Added
+- **Built-in Hong Kong Default Relay & Blinded Rendezvous (`https://relay.alex-liang.com`, `https://rv.alex-liang.com`)**:
+  - Added `DEFAULT_PUBLIC_RELAY_URL` (`https://relay.alex-liang.com`) and `DEFAULT_PUBLIC_RENDEZVOUS_URL` (`https://rv.alex-liang.com`) in `crates/proto`, `crates/p2p`, `apps/desktop/src-tauri`, and `apps/mobile/rust-core` (`lib.rs`, `ffi.rs`, `jni_bridge.rs`, `core_client.rs`).
+  - Both Desktop and Mobile (iOS Swift & Android Kotlin) automatically use the built-in HK node when `relay_url`/`rendezvous_url` are blank—requiring zero manual URL setup—while preserving `direct_only`, self-hosted overrides (`fastdesk://relay?...`), and offline loopback test isolation.
+
+### Improved
+- **Desktop Network Settings Indicator**:
+  - Updated **Settings → Network** (`ConsoleView.tsx`, `i18n.ts`) to surface the `Default · HK` (`默认节点 · 香港`) chip and default HK relay/rendezvous URLs cleanly in both Chinese and English.
+
 ## [0.3.8] - 2026-12-10
 
 ### Added

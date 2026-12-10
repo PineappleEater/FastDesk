@@ -5645,16 +5645,14 @@ export default function ConsoleView({
                               <span style={{ fontWeight: 500 }}>{tr("中继状态", "Relay Status")}</span>
                               <span
                                 className={`fd-status-chip ${
-                                  wsConfig.relay_url.trim() && !wsConfig.direct_only
-                                    ? "ok"
-                                    : ""
+                                  !wsConfig.direct_only ? "ok" : ""
                                 }`}
                               >
                                 {wsConfig.direct_only
                                   ? tr("已禁用", "Disabled")
                                   : wsConfig.relay_url.trim()
                                   ? tr("私有中继", "Custom Relay")
-                                  : tr("默认中继", "Default Relay")}
+                                  : tr("默认节点 · 香港", "Default · HK")}
                               </span>
                             </div>
 
@@ -5698,9 +5696,20 @@ export default function ConsoleView({
                                 </div>
                               </>
                             ) : (
-                              <span className="fd-settings-sub">
-                                {tr("支持粘贴自建私有中继码一键接入加速。", "Paste a self-hosted relay link for fast fallback.")}
-                              </span>
+                              <>
+                                <span
+                                  className="fd-mono fd-settings-sub"
+                                  style={{ wordBreak: "break-all" }}
+                                >
+                                  https://relay.alex-liang.com · https://rv.alex-liang.com
+                                </span>
+                                <span className="fd-settings-sub">
+                                  {tr(
+                                    "已内置香港默认节点（直连优先、中继兜底）；也可粘贴私有中继码切换。",
+                                    "Built-in Hong Kong node active (P2P-first with relay fallback); paste a private relay link anytime to override."
+                                  )}
+                                </span>
+                              </>
                             )}
 
                             <div style={{ display: "flex", gap: 6 }}>
@@ -5926,7 +5935,7 @@ export default function ConsoleView({
                             onChange={(e) =>
                               setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
                             }
-                            placeholder={tr("http://IP:3340 或 https://...", "http://IP:3340 or https://...")}
+                            placeholder={tr("留空使用默认 https://relay.alex-liang.com", "Blank = default https://relay.alex-liang.com")}
                           />
                           <span className="fd-field-label">{tr("信令发现地址", "Rendezvous Discovery URL")}</span>
                           <input
@@ -5938,7 +5947,7 @@ export default function ConsoleView({
                                 rendezvous_url: e.target.value,
                               }))
                             }
-                            placeholder={tr("http://IP:3341 或 https://...", "http://IP:3341 or https://...")}
+                            placeholder={tr("留空使用默认 https://rv.alex-liang.com", "Blank = default https://rv.alex-liang.com")}
                           />
                           <span className="fd-field-label">{tr("访问令牌（可选）", "Invite Token (Optional)")}</span>
                           <div style={{ display: "flex", gap: 6 }}>
@@ -6003,7 +6012,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.8"}
+                                FastDesk v{appVer?.version || "0.3.9"}
                               </span>
                             </div>
                             <button
@@ -6596,7 +6605,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.8"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.9"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6698,8 +6707,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.8"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.8"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.9"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.9"})`
                           )}
                         </span>
                       </div>

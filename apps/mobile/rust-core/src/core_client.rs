@@ -1955,11 +1955,18 @@ async fn establish_core_session(
             fallback_recommended: false,
         }
     })?;
-    let relay_opt = req
+    let explicit_relay = req
         .relay_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let relay_opt = if explicit_relay.is_some() {
+        explicit_relay
+    } else if crate::addrs_are_loopback_only(&req.direct_addrs) {
+        None
+    } else {
+        Some(crate::DEFAULT_PUBLIC_RELAY_URL)
+    };
     let sk = decode_secret_key_hex(req.secret_key_hex.as_deref());
     let endpoint = build_core_iroh_endpoint(relay_opt, req.invite_code.as_deref(), sk)
         .await

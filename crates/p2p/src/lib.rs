@@ -9,6 +9,7 @@ use crate::tunnel::{
 };
 use fastdesk_proto::{
     DeviceAnnouncement, OsKind, PeerDevice, RouteCandidate, RouteKind, WorkspaceConfig,
+    DEFAULT_PUBLIC_RELAY_URL,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpStream};
@@ -44,12 +45,15 @@ pub fn detect_local_media_port() -> u16 {
     detect_local_media_status().2
 }
 
-fn relay_region_from_url(url: &str) -> String {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
+fn relay_region_from_cfg(cfg: &WorkspaceConfig) -> String {
+    if cfg.direct_only {
         "p2p-direct".into()
-    } else {
+    } else if cfg.has_custom_relay() {
         "custom-relay".into()
+    } else if cfg.effective_relay_url().is_some() {
+        "hk-aliyun".into()
+    } else {
+        "p2p-direct".into()
     }
 }
 
@@ -99,13 +103,9 @@ impl P2pRuntime {
         cfg: WorkspaceConfig,
         sidecar_token: Option<String>,
     ) -> Result<Arc<Self>, String> {
-        let relay = cfg.relay_url.trim();
+        let relay = cfg.effective_relay_url();
         let node = P2pNode::bind(NodeOptions {
-            relay_url: if cfg.direct_only || relay.is_empty() {
-                None
-            } else {
-                Some(relay.to_string())
-            },
+            relay_url: relay.map(str::to_string),
             invite_code: if cfg.invite_code.trim().is_empty() {
                 None
             } else {
@@ -265,11 +265,7 @@ impl P2pRuntime {
             os: Self::local_os(),
             endpoint_id: ep,
             direct_addrs: self.node.direct_addrs(),
-            relay_url: if cfg.direct_only {
-                None
-            } else {
-                Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty())
-            },
+            relay_url: cfg.effective_relay_url().map(str::to_string),
             media_port,
             sidecar_port: 27995,
             codec_summary,
@@ -455,20 +451,24 @@ impl P2pRuntime {
             by_id.insert(ann.device_id.clone(), (ann, "P2P 直连".into(), false));
         }
 
-        // 2. Optional blinded rendezvous peers (if user configured a custom server)
-        if !cfg.rendezvous_url.trim().is_empty() {
-            if let Ok(list) = fetch_workspace_peers_via(
-                self.node.bypass_proxy_url(),
-                &cfg.rendezvous_url,
-                &cfg.invite_code,
-                &keys,
-            )
-            .await
-            {
-                for ann in list {
-                    if !self.is_local_endpoint(&ann.endpoint_id) {
-                        by_id.insert(ann.device_id.clone(), (ann, "私有信令".into(), true));
-                    }
+        // 2. Blinded rendezvous peers (built-in HK server by default, or custom self-hosted URL)
+        let rv_url = cfg.effective_rendezvous_url();
+        let rv_label = if cfg.has_custom_rendezvous() {
+            "私有信令"
+        } else {
+            "云端发现"
+        };
+        if let Ok(list) = fetch_workspace_peers_via(
+            self.node.bypass_proxy_url(),
+            rv_url,
+            &cfg.invite_code,
+            &keys,
+        )
+        .await
+        {
+            for ann in list {
+                if !self.is_local_endpoint(&ann.endpoint_id) {
+                    by_id.insert(ann.device_id.clone(), (ann, rv_label.into(), true));
                 }
             }
         }
@@ -555,7 +555,7 @@ impl P2pRuntime {
             }
         }
 
-        let region = relay_region_from_url(&cfg.relay_url);
+        let region = relay_region_from_cfg(&cfg);
         let tunnels_guard = self.tunnels.lock().await;
         for (_, (ann, transport_label, has_live_signal)) in by_id {
             let live_bridge = tunnels_guard
@@ -586,14 +586,10 @@ impl P2pRuntime {
             let eff_relay_url = if cfg.direct_only {
                 None
             } else {
-                ann.relay_url.clone().or_else(|| {
-                    let u = cfg.relay_url.trim();
-                    if u.is_empty() {
-                        None
-                    } else {
-                        Some(u.to_string())
-                    }
-                })
+                ann.relay_url
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| cfg.effective_relay_url().map(str::to_string))
             };
 
             let mut routes = Vec::new();
@@ -632,15 +628,23 @@ impl P2pRuntime {
                 .as_ref()
                 .filter(|st| st.is_relay || dial_mode == Some(TunnelDialMode::RelayOnly))
                 .and_then(|st| st.rtt_ms);
-            let relay_label = if eff_relay_url.is_some() {
+            let relay_is_default_hk = eff_relay_url
+                .as_deref()
+                .map(|u| u.trim().trim_end_matches('/') == DEFAULT_PUBLIC_RELAY_URL)
+                .unwrap_or(false);
+            let relay_label = if eff_relay_url.is_none() {
+                "加密中继 (Relay)".into()
+            } else if cfg.has_custom_relay() || !relay_is_default_hk {
                 "私有中继 (Relay)".into()
             } else {
-                "加密中继 (Relay)".into()
+                "默认中继 (香港)".into()
             };
-            let relay_reg = if eff_relay_url.is_some() {
+            let relay_reg = if eff_relay_url.is_none() {
+                "iroh-relay".into()
+            } else if cfg.has_custom_relay() || !relay_is_default_hk {
                 "custom-relay".into()
             } else {
-                "iroh-relay".into()
+                "hk-aliyun".into()
             };
             routes.push(RouteCandidate {
                 id: "p2p_relay".into(),
@@ -652,7 +656,11 @@ impl P2pRuntime {
                 } else if !is_online {
                     "设备当前离线".into()
                 } else if let Some(ref u) = eff_relay_url {
-                    format!("经自建节点 {u}")
+                    if !cfg.has_custom_relay() && relay_is_default_hk {
+                        "经 FastDesk 香港默认中继（端到端加密）".into()
+                    } else {
+                        format!("经自建节点 {u}")
+                    }
                 } else {
                     "QUIC 端到端加密中继转发".into()
                 },
@@ -728,7 +736,8 @@ impl P2pRuntime {
             let eff_r = if cfg.direct_only {
                 None
             } else {
-                r.or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+                r.filter(|s| !s.trim().is_empty())
+                    .or_else(|| cfg.effective_relay_url().map(str::to_string))
             };
             return (addrs, eff_r);
         }
@@ -738,15 +747,12 @@ impl P2pRuntime {
             } else {
                 kp.relay_url
                     .clone()
-                    .or_else(|| Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty()))
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| cfg.effective_relay_url().map(str::to_string))
             };
             return (kp.direct_addrs.clone(), eff_r);
         }
-        let eff_r = if cfg.direct_only {
-            None
-        } else {
-            Some(cfg.relay_url.clone()).filter(|s| !s.trim().is_empty())
-        };
+        let eff_r = cfg.effective_relay_url().map(str::to_string);
         (Vec::new(), eff_r)
     }
 
@@ -1154,9 +1160,6 @@ impl P2pRuntime {
         let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
             return Ok(());
         };
-        if cfg.rendezvous_url.trim().is_empty() {
-            return Ok(());
-        }
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
         let mut ann = self.build_announcement(&cfg, media_ready, media_engine, media_port);
         if cfg.device_name.trim().is_empty() && !local_name.trim().is_empty() {
@@ -1164,7 +1167,7 @@ impl P2pRuntime {
         }
         announce_self_via(
             self.node.bypass_proxy_url(),
-            &cfg.rendezvous_url,
+            cfg.effective_rendezvous_url(),
             &cfg.invite_code,
             &keys,
             &ann,

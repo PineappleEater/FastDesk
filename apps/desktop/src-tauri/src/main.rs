@@ -1392,7 +1392,7 @@ async fn resolve_peer_endpoint(
         if has_custom_relay {
             "custom-relay"
         } else {
-            "iroh-relay"
+            "hk-aliyun"
         }
     } else {
         "p2p-direct"
@@ -2380,7 +2380,12 @@ async fn verify_server_invite(
 ) -> Result<Value, String> {
     let rt_opt = state.p2p.lock().await.clone();
     let proxy = rt_opt.as_ref().and_then(|rt| rt.node.bypass_proxy_url().cloned());
-    let st = verify_invite_and_quota_via(proxy.as_ref(), &rendezvous_url, &invite_code).await?;
+    let eff_rv = if rendezvous_url.trim().is_empty() {
+        fastdesk_proto::DEFAULT_PUBLIC_RENDEZVOUS_URL
+    } else {
+        rendezvous_url.trim()
+    };
+    let st = verify_invite_and_quota_via(proxy.as_ref(), eff_rv, &invite_code).await?;
     Ok(serde_json::to_value(st).map_err(|e| e.to_string())?)
 }
 

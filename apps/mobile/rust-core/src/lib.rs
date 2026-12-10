@@ -16,6 +16,45 @@ use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 use tunnel::TunnelRegistry;
 
+pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
+pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
+
+pub fn addrs_are_loopback_only(addrs: &[String]) -> bool {
+    !addrs.is_empty()
+        && addrs.iter().all(|a| {
+            let t = a.trim();
+            t.starts_with("127.0.0.1:")
+                || t.starts_with("[::1]:")
+                || t == "127.0.0.1"
+                || t == "::1"
+                || t.eq_ignore_ascii_case("localhost")
+        })
+}
+
+pub fn resolve_default_rendezvous_url(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_PUBLIC_RENDEZVOUS_URL
+    } else {
+        trimmed
+    }
+}
+
+pub fn resolve_default_relay_fallback<'a>(
+    ws_relay: Option<&'a str>,
+    peer_relay: &str,
+    direct_addrs: &[String],
+) -> Option<&'a str> {
+    let ws = ws_relay.map(str::trim).filter(|s| !s.is_empty());
+    if ws.is_some() {
+        ws
+    } else if peer_relay.trim().is_empty() && !addrs_are_loopback_only(direct_addrs) {
+        Some(DEFAULT_PUBLIC_RELAY_URL)
+    } else {
+        None
+    }
+}
+
 pub fn shared_runtime() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| {

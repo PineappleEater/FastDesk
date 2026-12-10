@@ -255,6 +255,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_announce(
     let Ok(rv_url) = c_str_to_string(rendezvous_url) else {
         return json_err("invalid rendezvous_url");
     };
+    let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
     let invite = c_str_opt(invite_code).unwrap_or_default();
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
@@ -271,7 +272,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_announce(
         Err(e) => return json_err(format!("parse announcement_json: {e}")),
     };
     let ttl = if ttl_secs == 0 { None } else { Some(ttl_secs) };
-    match shared_runtime().block_on(announce_self(&rv_url, &invite, &keys, &ann, ttl)) {
+    match shared_runtime().block_on(announce_self(eff_rv, &invite, &keys, &ann, ttl)) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(e) => json_err(e),
     }
@@ -287,6 +288,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_peers(
     let Ok(rv_url) = c_str_to_string(rendezvous_url) else {
         return json_err("invalid rendezvous_url");
     };
+    let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
     let invite = c_str_opt(invite_code).unwrap_or_default();
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
@@ -296,7 +298,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_peers(
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
-    match shared_runtime().block_on(fetch_peers(&rv_url, &invite, &keys, self_id.as_deref())) {
+    match shared_runtime().block_on(fetch_peers(eff_rv, &invite, &keys, self_id.as_deref())) {
         Ok(peers) => json_ok(json!({ "ok": true, "peers": peers })),
         Err(e) => json_err(e),
     }
@@ -341,12 +343,17 @@ pub extern "C" fn fastdesk_mobile_connect_peer(
         Err(e) => return json_err(format!("parse peer_json: {e}")),
     };
     let sk = decode_secret_key_hex(env.secret_key_hex.as_deref());
+    let default_relay_fallback = crate::resolve_default_relay_fallback(
+        env.workspace_relay_url.as_deref(),
+        &env.peer.relay_url,
+        &env.peer.direct_addrs,
+    );
     match shared_runtime().block_on(tunnel_registry().connect_peer_with_options(
         &keys,
         &env.peer,
         env.invite_code.as_deref(),
         sk,
-        env.workspace_relay_url.as_deref(),
+        default_relay_fallback,
     )) {
         Ok(res) => match serde_json::to_value(&res) {
             Ok(mut val) => {

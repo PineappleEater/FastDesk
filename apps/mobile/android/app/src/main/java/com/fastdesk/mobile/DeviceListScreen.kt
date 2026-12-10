@@ -100,19 +100,15 @@ fun DeviceListScreen(
                     discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
                 }
                 val rvDeferred = async(Dispatchers.IO) {
-                    if (config.rendezvousUrl.isBlank()) {
-                        null
-                    } else {
-                        val raw = NativeCore.rendezvousPeers(
-                            config.rendezvousUrl,
-                            config.inviteCode,
-                            config.passphrase,
-                            selfDeviceId
-                        )
-                        runCatching {
-                            NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
-                        }.getOrNull()
-                    }
+                    val raw = NativeCore.rendezvousPeers(
+                        config.rendezvousUrl,
+                        config.inviteCode,
+                        config.passphrase,
+                        selfDeviceId
+                    )
+                    runCatching {
+                        NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
+                    }.getOrNull()
                 }
                 lanDeferred.await() to rvDeferred.await()
             }
@@ -125,7 +121,7 @@ fun DeviceListScreen(
                 lanPeers = lanPeers,
                 rvPeers = rvPeers,
                 knownPeers = latestKnownPeers,
-                hasRendezvous = config.rendezvousUrl.isNotBlank() && rvResp?.ok == true
+                hasRendezvous = rvResp?.ok == true
             )
             peers = merged
 
@@ -136,7 +132,7 @@ fun DeviceListScreen(
 
             errorMsg = when {
                 merged.any { it.online } -> null
-                config.rendezvousUrl.isNotBlank() && rvResp != null && !rvResp.ok -> {
+                rvResp != null && !rvResp.ok -> {
                     rvResp.error ?: "云端发现失败（已同时扫描局域网 mDNS）"
                 }
                 else -> null
@@ -226,7 +222,7 @@ fun DeviceListScreen(
                                 append("局域网 mDNS")
                                 if (lanFoundCount > 0) append(" ($lanFoundCount)")
                                 append(" · ")
-                                append(config.relayUrl.ifBlank { "无中继 / 默认直连" })
+                                append(config.relayUrl.ifBlank { "默认香港中继 (HK)" })
                             }
                             Text(
                                 discoveryHint,

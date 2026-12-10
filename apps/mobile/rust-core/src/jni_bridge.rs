@@ -177,7 +177,8 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
         Err(e) => return json_err(&mut env, e),
     };
     let ttl = if ttl_secs <= 0 { None } else { Some(ttl_secs as u64) };
-    match shared_runtime().block_on(announce_self(&rv_url, &invite, &keys, &ann, ttl)) {
+    let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
+    match shared_runtime().block_on(announce_self(eff_rv, &invite, &keys, &ann, ttl)) {
         Ok(()) => json_ok(&mut env, json!({ "ok": true })),
         Err(e) => json_err(&mut env, e),
     }
@@ -201,7 +202,8 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeers(
         Err(e) => return json_err(&mut env, e),
     };
     let self_opt = if self_id.is_empty() { None } else { Some(self_id.as_str()) };
-    match shared_runtime().block_on(fetch_peers(&rv_url, &invite, &keys, self_opt)) {
+    let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
+    match shared_runtime().block_on(fetch_peers(eff_rv, &invite, &keys, self_opt)) {
         Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
         Err(e) => json_err(&mut env, e),
     }
@@ -241,12 +243,17 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
         .as_deref()
         .and_then(|s| hex::decode(s.trim()).ok())
         .and_then(|b| <[u8; 32]>::try_from(b).ok());
+    let relay_fallback = crate::resolve_default_relay_fallback(
+        req.workspace_relay_url.as_deref(),
+        &req.peer.relay_url,
+        &req.peer.direct_addrs,
+    );
     match shared_runtime().block_on(tunnel_registry().connect_peer_with_options(
         &keys,
         &req.peer,
         req.invite_code.as_deref(),
         sk,
-        req.workspace_relay_url.as_deref(),
+        relay_fallback,
     )) {
         Ok(res) => match serde_json::to_value(&res) {
             Ok(mut val) => {
