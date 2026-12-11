@@ -111,6 +111,52 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
 
 export const ACCENT_STORAGE_KEY = "fastdesk_accent_v1";
 export const SURFACE_STORAGE_KEY = "fastdesk_surface_v1";
+export const RADIUS_STORAGE_KEY = "fastdesk_ui_radius_v1";
+export const DEFAULT_UI_RADIUS = 6;
+export const MIN_UI_RADIUS = 0;
+export const MAX_UI_RADIUS = 14;
+
+export function normalizeRadius(raw?: number | string | null): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_UI_RADIUS;
+  return Math.max(MIN_UI_RADIUS, Math.min(MAX_UI_RADIUS, Math.round(n)));
+}
+
+export function loadSavedRadius(): number {
+  try {
+    const raw = localStorage.getItem(RADIUS_STORAGE_KEY);
+    if (raw === null || raw.trim() === "") return DEFAULT_UI_RADIUS;
+    return normalizeRadius(raw);
+  } catch {
+    return DEFAULT_UI_RADIUS;
+  }
+}
+
+export function saveRadiusLocal(raw: number): number {
+  const clean = normalizeRadius(raw);
+  try {
+    localStorage.setItem(RADIUS_STORAGE_KEY, String(clean));
+  } catch {
+    // ignore
+  }
+  return clean;
+}
+
+export function applyRadiusTokens(rawRadius: number): void {
+  if (typeof document === "undefined") return;
+  const r = normalizeRadius(rawRadius);
+  const root = document.documentElement.style;
+  const card = r;
+  const modal = r === 0 ? 0 : Math.min(20, Math.round(r * 1.35));
+  const tile = r === 0 ? 0 : Math.max(1, Math.round(r * 0.85));
+  const control = r === 0 ? 0 : Math.max(1, Math.round(r * 0.72));
+  const sm = r === 0 ? 0 : Math.max(1, Math.round(r * 0.52));
+  root.setProperty("--radius-card", `${card}px`);
+  root.setProperty("--radius-modal", `${modal}px`);
+  root.setProperty("--radius-tile", `${tile}px`);
+  root.setProperty("--radius-control", `${control}px`);
+  root.setProperty("--radius-sm", `${sm}px`);
+}
 
 export function normalizeAccent(raw?: string | null): string {
   const clean = (raw ?? "").trim().toLowerCase();

@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import ConsoleView from "./ConsoleView";
 import OrbView from "./OrbView";
 import type { AppLang, ThemeMode, WorkspaceConfig } from "./types";
 import {
+  RADIUS_STORAGE_KEY,
   applyAccentTokens,
+  applyRadiusTokens,
   applySurfaceTokens,
   loadSavedAccent,
+  loadSavedRadius,
   loadSavedSurface,
   normalizeAccent,
+  normalizeRadius,
   normalizeSurface,
   saveAccentLocal,
+  saveRadiusLocal,
   saveSurfaceLocal,
 } from "./theme";
 import {
@@ -85,6 +90,7 @@ export default function App() {
   const [surfaceColor, setSurfaceColor] = useState<string>(loadSavedSurface);
   const [language, setLanguage] = useState<AppLang>(loadSavedLanguage);
   const [uiZoom, setUiZoom] = useState<number>(loadSavedZoom);
+  const [uiRadius, setUiRadius] = useState<number>(loadSavedRadius);
 
   useEffect(() => {
     invoke<string>("local_os")
@@ -138,6 +144,10 @@ export default function App() {
   }, [surfaceColor, resolvedTheme]);
 
   useEffect(() => {
+    applyRadiusTokens(uiRadius);
+  }, [uiRadius]);
+
+  useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
 
@@ -189,11 +199,23 @@ export default function App() {
       const norm = saveLanguageLocal(ev.payload);
       setLanguage(norm);
     });
+    const unlistenRadiusPromise = listen<number>("fastdesk-radius-changed", (ev) => {
+      const clean = saveRadiusLocal(ev.payload);
+      setUiRadius(clean);
+    });
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === RADIUS_STORAGE_KEY && ev.newValue !== null) {
+        setUiRadius(normalizeRadius(ev.newValue));
+      }
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
+      window.removeEventListener("storage", onStorage);
       unlistenThemePromise.then((u) => u()).catch(() => {});
       unlistenAccentPromise.then((u) => u()).catch(() => {});
       unlistenSurfacePromise.then((u) => u()).catch(() => {});
       unlistenLangPromise.then((u) => u()).catch(() => {});
+      unlistenRadiusPromise.then((u) => u()).catch(() => {});
     };
   }, [isOrb]);
 
@@ -253,6 +275,12 @@ export default function App() {
     return clean;
   }
 
+  function handleChangeRadius(next: number) {
+    const clean = saveRadiusLocal(next);
+    setUiRadius(clean);
+    emit("fastdesk-radius-changed", clean).catch(() => {});
+  }
+
   return (
     <I18nProvider lang={language}>
       {isOrb ? (
@@ -271,6 +299,8 @@ export default function App() {
           onChangeLanguage={handleChangeLanguage}
           uiZoom={uiZoom}
           onChangeZoom={handleChangeZoom}
+          uiRadius={uiRadius}
+          onChangeRadius={handleChangeRadius}
         />
       )}
     </I18nProvider>

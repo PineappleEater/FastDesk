@@ -58,6 +58,11 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --radius-card: 6px;
+  --radius-modal: 8px;
+  --radius-tile: 5px;
+  --radius-control: 4px;
+  --radius-sm: 3px;
 }
 
 :root[data-theme="dark"] {
@@ -256,7 +261,7 @@ select {
   border: none;
   width: 100%;
   cursor: pointer;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   transition: background 130ms ease, color 130ms ease;
 }
 
@@ -310,7 +315,7 @@ select {
   align-items: center;
   gap: 8px;
   padding: 7px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -348,7 +353,7 @@ select {
 .fd-os-badge {
   width: 20px;
   height: 20px;
-  border-radius: 4.5px;
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: #ffffff;
   display: grid;
@@ -382,7 +387,7 @@ select {
   min-width: 0;
   height: 22px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--accent);
   background: var(--bg-surface);
   color: var(--text-1);
@@ -492,7 +497,7 @@ select {
   max-width: 280px;
   padding: 3px 7px;
   margin: -3px -7px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-1);
@@ -522,7 +527,7 @@ select {
   min-width: 120px;
   max-width: 240px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 1px solid var(--accent);
   background: var(--bg-surface);
   color: var(--text-1);
@@ -539,7 +544,7 @@ select {
   gap: 6px;
   padding: 2px 7px;
   margin: -2px -7px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-1);
@@ -563,7 +568,7 @@ select {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   color: var(--text-2);
@@ -685,7 +690,7 @@ select {
 .fd-nav-skeleton {
   height: 32px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -714,7 +719,7 @@ select {
 
 .fd-skel-bar {
   height: 10px;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
 }
 
 .fd-skel-pill {
@@ -765,7 +770,7 @@ select {
 .fd-boot-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   padding: 22px 24px 20px;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04), inset 0 0.5px 0 var(--glass-inner-hi);
   display: flex;
@@ -868,7 +873,7 @@ select {
 
 .fd-boot-skel-tile {
   height: 58px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   opacity: 0.65;
 }
@@ -876,7 +881,7 @@ select {
 /* ================= HERO CARD + REAL PREVIEW COVER ================= */
 
 .fd-hero-card {
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   overflow: hidden;
@@ -970,7 +975,7 @@ select {
   pointer-events: auto;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(14, 16, 22, 0.72);
   color: rgba(255, 255, 255, 0.92);
@@ -1087,7 +1092,7 @@ select {
   font-size: 11.5px;
   color: var(--text-2);
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 0.5px solid var(--border);
   background: var(--liquid-pill-bg);
   white-space: nowrap;
@@ -1208,7 +1213,7 @@ select {
   transform: translate3d(-50%, 0, 0);
   width: 196px;
   padding: 5px;
-  border-radius: 12px;
+  border-radius: var(--radius-modal);
   background: var(--glass-sub-bg);
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -1240,7 +1245,7 @@ select {
 
 .fd-addr-copy-btn {
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
@@ -1284,7 +1289,7 @@ select {
 
 .fd-quick-item {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   padding: 13px 14px;
   background: var(--bg-surface);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 0.5px 0 var(--glass-inner-hi);
@@ -1372,7 +1377,7 @@ select {
 
 .fd-all-card {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   padding: 14px 16px;
   background: var(--bg-surface);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 0.5px 0 var(--glass-inner-hi);
@@ -1413,7 +1418,7 @@ select {
   gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-3);
@@ -1436,7 +1441,7 @@ select {
   gap: 6px;
   height: 30px;
   padding: 0 13px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 1px solid rgba(239, 68, 68, 0.35);
   background: #ef4444;
   box-shadow: 0 2px 6px rgba(239, 68, 68, 0.25), inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
@@ -1479,7 +1484,7 @@ select {
   align-items: center;
   gap: 8px;
   padding: 5px 8px 5px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   font-size: 12px;
@@ -1566,7 +1571,7 @@ select {
 }
 
 .fd-settings-card {
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03), inset 0 0.5px 0 var(--glass-inner-hi);
@@ -1665,7 +1670,7 @@ select {
   font-weight: 520;
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   white-space: nowrap;
   transition: opacity 110ms ease, background-color 110ms ease;
 }
@@ -1693,7 +1698,7 @@ select {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   font-size: 12px;
 }
@@ -1727,7 +1732,7 @@ select {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--bg-subtle);
   font-size: 13px;
   color: var(--text-1);
@@ -1735,7 +1740,7 @@ select {
 
 .fd-select,
 .fd-input {
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-1);
@@ -1765,7 +1770,7 @@ select {
 .fd-btn-sm {
   height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), inset 0 0.5px 0 var(--glass-inner-hi);
@@ -1805,7 +1810,7 @@ select {
 .fd-btn-primary {
   height: 30px;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: none;
   background: var(--accent);
   box-shadow: 0 2px 6px var(--accent-shadow), inset 0 0.5px 0 rgba(255, 255, 255, 0.26);
@@ -1865,7 +1870,7 @@ select {
 
 .fd-dropzone {
   border: 1px dashed var(--border-strong);
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   padding: 14px 12px;
   text-align: center;
   background: var(--bg-subtle);
@@ -1895,7 +1900,7 @@ select {
   justify-content: space-between;
   gap: 8px;
   padding: 7px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--bg-subtle);
   font-size: 12.5px;
 }
@@ -1971,7 +1976,7 @@ select {
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid rgba(217, 119, 6, 0.32);
   background: rgba(217, 119, 6, 0.08);
   color: var(--text-1);
@@ -2036,7 +2041,7 @@ select {
 .fd-modal {
   width: 356px;
   padding: 18px 20px;
-  border-radius: 14px;
+  border-radius: var(--radius-modal);
   background: var(--glass-sub-bg);
   backdrop-filter: blur(26px) saturate(185%);
   -webkit-backdrop-filter: blur(26px) saturate(185%);
@@ -2058,7 +2063,7 @@ select {
   font-weight: 600;
   letter-spacing: 0.28em;
   padding: 12px 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--bg-subtle);
   color: var(--text-1);
 }
@@ -2412,7 +2417,7 @@ select {
   padding: 0 9px;
   margin-top: 2px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   background: transparent;
   color: var(--text-3);
   font-size: 11px;
@@ -2462,7 +2467,7 @@ select {
 .fd-mode-option {
   width: 100%;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   color: var(--text-1);
@@ -2518,7 +2523,7 @@ select {
   align-items: center;
   gap: 4px;
   padding: 2px 2px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
 }
 
 .cc-disp-row.active {
@@ -2536,7 +2541,7 @@ select {
   background: transparent;
   color: var(--text-1);
   padding: 5px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2572,7 +2577,7 @@ select {
   flex-shrink: 0;
   height: 24px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 0.5px solid var(--border);
   background: var(--liquid-pill-bg);
   color: var(--text-2);
@@ -2618,7 +2623,7 @@ select {
   font-size: 10.5px;
   font-weight: 550;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--bg-hover);
   color: var(--text-2);
   white-space: nowrap;
@@ -2663,7 +2668,7 @@ select {
   color: var(--text-1);
   background: var(--bg-hover);
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2681,7 +2686,7 @@ select {
   position: relative;
   width: 26px;
   height: 26px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: none;
   background: transparent;
   color: var(--text-2);
@@ -2818,7 +2823,7 @@ select {
 .cc-menu {
   width: 232px;
   padding: 6px;
-  border-radius: 14px;
+  border-radius: var(--radius-modal);
   background: var(--glass-bg);
   backdrop-filter: blur(20px) saturate(175%);
   -webkit-backdrop-filter: blur(20px) saturate(175%);
@@ -2844,7 +2849,7 @@ select {
   overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
-  border-radius: 14px;
+  border-radius: var(--radius-modal);
   background: var(--glass-sub-bg);
   backdrop-filter: blur(20px) saturate(175%);
   -webkit-backdrop-filter: blur(20px) saturate(175%);
@@ -2944,7 +2949,7 @@ select {
 
 .cc-res-tile {
   padding: 6px 9px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: 0.5px solid var(--border);
   background: var(--liquid-pill-bg);
   color: var(--text-1);
@@ -3044,7 +3049,7 @@ select {
   height: 25px;
   width: 112px;
   padding: 0 7px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 0.5px solid var(--border-strong);
   background: var(--liquid-pill-bg);
   color: var(--text-1);
@@ -3075,7 +3080,7 @@ select {
 .cc-item {
   height: 31px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -3178,14 +3183,14 @@ select {
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
 }
 
 .fd-qr-svg {
   padding: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: #ffffff;
   line-height: 0;
 }
@@ -3203,7 +3208,7 @@ select {
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-weight: 600;
   font-size: 11px;
   white-space: nowrap;
@@ -3227,7 +3232,7 @@ select {
 
 .fd-host-card {
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   display: flex;
@@ -3246,7 +3251,7 @@ select {
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   font-size: 11px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
@@ -3261,7 +3266,7 @@ select {
 }
 
 .fd-advanced-details {
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   padding: 9px 12px;
@@ -3333,7 +3338,7 @@ select {
 }
 
 .fd-update-card {
-  border-radius: 6px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   padding: 12px;
@@ -3348,7 +3353,7 @@ select {
 .fd-update-logo {
   width: 50px;
   height: 50px;
-  border-radius: 12px;
+  border-radius: var(--radius-modal);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   display: flex;
@@ -3358,7 +3363,7 @@ select {
 }
 
 .fd-update-status-box {
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   padding: 12px;
@@ -3376,7 +3381,7 @@ select {
 }
 
 .fd-release-notes {
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   padding: 9px 10px;
@@ -3419,7 +3424,7 @@ select {
 }
 
 .fd-update-error {
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   border: 1px solid rgba(220, 38, 38, 0.3);
   background: rgba(220, 38, 38, 0.07);
   color: var(--danger);
@@ -3439,7 +3444,7 @@ select {
   gap: 12px;
   padding: 12px 14px;
   margin: 4px 0;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid rgba(220, 38, 38, 0.28);
   background: var(--bg-surface);
 }
@@ -3678,14 +3683,14 @@ select {
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
   padding: 3px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   background: var(--liquid-well-bg);
 }
 
 .fd-c-step-pill {
   height: 27px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3907,7 +3912,7 @@ select {
   left: 0;
   width: 316px;
   padding: 7px;
-  border-radius: 13px;
+  border-radius: var(--radius-modal);
   background: var(--glass-bg);
   backdrop-filter: blur(20px) saturate(175%);
   -webkit-backdrop-filter: blur(20px) saturate(175%);
@@ -3937,7 +3942,7 @@ select {
   gap: 4px;
   height: 22px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 0.5px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-2);
@@ -3966,7 +3971,7 @@ select {
 .fd-route-row {
   width: 100%;
   padding: 7px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -4255,7 +4260,7 @@ select {
   gap: 4px;
   height: 21px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 0.5px solid var(--border);
   background: var(--liquid-pill-bg);
   color: var(--text-2);
@@ -4279,7 +4284,7 @@ select {
 .cc-route-item {
   width: 100%;
   padding: 7px 9px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -4384,7 +4389,7 @@ select {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
 }
@@ -4485,7 +4490,7 @@ select {
 .fd-win-ctrl-btn {
   width: 30px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
@@ -4523,7 +4528,7 @@ select {
 }
 
 .fd-combo-pill {
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   padding: 7px 10px;
@@ -4711,7 +4716,7 @@ select {
   justify-content: space-between;
   gap: 10px;
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
 }
@@ -4769,7 +4774,7 @@ select {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
 }
@@ -4815,7 +4820,7 @@ select {
 }
 
 .fd-clip-card {
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   padding: 9px 11px;
@@ -4847,7 +4852,7 @@ select {
   font-size: 10.5px;
   font-weight: 580;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--accent-soft);
   color: var(--accent);
   white-space: nowrap;
@@ -4885,7 +4890,7 @@ select {
 }
 
 .fd-clip-thumb-wrap {
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   overflow: hidden;
@@ -4913,7 +4918,7 @@ select {
 .fd-clip-btn {
   height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   color: var(--text-2);
@@ -4945,7 +4950,7 @@ select {
 }
 
 .fd-clip-empty {
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--border-strong);
   padding: 24px 16px;
   text-align: center;
@@ -4977,7 +4982,7 @@ select {
   gap: 2px;
   max-width: min(296px, calc(100vw - 16px));
   padding: 5px 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-tile);
   background: var(--glass-bg);
   backdrop-filter: blur(18px) saturate(165%);
   -webkit-backdrop-filter: blur(18px) saturate(165%);
@@ -5042,7 +5047,7 @@ select {
   justify-content: space-between;
   gap: 6px;
   padding: 4px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-tile);
   background: var(--liquid-pill-bg);
   border: 0.5px solid var(--border);
   font-size: 11px;
@@ -5067,7 +5072,7 @@ select {
 
 .cc-bitrate-pill {
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 0.5px solid var(--border);
   background: var(--liquid-pill-bg);
   color: var(--text-2);
@@ -5097,7 +5102,7 @@ select {
   align-items: center;
   height: 30px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   gap: 2px;
@@ -5108,7 +5113,7 @@ select {
   width: 26px;
   height: 24px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-1);
   display: grid;
@@ -5134,7 +5139,7 @@ select {
   min-width: 52px;
   height: 24px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--bg-surface);
   border: 0.5px solid var(--border);
   color: var(--text-1);
@@ -5205,7 +5210,7 @@ select {
   align-items: center;
   gap: 2px;
   padding: 2.5px;
-  border-radius: 8px;
+  border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   width: 100%;
@@ -5215,7 +5220,7 @@ select {
   flex: 1;
   height: 26px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-2);
   font-size: 11.5px;
@@ -5243,7 +5248,7 @@ select {
   justify-content: space-between;
   gap: 10px;
   padding: 9px 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   transition: border-color 110ms ease-out, background 110ms ease-out, opacity 110ms ease-out;
@@ -5292,7 +5297,7 @@ select {
   align-items: center;
   height: 17px;
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 10px;
   font-weight: 600;
   border: 1px solid var(--border);
@@ -5325,7 +5330,7 @@ select {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-2);
@@ -5353,7 +5358,7 @@ select {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-2);
@@ -5375,7 +5380,7 @@ select {
   flex-direction: column;
   gap: 7px;
   padding: 9px 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--border);
   background: var(--bg-subtle);
 }
@@ -5443,4 +5448,73 @@ select {
 
 .topbar-reconnect-btn:hover {
   filter: brightness(1.08);
+}
+
+/* ================= CORNER RADIUS SLIDER ================= */
+
+.fd-radius-slider-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.fd-radius-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+.fd-radius-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out);
+}
+
+.fd-radius-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.fd-radius-stops {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fd-radius-stop-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.fd-radius-stop-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.fd-radius-stop-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
 }
