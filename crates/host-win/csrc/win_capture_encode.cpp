@@ -4362,7 +4362,10 @@ struct WinCaptureSession {
                 uint64_t t0 = now_us();
                 bool need_idr = want_idr || warmup_idr || (frame_seq == 0);
                 if (use_nvenc) {
-                    if (sg_q_count >= NvencEncoder::kNumSlots) {
+                    // Cap in-flight NVENC slots to 1 on same_gpu so GPU encode overlaps 100%
+                    // with the next DXGI VSync wait while eliminating 1-2 frames (+7-14ms) of
+                    // multi-slot async queue latency.
+                    if (sg_q_count >= 1) {
                         sg_emit_oldest();
                     }
                     int cur_s = sg_next_slot;

@@ -218,7 +218,7 @@ impl CoreFrameSinkInner {
 impl CoreFrameSink {
     pub fn new(conn: Connection, fec_group_size: u8) -> Self {
         let rt = tokio::runtime::Handle::current();
-        let (tx_queue, mut rx_queue) = mpsc::channel::<(VideoFrameMeta, Bytes)>(16);
+        let (tx_queue, mut rx_queue) = mpsc::channel::<(VideoFrameMeta, Bytes)>(12);
         let inner = Arc::new(CoreFrameSinkInner {
             conn: RwLock::new(conn),
             conn_gen: AtomicU32::new(1),
@@ -311,7 +311,7 @@ impl CoreFrameSink {
                             all_sent = false;
                             break;
                         }
-                        if total > 24 && (i + 1) % 16 == 0 && (i + 1) < total {
+                        if total > 20 && (i + 1) % 12 == 0 && (i + 1) < total {
                             tokio::task::yield_now().await;
                         }
                     }
@@ -1993,7 +1993,7 @@ impl CoreClientSession {
                 }
             };
         let t_dg = tokio::spawn(async move {
-            let mut nack_tick = tokio::time::interval(Duration::from_millis(4));
+            let mut nack_tick = tokio::time::interval(Duration::from_millis(2));
             nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {

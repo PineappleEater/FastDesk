@@ -503,6 +503,59 @@ typedef struct {
     bool result;
 } UnlockWorkerArgs;
 
+static void query_foreground_info(char *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return;
+    out_buf[0] = '\0';
+    HWND fg = GetForegroundWindow();
+    if (!fg) {
+        snprintf(out_buf, out_cap, "none");
+        return;
+    }
+    wchar_t cls[64];
+    cls[0] = 0;
+    GetClassNameW(fg, cls, 64);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    char cls_a[64];
+    int n = WideCharToMultiByte(CP_UTF8, 0, cls, -1, cls_a, (int)sizeof(cls_a), NULL, NULL);
+    if (n <= 0) cls_a[0] = '\0';
+    snprintf(out_buf, out_cap, "%s(pid=%lu)", cls_a[0] ? cls_a : "?", (unsigned long)pid);
+}
+
+static bool fg_looks_like_credential_ui(void) {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    int len = GetClassNameW(fg, cls, 64);
+    if (len <= 0) return false;
+    // Windows 10/11 LogonUI credential host uses "Credential Dialog Xaml Host" or "LogonUI"
+    if (wcsstr(cls, L"Credential") != NULL || wcsstr(cls, L"LogonUI") != NULL) {
+        return true;
+    }
+    return false;
+}
+
+static void clear_credential_box(void) {
+    UINT sc_ctrl = MapVirtualKeyW(VK_LCONTROL, MAPVK_VK_TO_VSC);
+    UINT sc_a = MapVirtualKeyW('A', MAPVK_VK_TO_VSC);
+    INPUT clr[4];
+    memset(clr, 0, sizeof(clr));
+    clr[0].type = INPUT_KEYBOARD; clr[0].ki.wVk = VK_LCONTROL; clr[0].ki.wScan = (WORD)sc_ctrl;
+    clr[1].type = INPUT_KEYBOARD; clr[1].ki.wVk = 'A';         clr[1].ki.wScan = (WORD)sc_a;
+    clr[2].type = INPUT_KEYBOARD; clr[2].ki.wVk = 'A';         clr[2].ki.wScan = (WORD)sc_a;    clr[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    clr[3].type = INPUT_KEYBOARD; clr[3].ki.wVk = VK_LCONTROL; clr[3].ki.wScan = (WORD)sc_ctrl; clr[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, clr, sizeof(INPUT));
+    Sleep(15);
+    UINT sc_bs = MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC);
+    INPUT bs[2];
+    memset(bs, 0, sizeof(bs));
+    bs[0].type = INPUT_KEYBOARD; bs[0].ki.wVk = VK_BACK; bs[0].ki.wScan = (WORD)sc_bs;
+    bs[1].type = INPUT_KEYBOARD; bs[1].ki.wVk = VK_BACK; bs[1].ki.wScan = (WORD)sc_bs; bs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, bs, sizeof(INPUT));
+    Sleep(30);
+}
+
 static DWORD WINAPI unlock_worker_thread(LPVOID param) {
     UnlockWorkerArgs *args = (UnlockWorkerArgs *)param;
     args->result = false;
@@ -514,10 +567,10 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
         return 0;
     }
 
-    // 1. Fast wake: start_session already pulsed display wake, so if LogonUI is already alive we
-    //    only need a 90ms settle; if waking cold from Modern Standby, wait up to 450ms for LogonUI.
+    // 1. Wake monitor & Modern Standby cleanly so LogonUI / LockApp is active before any key input.
     bool logon_up = logonui_running_in_active_session();
     SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, (LPARAM)-1);
     sync_input_desktop();
     reset_input_raw();
     send_mouse_rel_raw(2, 0);
@@ -527,12 +580,13 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
     Sleep(15);
     send_key_raw(VK_SHIFT, false);
     if (logon_up) {
-        Sleep(90);
+        Sleep(110);
     } else {
-        for (int w = 0; w < 9; w++) {
+        for (int w = 0; w < 14; w++) {
             Sleep(50);
             if (logonui_running_in_active_session() || !is_session_locked_fast()) break;
         }
+        Sleep(120);
     }
 
     sync_input_desktop();
@@ -542,94 +596,146 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
         return 0;
     }
 
-    // 2. Dismiss Windows 11 LockApp curtain swiftly (Space raises & focuses the credential box)
-    send_key_raw(VK_SPACE, true);
-    Sleep(15);
-    send_key_raw(VK_SPACE, false);
-    Sleep(340);
-
-    sync_input_desktop();
-    if (!is_session_locked_fast() && !is_windows_session_locked()) {
-        unlock_diag_log("unlocked right after curtain dismissal (%llums)", GetTickCount64() - t0);
-        args->result = true;
-        return 0;
-    }
-
-    // 3. Atomic Ctrl+A -> Backspace to clear any pre-existing characters cleanly in ~40ms total
-    {
-        UINT sc_ctrl = MapVirtualKeyW(VK_LCONTROL, MAPVK_VK_TO_VSC);
-        UINT sc_a = MapVirtualKeyW('A', MAPVK_VK_TO_VSC);
-        INPUT clr[4];
-        memset(clr, 0, sizeof(clr));
-        clr[0].type = INPUT_KEYBOARD; clr[0].ki.wVk = VK_LCONTROL; clr[0].ki.wScan = (WORD)sc_ctrl;
-        clr[1].type = INPUT_KEYBOARD; clr[1].ki.wVk = 'A';         clr[1].ki.wScan = (WORD)sc_a;
-        clr[2].type = INPUT_KEYBOARD; clr[2].ki.wVk = 'A';         clr[2].ki.wScan = (WORD)sc_a;    clr[2].ki.dwFlags = KEYEVENTF_KEYUP;
-        clr[3].type = INPUT_KEYBOARD; clr[3].ki.wVk = VK_LCONTROL; clr[3].ki.wScan = (WORD)sc_ctrl; clr[3].ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(4, clr, sizeof(INPUT));
-        Sleep(12);
-        UINT sc_bs = MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC);
-        INPUT bs[2];
-        memset(bs, 0, sizeof(bs));
-        bs[0].type = INPUT_KEYBOARD; bs[0].ki.wVk = VK_BACK; bs[0].ki.wScan = (WORD)sc_bs;
-        bs[1].type = INPUT_KEYBOARD; bs[1].ki.wVk = VK_BACK; bs[1].ki.wScan = (WORD)sc_bs; bs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(2, bs, sizeof(INPUT));
-        Sleep(25);
-    }
-
-    // 4. High-speed hardware VK+scancode burst (~4ms/char, zero Toolhelp32 stall!)
     bool all_digits = true;
-    HKL us_hkl = LoadKeyboardLayoutW(L"00000409", 0);
     for (size_t i = 0; i < args->len; i++) {
-        uint16_t ch = args->utf16_pass[i];
-        if (ch < '0' || ch > '9') {
+        if (args->utf16_pass[i] < '0' || args->utf16_pass[i] > '9') {
             all_digits = false;
+            break;
         }
-        if (!is_session_locked_fast()) {
-            unlock_diag_log("session unlocked mid-entry (%llums)", GetTickCount64() - t0);
+    }
+    HKL us_hkl = LoadKeyboardLayoutW(L"00000409", 0);
+
+    // 2. Two-attempt self-healing unlock loop:
+    //    - Attempt 1: dismiss LockApp curtain (only if credential UI isn't already foreground),
+    //      wait until Credential Dialog Xaml Host settles, clear box, type at 8ms/char, submit.
+    //    - Attempt 2 (automatic recovery if Attempt 1 missed cold-wake focus or hit a stale
+    //      "PIN incorrect [OK]" banner): press Return to dismiss any [OK] dialog, raise curtain
+    //      if needed, re-focus, clear, and re-type cleanly at 10ms/char.
+    for (int attempt = 1; attempt <= 2; attempt++) {
+        sync_input_desktop();
+        if (!is_session_locked_fast() && !is_windows_session_locked()) {
             args->result = true;
             return 0;
         }
-        send_unlock_char(ch, us_hkl);
-        Sleep(4);
-    }
-    ULONGLONG t_typed = GetTickCount64() - t0;
 
-    // 5. Submit: non-digit passwords never auto-submit, so press Return almost immediately (25ms);
-    //    all-digit PINs get a brief 180ms window for Windows Hello auto-submit before pressing Return.
-    if (all_digits) {
-        for (int w = 0; w < 6; w++) {
-            Sleep(30);
+        char fg_before[96];
+        query_foreground_info(fg_before, sizeof(fg_before));
+
+        if (attempt == 1) {
+            if (!fg_looks_like_credential_ui()) {
+                // Raise Windows 11 LockApp curtain with Space and wait until Credential UI takes focus
+                send_key_raw(VK_SPACE, true);
+                Sleep(18);
+                send_key_raw(VK_SPACE, false);
+                bool cred_ready = false;
+                for (int w = 0; w < 24; w++) {
+                    Sleep(25);
+                    if (!is_session_locked_fast()) {
+                        unlock_diag_log("unlocked right after curtain dismissal (%llums)", GetTickCount64() - t0);
+                        args->result = true;
+                        return 0;
+                    }
+                    sync_input_desktop();
+                    if (fg_looks_like_credential_ui()) {
+                        cred_ready = true;
+                        break;
+                    }
+                }
+                // Brief settle so XAML PasswordBox finishes receiving keyboard focus
+                Sleep(cred_ready ? 140 : 120);
+            } else {
+                // Credential host already foreground — short settle, no Space (avoids clicking buttons!)
+                Sleep(80);
+            }
+        } else {
+            // Recovery attempt: dismiss any "Incorrect PIN [OK]" prompt with Return, wait, then
+            // raise LockApp curtain if it dropped back down.
+            unlock_diag_log("attempt 1 still locked (fg=%s, %llums); starting recovery attempt 2",
+                            fg_before, GetTickCount64() - t0);
+            send_key_raw(VK_RETURN, true);
+            Sleep(20);
+            send_key_raw(VK_RETURN, false);
+            Sleep(280);
+            sync_input_desktop();
+            if (!is_session_locked_fast() && !is_windows_session_locked()) {
+                args->result = true;
+                return 0;
+            }
+            if (!fg_looks_like_credential_ui()) {
+                send_key_raw(VK_SPACE, true);
+                Sleep(18);
+                send_key_raw(VK_SPACE, false);
+                for (int w = 0; w < 18; w++) {
+                    Sleep(25);
+                    sync_input_desktop();
+                    if (fg_looks_like_credential_ui()) break;
+                }
+                Sleep(180);
+            } else {
+                Sleep(140);
+            }
+        }
+
+        sync_input_desktop();
+        if (!is_session_locked_fast() && !is_windows_session_locked()) {
+            args->result = true;
+            return 0;
+        }
+
+        clear_credential_box();
+
+        DWORD char_delay_ms = (attempt == 1) ? 8 : 10;
+        for (size_t i = 0; i < args->len; i++) {
             if (!is_session_locked_fast()) {
-                unlock_diag_log("unlocked via PIN auto-submit typed=%llums total=%llums",
-                                t_typed, GetTickCount64() - t0);
+                unlock_diag_log("session unlocked mid-entry (attempt=%d %llums)", attempt, GetTickCount64() - t0);
+                args->result = true;
+                return 0;
+            }
+            send_unlock_char(args->utf16_pass[i], us_hkl);
+            Sleep(char_delay_ms);
+        }
+        ULONGLONG t_typed = GetTickCount64() - t0;
+
+        // Submit: all-digit PIN gets a brief 210ms window for Windows Hello auto-submit before Return.
+        if (all_digits) {
+            for (int w = 0; w < 7; w++) {
+                Sleep(30);
+                if (!is_session_locked_fast()) {
+                    unlock_diag_log("unlocked via PIN auto-submit attempt=%d fg=%s typed=%llums total=%llums",
+                                    attempt, fg_before, t_typed, GetTickCount64() - t0);
+                    args->result = true;
+                    return 0;
+                }
+            }
+        } else {
+            Sleep(30);
+        }
+
+        if (is_session_locked_fast()) {
+            sync_input_desktop();
+            send_key_raw(VK_RETURN, true);
+            Sleep(18);
+            send_key_raw(VK_RETURN, false);
+        }
+
+        // Poll up to 1.05s on attempt 1 (fail fast into recovery!) and 2.1s on attempt 2.
+        int poll_iters = (attempt == 1) ? 42 : 84;
+        for (int i = 0; i < poll_iters; i++) {
+            Sleep(25);
+            if (!is_session_locked_fast()) {
+                unlock_diag_log("unlocked after Return attempt=%d fg=%s typed=%llums total=%llums",
+                                attempt, fg_before, t_typed, GetTickCount64() - t0);
                 args->result = true;
                 return 0;
             }
         }
-    } else {
-        Sleep(25);
     }
 
-    if (is_session_locked_fast()) {
-        sync_input_desktop();
-        send_key_raw(VK_RETURN, true);
-        Sleep(18);
-        send_key_raw(VK_RETURN, false);
-    }
-
-    // 6. Fast 30ms polling up to 3.6 seconds for WTS unlock
-    for (int i = 0; i < 120; i++) {
-        Sleep(30);
-        if (!is_session_locked_fast()) {
-            unlock_diag_log("unlocked after Return typed=%llums total=%llums",
-                            t_typed, GetTickCount64() - t0);
-            args->result = true;
-            return 0;
-        }
-    }
+    char fg_end[96];
+    query_foreground_info(fg_end, sizeof(fg_end));
     args->result = !is_windows_session_locked();
-    unlock_diag_log("unlock finished locked=%d typed=%llums total=%llums",
-                    args->result ? 0 : 1, t_typed, GetTickCount64() - t0);
+    unlock_diag_log("unlock finished locked=%d fg_end=%s total=%llums",
+                    args->result ? 0 : 1, fg_end, GetTickCount64() - t0);
     return 0;
 }
 

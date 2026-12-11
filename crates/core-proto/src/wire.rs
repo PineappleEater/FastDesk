@@ -578,10 +578,10 @@ impl VideoReassembler {
             interval_emitted: 0,
             interval_dropped: 0,
             max_frame_age,
-            max_reorder_wait: Duration::from_millis(36),
+            max_reorder_wait: Duration::from_millis(24),
             max_in_flight: max_in_flight.max(6),
-            nack_delay: Duration::from_millis(3),
-            nack_retry_interval: Duration::from_millis(10),
+            nack_delay: Duration::from_millis(2),
+            nack_retry_interval: Duration::from_millis(8),
             nack_recovered_total: 0,
             idr_requested_total: 0,
         }

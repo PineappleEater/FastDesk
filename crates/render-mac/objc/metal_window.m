@@ -1029,7 +1029,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.framebufferOnly = YES;
         ml.displaySyncEnabled = YES;
-        ml.maximumDrawableCount = 3;
+        ml.maximumDrawableCount = 2;
 
         // Zero-copy Apple Silicon hardware video view (sublayer AVSampleBufferDisplayLayer inside clipped container)
         _videoView = [[FastDeskPassThroughView alloc] initWithFrame:self.bounds];
@@ -1755,33 +1755,10 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
         if (wantRedraw && _currentPB) {
             pbToRender = CVPixelBufferRetain(_currentPB);
         }
-    } else if (_vidCount == 1) {
-        pbToRender = _vidRing[_vidHead];
-        _vidRing[_vidHead] = NULL;
-        _vidHead = (_vidHead + 1) % 4;
-        _vidCount = 0;
-        _consecQ2 = 0;
-        if (_currentPB) CVPixelBufferRelease(_currentPB);
-        _currentPB = CVPixelBufferRetain(pbToRender);
-        newPresentedFrame = true;
-    } else if (_vidCount == 2) {
-        _consecQ2++;
-        if (_consecQ2 >= 4) {
-            CVPixelBufferRef drop = _vidRing[_vidHead];
-            _vidRing[_vidHead] = NULL;
-            _vidHead = (_vidHead + 1) % 4;
-            _vidCount--;
-            if (drop) CVPixelBufferRelease(drop);
-            _consecQ2 = 0;
-        }
-        pbToRender = _vidRing[_vidHead];
-        _vidRing[_vidHead] = NULL;
-        _vidHead = (_vidHead + 1) % 4;
-        _vidCount--;
-        if (_currentPB) CVPixelBufferRelease(_currentPB);
-        _currentPB = CVPixelBufferRetain(pbToRender);
-        newPresentedFrame = true;
     } else {
+        // Ultra-low-latency latest-frame mailbox: always present the newest decoded frame
+        // immediately on VSync and release any older queued frames (eliminates 8-17ms FIFO lag
+        // whenever host FPS exceeds display Hz or Wi-Fi delivers a back-to-back burst).
         while (_vidCount > 1) {
             CVPixelBufferRef drop = _vidRing[_vidHead];
             _vidRing[_vidHead] = NULL;
