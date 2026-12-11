@@ -622,13 +622,16 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
         query_foreground_info(fg_before, sizeof(fg_before));
 
         if (attempt == 1) {
-            if (!fg_looks_like_credential_ui()) {
-                // Raise Windows 11 LockApp curtain with Space and wait until Credential UI takes focus
-                send_key_raw(VK_SPACE, true);
-                Sleep(18);
-                send_key_raw(VK_SPACE, false);
-                bool cred_ready = false;
-                for (int w = 0; w < 24; w++) {
+            bool was_cred = fg_looks_like_credential_ui();
+            // Always send Space once:
+            //  - If LockApp curtain is down: raises curtain and opens the PIN box.
+            //  - If a stale "提供 PIN / PIN 不正确 [确定]" dialog is focused: clicks [确定] to return to the PIN box.
+            //  - If the PIN box is already focused: clear_credential_box() wipes any space cleanly.
+            send_key_raw(VK_SPACE, true);
+            Sleep(18);
+            send_key_raw(VK_SPACE, false);
+            if (!was_cred) {
+                for (int w = 0; w < 28; w++) {
                     Sleep(25);
                     if (!is_session_locked_fast()) {
                         unlock_diag_log("unlocked right after curtain dismissal (%llums)", GetTickCount64() - t0);
@@ -637,15 +640,14 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
                     }
                     sync_input_desktop();
                     if (fg_looks_like_credential_ui()) {
-                        cred_ready = true;
                         break;
                     }
                 }
-                // Brief settle so XAML PasswordBox finishes receiving keyboard focus
-                Sleep(cred_ready ? 140 : 120);
+                // Give Windows 11 XAML PasswordBox enough time to complete its slide-in focus handoff
+                Sleep(320);
             } else {
-                // Credential host already foreground — short settle, no Space (avoids clicking buttons!)
-                Sleep(80);
+                // Enough time for [确定] dialog dismissal (if any) to refocus the PIN PasswordBox
+                Sleep(240);
             }
         } else {
             // Recovery attempt: dismiss any "Incorrect PIN [OK]" prompt with Return, wait, then
