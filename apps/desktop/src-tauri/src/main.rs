@@ -10070,6 +10070,7 @@ fn set_hud_prefs(
 
 #[tauri::command]
 fn set_display_filter(
+    app: AppHandle,
     state: State<'_, AppState>,
     mode: i32,
     strength: f32,
@@ -10092,6 +10093,13 @@ fn set_display_filter(
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (clean_mode, clean_strength);
+    let _ = app.emit(
+        "fastdesk-display-filter-changed",
+        serde_json::json!({
+            "mode": clean_mode,
+            "strength": (clean_strength * 100.0).round() as i32,
+        }),
+    );
     Ok(())
 }
 

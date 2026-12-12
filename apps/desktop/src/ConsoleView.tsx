@@ -74,7 +74,6 @@ import FastDeskLogo from "./components/FastDeskLogo";
 import {
   ACCENT_PRESETS,
   DEFAULT_UI_RADIUS,
-  RADIUS_STOPS,
   SURFACE_PRESETS,
   normalizeAccent,
   normalizeRadius,
@@ -83,6 +82,15 @@ import {
   resolveAccentHex,
   resolveSurfaceHex,
 } from "./theme";
+import {
+  DISPLAY_FILTERS,
+  FILTER_STRENGTH_STOPS,
+  getDisplayFilterPreset,
+  normalizeFilterMode,
+  pushDisplayFilter,
+  readDisplayFilter,
+  snapFilterStrength,
+} from "./displayFilter";
 import { normalizeRelayUrl, useI18n } from "./i18n";
 
 interface ConsoleViewProps {
@@ -452,6 +460,31 @@ export default function ConsoleView({
         : "super_screen")
   );
   const [screenPx, setScreenPx] = useState<[number, number]>([3024, 1890]);
+  const initFilter = readDisplayFilter();
+  const [displayFilterMode, setDisplayFilterMode] = useState<number>(initFilter.mode);
+  const [displayFilterStrength, setDisplayFilterStrength] = useState<number>(
+    initFilter.strength
+  );
+  const displayFilterModeRef = useRef(displayFilterMode);
+  const displayFilterStrengthRef = useRef(displayFilterStrength);
+  displayFilterModeRef.current = displayFilterMode;
+  displayFilterStrengthRef.current = displayFilterStrength;
+
+  function handleSelectDisplayFilter(mode: number) {
+    const next = pushDisplayFilter(mode, displayFilterStrengthRef.current);
+    setDisplayFilterMode(next.mode);
+    setDisplayFilterStrength(next.strength);
+    displayFilterModeRef.current = next.mode;
+    displayFilterStrengthRef.current = next.strength;
+  }
+
+  function handleSelectFilterStrength(pct: number) {
+    const next = pushDisplayFilter(displayFilterModeRef.current, pct);
+    setDisplayFilterMode(next.mode);
+    setDisplayFilterStrength(next.strength);
+    displayFilterModeRef.current = next.mode;
+    displayFilterStrengthRef.current = next.strength;
+  }
 
   useEffect(() => {
     if (displayMode === "virtual_extended") {
@@ -1501,6 +1534,23 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    pushDisplayFilter(displayFilterModeRef.current, displayFilterStrengthRef.current);
+    let unlistenDisplayFilter: (() => void) | null = null;
+    listen<{ mode: number; strength: number }>("fastdesk-display-filter-changed", (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      const cleanMode = normalizeFilterMode(p.mode);
+      const cleanStrength = snapFilterStrength(p.strength);
+      setDisplayFilterMode(cleanMode);
+      setDisplayFilterStrength(cleanStrength);
+      displayFilterModeRef.current = cleanMode;
+      displayFilterStrengthRef.current = cleanStrength;
+    })
+      .then((fn) => {
+        unlistenDisplayFilter = fn;
+      })
+      .catch(() => {});
+
     const triggerSessionEndRefresh = () => {
       const now = Date.now();
       if (now - lastSessionEndRefreshTsRef.current < 1500) return;
@@ -1583,6 +1633,7 @@ export default function ConsoleView({
       if (unlistenAutoSwitch) unlistenAutoSwitch();
       if (unlistenAutostart) unlistenAutostart();
       if (unlistenClipUpdated) unlistenClipUpdated();
+      if (unlistenDisplayFilter) unlistenDisplayFilter();
       if (unlistenSessionEnded) unlistenSessionEnded();
     };
   }, []);
@@ -4378,6 +4429,77 @@ export default function ConsoleView({
                         );
                       })()}
                   </section>
+
+                  {/* Client-Side Zero-Latency GPU Display Filters */}
+                  {(() => {
+                    const activeFilter = getDisplayFilterPreset(displayFilterMode);
+                    return (
+                      <section className="fd-home-filter-section">
+                        <div className="fd-section-head">
+                          <div className="fd-section-title">{tr("画面滤镜", "Display Filter")}</div>
+                          <span className="fd-section-meta">
+                            <span>
+                              {displayFilterMode === 0
+                                ? tr("原画 · 本机 GPU 实时渲染", "Original · Client GPU")
+                                : `${isEn ? activeFilter.en : activeFilter.zh} · ${displayFilterStrength}%`}
+                            </span>
+                            {displayFilterMode > 0 && (
+                              <>
+                                <span>·</span>
+                                <button
+                                  type="button"
+                                  className="fd-link-reset-btn"
+                                  onClick={() => handleSelectDisplayFilter(0)}
+                                >
+                                  {tr("恢复原画", "Reset")}
+                                </button>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="fd-home-filter-card">
+                          <LiquidTabs
+                            size="sm"
+                            fullWidth
+                            ariaLabel={tr("画面滤镜", "Display Filter")}
+                            activeId={String(displayFilterMode)}
+                            items={DISPLAY_FILTERS.map((preset) => ({
+                              id: String(preset.id),
+                              label: isEn ? preset.tabEn : preset.zh,
+                              title: isEn ? preset.subEn : preset.subZh,
+                            }))}
+                            onSelect={(id) => handleSelectDisplayFilter(Number(id))}
+                          />
+                          <div className="fd-home-filter-foot">
+                            <span className="fd-home-filter-desc">
+                              {isEn ? activeFilter.subEn : activeFilter.subZh}
+                            </span>
+                            <div
+                              className={`fd-home-filter-strength ${
+                                displayFilterMode === 0 ? "dimmed" : ""
+                              }`}
+                            >
+                              <span className="fd-home-filter-strength-label">
+                                {tr("强度", "Strength")}
+                              </span>
+                              <LiquidTabs
+                                size="xs"
+                                className="fd-mono"
+                                ariaLabel={tr("滤镜强度", "Filter Intensity")}
+                                activeId={String(displayFilterStrength)}
+                                items={FILTER_STRENGTH_STOPS.map((pct) => ({
+                                  id: String(pct),
+                                  label: `${pct}%`,
+                                  disabled: displayFilterMode === 0,
+                                }))}
+                                onSelect={(id) => handleSelectFilterStrength(Number(id))}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                    );
+                  })()}
                 </>
               )}
             </div>
@@ -4937,6 +5059,81 @@ export default function ConsoleView({
                       </div>
 
                       <div className="fd-settings-group">
+                        <span className="fd-settings-group-title">{tr("画面滤镜", "Display Filter")}</span>
+                        <div className="fd-settings-card">
+                          <div className="fd-settings-item col">
+                            <div className="fd-accent-meta-row">
+                              <div className="fd-settings-copy">
+                                <span>{tr("滤镜模式", "Filter Mode")}</span>
+                                <span className="fd-settings-sub">
+                                  {tr(
+                                    "本机 GPU 零延迟渲染，不影响远端画面与截屏",
+                                    "Client GPU only · Zero bandwidth · Host unchanged"
+                                  )}
+                                </span>
+                              </div>
+                              {displayFilterMode > 0 && (
+                                <button
+                                  type="button"
+                                  className="fd-link-reset-btn"
+                                  onClick={() => handleSelectDisplayFilter(0)}
+                                >
+                                  {tr("恢复原画", "Reset")}
+                                </button>
+                              )}
+                            </div>
+                            <div className="fd-combo-grid">
+                              {DISPLAY_FILTERS.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  className={`fd-combo-pill ${
+                                    displayFilterMode === preset.id ? "active" : ""
+                                  }`}
+                                  onClick={() => handleSelectDisplayFilter(preset.id)}
+                                >
+                                  <span className="fd-combo-title">
+                                    {isEn ? preset.en : preset.zh}
+                                  </span>
+                                  <span className="fd-combo-desc">
+                                    {isEn ? preset.subEn : preset.subZh}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div
+                            className={`fd-settings-item col fd-filter-intensity-box ${
+                              displayFilterMode === 0 ? "dimmed" : ""
+                            }`}
+                          >
+                            <div className="fd-accent-meta-row">
+                              <span>{tr("滤镜强度", "Intensity")}</span>
+                              <span className="fd-settings-sub fd-mono">
+                                {displayFilterMode === 0
+                                  ? tr("未启用", "Off")
+                                  : `${displayFilterStrength}%`}
+                              </span>
+                            </div>
+                            <LiquidTabs
+                              size="xs"
+                              fullWidth
+                              className="fd-mono"
+                              ariaLabel={tr("滤镜强度", "Filter Intensity")}
+                              activeId={String(displayFilterStrength)}
+                              items={FILTER_STRENGTH_STOPS.map((pct) => ({
+                                id: String(pct),
+                                label: `${pct}%`,
+                                disabled: displayFilterMode === 0,
+                              }))}
+                              onSelect={(id) => handleSelectFilterStrength(Number(id))}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("远端显示", "Remote Display")}</span>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item">
@@ -5204,12 +5401,13 @@ export default function ConsoleView({
                           <div className="fd-settings-item col" data-testid="setting-ui-radius">
                             {(() => {
                               const cleanRadius = normalizeRadius(uiRadius);
-                              const stepIdx = Math.max(0, RADIUS_STOPS.indexOf(cleanRadius));
                               const stopMeta = [
                                 { val: 0, label: tr("直角", "Sharp") },
                                 { val: 6, label: tr("利落", "Crisp") },
                                 { val: 12, label: tr("圆润", "Soft") },
                               ];
+                              const activeMeta =
+                                stopMeta.find((s) => s.val === cleanRadius) ?? stopMeta[1];
                               return (
                                 <>
                                   <div className="fd-accent-meta-row">
@@ -5224,7 +5422,7 @@ export default function ConsoleView({
                                     </div>
                                     <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                                       <span className="fd-surface-hex-chip fd-mono">
-                                        {stopMeta[stepIdx].label} · {cleanRadius}px
+                                        {activeMeta.label} · {cleanRadius}px
                                       </span>
                                       {cleanRadius !== DEFAULT_UI_RADIUS && (
                                         <button
@@ -5237,50 +5435,17 @@ export default function ConsoleView({
                                       )}
                                     </div>
                                   </div>
-                                  <div className="fd-radius-slider-wrap">
-                                    <div className="fd-radius-track-box">
-                                      <div className="fd-radius-track-rail" />
-                                      <div
-                                        className="fd-radius-track-fill"
-                                        style={{ width: `${(stepIdx / (RADIUS_STOPS.length - 1)) * 100}%` }}
-                                      />
-                                      <div className="fd-radius-ticks" aria-hidden="true">
-                                        {RADIUS_STOPS.map((val, idx) => (
-                                          <span
-                                            key={val}
-                                            className={`fd-radius-tick ${idx <= stepIdx ? "passed" : ""}`}
-                                          />
-                                        ))}
-                                      </div>
-                                      <input
-                                        type="range"
-                                        className="fd-radius-slider"
-                                        min={0}
-                                        max={RADIUS_STOPS.length - 1}
-                                        step={1}
-                                        value={stepIdx}
-                                        aria-label={tr("界面圆角", "Corner Radius")}
-                                        onChange={(e) => {
-                                          const idx = Number(e.target.value);
-                                          onChangeRadius(RADIUS_STOPS[idx] ?? DEFAULT_UI_RADIUS);
-                                        }}
-                                      />
-                                    </div>
-                                    <div className="fd-radius-stops">
-                                      {stopMeta.map((stop, idx) => (
-                                        <button
-                                          key={stop.val}
-                                          type="button"
-                                          className={`fd-radius-stop-btn ${
-                                            idx === 0 ? "align-start" : idx === 2 ? "align-end" : "align-center"
-                                          } ${cleanRadius === stop.val ? "active" : ""}`}
-                                          onClick={() => onChangeRadius(stop.val)}
-                                        >
-                                          {stop.label}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
+                                  <LiquidTabs
+                                    size="sm"
+                                    fullWidth
+                                    ariaLabel={tr("界面圆角", "Corner Radius")}
+                                    activeId={String(cleanRadius)}
+                                    items={stopMeta.map((stop) => ({
+                                      id: String(stop.val),
+                                      label: `${stop.label} · ${stop.val}px`,
+                                    }))}
+                                    onSelect={(id) => onChangeRadius(Number(id))}
+                                  />
                                 </>
                               );
                             })()}

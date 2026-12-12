@@ -43,6 +43,17 @@ import type {
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
 import { normalizeRelayUrl, useI18n } from "./i18n";
+import {
+  DISPLAY_FILTERS,
+  FILTER_STRENGTH_STOPS,
+  HUD_OPACITY_STOPS,
+  getDisplayFilterPreset,
+  normalizeFilterMode,
+  pushDisplayFilter,
+  readDisplayFilter,
+  snapFilterStrength,
+  snapHudOpacity,
+} from "./displayFilter";
 
 type SubmenuKey =
   | null
@@ -69,80 +80,13 @@ const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
   network: 440,
   screen: 452,
   quality: 336,
-  filter: 382,
-  window: 312,
+  filter: 392,
+  window: 320,
   audio: 148,
   security: 148,
   peripheral: 248,
   tools: 244,
 };
-
-type DisplayFilterPreset = {
-  id: number;
-  zh: string;
-  en: string;
-  shortZh: string;
-  shortEn: string;
-  subZh: string;
-  subEn: string;
-};
-
-const DISPLAY_FILTERS: DisplayFilterPreset[] = [
-  {
-    id: 0,
-    zh: "原画",
-    en: "Original",
-    shortZh: "原画",
-    shortEn: "Off",
-    subZh: "关闭滤镜，原始色彩与像素直出",
-    subEn: "Unprocessed native color & pixels",
-  },
-  {
-    id: 1,
-    zh: "文字锐化",
-    en: "Text Sharpen",
-    shortZh: "锐化",
-    shortEn: "CAS",
-    subZh: "CAS 亮度锐化，清晰文字无彩边",
-    subEn: "Luma-only CAS, crisp text with no fringing",
-  },
-  {
-    id: 2,
-    zh: "夜间护眼",
-    en: "Night Comfort",
-    shortZh: "护眼",
-    shortEn: "Warm",
-    subZh: "暖色温调节，柔化纯白背景眩光",
-    subEn: "Warm color shift & peak-white glare relief",
-  },
-  {
-    id: 3,
-    zh: "保色相暗黑",
-    en: "Smart Dark",
-    shortZh: "暗黑",
-    shortEn: "Dark",
-    subZh: "白底文档转暗色，保留图表与代码色相",
-    subEn: "Invert bright docs while preserving hues",
-  },
-  {
-    id: 4,
-    zh: "暗部鲜艳",
-    en: "Vivid & Shadow",
-    shortZh: "鲜艳",
-    shortEn: "Vivid",
-    subZh: "提亮暗部细节并增强画面鲜活度",
-    subEn: "Black stabilizer shadow lift & vibrance",
-  },
-  {
-    id: 5,
-    zh: "水墨阅读",
-    en: "E-Ink Paper",
-    shortZh: "水墨",
-    shortEn: "E-Ink",
-    subZh: "暖纸质感单色阅读，缓解长时间用眼疲劳",
-    subEn: "Warm monochrome paper reading mode",
-  },
-];
 
 function usesVirtualDisplay(mode: DisplayMode): boolean {
   return mode === "super_screen" || mode === "virtual_extended";
@@ -241,25 +185,14 @@ export default function OrbView() {
   });
   const [hudOpacity, setHudOpacity] = useState<number>(() => {
     try {
-      const raw = Number(localStorage.getItem("fastdesk_hud_opacity"));
-      if (Number.isFinite(raw) && raw >= 20 && raw <= 100) return Math.round(raw);
+      const raw = localStorage.getItem("fastdesk_hud_opacity");
+      if (raw !== null) return snapHudOpacity(raw);
     } catch {}
-    return 88;
+    return 80;
   });
-  const [filterMode, setFilterMode] = useState<number>(() => {
-    try {
-      const raw = Number(localStorage.getItem("fastdesk_display_filter_mode"));
-      if (Number.isInteger(raw) && raw >= 0 && raw <= 5) return raw;
-    } catch {}
-    return 0;
-  });
-  const [filterStrength, setFilterStrength] = useState<number>(() => {
-    try {
-      const raw = Number(localStorage.getItem("fastdesk_display_filter_strength"));
-      if (Number.isFinite(raw) && raw >= 20 && raw <= 100) return Math.round(raw);
-    } catch {}
-    return 65;
-  });
+  const initFilter = readDisplayFilter();
+  const [filterMode, setFilterMode] = useState<number>(initFilter.mode);
+  const [filterStrength, setFilterStrength] = useState<number>(initFilter.strength);
 
   const [muted, setMuted] = useState(false);
   const [hostMuted, setHostMuted] = useState(false);
@@ -906,6 +839,22 @@ export default function OrbView() {
       })
       .catch(() => {});
 
+    let unlistenDisplayFilter: (() => void) | null = null;
+    listen<{ mode: number; strength: number }>("fastdesk-display-filter-changed", (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      const cleanMode = normalizeFilterMode(p.mode);
+      const cleanStrength = snapFilterStrength(p.strength);
+      setFilterMode(cleanMode);
+      setFilterStrength(cleanStrength);
+      filterModeRef.current = cleanMode;
+      filterStrengthRef.current = cleanStrength;
+    })
+      .then((fn) => {
+        unlistenDisplayFilter = fn;
+      })
+      .catch(() => {});
+
     return () => {
       clearInterval(t);
       if (menuCloseTimerRef.current) {
@@ -923,6 +872,7 @@ export default function OrbView() {
       if (unlistenUnlockStatus) unlistenUnlockStatus();
       if (unlistenAliases) unlistenAliases();
       if (unlistenHealth) unlistenHealth();
+      if (unlistenDisplayFilter) unlistenDisplayFilter();
     };
   }, []);
 
@@ -1129,7 +1079,7 @@ export default function OrbView() {
   }
 
   function handleHudOpacityChange(nextPct: number) {
-    const clamped = Math.max(20, Math.min(100, Math.round(nextPct)));
+    const clamped = snapHudOpacity(nextPct);
     setHudOpacity(clamped);
     hudOpacityRef.current = clamped;
     try {
@@ -1598,37 +1548,25 @@ export default function OrbView() {
   }
 
   function handleSelectFilter(mode: number) {
-    const clean = Math.max(0, Math.min(5, Math.round(mode)));
-    setFilterMode(clean);
-    filterModeRef.current = clean;
-    try {
-      localStorage.setItem("fastdesk_display_filter_mode", String(clean));
-    } catch {}
-    invoke("set_display_filter", {
-      mode: clean,
-      strength: filterStrengthRef.current / 100,
-    }).catch(() => {});
-    const preset = DISPLAY_FILTERS.find((f) => f.id === clean);
-    if (preset) {
-      flashNotice(
-        clean === 0
-          ? tr("已恢复原画", "Display filter off")
-          : tr(`画面滤镜：${preset.zh}`, `Filter: ${preset.en}`)
-      );
-    }
+    const next = pushDisplayFilter(mode, filterStrengthRef.current);
+    setFilterMode(next.mode);
+    setFilterStrength(next.strength);
+    filterModeRef.current = next.mode;
+    filterStrengthRef.current = next.strength;
+    const preset = getDisplayFilterPreset(next.mode);
+    flashNotice(
+      next.mode === 0
+        ? tr("已恢复原画", "Display filter off")
+        : tr(`画面滤镜：${preset.zh}`, `Filter: ${preset.en}`)
+    );
   }
 
   function handleFilterStrengthChange(pct: number) {
-    const clean = Math.max(20, Math.min(100, Math.round(pct)));
-    setFilterStrength(clean);
-    filterStrengthRef.current = clean;
-    try {
-      localStorage.setItem("fastdesk_display_filter_strength", String(clean));
-    } catch {}
-    invoke("set_display_filter", {
-      mode: filterModeRef.current,
-      strength: clean / 100,
-    }).catch(() => {});
+    const next = pushDisplayFilter(filterModeRef.current, pct);
+    setFilterMode(next.mode);
+    setFilterStrength(next.strength);
+    filterModeRef.current = next.mode;
+    filterStrengthRef.current = next.strength;
   }
 
   async function disconnect() {
@@ -3040,17 +2978,18 @@ export default function OrbView() {
                       {filterMode === 0 ? tr("未启用", "Off") : `${filterStrength}%`}
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    className="cc-range"
-                    min={20}
-                    max={100}
-                    step={5}
-                    disabled={filterMode === 0}
-                    value={filterStrength}
-                    onChange={(e) =>
-                      handleFilterStrengthChange(Number(e.target.value))
-                    }
+                  <LiquidTabs
+                    size="xs"
+                    fullWidth
+                    className="cc-lg-tabs fd-mono"
+                    ariaLabel={tr("滤镜强度", "Filter Intensity")}
+                    activeId={String(filterStrength)}
+                    items={FILTER_STRENGTH_STOPS.map((pct) => ({
+                      id: String(pct),
+                      label: `${pct}%`,
+                      disabled: filterMode === 0,
+                    }))}
+                    onSelect={(id) => handleFilterStrengthChange(Number(id))}
                   />
                 </div>
                 <div className="cc-filter-note">
@@ -3131,14 +3070,17 @@ export default function OrbView() {
                         <span>{tr("浮窗透明度", "HUD Opacity")}</span>
                         <span className="cc-slider-val">{hudOpacity}%</span>
                       </div>
-                      <input
-                        type="range"
-                        className="cc-range"
-                        min={20}
-                        max={100}
-                        step={5}
-                        value={hudOpacity}
-                        onChange={(e) => handleHudOpacityChange(Number(e.target.value))}
+                      <LiquidTabs
+                        size="xs"
+                        fullWidth
+                        className="cc-lg-tabs fd-mono"
+                        ariaLabel={tr("浮窗透明度", "HUD Opacity")}
+                        activeId={String(hudOpacity)}
+                        items={HUD_OPACITY_STOPS.map((pct) => ({
+                          id: String(pct),
+                          label: `${pct}%`,
+                        }))}
+                        onSelect={(id) => handleHudOpacityChange(Number(id))}
                       />
                     </div>
                   </>
