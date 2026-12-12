@@ -112,6 +112,22 @@ pub struct VideoShardHeader {
     pub capture_ts_us: u32,
 }
 
+#[inline]
+fn xor_slice_in_place(dst: &mut [u8], src: &[u8]) {
+    let n = dst.len().min(src.len());
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let a = u64::from_ne_bytes(dst[i..i + 8].try_into().unwrap());
+        let b = u64::from_ne_bytes(src[i..i + 8].try_into().unwrap());
+        dst[i..i + 8].copy_from_slice(&(a ^ b).to_ne_bytes());
+        i += 8;
+    }
+    while i < n {
+        dst[i] ^= src[i];
+        i += 1;
+    }
+}
+
 /// Split an encoded video access unit into MTU-safe datagrams, optionally appending stripe XOR-FEC
 /// parity shards (1 parity shard per `fec_group_size` data shards).
 pub fn packetize_video_frame(
@@ -174,9 +190,7 @@ pub fn packetize_video_frame(
             while idx < data_chunks.len() {
                 let c = data_chunks[idx];
                 xor_len ^= c.len() as u16;
-                for (dst, src) in xor_bytes.iter_mut().zip(c.iter()) {
-                    *dst ^= *src;
-                }
+                xor_slice_in_place(&mut xor_bytes, c);
                 idx += p;
             }
             let parity_payload_len = 2 + max_len;
@@ -454,9 +468,12 @@ struct InFlightFrame {
     data_shards: usize,
     parity_shards: usize,
     received_data: usize,
+    received_parity: usize,
+    max_data_shard_seen: usize,
     data: Vec<Option<Bytes>>,
     parity: Vec<Option<Bytes>>,
     first_seen: Instant,
+    last_seen: Instant,
     used_fec: bool,
     nacked_shards: HashSet<u16>,
     last_nack_sent: Option<Instant>,
@@ -497,9 +514,7 @@ impl InFlightFrame {
                 if i != m {
                     if let Some(ref other) = self.data[i] {
                         rec_len ^= other.len() as u16;
-                        for (dst, src) in rec.iter_mut().zip(other.iter()) {
-                            *dst ^= *src;
-                        }
+                        xor_slice_in_place(&mut rec, other);
                     }
                 }
                 i += p;
@@ -604,12 +619,17 @@ impl VideoReassembler {
             if missing_cnt == 0 || missing_cnt > 16 {
                 continue;
             }
-            let age = now.saturating_duration_since(f.first_seen);
             let has_newer = max_seen_id
                 .map(|m| m > frame_id && m.wrapping_sub(frame_id) < 10_000)
                 .unwrap_or(false);
-            let ready_by_age = age >= self.nack_delay || (has_newer && age >= Duration::from_millis(1));
-            if !ready_by_age {
+            // Measure stall from the MOST RECENT shard received for this frame (`last_seen`),
+            // NOT `first_seen`: a large 4K/4:4:4 frame's datagram train naturally spans 2–6ms
+            // in flight. NACKing while shards are still arriving causes a self-amplifying
+            // duplicate-retransmission storm that collapses QUIC CWND!
+            let idle = now.saturating_duration_since(f.last_seen);
+            let stalled = idle >= self.nack_delay
+                || (has_newer && idle >= Duration::from_millis(2));
+            if !stalled {
                 continue;
             }
             if let Some(prev) = f.last_nack_sent {
@@ -617,9 +637,14 @@ impl VideoReassembler {
                     continue;
                 }
             }
+            // Only NACK trailing shards beyond `max_data_shard_seen` once parity shards,
+            // a newer frame, or a slightly longer idle gap confirms the tail actually dropped.
+            let include_tail = f.received_parity > 0
+                || has_newer
+                || idle >= self.nack_delay.saturating_mul(2);
             let mut missing_shards = Vec::with_capacity(missing_cnt);
             for (idx, slot) in f.data.iter().enumerate() {
-                if slot.is_none() {
+                if slot.is_none() && (include_tail || idx < f.max_data_shard_seen) {
                     let s_idx = idx as u16;
                     f.nacked_shards.insert(s_idx);
                     missing_shards.push(s_idx);
@@ -802,6 +827,7 @@ impl VideoReassembler {
             return ev;
         }
 
+        let now = Instant::now();
         let entry = self.in_flight.entry(header.frame_id).or_insert_with(|| {
             InFlightFrame {
                 meta: VideoFrameMeta {
@@ -813,9 +839,12 @@ impl VideoReassembler {
                 data_shards: ds,
                 parity_shards: ps,
                 received_data: 0,
+                received_parity: 0,
+                max_data_shard_seen: 0,
                 data: vec![None; ds],
                 parity: vec![None; ps],
-                first_seen: Instant::now(),
+                first_seen: now,
+                last_seen: now,
                 used_fec: false,
                 nacked_shards: HashSet::new(),
                 last_nack_sent: None,
@@ -832,11 +861,17 @@ impl VideoReassembler {
                     }
                     entry.data[idx] = Some(payload);
                     entry.received_data += 1;
+                    entry.last_seen = now;
+                    if idx > entry.max_data_shard_seen {
+                        entry.max_data_shard_seen = idx;
+                    }
                 }
             }
             DGRAM_KIND_VIDEO_PARITY if idx < entry.parity_shards => {
                 if entry.parity[idx].is_none() {
                     entry.parity[idx] = Some(payload);
+                    entry.received_parity += 1;
+                    entry.last_seen = now;
                 }
             }
             _ => return ev,
@@ -1261,5 +1296,42 @@ mod tests {
         let (nack_rec, idr_req) = reasm.smoothness_stats();
         assert_eq!(nack_rec, 1);
         assert_eq!(idr_req, 0);
+    }
+
+    #[test]
+    fn reassembler_does_not_nack_active_in_flight_tail_shards() {
+        let payload: Vec<u8> = (0..11_500u32).map(|i| ((i * 19 + 3) & 0xFF) as u8).collect();
+        let meta = VideoFrameMeta {
+            frame_id: 200,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 222_333,
+        };
+        let dgrams = packetize_video_frame(meta, &payload, 1000, 0);
+        assert_eq!(dgrams.len(), 12);
+
+        let mut reasm = VideoReassembler::default();
+        // Deliver shards 0..10 steadily across >3ms (simulating a multi-ms datagram train
+        // without actual packet loss): tail shards 10..11 must NOT trigger premature NACKs!
+        for (idx, pkt) in dgrams.iter().take(10).enumerate() {
+            if idx == 5 {
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
+                parse_media_datagram(pkt.clone())
+            {
+                let ev = reasm.push_shard(header, p);
+                assert!(
+                    ev.nacks.is_empty(),
+                    "must not prematurely NACK in-flight tail shards at idx={idx}: {:?}",
+                    ev.nacks
+                );
+            }
+        }
+        // Only once the tail actually stalls for >= 2*nack_delay (4ms+) should tail shards be NACKed.
+        std::thread::sleep(Duration::from_millis(6));
+        let poll_ev = reasm.poll_nacks();
+        assert_eq!(poll_ev.nacks.len(), 1);
+        assert_eq!(poll_ev.nacks[0].missing_shards, vec![10, 11]);
     }
 }

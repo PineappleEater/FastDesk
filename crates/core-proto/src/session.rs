@@ -471,6 +471,9 @@ impl CoreFrameSink {
     pub fn send_video_frame(&self, mut meta: VideoFrameMeta, payload: &[u8]) -> Result<(), String> {
         if meta.frame_id == 0 {
             meta.frame_id = self.next_frame_id();
+        } else {
+            let next = meta.frame_id.wrapping_add(1).max(1);
+            self.inner.frame_seq.fetch_max(next, Ordering::Relaxed);
         }
         let closed = self
             .inner
@@ -2632,7 +2635,15 @@ mod tests {
     }
 
     async fn bind_local_endpoint(alpn: Option<&[u8]>) -> Endpoint {
-        let mut builder = Endpoint::builder(presets::Minimal);
+        let transport_cfg = iroh::endpoint::QuicTransportConfig::builder()
+            .stream_receive_window((16 * 1024 * 1024u32).into())
+            .receive_window((32 * 1024 * 1024u32).into())
+            .send_window(16 * 1024 * 1024)
+            .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
+            .datagram_send_buffer_size(2 * 1024 * 1024)
+            .max_concurrent_uni_streams(512u32.into())
+            .build();
+        let mut builder = Endpoint::builder(presets::Minimal).transport_config(transport_cfg);
         if let Some(a) = alpn {
             builder = builder.alpns(vec![a.to_vec()]);
         }
@@ -3670,9 +3681,13 @@ mod tests {
         let t0 = Instant::now();
         let mut received = 0u32;
         let mut next_fid = first.meta.frame_id + 1;
+        let mut max_batch_ms = 0u128;
+        let mut worst_batch = 0u32;
         // Send 60 x 45KB frames (~42 datagrams each) across 15 batches of 4 frames without overflowing
         // the 16-slot tx_queue; old timer-sleep pacing added >=12ms/frame (>720ms+ on macOS, ~1-3s on Win).
         for batch in 0..15u32 {
+            let bt0 = Instant::now();
+            let batch_start_fid = next_fid;
             for j in 0..4u32 {
                 let fid = next_fid;
                 next_fid += 1;
@@ -3692,20 +3707,36 @@ mod tests {
                 )
                 .unwrap();
             }
-            for _ in 0..4u32 {
-                let f = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
+            for rx_idx in 0..4u32 {
+                let f = match tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
                     .await
-                    .expect("frame timeout")
-                    .expect("frame");
+                {
+                    Ok(Some(f)) => f,
+                    other => {
+                        let (nack_rec, idr_req) = client.smoothness_stats();
+                        panic!(
+                            "frame timeout at batch={batch} rx_idx={rx_idx} sent_fids={batch_start_fid}..{} received={received} nack_rec={nack_rec} idr_req={idr_req} host_idr={} elapsed={:?}: {other:?}",
+                            next_fid - 1,
+                            idr_count.load(Ordering::SeqCst),
+                            t0.elapsed()
+                        );
+                    }
+                };
                 assert_eq!(f.payload.len(), payload.len());
                 received += 1;
             }
+            let bms = bt0.elapsed().as_millis();
+            if bms > max_batch_ms {
+                max_batch_ms = bms;
+                worst_batch = batch;
+            }
         }
         let elapsed = t0.elapsed();
+        let (nack_rec, idr_req) = client.smoothness_stats();
         assert_eq!(received, 60, "expected all 60 direct frames received");
         assert!(
             elapsed < Duration::from_millis(500),
-            "direct datagram pacing took {:?} (>500ms suggests sleep throttle)",
+            "direct datagram pacing took {:?} (>500ms suggests sleep throttle; worst_batch={worst_batch} {max_batch_ms}ms nack_rec={nack_rec} idr_req={idr_req})",
             elapsed
         );
 
