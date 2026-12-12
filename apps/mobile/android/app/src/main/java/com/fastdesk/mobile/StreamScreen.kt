@@ -29,6 +29,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -595,6 +597,7 @@ fun StreamScreen(
     val latestZoom by rememberUpdatedState(zoom)
     val latestPanX by rememberUpdatedState(panX)
     val latestPanY by rememberUpdatedState(panY)
+    val latestShowQuickMenu by rememberUpdatedState(showQuickMenu)
 
     LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
@@ -1204,6 +1207,7 @@ fun StreamScreen(
                 android.view.View(ctx).apply {
                     touchOverlayView = this
                     var heldMouseButtons = 0
+                    var swallowingQuickMenuDismiss = false
 
                     var gestureStartMs = 0L
                     var maxPointersInGesture = 0
@@ -1280,6 +1284,11 @@ fun StreamScreen(
                                 true
                             }
                             MotionEvent.ACTION_BUTTON_PRESS -> {
+                                if (latestShowQuickMenu) {
+                                    showQuickMenu = false
+                                    ballInteractionNonce++
+                                    return@setOnGenericMotionListener true
+                                }
                                 val actBtn = event.actionButton
                                 val mlBtn = mapAndroidMouseButton(actBtn)
                                 if (mlBtn != null) {
@@ -1326,6 +1335,19 @@ fun StreamScreen(
                     }
 
                     setOnTouchListener { v, event ->
+                        val touchAction = event.actionMasked
+                        if (touchAction == MotionEvent.ACTION_DOWN && latestShowQuickMenu) {
+                            swallowingQuickMenuDismiss = true
+                            showQuickMenu = false
+                            ballInteractionNonce++
+                            return@setOnTouchListener true
+                        }
+                        if (swallowingQuickMenuDismiss) {
+                            if (touchAction == MotionEvent.ACTION_UP || touchAction == MotionEvent.ACTION_CANCEL) {
+                                swallowingQuickMenuDismiss = false
+                            }
+                            return@setOnTouchListener true
+                        }
                         val vw = v.width.toFloat().coerceAtLeast(1f)
                         val vh = v.height.toFloat().coerceAtLeast(1f)
                         if (surfaceSize.first != vw || surfaceSize.second != vh) {
@@ -2060,17 +2082,24 @@ fun StreamScreen(
                 label = "floatingBallAlpha"
             )
 
-            // Tap outside scrim to collapse quick-action bar cleanly
+            // Full-screen gesture-swallowing scrim: tap, press+drag, or long-press outside
+            // collapses the quick-action bar with zero input leaking to the remote canvas.
             if (showQuickMenu) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            showQuickMenu = false
-                            ballInteractionNonce++
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    ev.changes.forEach { it.consume() }
+                                    if (ev.changes.none { it.pressed }) break
+                                }
+                                showQuickMenu = false
+                                ballInteractionNonce++
+                            }
                         }
                 )
 

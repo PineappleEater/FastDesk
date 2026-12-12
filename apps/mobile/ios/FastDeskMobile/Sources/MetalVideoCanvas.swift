@@ -247,10 +247,11 @@ final class VideoCanvasUIView: UIView {
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
-    var onCanvasInteraction: (() -> Void)?
+    var dismissOverlayMenuIfOpen: (() -> Bool)?
 
     private var translator: TouchTranslatorWrapper
     private var touchIds: [ObjectIdentifier: UInt32] = [:]
+    private var swallowedTouches: Set<ObjectIdentifier> = []
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
     private var currentZoom: CGFloat = 1.0
@@ -389,6 +390,9 @@ final class VideoCanvasUIView: UIView {
     }
 
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+            return
+        }
         switch recognizer.state {
         case .began:
             indirectScrollAccumV = 0
@@ -426,6 +430,9 @@ final class VideoCanvasUIView: UIView {
 
     @objc private func handleThreeFingerTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
+        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+            return
+        }
         rightClickHaptic.impactOccurred()
         onThreeFingerTap?()
     }
@@ -599,20 +606,45 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        onCanvasInteraction?()
+        // If the floating quick bar is open (or a dismiss gesture is still held down),
+        // collapse the menu and swallow the entire touch sequence so zero clicks/strokes leak remotely.
+        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+            for t in touches {
+                swallowedTouches.insert(ObjectIdentifier(t))
+            }
+            return
+        }
         rightClickHaptic.prepare()
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_BEGAN), event: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !swallowedTouches.isEmpty {
+            let active = touches.filter { !swallowedTouches.contains(ObjectIdentifier($0)) }
+            guard !active.isEmpty else { return }
+            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
+            return
+        }
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !swallowedTouches.isEmpty {
+            let active = touches.filter { swallowedTouches.remove(ObjectIdentifier($0)) == nil }
+            guard !active.isEmpty else { return }
+            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
+            return
+        }
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !swallowedTouches.isEmpty {
+            let active = touches.filter { swallowedTouches.remove(ObjectIdentifier($0)) == nil }
+            guard !active.isEmpty else { return }
+            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
+            return
+        }
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
     }
 }
@@ -626,7 +658,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
-    var onCanvasInteraction: (() -> Void)? = nil
+    var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
 
     final class Coordinator {
         var lastResetToken: Int = 0
@@ -645,7 +677,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
-        v.onCanvasInteraction = onCanvasInteraction
+        v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         return v
     }
 
@@ -656,7 +688,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
-        uiView.onCanvasInteraction = onCanvasInteraction
+        uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         if context.coordinator.lastDragLock != dragLock {
             context.coordinator.lastDragLock = dragLock
             uiView.setDragLock(dragLock)

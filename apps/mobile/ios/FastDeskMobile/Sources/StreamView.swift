@@ -1358,7 +1358,7 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
-                onCanvasInteraction: {
+                dismissOverlayMenuIfOpen: {
                     collapseFloatingMenuIfOpen()
                 }
             )
@@ -1539,6 +1539,11 @@ struct StreamView: View {
 
             ZStack(alignment: .topLeading) {
                 if isFloatingMenuOpen {
+                    QuickMenuDismissBackdrop {
+                        collapseFloatingMenuIfOpen()
+                    }
+                    .ignoresSafeArea()
+
                     floatingQuickBar(width: barWidth)
                         .position(x: menuCenterX, y: liveY)
                         .transition(.scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity))
@@ -1802,12 +1807,14 @@ struct StreamView: View {
         }
     }
 
-    private func collapseFloatingMenuIfOpen() {
-        guard isFloatingMenuOpen else { return }
+    @discardableResult
+    private func collapseFloatingMenuIfOpen() -> Bool {
+        guard isFloatingMenuOpen else { return false }
         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
             isFloatingMenuOpen = false
         }
         scheduleOrbIdleDim()
+        return true
     }
 
     // MARK: - Top Overlay HUD (Optional, Controlled via options.showTopHUD)
@@ -2253,5 +2260,74 @@ struct StreamView: View {
                 withAnimation { toastMessage = nil }
             }
         }
+    }
+}
+
+/// Full-screen transparent UIKit touch/scroll-swallowing backdrop shown beneath the expanded
+/// floating quick bar so tapping, pressing+dragging, long-pressing, or trackpad-scrolling
+/// outside the menu only dismisses the quick bar with zero input leaking to the remote canvas.
+private struct QuickMenuDismissBackdrop: UIViewRepresentable {
+    var onDismiss: () -> Void
+
+    func makeUIView(context: Context) -> QuickMenuDismissUIView {
+        let view = QuickMenuDismissUIView(frame: .zero)
+        view.onDismiss = onDismiss
+        return view
+    }
+
+    func updateUIView(_ uiView: QuickMenuDismissUIView, context: Context) {
+        uiView.onDismiss = onDismiss
+    }
+}
+
+private final class QuickMenuDismissUIView: UIView {
+    var onDismiss: (() -> Void)?
+    private var didDismissForCurrentGesture = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = true
+        isMultipleTouchEnabled = true
+
+        let scrollInterceptor = UIPanGestureRecognizer(
+            target: self,
+            action: #selector(handleIndirectScroll(_:))
+        )
+        scrollInterceptor.allowedScrollTypesMask = .all
+        scrollInterceptor.allowedTouchTypes = []
+        addGestureRecognizer(scrollInterceptor)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .began {
+            onDismiss?()
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !didDismissForCurrentGesture {
+            didDismissForCurrentGesture = true
+            onDismiss?()
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Intentionally absorbed so dragging after dismiss never leaks to the remote canvas.
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if (event?.allTouches?.allSatisfy { $0.phase == .ended || $0.phase == .cancelled }) ?? true {
+            didDismissForCurrentGesture = false
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        didDismissForCurrentGesture = false
     }
 }
