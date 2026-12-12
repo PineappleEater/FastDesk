@@ -74,10 +74,10 @@ import FastDeskLogo from "./components/FastDeskLogo";
 import {
   ACCENT_PRESETS,
   DEFAULT_UI_RADIUS,
-  MAX_UI_RADIUS,
-  MIN_UI_RADIUS,
+  RADIUS_STOPS,
   SURFACE_PRESETS,
   normalizeAccent,
+  normalizeRadius,
   normalizeSurface,
   readableAccentFg,
   resolveAccentHex,
@@ -5202,57 +5202,88 @@ export default function ConsoleView({
                         <span className="fd-settings-group-title">{tr("界面圆角", "Corner Radius")}</span>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col" data-testid="setting-ui-radius">
-                            <div className="fd-accent-meta-row">
-                              <div className="fd-settings-copy">
-                                <span>{tr("卡片与控件圆角", "Card & Control Radius")}</span>
-                                <span className="fd-settings-sub">
-                                  {tr(
-                                    "拖动实时调整卡片、按钮与弹出面板的圆角弧度",
-                                    "Slide to adjust card, button & panel corner radius live"
-                                  )}
-                                </span>
-                              </div>
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                <span className="fd-surface-hex-chip fd-mono">{uiRadius}px</span>
-                                {uiRadius !== DEFAULT_UI_RADIUS && (
-                                  <button
-                                    type="button"
-                                    className="fd-link-reset-btn"
-                                    onClick={() => onChangeRadius(DEFAULT_UI_RADIUS)}
-                                  >
-                                    {tr("恢复默认", "Reset")}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <div className="fd-radius-slider-wrap">
-                              <input
-                                type="range"
-                                className="fd-radius-slider"
-                                min={MIN_UI_RADIUS}
-                                max={MAX_UI_RADIUS}
-                                step={1}
-                                value={uiRadius}
-                                aria-label={tr("界面圆角", "Corner Radius")}
-                                onChange={(e) => onChangeRadius(Number(e.target.value))}
-                              />
-                              <div className="fd-radius-stops">
-                                {[
-                                  { val: 0, label: tr("直角 0px", "Sharp 0px") },
-                                  { val: 6, label: tr("利落 6px", "Crisp 6px") },
-                                  { val: 12, label: tr("圆润 12px", "Soft 12px") },
-                                ].map((stop) => (
-                                  <button
-                                    key={stop.val}
-                                    type="button"
-                                    className={`fd-radius-stop-btn ${uiRadius === stop.val ? "active" : ""}`}
-                                    onClick={() => onChangeRadius(stop.val)}
-                                  >
-                                    {stop.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
+                            {(() => {
+                              const cleanRadius = normalizeRadius(uiRadius);
+                              const stepIdx = Math.max(0, RADIUS_STOPS.indexOf(cleanRadius));
+                              const stopMeta = [
+                                { val: 0, label: tr("直角", "Sharp") },
+                                { val: 6, label: tr("利落", "Crisp") },
+                                { val: 12, label: tr("圆润", "Soft") },
+                              ];
+                              return (
+                                <>
+                                  <div className="fd-accent-meta-row">
+                                    <div className="fd-settings-copy">
+                                      <span>{tr("卡片与控件圆角", "Card & Control Radius")}</span>
+                                      <span className="fd-settings-sub">
+                                        {tr(
+                                          "三档切换直角、利落或圆润风格，主窗口与浮窗同步生效",
+                                          "Choose Sharp, Crisp, or Soft corners across main & overlay UI"
+                                        )}
+                                      </span>
+                                    </div>
+                                    <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                      <span className="fd-surface-hex-chip fd-mono">
+                                        {stopMeta[stepIdx].label} · {cleanRadius}px
+                                      </span>
+                                      {cleanRadius !== DEFAULT_UI_RADIUS && (
+                                        <button
+                                          type="button"
+                                          className="fd-link-reset-btn"
+                                          onClick={() => onChangeRadius(DEFAULT_UI_RADIUS)}
+                                        >
+                                          {tr("恢复默认", "Reset")}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="fd-radius-slider-wrap">
+                                    <div className="fd-radius-track-box">
+                                      <div className="fd-radius-track-rail" />
+                                      <div
+                                        className="fd-radius-track-fill"
+                                        style={{ width: `${(stepIdx / (RADIUS_STOPS.length - 1)) * 100}%` }}
+                                      />
+                                      <div className="fd-radius-ticks" aria-hidden="true">
+                                        {RADIUS_STOPS.map((val, idx) => (
+                                          <span
+                                            key={val}
+                                            className={`fd-radius-tick ${idx <= stepIdx ? "passed" : ""}`}
+                                          />
+                                        ))}
+                                      </div>
+                                      <input
+                                        type="range"
+                                        className="fd-radius-slider"
+                                        min={0}
+                                        max={RADIUS_STOPS.length - 1}
+                                        step={1}
+                                        value={stepIdx}
+                                        aria-label={tr("界面圆角", "Corner Radius")}
+                                        onChange={(e) => {
+                                          const idx = Number(e.target.value);
+                                          onChangeRadius(RADIUS_STOPS[idx] ?? DEFAULT_UI_RADIUS);
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="fd-radius-stops">
+                                      {stopMeta.map((stop, idx) => (
+                                        <button
+                                          key={stop.val}
+                                          type="button"
+                                          className={`fd-radius-stop-btn ${
+                                            idx === 0 ? "align-start" : idx === 2 ? "align-end" : "align-center"
+                                          } ${cleanRadius === stop.val ? "active" : ""}`}
+                                          onClick={() => onChangeRadius(stop.val)}
+                                        >
+                                          {stop.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

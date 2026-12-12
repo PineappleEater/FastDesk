@@ -112,14 +112,23 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
 export const ACCENT_STORAGE_KEY = "fastdesk_accent_v1";
 export const SURFACE_STORAGE_KEY = "fastdesk_surface_v1";
 export const RADIUS_STORAGE_KEY = "fastdesk_ui_radius_v1";
-export const DEFAULT_UI_RADIUS = 6;
-export const MIN_UI_RADIUS = 0;
-export const MAX_UI_RADIUS = 14;
+export const RADIUS_STOPS = [0, 6, 12] as const;
+export type UiRadiusStop = (typeof RADIUS_STOPS)[number];
+export const DEFAULT_UI_RADIUS: UiRadiusStop = 6;
 
-export function normalizeRadius(raw?: number | string | null): number {
+export function normalizeRadius(raw?: number | string | null): UiRadiusStop {
   const n = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isFinite(n)) return DEFAULT_UI_RADIUS;
-  return Math.max(MIN_UI_RADIUS, Math.min(MAX_UI_RADIUS, Math.round(n)));
+  let best: UiRadiusStop = DEFAULT_UI_RADIUS;
+  let bestDist = Infinity;
+  for (const stop of RADIUS_STOPS) {
+    const d = Math.abs(n - stop);
+    if (d < bestDist) {
+      bestDist = d;
+      best = stop;
+    }
+  }
+  return best;
 }
 
 export function loadSavedRadius(): number {
