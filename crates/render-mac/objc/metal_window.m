@@ -6,6 +6,8 @@
 
 static const CGFloat kTopBarHeight = 38.0;
 static _Atomic bool g_fd_hide_local_cursor = true;
+static _Atomic int32_t g_fd_display_filter_mode = 0;
+static _Atomic float g_fd_display_filter_strength = 0.65f;
 static const void *kFastDeskOrbWindowKey = &kFastDeskOrbWindowKey;
 static NSString *const kFastDeskHideLocalCursorNotification = @"FastDeskHideLocalCursorDidChange";
 
@@ -279,9 +281,88 @@ static NSString *const kFastDeskMSL = @""
 "    int colorMatrix;\n"
 "    int fullRange;\n"
 "    int is10Bit;\n"
-"    int pad0;\n"
+"    int filterMode;\n"
+"    float filterStrength;\n"
+"    float texelW;\n"
+"    float texelH;\n"
+"    float pad1;\n"
 "};\n"
 "constant constexpr sampler kVidSampler(filter::linear, mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
+"static inline float3 fd_rgb_to_hsl(float3 c) {\n"
+"    float mx = max(c.r, max(c.g, c.b));\n"
+"    float mn = min(c.r, min(c.g, c.b));\n"
+"    float l = (mx + mn) * 0.5;\n"
+"    float d = mx - mn;\n"
+"    if (d < 1e-5) return float3(0.0, 0.0, l);\n"
+"    float s = (l > 0.5) ? (d / max(1e-5, 2.0 - mx - mn)) : (d / max(1e-5, mx + mn));\n"
+"    float h;\n"
+"    if (mx == c.r) {\n"
+"        h = (c.g - c.b) / d + ((c.g < c.b) ? 6.0 : 0.0);\n"
+"    } else if (mx == c.g) {\n"
+"        h = (c.b - c.r) / d + 2.0;\n"
+"    } else {\n"
+"        h = (c.r - c.g) / d + 4.0;\n"
+"    }\n"
+"    return float3(h / 6.0, s, l);\n"
+"}\n"
+"static inline float fd_hue2rgb(float p, float q, float t) {\n"
+"    if (t < 0.0) t += 1.0;\n"
+"    if (t > 1.0) t -= 1.0;\n"
+"    if (t < (1.0 / 6.0)) return p + (q - p) * 6.0 * t;\n"
+"    if (t < 0.5) return q;\n"
+"    if (t < (2.0 / 3.0)) return p + (q - p) * ((2.0 / 3.0) - t) * 6.0;\n"
+"    return p;\n"
+"}\n"
+"static inline float3 fd_hsl_to_rgb(float3 hsl) {\n"
+"    float h = hsl.x, s = hsl.y, l = hsl.z;\n"
+"    if (s < 1e-5) return float3(l);\n"
+"    float q = (l < 0.5) ? (l * (1.0 + s)) : (l + s - l * s);\n"
+"    float p = 2.0 * l - q;\n"
+"    return float3(\n"
+"        fd_hue2rgb(p, q, h + 1.0 / 3.0),\n"
+"        fd_hue2rgb(p, q, h),\n"
+"        fd_hue2rgb(p, q, h - 1.0 / 3.0)\n"
+"    );\n"
+"}\n"
+"static inline float3 fd_apply_color_filter(float3 rgb, int mode, float strength) {\n"
+"    float s = clamp(strength, 0.0, 1.0);\n"
+"    if (mode == 2) {\n"
+"        // Night Warm: Planckian warm shift + gentle glaring-white soft-knee compression\n"
+"        float3 warmGain = mix(float3(1.0), float3(1.0, 0.895, 0.72), s);\n"
+"        rgb *= warmGain;\n"
+"        float glare = mix(1.0, 0.87, s);\n"
+"        rgb = rgb * glare / (1.0 - (1.0 - glare) * 0.25 * (1.0 - rgb));\n"
+"    } else if (mode == 3) {\n"
+"        // Smart Dark: hue-preserving luminance inversion for bright docs/PDF/MATLAB\n"
+"        float3 hsl = fd_rgb_to_hsl(rgb);\n"
+"        float invL = 1.0 - hsl.z;\n"
+"        float blackFloor = mix(0.145, 0.065, s);\n"
+"        float whiteCeil = mix(0.86, 0.94, s);\n"
+"        float mappedL = mix(blackFloor, whiteCeil, pow(clamp(invL, 0.0, 1.0), mix(1.06, 0.94, s)));\n"
+"        float mappedS = hsl.y * mix(0.96, 0.88, s);\n"
+"        rgb = fd_hsl_to_rgb(float3(hsl.x, mappedS, mappedL));\n"
+"    } else if (mode == 4) {\n"
+"        // Vivid & Shadow Boost: Black Stabilizer shadow lift + smart vibrance for sRGB->P3\n"
+"        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+"        float inv = 1.0 - luma;\n"
+"        float lift = inv * inv * (0.28 * s);\n"
+"        rgb = saturate(rgb + lift * (0.35 + 0.65 * rgb));\n"
+"        float mx = max(rgb.r, max(rgb.g, rgb.b));\n"
+"        float mn = min(rgb.r, min(rgb.g, rgb.b));\n"
+"        float sat = (mx > 1e-4) ? ((mx - mn) / mx) : 0.0;\n"
+"        float vib = (1.0 - sat) * (0.42 * s);\n"
+"        float l2 = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+"        rgb = saturate(mix(float3(l2), rgb, 1.0 + vib));\n"
+"    } else if (mode == 5) {\n"
+"        // E-Ink Paper Reading: soothing warm monochrome + gentle text S-curve contrast\n"
+"        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+"        float contrastL = mix(luma, smoothstep(0.03, 0.97, luma), 0.35 * s);\n"
+"        float3 base = mix(rgb, float3(contrastL), clamp(0.45 + 0.55 * s, 0.0, 1.0));\n"
+"        float3 paper = mix(float3(1.0), float3(0.96, 0.935, 0.885), s);\n"
+"        rgb = base * paper;\n"
+"    }\n"
+"    return saturate(rgb);\n"
+"}\n"
 "fragment float4 fs_video_biplanar(VOut in [[stage_in]],\n"
 "                                  constant VideoUniforms &vu [[buffer(0)]],\n"
 "                                  texture2d<float> texY [[texture(0)]],\n"
@@ -294,6 +375,18 @@ static NSString *const kFastDeskMSL = @""
 "        (in.uv.y - vu.dstRect.y) / max(1e-5, vu.dstRect.w - vu.dstRect.y)\n"
 "    );\n"
 "    float y = texY.sample(kVidSampler, vidUv).r;\n"
+"    if (vu.filterMode == 1 && vu.filterStrength > 0.01 && vu.texelW > 0.0 && vu.texelH > 0.0) {\n"
+"        // 5-tap AMD FidelityFX CAS on luma plane (zero chroma fringing on ClearType/CJK text)\n"
+"        float yT = texY.sample(kVidSampler, vidUv + float2(0.0, -vu.texelH)).r;\n"
+"        float yB = texY.sample(kVidSampler, vidUv + float2(0.0,  vu.texelH)).r;\n"
+"        float yL = texY.sample(kVidSampler, vidUv + float2(-vu.texelW, 0.0)).r;\n"
+"        float yR = texY.sample(kVidSampler, vidUv + float2( vu.texelW, 0.0)).r;\n"
+"        float mn = min(min(min(yT, yB), min(yL, yR)), y);\n"
+"        float mx = max(max(max(yT, yB), max(yL, yR)), y);\n"
+"        float amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));\n"
+"        float w = amp * mix(-0.11, -0.20, clamp(vu.filterStrength, 0.0, 1.0));\n"
+"        y = saturate((y + (yT + yB + yL + yR) * w) / (1.0 + 4.0 * w));\n"
+"    }\n"
 "    float2 uv = texUV.sample(kVidSampler, vidUv).rg;\n"
 "    float mid = (vu.is10Bit != 0) ? (512.0 / 1023.0) : (128.0 / 255.0);\n"
 "    float cb = uv.x - mid;\n"
@@ -313,7 +406,11 @@ static NSString *const kFastDeskMSL = @""
 "        g = y - 0.187324 * cb - 0.468124 * cr;\n"
 "        b = y + 1.855600 * cb;\n"
 "    }\n"
-"    return float4(saturate(float3(r, g, b)), 1.0);\n"
+"    float3 rgb = saturate(float3(r, g, b));\n"
+"    if (vu.filterMode >= 2) {\n"
+"        rgb = fd_apply_color_filter(rgb, vu.filterMode, vu.filterStrength);\n"
+"    }\n"
+"    return float4(rgb, 1.0);\n"
 "}\n"
 "fragment float4 fs_video_bgra(VOut in [[stage_in]],\n"
 "                              constant VideoUniforms &vu [[buffer(0)]],\n"
@@ -325,7 +422,21 @@ static NSString *const kFastDeskMSL = @""
 "        (in.uv.x - vu.dstRect.x) / max(1e-5, vu.dstRect.z - vu.dstRect.x),\n"
 "        (in.uv.y - vu.dstRect.y) / max(1e-5, vu.dstRect.w - vu.dstRect.y)\n"
 "    );\n"
-"    return float4(texRgb.sample(kVidSampler, vidUv).rgb, 1.0);\n"
+"    float3 rgb = texRgb.sample(kVidSampler, vidUv).rgb;\n"
+"    if (vu.filterMode == 1 && vu.filterStrength > 0.01 && vu.texelW > 0.0 && vu.texelH > 0.0) {\n"
+"        float3 cT = texRgb.sample(kVidSampler, vidUv + float2(0.0, -vu.texelH)).rgb;\n"
+"        float3 cB = texRgb.sample(kVidSampler, vidUv + float2(0.0,  vu.texelH)).rgb;\n"
+"        float3 cL = texRgb.sample(kVidSampler, vidUv + float2(-vu.texelW, 0.0)).rgb;\n"
+"        float3 cR = texRgb.sample(kVidSampler, vidUv + float2( vu.texelW, 0.0)).rgb;\n"
+"        float3 mn = min(min(min(cT, cB), min(cL, cR)), rgb);\n"
+"        float3 mx = max(max(max(cT, cB), max(cL, cR)), rgb);\n"
+"        float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, float3(1e-4)), 0.0, 1.0));\n"
+"        float3 w = amp * mix(-0.11, -0.20, clamp(vu.filterStrength, 0.0, 1.0));\n"
+"        rgb = saturate((rgb + (cT + cB + cL + cR) * w) / (1.0 + 4.0 * w));\n"
+"    } else if (vu.filterMode >= 2) {\n"
+"        rgb = fd_apply_color_filter(rgb, vu.filterMode, vu.filterStrength);\n"
+"    }\n"
+"    return float4(rgb, 1.0);\n"
 "}\n";
 
 typedef struct {
@@ -333,7 +444,11 @@ typedef struct {
     int32_t colorMatrix;
     int32_t fullRange;
     int32_t is10Bit;
-    int32_t pad0;
+    int32_t filterMode;
+    float filterStrength;
+    float texelW;
+    float texelH;
+    float pad1;
 } VideoUniforms;
 
 typedef struct {
@@ -446,6 +561,8 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     double _scrollAccumY;
     double _scrollAccumX;
     _Atomic int _scaleMode; // 0=fit, 1=actual, 2=fill
+    _Atomic int32_t _filterMode; // 0=off, 1=CAS, 2=night_warm, 3=smart_dark, 4=vivid_shadow, 5=eink
+    _Atomic float _filterStrength;
     _Atomic uint32_t _videoW;
     _Atomic uint32_t _videoH;
     _Atomic uint32_t _drawableW;
@@ -643,6 +760,8 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         w0 = CVPixelBufferGetWidth(pb);
         h0 = CVPixelBufferGetHeight(pb);
     }
+    uniforms.texelW = (w0 > 0) ? (1.0f / (float)w0) : 0.0f;
+    uniforms.texelH = (h0 > 0) ? (1.0f / (float)h0) : 0.0f;
     if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, texCache, pb, NULL,
                                                   fdesc.plane0Fmt, w0, h0, 0, &cvTex0) != kCVReturnSuccess || !cvTex0) {
         return false;
@@ -1019,6 +1138,8 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         atomic_store(&_chroma444, true);
         atomic_store(&_showHud, true);
         atomic_store(&_hideLocalCursor, fd_mac_get_hide_local_cursor_global());
+        atomic_store(&_filterMode, atomic_load(&g_fd_display_filter_mode));
+        atomic_store(&_filterStrength, atomic_load(&g_fd_display_filter_strength));
         _localCursorHiddenActive = NO;
         _hudTargetVisible = YES;
         _hudFadeGen = 0;
@@ -1802,7 +1923,11 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
         .colorMatrix = 0,
         .fullRange = 1,
         .is10Bit = 0,
-        .pad0 = 0,
+        .filterMode = atomic_load(&_filterMode),
+        .filterStrength = atomic_load(&_filterStrength),
+        .texelW = 0.0f,
+        .texelH = 0.0f,
+        .pad1 = 0.0f,
     };
 
     CVMetalTextureCacheFlush(_texCache, 0);
@@ -1911,7 +2036,11 @@ bool fd_metal_render_pixel_buffer_offscreen(CVPixelBufferRef pb, int outW, int o
         .colorMatrix = 0,
         .fullRange = 1,
         .is10Bit = 0,
-        .pad0 = 0,
+        .filterMode = 0,
+        .filterStrength = 0.0f,
+        .texelW = 0.0f,
+        .texelH = 0.0f,
+        .pad1 = 0.0f,
     };
     bool ok = fd_encode_pixel_buffer_to_texture(queue, cache, biPso, bgraPso, pb, targetTex, vu, nil);
     if (ok) {
@@ -3077,6 +3206,21 @@ void fastdesk_mac_set_hud_opacity(void *handle, float opacity) {
             ctrl->_metalView->_hudBox.alphaValue = (CGFloat)clamped;
         }
     });
+}
+
+void fastdesk_mac_set_display_filter(void *handle, int32_t mode, float strength) {
+    int32_t cleanMode = (mode >= 0 && mode <= 5) ? mode : 0;
+    float cleanStrength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength);
+    atomic_store(&g_fd_display_filter_mode, cleanMode);
+    atomic_store(&g_fd_display_filter_strength, cleanStrength);
+    if (!handle) return;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    FastDeskMetalView *mv = ctrl->_metalView;
+    if (mv) {
+        atomic_store(&mv->_filterMode, cleanMode);
+        atomic_store(&mv->_filterStrength, cleanStrength);
+        atomic_store(&mv->_forceRedraw, true);
+    }
 }
 
 void fastdesk_mac_set_orb_state_callback(void *handle, FastDeskOrbStateCallback cb, void *ctx) {

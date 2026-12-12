@@ -149,6 +149,7 @@ extern "C" {
         is_relay: bool,
     );
     fn fastdesk_mac_set_hud_opacity(handle: *mut c_void, opacity: f32);
+    fn fastdesk_mac_set_display_filter(handle: *mut c_void, mode: i32, strength: f32);
     fn fastdesk_mac_set_orb_state_callback(
         handle: *mut c_void,
         cb: extern "C" fn(*mut c_void, bool, bool),
@@ -776,6 +777,17 @@ impl MacStreamHandle {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (flags, opacity);
+    }
+
+    pub fn set_display_filter(&self, mode: i32, strength: f32) {
+        let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
+        let clean_strength = strength.clamp(0.0, 1.0);
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fastdesk_mac_set_display_filter(self.raw, clean_mode, clean_strength);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (clean_mode, clean_strength);
     }
 
     pub fn set_appearance(&self, theme_mode: i32) {

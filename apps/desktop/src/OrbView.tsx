@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ChevronDown,
   Image,
+  Contrast,
   AppWindow,
   Gamepad2,
   Wrench,
@@ -48,6 +49,7 @@ type SubmenuKey =
   | "network"
   | "screen"
   | "quality"
+  | "filter"
   | "window"
   | "audio"
   | "security"
@@ -67,12 +69,80 @@ const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
   network: 440,
   screen: 452,
   quality: 336,
+  filter: 382,
   window: 312,
   audio: 148,
   security: 148,
   peripheral: 248,
   tools: 244,
 };
+
+type DisplayFilterPreset = {
+  id: number;
+  zh: string;
+  en: string;
+  shortZh: string;
+  shortEn: string;
+  subZh: string;
+  subEn: string;
+};
+
+const DISPLAY_FILTERS: DisplayFilterPreset[] = [
+  {
+    id: 0,
+    zh: "原画",
+    en: "Original",
+    shortZh: "原画",
+    shortEn: "Off",
+    subZh: "关闭滤镜，原始色彩与像素直出",
+    subEn: "Unprocessed native color & pixels",
+  },
+  {
+    id: 1,
+    zh: "文字锐化",
+    en: "Text Sharpen",
+    shortZh: "锐化",
+    shortEn: "CAS",
+    subZh: "CAS 亮度锐化，清晰文字无彩边",
+    subEn: "Luma-only CAS, crisp text with no fringing",
+  },
+  {
+    id: 2,
+    zh: "夜间护眼",
+    en: "Night Comfort",
+    shortZh: "护眼",
+    shortEn: "Warm",
+    subZh: "暖色温调节，柔化纯白背景眩光",
+    subEn: "Warm color shift & peak-white glare relief",
+  },
+  {
+    id: 3,
+    zh: "保色相暗黑",
+    en: "Smart Dark",
+    shortZh: "暗黑",
+    shortEn: "Dark",
+    subZh: "白底文档转暗色，保留图表与代码色相",
+    subEn: "Invert bright docs while preserving hues",
+  },
+  {
+    id: 4,
+    zh: "暗部鲜艳",
+    en: "Vivid & Shadow",
+    shortZh: "鲜艳",
+    shortEn: "Vivid",
+    subZh: "提亮暗部细节并增强画面鲜活度",
+    subEn: "Black stabilizer shadow lift & vibrance",
+  },
+  {
+    id: 5,
+    zh: "水墨阅读",
+    en: "E-Ink Paper",
+    shortZh: "水墨",
+    shortEn: "E-Ink",
+    subZh: "暖纸质感单色阅读，缓解长时间用眼疲劳",
+    subEn: "Warm monochrome paper reading mode",
+  },
+];
 
 function usesVirtualDisplay(mode: DisplayMode): boolean {
   return mode === "super_screen" || mode === "virtual_extended";
@@ -176,6 +246,20 @@ export default function OrbView() {
     } catch {}
     return 88;
   });
+  const [filterMode, setFilterMode] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem("fastdesk_display_filter_mode"));
+      if (Number.isInteger(raw) && raw >= 0 && raw <= 5) return raw;
+    } catch {}
+    return 0;
+  });
+  const [filterStrength, setFilterStrength] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem("fastdesk_display_filter_strength"));
+      if (Number.isFinite(raw) && raw >= 20 && raw <= 100) return Math.round(raw);
+    } catch {}
+    return 65;
+  });
 
   const [muted, setMuted] = useState(false);
   const [hostMuted, setHostMuted] = useState(false);
@@ -227,6 +311,8 @@ export default function OrbView() {
   const dismissedOffers = useRef<Set<string>>(new Set());
   const showHudRef = useRef(showHud);
   const hudOpacityRef = useRef(hudOpacity);
+  const filterModeRef = useRef(filterMode);
+  const filterStrengthRef = useRef(filterStrength);
   const hideLocalCursorRef = useRef(hideLocalCursor);
   const lastOrbStateEventTsRef = useRef(0);
   const pendingMutationsRef = useRef<Record<string, number>>({});
@@ -235,6 +321,8 @@ export default function OrbView() {
   betterOfferRef.current = betterRouteOffer;
   showHudRef.current = showHud;
   hudOpacityRef.current = hudOpacity;
+  filterModeRef.current = filterMode;
+  filterStrengthRef.current = filterStrength;
   hideLocalCursorRef.current = hideLocalCursor;
 
   function markPending(group: string, ttlMs = 1000) {
@@ -498,6 +586,10 @@ export default function OrbView() {
     invoke<string>("local_os")
       .then((os) => setIsMacClient(os === "macos"))
       .catch(() => {});
+    invoke("set_display_filter", {
+      mode: filterModeRef.current,
+      strength: filterStrengthRef.current / 100,
+    }).catch(() => {});
 
     const syncAliasesFromConfig = () => {
       invoke<WorkspaceConfig>("get_workspace_config")
@@ -619,6 +711,10 @@ export default function OrbView() {
             invoke("set_hud_prefs", {
               showHud: showHudRef.current,
               opacity: hudOpacityRef.current / 100,
+            }).catch(() => {});
+            invoke("set_display_filter", {
+              mode: filterModeRef.current,
+              strength: filterStrengthRef.current / 100,
             }).catch(() => {});
             // Sync persisted hide_local_cursor preference if user disabled it locally
             if (hideLocalCursorRef.current === false && res.hide_local_cursor !== false) {
@@ -1499,6 +1595,40 @@ export default function OrbView() {
       setDpiPct(prev);
       flashNotice(tr(`缩放修改失败: ${String(e)}`, `Scale update failed: ${String(e)}`));
     }
+  }
+
+  function handleSelectFilter(mode: number) {
+    const clean = Math.max(0, Math.min(5, Math.round(mode)));
+    setFilterMode(clean);
+    filterModeRef.current = clean;
+    try {
+      localStorage.setItem("fastdesk_display_filter_mode", String(clean));
+    } catch {}
+    invoke("set_display_filter", {
+      mode: clean,
+      strength: filterStrengthRef.current / 100,
+    }).catch(() => {});
+    const preset = DISPLAY_FILTERS.find((f) => f.id === clean);
+    if (preset) {
+      flashNotice(
+        clean === 0
+          ? tr("已恢复原画", "Display filter off")
+          : tr(`画面滤镜：${preset.zh}`, `Filter: ${preset.en}`)
+      );
+    }
+  }
+
+  function handleFilterStrengthChange(pct: number) {
+    const clean = Math.max(20, Math.min(100, Math.round(pct)));
+    setFilterStrength(clean);
+    filterStrengthRef.current = clean;
+    try {
+      localStorage.setItem("fastdesk_display_filter_strength", String(clean));
+    } catch {}
+    invoke("set_display_filter", {
+      mode: filterModeRef.current,
+      strength: clean / 100,
+    }).catch(() => {});
   }
 
   async function disconnect() {
@@ -2858,6 +2988,80 @@ export default function OrbView() {
               </div>
             )}
 
+            {submenu === "filter" && (
+              <div
+                className={`cc-submenu side-${submenuSide} ${
+                  menuClosing ? "closing" : ""
+                }`}
+                style={{ ["--sub-top" as string]: `${submenuTop}px` }}
+                onMouseEnter={cancelHoverIntent}
+                key="filter"
+              >
+                <div className="cc-section-head-row">
+                  <span className="cc-section-label" style={{ padding: 0 }}>
+                    {tr("画面滤镜", "Display Filter")}
+                  </span>
+                  {filterMode > 0 && (
+                    <button
+                      type="button"
+                      className="cc-inline-refresh"
+                      onClick={() => handleSelectFilter(0)}
+                    >
+                      <span>{tr("恢复原画", "Reset")}</span>
+                    </button>
+                  )}
+                </div>
+                {DISPLAY_FILTERS.map((preset) => {
+                  const active = filterMode === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`cc-item cc-item-multi cc-filter-item ${
+                        active ? "active" : ""
+                      }`}
+                      onClick={() => handleSelectFilter(preset.id)}
+                    >
+                      <div className="cc-item-stack">
+                        <span>{isEn ? preset.en : preset.zh}</span>
+                        <span className="cc-item-sub">
+                          {isEn ? preset.subEn : preset.subZh}
+                        </span>
+                      </div>
+                      {active && <Check size={13.5} />}
+                    </button>
+                  );
+                })}
+                <div className="cc-divider" />
+                <div className={`cc-slider-row ${filterMode === 0 ? "dimmed" : ""}`}>
+                  <div className="cc-slider-head">
+                    <span>{tr("滤镜强度", "Intensity")}</span>
+                    <span className="cc-slider-val">
+                      {filterMode === 0 ? tr("未启用", "Off") : `${filterStrength}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="cc-range"
+                    min={20}
+                    max={100}
+                    step={5}
+                    disabled={filterMode === 0}
+                    value={filterStrength}
+                    onChange={(e) =>
+                      handleFilterStrengthChange(Number(e.target.value))
+                    }
+                  />
+                </div>
+                <div className="cc-filter-note">
+                  {tr(
+                    "仅本机 GPU 渲染，不增带宽，不影响远端与截屏",
+                    "Client GPU only · Zero bandwidth · Host unchanged"
+                  )}
+                </div>
+              </div>
+            )}
+
             {submenu === "window" && (
               <div
                 className={`cc-submenu side-${submenuSide} ${
@@ -3281,6 +3485,26 @@ export default function OrbView() {
                   <span>{tr("画质与编码", "Quality & Codec")}</span>
                 </span>
                 <ChevronRight size={14} color="var(--text-3)" />
+              </button>
+
+              <button
+                className={`cc-item ${submenu === "filter" ? "active" : ""}`}
+                onMouseEnter={(e) => scheduleSubmenuAt("filter", e.currentTarget)}
+                onClick={(e) => openSubmenuAt("filter", e.currentTarget)}
+              >
+                <span className="cc-item-left">
+                  <Contrast size={14.5} strokeWidth={1.7} />
+                  <span>{tr("画面滤镜", "Display Filter")}</span>
+                </span>
+                <span className="cc-item-right">
+                  <span className={`cc-mini-tag ${filterMode > 0 ? "accent" : ""}`}>
+                    {(() => {
+                      const p = DISPLAY_FILTERS.find((f) => f.id === filterMode);
+                      return p ? (isEn ? p.shortEn : p.shortZh) : tr("原画", "Off");
+                    })()}
+                  </span>
+                  <ChevronRight size={14} color="var(--text-3)" />
+                </span>
               </button>
 
               <button

@@ -1,29 +1,32 @@
 use crate::state::compute_video_rect;
-use windows::core::{Interface, GUID};
+use windows::core::{s, Interface, GUID, HRESULT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
-    D3D_FEATURE_LEVEL_11_1,
+    ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    ID3D11RenderTargetView, ID3D11Resource, ID3D11Texture2D, ID3D11VideoContext,
+    D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11Resource, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3D11VideoContext,
     ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIDEO_COLOR,
-    D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_BIND_CONSTANT_BUFFER,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
+    D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_TEX2D_VPIV, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+    D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VIEWPORT,
     D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 #[cfg(test)]
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
-};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
     DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT, DXGI_FORMAT_AYUV,
@@ -444,6 +447,279 @@ impl Drop for WaitableHandle {
 unsafe impl Send for WaitableHandle {}
 unsafe impl Sync for WaitableHandle {}
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FilterCbuf {
+    filter_mode: i32,
+    filter_strength: f32,
+    texel_w: f32,
+    texel_h: f32,
+    clip_l: f32,
+    clip_t: f32,
+    clip_r: f32,
+    clip_b: f32,
+}
+
+const DISPLAY_FILTER_HLSL: &str = r#"
+cbuffer FilterParams : register(b0) {
+    int   filterMode;
+    float filterStrength;
+    float texelW;
+    float texelH;
+    float clipL;
+    float clipT;
+    float clipR;
+    float clipB;
+};
+
+Texture2D srcTex : register(t0);
+SamplerState srcSamp : register(s0);
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut vs_main(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+
+float3 fd_rgb_to_hsl(float3 c) {
+    float maxc = max(c.r, max(c.g, c.b));
+    float minc = min(c.r, min(c.g, c.b));
+    float l = 0.5 * (maxc + minc);
+    float d = maxc - minc;
+    if (d < 1e-5) return float3(0.0, 0.0, l);
+    float s = l > 0.5 ? d / max(2.0 - maxc - minc, 1e-5)
+                      : d / max(maxc + minc, 1e-5);
+    float h;
+    if (maxc == c.r)      h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0);
+    else if (maxc == c.g) h = (c.b - c.r) / d + 2.0;
+    else                  h = (c.r - c.g) / d + 4.0;
+    return float3(h / 6.0, s, l);
+}
+
+float fd_hue2rgb(float p, float q, float t) {
+    if (t < 0.0) t += 1.0;
+    if (t > 1.0) t -= 1.0;
+    if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+    if (t < 0.5)       return q;
+    if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    return p;
+}
+
+float3 fd_hsl_to_rgb(float3 hsl) {
+    if (hsl.y < 1e-5) return float3(hsl.z, hsl.z, hsl.z);
+    float q = hsl.z < 0.5 ? hsl.z * (1.0 + hsl.y) : hsl.z + hsl.y - hsl.z * hsl.y;
+    float p = 2.0 * hsl.z - q;
+    return float3(
+        fd_hue2rgb(p, q, hsl.x + 1.0 / 3.0),
+        fd_hue2rgb(p, q, hsl.x),
+        fd_hue2rgb(p, q, hsl.x - 1.0 / 3.0)
+    );
+}
+
+float3 fd_apply_color_filter(float3 rgb, int mode, float strength) {
+    float s = saturate(strength);
+    if (mode == 2) {
+        // Night Comfort: Planckian warm shift + gentle peak-white soft-knee glare relief
+        float3 warmGain = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.895, 0.72), s);
+        rgb *= warmGain;
+        float glare = lerp(1.0, 0.87, s);
+        rgb = rgb * glare / (1.0 - (1.0 - glare) * 0.25 * (1.0 - rgb));
+        return saturate(rgb);
+    }
+    if (mode == 3) {
+        // Smart Dark: hue-preserving HSL luminance inversion for bright docs/PDF/MATLAB
+        float3 hsl = fd_rgb_to_hsl(rgb);
+        float invL = 1.0 - hsl.z;
+        float blackFloor = lerp(0.145, 0.065, s);
+        float whiteCeil  = lerp(0.86, 0.94, s);
+        float mappedL = lerp(blackFloor, whiteCeil, pow(saturate(invL), lerp(1.06, 0.94, s)));
+        float mappedS = hsl.y * lerp(0.96, 0.88, s);
+        return saturate(fd_hsl_to_rgb(float3(hsl.x, mappedS, mappedL)));
+    }
+    if (mode == 4) {
+        // Vivid & Shadow: Black Stabilizer shadow lift + smart vibrance
+        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        float inv = 1.0 - luma;
+        float lift = inv * inv * (0.28 * s);
+        rgb = saturate(rgb + lift * (0.35 + 0.65 * rgb));
+        float mx = max(rgb.r, max(rgb.g, rgb.b));
+        float mn = min(rgb.r, min(rgb.g, rgb.b));
+        float sat = (mx > 1e-4) ? ((mx - mn) / mx) : 0.0;
+        float vib = (1.0 - sat) * (0.42 * s);
+        float l2 = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        return saturate(lerp(float3(l2, l2, l2), rgb, 1.0 + vib));
+    }
+    if (mode == 5) {
+        // E-Ink Paper: soothing warm monochrome + gentle text S-curve contrast
+        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        float contrastL = lerp(luma, smoothstep(0.03, 0.97, luma), 0.35 * s);
+        float3 base = lerp(rgb, float3(contrastL, contrastL, contrastL), saturate(0.45 + 0.55 * s));
+        float3 paper = lerp(float3(1.0, 1.0, 1.0), float3(0.96, 0.935, 0.885), s);
+        return saturate(base * paper);
+    }
+    return saturate(rgb);
+}
+
+float4 ps_main(VSOut input) : SV_Target {
+    float2 uv = input.uv;
+    if (uv.x < clipL || uv.x > clipR || uv.y < clipT || uv.y > clipB) {
+        return float4(0.043, 0.051, 0.067, 1.0);
+    }
+    float4 center = srcTex.Sample(srcSamp, uv);
+    float3 rgb = center.rgb;
+    if (filterMode == 1 && filterStrength > 0.01) {
+        // 5-tap AMD FidelityFX CAS clamped inside active video rect
+        float2 uvMin = float2(clipL + 0.5 * texelW, clipT + 0.5 * texelH);
+        float2 uvMax = float2(clipR - 0.5 * texelW, clipB - 0.5 * texelH);
+        float3 b = srcTex.Sample(srcSamp, clamp(uv + float2(0.0, -texelH), uvMin, uvMax)).rgb;
+        float3 d = srcTex.Sample(srcSamp, clamp(uv + float2(-texelW, 0.0), uvMin, uvMax)).rgb;
+        float3 f = srcTex.Sample(srcSamp, clamp(uv + float2(texelW, 0.0), uvMin, uvMax)).rgb;
+        float3 h = srcTex.Sample(srcSamp, clamp(uv + float2(0.0, texelH), uvMin, uvMax)).rgb;
+        float3 mn = min(rgb, min(min(b, h), min(d, f)));
+        float3 mx = max(rgb, max(max(b, h), max(d, f)));
+        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+        float3 w = amp * lerp(-0.11, -0.20, saturate(filterStrength));
+        rgb = saturate((rgb + (b + d + f + h) * w) / (1.0 + 4.0 * w));
+    } else if (filterMode >= 2) {
+        rgb = fd_apply_color_filter(rgb, filterMode, filterStrength);
+    }
+    return float4(rgb, 1.0);
+}
+"#;
+
+struct WinFilterPipeline {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    cbuf: ID3D11Buffer,
+}
+
+impl WinFilterPipeline {
+    unsafe fn new(device: &ID3D11Device) -> Result<Self, String> {
+        type D3DCompileFn = unsafe extern "system" fn(
+            *const std::ffi::c_void,
+            usize,
+            *const u8,
+            *const std::ffi::c_void,
+            *const std::ffi::c_void,
+            *const u8,
+            *const u8,
+            u32,
+            u32,
+            *mut Option<ID3DBlob>,
+            *mut Option<ID3DBlob>,
+        ) -> HRESULT;
+
+        let hmod = LoadLibraryA(s!("d3dcompiler_47.dll"))
+            .map_err(|e| format!("LoadLibraryA(d3dcompiler_47.dll): {e}"))?;
+        let proc = GetProcAddress(hmod, s!("D3DCompile"))
+            .ok_or_else(|| "GetProcAddress(D3DCompile) failed".to_string())?;
+        let compile: D3DCompileFn = std::mem::transmute(proc);
+
+        let compile_stage = |entry: &[u8], target: &[u8]| -> Result<ID3DBlob, String> {
+            let mut code: Option<ID3DBlob> = None;
+            let mut errs: Option<ID3DBlob> = None;
+            let hr = compile(
+                DISPLAY_FILTER_HLSL.as_ptr() as *const std::ffi::c_void,
+                DISPLAY_FILTER_HLSL.len(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                entry.as_ptr(),
+                target.as_ptr(),
+                1 << 15, // D3DCOMPILE_OPTIMIZATION_LEVEL3
+                0,
+                &mut code,
+                &mut errs,
+            );
+            if hr.is_err() {
+                let err_msg = errs
+                    .as_ref()
+                    .map(|b| {
+                        let slice = std::slice::from_raw_parts(
+                            b.GetBufferPointer() as *const u8,
+                            b.GetBufferSize(),
+                        );
+                        String::from_utf8_lossy(slice).into_owned()
+                    })
+                    .unwrap_or_else(|| format!("hr=0x{:08x}", hr.0 as u32));
+                return Err(format!("D3DCompile failed: {err_msg}"));
+            }
+            code.ok_or_else(|| "D3DCompile returned null blob".to_string())
+        };
+
+        let vs_blob = compile_stage(b"vs_main\0", b"vs_5_0\0")?;
+        let ps_blob = compile_stage(b"ps_main\0", b"ps_5_0\0")?;
+
+        let vs_bytes = std::slice::from_raw_parts(
+            vs_blob.GetBufferPointer() as *const u8,
+            vs_blob.GetBufferSize(),
+        );
+        let ps_bytes = std::slice::from_raw_parts(
+            ps_blob.GetBufferPointer() as *const u8,
+            ps_blob.GetBufferSize(),
+        );
+
+        let mut vs: Option<ID3D11VertexShader> = None;
+        device
+            .CreateVertexShader(vs_bytes, None, Some(&mut vs))
+            .map_err(|e| format!("CreateVertexShader: {e}"))?;
+        let vs = vs.ok_or("no vertex shader")?;
+
+        let mut ps: Option<ID3D11PixelShader> = None;
+        device
+            .CreatePixelShader(ps_bytes, None, Some(&mut ps))
+            .map_err(|e| format!("CreatePixelShader: {e}"))?;
+        let ps = ps.ok_or("no pixel shader")?;
+
+        let samp_desc = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            BorderColor: [0.0; 4],
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+        };
+        let mut sampler: Option<ID3D11SamplerState> = None;
+        device
+            .CreateSamplerState(&samp_desc, Some(&mut sampler))
+            .map_err(|e| format!("CreateSamplerState: {e}"))?;
+        let sampler = sampler.ok_or("no sampler state")?;
+
+        let cbuf_desc = D3D11_BUFFER_DESC {
+            ByteWidth: std::mem::size_of::<FilterCbuf>() as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let mut cbuf: Option<ID3D11Buffer> = None;
+        device
+            .CreateBuffer(&cbuf_desc, None, Some(&mut cbuf))
+            .map_err(|e| format!("CreateBuffer(FilterCbuf): {e}"))?;
+        let cbuf = cbuf.ok_or("no filter cbuf")?;
+
+        Ok(Self {
+            vs,
+            ps,
+            sampler,
+            cbuf,
+        })
+    }
+}
+
 pub struct D3d11MfDecoder {
     hwnd: HWND,
     device: ID3D11Device,
@@ -479,6 +755,16 @@ pub struct D3d11MfDecoder {
     top_inset: i32,
     backbuf_w: u32,
     backbuf_h: u32,
+    filter_mode: i32,
+    filter_strength: f32,
+    filter_pipe: Option<WinFilterPipeline>,
+    filter_init_tried: bool,
+    filter_inter_tex: Option<ID3D11Texture2D>,
+    filter_inter_srv: Option<ID3D11ShaderResourceView>,
+    filter_inter_w: u32,
+    filter_inter_h: u32,
+    filter_inter_has_frame: bool,
+    filter_last_dst: [f32; 4],
     adapter_name: String,
     // MUST remain the LAST field so all MF COM objects (mft, dxgi_mgr) drop BEFORE MFShutdown()!
     _mf_guard: MfSessionGuard,
@@ -632,6 +918,16 @@ impl D3d11MfDecoder {
                 top_inset: 38,
                 backbuf_w: bw,
                 backbuf_h: bh,
+                filter_mode: 0,
+                filter_strength: 0.65,
+                filter_pipe: None,
+                filter_init_tried: false,
+                filter_inter_tex: None,
+                filter_inter_srv: None,
+                filter_inter_w: 0,
+                filter_inter_h: 0,
+                filter_inter_has_frame: false,
+                filter_last_dst: [0.0, 0.0, 1.0, 1.0],
                 adapter_name,
                 _mf_guard: mf_guard,
             })
@@ -772,6 +1068,16 @@ impl D3d11MfDecoder {
                 top_inset: 0,
                 backbuf_w: bw,
                 backbuf_h: bh,
+                filter_mode: 0,
+                filter_strength: 0.65,
+                filter_pipe: None,
+                filter_init_tried: false,
+                filter_inter_tex: None,
+                filter_inter_srv: None,
+                filter_inter_w: 0,
+                filter_inter_h: 0,
+                filter_inter_has_frame: false,
+                filter_last_dst: [0.0, 0.0, 1.0, 1.0],
                 adapter_name,
                 _mf_guard: mf_guard,
             })
@@ -864,6 +1170,157 @@ impl D3d11MfDecoder {
                 let _ = self.rebuild_video_processor();
             }
         }
+    }
+
+    pub fn set_display_filter(&mut self, mode: i32, strength: f32) {
+        let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
+        let clean_strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.65
+        };
+        let changed = self.filter_mode != clean_mode
+            || (self.filter_strength - clean_strength).abs() > 1e-4;
+        self.filter_mode = clean_mode;
+        self.filter_strength = clean_strength;
+        if changed && self.filter_inter_has_frame {
+            unsafe {
+                if let Some(ref sc) = self.swapchain {
+                    if let Ok(bb) = sc.GetBuffer::<ID3D11Texture2D>(0) {
+                        if self.run_filter_pass(&bb) {
+                            let _ = sc.Present(0, Default::default());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn ensure_filter_resources(&mut self) -> bool {
+        if self.filter_pipe.is_none() {
+            if self.filter_init_tried {
+                return false;
+            }
+            self.filter_init_tried = true;
+            match WinFilterPipeline::new(&self.device) {
+                Ok(p) => self.filter_pipe = Some(p),
+                Err(e) => {
+                    eprintln!("[fastdesk-render-win] display filter pipeline unavailable: {e}");
+                    return false;
+                }
+            }
+        }
+        let bw = self.backbuf_w.max(64);
+        let bh = self.backbuf_h.max(64);
+        if self.filter_inter_tex.is_none()
+            || self.filter_inter_srv.is_none()
+            || self.filter_inter_w != bw
+            || self.filter_inter_h != bh
+        {
+            self.filter_inter_tex = None;
+            self.filter_inter_srv = None;
+            self.filter_inter_has_frame = false;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: bw,
+                Height: bh,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            if self.device.CreateTexture2D(&desc, None, Some(&mut tex)).is_err() {
+                return false;
+            }
+            let Some(tex) = tex else {
+                return false;
+            };
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            if self
+                .device
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                .is_err()
+            {
+                return false;
+            }
+            let Some(srv) = srv else {
+                return false;
+            };
+            self.filter_inter_tex = Some(tex);
+            self.filter_inter_srv = Some(srv);
+            self.filter_inter_w = bw;
+            self.filter_inter_h = bh;
+        }
+        true
+    }
+
+    unsafe fn run_filter_pass(&self, target_tex: &ID3D11Texture2D) -> bool {
+        let (Some(ref pipe), Some(ref srv)) = (&self.filter_pipe, &self.filter_inter_srv) else {
+            return false;
+        };
+        let mut rtv: Option<ID3D11RenderTargetView> = None;
+        if self
+            .device
+            .CreateRenderTargetView(target_tex, None, Some(&mut rtv))
+            .is_err()
+        {
+            return false;
+        }
+        let Some(rtv) = rtv else {
+            return false;
+        };
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if self
+            .ctx
+            .Map(&pipe.cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+            .is_ok()
+            && !mapped.pData.is_null()
+        {
+            let params = FilterCbuf {
+                filter_mode: self.filter_mode,
+                filter_strength: self.filter_strength,
+                texel_w: 1.0 / (self.filter_inter_w.max(1) as f32),
+                texel_h: 1.0 / (self.filter_inter_h.max(1) as f32),
+                clip_l: self.filter_last_dst[0],
+                clip_t: self.filter_last_dst[1],
+                clip_r: self.filter_last_dst[2],
+                clip_b: self.filter_last_dst[3],
+            };
+            std::ptr::write(mapped.pData as *mut FilterCbuf, params);
+            self.ctx.Unmap(&pipe.cbuf, 0);
+        }
+
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: self.backbuf_w as f32,
+            Height: self.backbuf_h as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.ctx.RSSetViewports(Some(&[vp]));
+        self.ctx.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+        self.ctx
+            .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        self.ctx.IASetInputLayout(None);
+        self.ctx.VSSetShader(&pipe.vs, None);
+        self.ctx.PSSetShader(&pipe.ps, None);
+        self.ctx
+            .PSSetConstantBuffers(0, Some(&[Some(pipe.cbuf.clone())]));
+        self.ctx
+            .PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+        self.ctx
+            .PSSetSamplers(0, Some(&[Some(pipe.sampler.clone())]));
+        self.ctx.Draw(3, 0);
+        // Unbind SRV & RTV immediately so subsequent VideoProcessorBlt / ResizeBuffers see clean state.
+        self.ctx.PSSetShaderResources(0, Some(&[None]));
+        self.ctx.OMSetRenderTargets(Some(&[None]), None);
+        true
     }
 
     unsafe fn clear_swapchain_dark(
@@ -1202,6 +1659,9 @@ impl D3d11MfDecoder {
         if tw != self.backbuf_w || th != self.backbuf_h {
             if let Some(sc) = self.swapchain.clone() {
                 unsafe {
+                    self.filter_inter_tex = None;
+                    self.filter_inter_srv = None;
+                    self.filter_inter_has_frame = false;
                     self.ctx.ClearState();
                     self.ctx.Flush();
                     let buf_cnt = if self.waitable_flag { 3 } else { 2 };
@@ -1393,12 +1853,13 @@ impl D3d11MfDecoder {
         self.ctx.Unmap(staging, 0);
 
         if copied {
+            let default_tex = default_tex.clone();
             if let (Ok(dst_res), Ok(src_res)) = (
                 default_tex.cast::<ID3D11Resource>(),
                 staging.cast::<ID3D11Resource>(),
             ) {
                 self.ctx.CopyResource(&dst_res, &src_res);
-                return self.blit_and_present(default_tex, 0);
+                return self.blit_and_present(&default_tex, 0);
             }
         }
         false
@@ -1471,7 +1932,8 @@ impl D3d11MfDecoder {
         presented
     }
 
-    unsafe fn blit_and_present(&self, in_tex: &ID3D11Texture2D, subresource_idx: u32) -> bool {
+    unsafe fn blit_and_present(&mut self, in_tex: &ID3D11Texture2D, subresource_idx: u32) -> bool {
+        let use_filter = self.filter_mode > 0 && self.ensure_filter_resources();
         let (Some(ref vp_enum), Some(ref vp)) = (&self.vp_enum, &self.vp) else {
             return false;
         };
@@ -1484,6 +1946,15 @@ impl D3d11MfDecoder {
             rt.clone()
         } else {
             return false;
+        };
+
+        let blt_dst_tex: ID3D11Texture2D = if use_filter {
+            match self.filter_inter_tex.as_ref() {
+                Some(t) => t.clone(),
+                None => target_tex.clone(),
+            }
+        } else {
+            target_tex.clone()
         };
 
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -1505,7 +1976,7 @@ impl D3d11MfDecoder {
         let Ok(in_res) = in_tex.cast::<ID3D11Resource>() else {
             return false;
         };
-        let Ok(out_res) = target_tex.cast::<ID3D11Resource>() else {
+        let Ok(out_res) = blt_dst_tex.cast::<ID3D11Resource>() else {
             return false;
         };
         let _ = self
@@ -1579,6 +2050,27 @@ impl D3d11MfDecoder {
             let blt_ok = self.video_ctx.VideoProcessorBlt(vp, &ov, 0, &streams).is_ok();
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
             if blt_ok {
+                if use_filter {
+                    let bwf = (bw.max(1)) as f32;
+                    let bhf = (bh.max(1)) as f32;
+                    self.filter_last_dst = [
+                        (clip_l as f32) / bwf,
+                        (clip_t as f32) / bhf,
+                        (clip_r as f32) / bwf,
+                        (clip_b as f32) / bhf,
+                    ];
+                    self.filter_inter_has_frame = true;
+                    if !self.run_filter_pass(&target_tex) {
+                        if let (Ok(dst_r), Ok(src_r)) = (
+                            target_tex.cast::<ID3D11Resource>(),
+                            blt_dst_tex.cast::<ID3D11Resource>(),
+                        ) {
+                            self.ctx.CopyResource(&dst_r, &src_r);
+                        }
+                    }
+                } else {
+                    self.filter_inter_has_frame = false;
+                }
                 if let Some(ref sc) = self.swapchain {
                     if let Some(ref wait_h) = self.frame_latency_waitable {
                         let _ = WaitForSingleObjectEx(wait_h.0, 16, false);

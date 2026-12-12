@@ -105,6 +105,8 @@ impl WinStreamHandle {
             codec_label: String::new(),
             show_hud: true,
             hud_opacity: 0.88,
+            display_filter_mode: 0,
+            display_filter_strength: 0.65,
             audio_muted: false,
             audio_muted_flag: Arc::new(AtomicBool::new(false)),
             last_shortcut: String::new(),
@@ -224,6 +226,17 @@ impl WinStreamHandle {
                 g.hud_opacity = op.clamp(0.15, 1.0);
             }
         }
+    }
+
+    pub fn set_display_filter(&self, mode: i32, strength: f32) {
+        let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
+        let clean_strength = strength.clamp(0.0, 1.0);
+        if let Ok(mut g) = self.state.lock() {
+            g.display_filter_mode = clean_mode;
+            g.display_filter_strength = clean_strength;
+        }
+        #[cfg(target_os = "windows")]
+        self.native.set_display_filter(clean_mode, clean_strength);
     }
 
     pub fn set_appearance(&self, theme_mode: i32) {

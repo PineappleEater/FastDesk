@@ -1060,6 +1060,14 @@ impl NativeWinHost {
         }
     }
 
+    pub fn set_display_filter(&self, mode: i32, strength: f32) {
+        if let Ok(mut dec_g) = self.decoder.lock() {
+            if let Some(ref mut dec) = *dec_g {
+                dec.set_display_filter(mode, strength);
+            }
+        }
+    }
+
     pub fn refresh_cursor(&self) {
         unsafe {
             if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {

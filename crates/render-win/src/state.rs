@@ -74,6 +74,8 @@ pub struct WinSharedState {
     pub codec_label: String,
     pub show_hud: bool,
     pub hud_opacity: f32,
+    pub display_filter_mode: i32,
+    pub display_filter_strength: f32,
     pub audio_muted: bool,
     pub audio_muted_flag: Arc<AtomicBool>,
     pub last_shortcut: String,

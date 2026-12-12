@@ -761,6 +761,7 @@ struct AppState {
     host_muted: Mutex<bool>,
     auto_lock_on_disconnect: Mutex<bool>,
     hide_local_cursor: Mutex<Option<bool>>,
+    display_filter: Mutex<(i32, f32)>,
     port_forwards: Mutex<HashMap<u16, PortForwardProc>>,
     local_sidecar: Mutex<Option<Child>>,
     #[cfg(target_os = "macos")]
@@ -7581,6 +7582,9 @@ async fn open_stream_window(
                                                 teardown_active_session_for(&app_c, &st, seq).await;
                                             });
                                         }));
+                                        if let Ok(f) = state.display_filter.lock() {
+                                            handle.set_display_filter(f.0, f.1);
+                                        }
                                         *slot = Some(handle);
                                         feeder
                                     };
@@ -8746,6 +8750,9 @@ async fn open_stream_window(
                     teardown_active_session_for(&app_c, &st, seq).await;
                 });
             }));
+            if let Ok(f) = state.display_filter.lock() {
+                handle.set_display_filter(f.0, f.1);
+            }
             *slot = Some(handle);
         }
 
@@ -10058,6 +10065,33 @@ fn set_hud_prefs(
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (state, show_hud, opacity);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_display_filter(
+    state: State<'_, AppState>,
+    mode: i32,
+    strength: f32,
+) -> Result<(), String> {
+    let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
+    let clean_strength = if strength.is_finite() {
+        strength.clamp(0.0, 1.0)
+    } else {
+        0.65
+    };
+    if let Ok(mut g) = state.display_filter.lock() {
+        *g = (clean_mode, clean_strength);
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let slot = state.stream.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = slot.as_ref() {
+            handle.set_display_filter(clean_mode, clean_strength);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = (clean_mode, clean_strength);
     Ok(())
 }
 
@@ -11731,6 +11765,7 @@ fn main() {
             host_muted: Mutex::new(false),
             auto_lock_on_disconnect: Mutex::new(false),
             hide_local_cursor: Mutex::new(None),
+            display_filter: Mutex::new((0, 0.65)),
             port_forwards: Mutex::new(HashMap::new()),
             local_sidecar: Mutex::new(None),
             #[cfg(target_os = "macos")]
@@ -11970,6 +12005,7 @@ fn main() {
             move_stream_window,
             set_topbar_hover,
             set_hud_prefs,
+            set_display_filter,
             update_stream_options,
             update_window_options,
             send_special_combo,
