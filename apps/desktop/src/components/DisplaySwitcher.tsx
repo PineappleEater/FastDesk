@@ -11,13 +11,14 @@ interface Props {
   switchingId: string | null;
   disabled: boolean;
   isMac: boolean;
+  shortcutsEnabled: boolean;
   onSelect: (id: string) => void;
 }
 
 // The native select can open outside the 38px WebView without expanding
 // the overlay over the remote desktop or creating a second control center.
 export default function DisplaySwitcher({
-  displays, activeId, switchingId, disabled, isMac, onSelect,
+  displays, activeId, switchingId, disabled, isMac, shortcutsEnabled, onSelect,
 }: Props) {
   const { tr, loc } = useI18n();
   const activeIndex = displays.findIndex((d) => d.id === activeId);
@@ -33,7 +34,7 @@ export default function DisplaySwitcher({
       name,
       `${d.width}×${d.height}`,
       d.is_primary && tr("主屏", "Primary"),
-      num <= 9 && (isMac ? `⌃⌘${num}` : `Ctrl+Alt+${num}`),
+      shortcutsEnabled && num <= 9 && (isMac ? `⌃⌘${num}` : `Ctrl+Alt+${num}`),
     ].filter(Boolean).join(" · ");
     return {
       id: d.id,

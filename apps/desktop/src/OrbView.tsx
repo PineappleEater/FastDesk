@@ -913,6 +913,7 @@ export default function OrbView() {
         setControlCenter(false);
         return;
       }
+      if (keymapMode === "passthrough") return;
       const modOk = isMacClient
         ? e.ctrlKey && e.metaKey && !e.altKey
         : e.ctrlKey && e.altKey && !e.metaKey && !e.getModifierState("AltGraph");
@@ -929,7 +930,7 @@ export default function OrbView() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, isMacClient, tel?.displays, tel?.active_display_id, tel?.stream_engine,
+  }, [menuOpen, isMacClient, keymapMode, tel?.displays, tel?.active_display_id, tel?.stream_engine,
       switchingDisplayId, togglingDisplayId, reconfiguring]);
 
   function cancelHoverIntent() {
@@ -1811,6 +1812,7 @@ export default function OrbView() {
                   switchingId={switchingDisplayId}
                   disabled={reconfiguring || Boolean(togglingDisplayId)}
                   isMac={isMacClient}
+                  shortcutsEnabled={keymapMode === "office_smart"}
                   onSelect={handleSwitchDisplay}
                 />
                 {popTarget && (
