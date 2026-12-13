@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 #include <wlanapi.h>
 #include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <dxgi1_6.h>
 #include <timeapi.h>
 #include <mfapi.h>
@@ -20,9 +21,11 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <wrl/client.h>
 
 #include "nvEncodeAPI.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -33,6 +36,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__has_include)
@@ -336,16 +340,6 @@ struct GpuNv12Converter {
             return false;
         }
 
-        D3D11_TEXTURE2D_DESC sd = nd;
-        sd.Usage = D3D11_USAGE_STAGING;
-        sd.BindFlags = 0;
-        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(dev->CreateTexture2D(&sd, nullptr, &nv12_stage)) || !nv12_stage) {
-            release();
-            failed = true;
-            return false;
-        }
-
         // Configure BT.709 video-range output color space & full-frame scale rects
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE out_cs = {};
         out_cs.Usage = 0;
@@ -368,7 +362,8 @@ struct GpuNv12Converter {
         return true;
     }
 
-    bool convert(ID3D11Device *dev, ID3D11DeviceContext *dctx, ID3D11Texture2D *src_tex, int src_w, int src_h, int dst_w, int dst_h, uint8_t *nv12_out) {
+    bool convert_to_surface(ID3D11Device *dev, ID3D11DeviceContext *dctx, ID3D11Texture2D *src_tex,
+                            int src_w, int src_h, int dst_w, int dst_h) {
         if (!ensure(dev, dctx, src_w, src_h, dst_w, dst_h)) return false;
         dctx->CopyResource(bgra_in, src_tex);
 
@@ -379,15 +374,37 @@ struct GpuNv12Converter {
             failed = true;
             return false;
         }
+        return true;
+    }
+
+    bool copy_to_memory(ID3D11Device *dev, ID3D11DeviceContext *dctx, uint8_t *nv12_out) {
+        if (!nv12_gpu || !dev || !dctx) return false;
+        if (!nv12_stage) {
+            D3D11_TEXTURE2D_DESC sd = {};
+            nv12_gpu->GetDesc(&sd);
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.BindFlags = 0;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &nv12_stage))) {
+                failed = true;
+                return false;
+            }
+        }
 
         dctx->CopyResource(nv12_stage, nv12_gpu);
         D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (FAILED(dctx->Map(nv12_stage, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+        if (FAILED(dctx->Map(nv12_stage, 0, D3D11_MAP_READ, 0, &mapped))) {
+            return false;
+        }
+        if (!mapped.pData || mapped.RowPitch < static_cast<UINT>(cur_dst_w)) {
+            dctx->Unmap(nv12_stage, 0);
             return false;
         }
 
         const uint8_t *src_bytes = (const uint8_t *)mapped.pData;
         size_t pitch = (size_t)mapped.RowPitch;
+        int dst_w = cur_dst_w;
+        int dst_h = cur_dst_h;
         uint8_t *y_dst = nv12_out;
         for (int y = 0; y < dst_h; y++) {
             std::memcpy(y_dst + (size_t)y * (size_t)dst_w, src_bytes + (size_t)y * pitch, (size_t)dst_w);
@@ -400,6 +417,12 @@ struct GpuNv12Converter {
         }
         dctx->Unmap(nv12_stage, 0);
         return true;
+    }
+
+    bool convert(ID3D11Device *dev, ID3D11DeviceContext *dctx, ID3D11Texture2D *src_tex,
+                 int src_w, int src_h, int dst_w, int dst_h, uint8_t *nv12_out) {
+        return convert_to_surface(dev, dctx, src_tex, src_w, src_h, dst_w, dst_h)
+            && copy_to_memory(dev, dctx, nv12_out);
     }
 };
 
@@ -437,13 +460,17 @@ static const GUID kMftFriendlyNameAttr = {
     0x314ffbae, 0x5b41, 0x4c95, { 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3 }
 };
 
-static bool force_mf_encoder_enabled() {
+static bool win_env_flag_enabled(const char *name) {
     char buf[32] = {};
-    DWORD n = GetEnvironmentVariableA("FASTDESK_FORCE_MF_ENCODER", buf, (DWORD)sizeof(buf));
+    DWORD n = GetEnvironmentVariableA(name, buf, (DWORD)sizeof(buf));
     if (n == 0 || n >= sizeof(buf)) return false;
     return (buf[0] == '1' && buf[1] == '\0')
         || _stricmp(buf, "true") == 0
         || _stricmp(buf, "yes") == 0;
+}
+
+static bool force_mf_encoder_enabled() {
+    return win_env_flag_enabled("FASTDESK_FORCE_MF_ENCODER");
 }
 
 static std::string read_mf_encoder_vendor() {
@@ -492,6 +519,12 @@ static std::wstring read_mft_activate_str(IMFActivate *act, const GUID &attr) {
 }
 
 struct MfEncoder {
+    struct SurfaceResult {
+        HRESULT status = S_OK;
+        bool submitted = false;
+        bool output = false;
+    };
+
     IMFTransform *mft = nullptr;
     IMFMediaEventGenerator *ev_gen = nullptr;
     ICodecAPI *codec_api = nullptr;
@@ -506,6 +539,10 @@ struct MfEncoder {
     int height = 1080;
     int fps = 60;
     int bitrate_kbps = 40000;
+    Microsoft::WRL::ComPtr<IMFActivate> surface_activation;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocatorEx> surface_allocator;
+    uint64_t surface_progress_us = 0;
+    bool surface_keyframe_pending = false;
 
     void shutdown() {
         if (mft) {
@@ -515,6 +552,16 @@ struct MfEncoder {
         safe_release(codec_api);
         safe_release(ev_gen);
         safe_release(mft);
+        if (surface_activation) {
+            surface_activation->ShutdownObject();
+            surface_activation.Reset();
+        }
+        if (surface_allocator) {
+            surface_allocator->UninitializeSampleAllocator();
+            surface_allocator.Reset();
+        }
+        surface_progress_us = 0;
+        surface_keyframe_pending = false;
         is_async = false;
         pending_need_input = 0;
         mf_input_seq = 0;
@@ -522,6 +569,96 @@ struct MfEncoder {
     }
 
     ~MfEncoder() { shutdown(); }
+
+    bool uses_d3d11() const { return surface_allocator != nullptr; }
+    bool surface_output_pending() const { return uses_d3d11() && mf_input_seq > mf_output_seq; }
+
+    bool try_init_for_capture(bool want_hevc, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
+        if (win_env_flag_enabled("FASTDESK_MF_D3D11_INPUT")) {
+            if (try_init_d3d11(dev, dctx, want_hevc)) return true;
+            fprintf(stderr, "[FastDesk MF] Same-adapter Intel D3D11 input unavailable; using CPU input\n");
+        }
+        return try_init_codec(want_hevc);
+    }
+
+    bool try_init_d3d11(ID3D11Device *dev, ID3D11DeviceContext *dctx, bool want_hevc) {
+        using Microsoft::WRL::ComPtr;
+        shutdown();
+        if (!dev || !dctx || width % 2 || height % 2) return false;
+        const std::string vendor = read_mf_encoder_vendor();
+        if (!vendor.empty() && vendor != "intel") return false;
+
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc = {};
+        if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+            FAILED(adapter->GetDesc(&desc)) || desc.VendorId != 0x8086) return false;
+
+        // Load the LUID-aware enumerator only for this optional path.
+        auto *enum_mfts = reinterpret_cast<decltype(&MFTEnum2)>(
+            GetProcAddress(GetModuleHandleW(L"mfplat.dll"), "MFTEnum2"));
+        if (!enum_mfts) return false;
+        ComPtr<ID3D11Multithread> multithread;
+        if (FAILED(dctx->QueryInterface(IID_PPV_ARGS(&multithread)))) return false;
+        multithread->SetMultithreadProtected(TRUE);
+
+        ComPtr<IMFDXGIDeviceManager> manager;
+        UINT reset_token = 0;
+        ComPtr<IMFAttributes> filter;
+        if (FAILED(MFCreateDXGIDeviceManager(&reset_token, &manager)) ||
+            FAILED(manager->ResetDevice(dev, reset_token)) || FAILED(MFCreateAttributes(&filter, 1)) ||
+            FAILED(filter->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8 *>(&desc.AdapterLuid),
+                                   sizeof(desc.AdapterLuid)))) return false;
+
+        const MFT_REGISTER_TYPE_INFO out_info = {
+            MFMediaType_Video, want_hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264
+        };
+        IMFActivate **candidates = nullptr;
+        UINT32 count = 0;
+        const HRESULT hr = enum_mfts(MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &out_info,
+            filter.Get(), &candidates, &count);
+        if (FAILED(hr)) return false;
+        for (UINT32 i = 0; i < count; ++i) {
+            ComPtr<IMFTransform> candidate;
+            if (FAILED(candidates[i]->ActivateObject(IID_PPV_ARGS(&candidate)))) continue;
+            if (!configure_mft(candidate.Get(), want_hevc, manager.Get())) {
+                candidates[i]->ShutdownObject();
+                continue;
+            }
+            candidate.Detach(); // Owned by mft after successful configure_mft.
+            surface_activation = candidates[i];
+            HRESULT pool_hr = initialize_surface_pool(manager.Get());
+            if (FAILED(pool_hr)) {
+                fprintf(stderr, "[FastDesk MF] D3D11 NV12 sample allocator failed (0x%08lx)\n",
+                        static_cast<unsigned long>(pool_hr));
+                shutdown();
+                continue;
+            }
+            fprintf(stderr, "[FastDesk MF] Selected same-adapter Intel %s D3D11 input MFT (LUID=%08lx:%08lx)\n",
+                    want_hevc ? "HEVC" : "H.264", static_cast<unsigned long>(desc.AdapterLuid.HighPart),
+                    desc.AdapterLuid.LowPart);
+            break;
+        }
+        for (UINT32 i = 0; i < count; ++i) candidates[i]->Release();
+        CoTaskMemFree(candidates);
+        return uses_d3d11();
+    }
+
+    HRESULT initialize_surface_pool(IMFDXGIDeviceManager *manager) {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IMFMediaType> input;
+        ComPtr<IMFAttributes> attrs;
+        ComPtr<IMFVideoSampleAllocatorEx> allocator;
+        HRESULT hr = mft->GetInputCurrentType(0, &input);
+        if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attrs, 1);
+        if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_VIDEO_ENCODER);
+        if (SUCCEEDED(hr)) hr = MFCreateVideoSampleAllocatorEx(IID_PPV_ARGS(&allocator));
+        if (SUCCEEDED(hr)) hr = allocator->SetDirectXManager(manager);
+        if (SUCCEEDED(hr)) hr = allocator->InitializeSampleAllocatorEx(2, 8, attrs.Get(), input.Get());
+        if (SUCCEEDED(hr)) surface_allocator = std::move(allocator);
+        return hr;
+    }
 
     bool try_init_codec(bool want_hevc) {
         shutdown();
@@ -597,9 +734,10 @@ struct MfEncoder {
         return false;
     }
 
-    bool configure_mft(IMFTransform *cand, bool want_hevc) {
+    bool configure_mft(IMFTransform *cand, bool want_hevc, IMFDXGIDeviceManager *manager = nullptr) {
         IMFAttributes *attrs = nullptr;
         bool async_mft = false;
+        bool d3d11_aware = false;
         if (SUCCEEDED(cand->GetAttributes(&attrs)) && attrs) {
             UINT32 is_async_val = 0;
             if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &is_async_val)) && is_async_val != 0) {
@@ -607,7 +745,18 @@ struct MfEncoder {
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
             }
             attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+            if (manager) d3d11_aware = MFGetAttributeUINT32(attrs, MF_SA_D3D11_AWARE, FALSE) != FALSE;
             attrs->Release();
+        }
+        if (manager) {
+            DWORD inputs = 0, outputs = 0, input_id = 0, output_id = 0;
+            if (!d3d11_aware || !async_mft || FAILED(cand->GetStreamCount(&inputs, &outputs)) ||
+                inputs != 1 || outputs != 1) return false;
+            const HRESULT ids = cand->GetStreamIDs(1, &input_id, 1, &output_id);
+            if ((FAILED(ids) && ids != E_NOTIMPL) || input_id != 0 || output_id != 0) return false;
+            if (FAILED(cand->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager)))) {
+                return false;
+            }
         }
 
         // Configure low-latency encoding properties via ICodecAPI before setting media types
@@ -717,8 +866,13 @@ struct MfEncoder {
         output_provides_samples = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
         out_buf_size = osi.cbSize > 0 ? osi.cbSize : (DWORD)(width * height);
 
-        cand->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-        cand->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        HRESULT begin_hr = cand->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+        HRESULT start_hr = cand->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        if (manager && (FAILED(begin_hr) || FAILED(start_hr))) {
+            safe_release(eg);
+            safe_release(capi);
+            return false;
+        }
 
         mft = cand;
         codec_api = capi;
@@ -728,13 +882,13 @@ struct MfEncoder {
         return true;
     }
 
-    void request_keyframe() {
-        if (!codec_api) return;
+    HRESULT request_keyframe() {
+        if (!codec_api) return E_NOINTERFACE;
         VARIANT v;
         VariantInit(&v);
         v.vt = VT_UI4;
         v.ulVal = 1;
-        codec_api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
+        return codec_api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
     }
 
     bool reconfigure_bitrate(int new_bitrate_kbps) {
@@ -753,15 +907,102 @@ struct MfEncoder {
         VariantInit(&v);
         v.vt = VT_UI4;
         v.ulVal = (ULONG)max_bps;
-        (void)codec_api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+        HRESULT hr_max = codec_api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
 
-        if (SUCCEEDED(hr_mean)) {
+        if (SUCCEEDED(hr_mean) && (!uses_d3d11() || SUCCEEDED(hr_max))) {
             bitrate_kbps = new_bitrate_kbps;
             fprintf(stderr, "[FastDesk MF] Live bitrate reconfigured -> %d kbps (mean=%llu bps)\n",
                     new_bitrate_kbps, (unsigned long long)mean_bps);
             return true;
         }
         return false;
+    }
+
+    bool fallback_to_memory(int active_bitrate_kbps) {
+        const bool want_hevc = is_hevc;
+        bitrate_kbps = active_bitrate_kbps;
+        return try_init_codec(want_hevc);
+    }
+
+    HRESULT submit_surface(ID3D11Texture2D *source, ID3D11DeviceContext *dctx, int64_t sample_time_100ns,
+                           int64_t duration_100ns) {
+        using Microsoft::WRL::ComPtr;
+        D3D11_TEXTURE2D_DESC desc = {};
+        source->GetDesc(&desc);
+        if (!dctx || desc.Format != DXGI_FORMAT_NV12 || desc.Width != static_cast<UINT>(width) ||
+            desc.Height != static_cast<UINT>(height)) return E_INVALIDARG;
+
+        // The allocator recycles each surface only after the asynchronous MFT releases its sample.
+        ComPtr<IMFSample> sample;
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMFDXGIBuffer> dxgi;
+        ComPtr<ID3D11Texture2D> surface;
+        UINT subresource = 0;
+        HRESULT hr = surface_allocator->AllocateSample(&sample);
+        if (SUCCEEDED(hr)) hr = sample->GetBufferByIndex(0, &buffer);
+        if (SUCCEEDED(hr)) hr = buffer.As(&dxgi);
+        if (SUCCEEDED(hr)) hr = dxgi->GetResource(IID_PPV_ARGS(&surface));
+        if (SUCCEEDED(hr)) hr = dxgi->GetSubresourceIndex(&subresource);
+        if (SUCCEEDED(hr)) hr = buffer->SetCurrentLength(static_cast<DWORD>(width) * height * 3 / 2);
+        if (SUCCEEDED(hr)) hr = sample->SetSampleTime(std::max(sample_time_100ns, mf_input_seq * duration_100ns));
+        if (SUCCEEDED(hr)) hr = sample->SetSampleDuration(duration_100ns);
+        if (FAILED(hr)) return hr;
+
+        if (surface_keyframe_pending) {
+            hr = request_keyframe();
+            if (FAILED(hr)) return hr;
+        }
+        dctx->CopySubresourceRegion(surface.Get(), subresource, 0, 0, 0, source, 0, nullptr);
+        return mft->ProcessInput(0, sample.Get(), 0);
+    }
+
+    SurfaceResult encode_surface(ID3D11Texture2D *source, ID3D11DeviceContext *dctx, int64_t time_100ns,
+                                 int64_t duration_100ns, bool force_idr, std::vector<uint8_t> &out_annexb,
+                                 bool &out_is_idr) {
+        SurfaceResult result;
+        if (!uses_d3d11()) return {E_UNEXPECTED};
+        surface_keyframe_pending |= force_idr;
+        if (surface_progress_us == 0) surface_progress_us = now_us();
+        // Pump events without delaying desktop acquisition. Leave unsubmitted input queued with the caller.
+        for (int event_count = 0; event_count < 16; ++event_count) {
+            if (source && !result.submitted && pending_need_input > 0 && mf_input_seq - mf_output_seq < 6) {
+                result.status = submit_surface(source, dctx, time_100ns, duration_100ns);
+                if (FAILED(result.status)) return result;
+                if (mf_input_seq == mf_output_seq) surface_progress_us = now_us();
+                --pending_need_input;
+                ++mf_input_seq;
+                surface_keyframe_pending = false;
+                result.submitted = true;
+            }
+            Microsoft::WRL::ComPtr<IMFMediaEvent> event;
+            HRESULT hr = ev_gen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
+            if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
+            if (FAILED(hr)) return {hr, result.submitted};
+            MediaEventType type = MEUnknown;
+            HRESULT status = S_OK;
+            hr = event->GetType(&type);
+            if (SUCCEEDED(hr)) hr = event->GetStatus(&status);
+            if (FAILED(hr)) return {hr, result.submitted};
+            if (FAILED(status)) return {status, result.submitted};
+            if (type == MEError) return {E_FAIL, result.submitted};
+            if (type == METransformNeedInput) ++pending_need_input;
+            if (type == METransformHaveOutput) {
+                result.output = drain_one_output(out_annexb, out_is_idr, &result.status);
+                if (result.output) {
+                    ++mf_output_seq;
+                    surface_progress_us = surface_output_pending() ? now_us() : 0;
+                    return result;
+                }
+                if (FAILED(result.status)) return result;
+            }
+        }
+        const uint64_t now = now_us();
+        if ((surface_output_pending() || (source && !result.submitted)) && now - surface_progress_us > 500000) {
+            result.status = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+        } else if (!surface_output_pending() && !source) {
+            surface_progress_us = 0;
+        }
+        return result;
     }
 
     bool encode_nv12(
@@ -853,15 +1094,21 @@ struct MfEncoder {
         }
     }
 
-    bool drain_one_output(std::vector<uint8_t> &out_annexb, bool &out_is_idr) {
+    bool drain_one_output(std::vector<uint8_t> &out_annexb, bool &out_is_idr, HRESULT *surface_status = nullptr) {
         for (int attempt = 0; attempt < 2; attempt++) {
             MFT_OUTPUT_DATA_BUFFER odb = {};
             odb.dwStreamID = 0;
             IMFSample *alloc_sample = nullptr;
             if (!output_provides_samples) {
-                if (FAILED(MFCreateSample(&alloc_sample))) return false;
+                HRESULT sample_hr = MFCreateSample(&alloc_sample);
+                if (FAILED(sample_hr)) {
+                    if (surface_status) *surface_status = sample_hr;
+                    return false;
+                }
                 IMFMediaBuffer *buf = nullptr;
-                if (FAILED(MFCreateMemoryBuffer(out_buf_size, &buf))) {
+                HRESULT buffer_hr = MFCreateMemoryBuffer(out_buf_size, &buf);
+                if (FAILED(buffer_hr)) {
+                    if (surface_status) *surface_status = buffer_hr;
                     alloc_sample->Release();
                     return false;
                 }
@@ -877,16 +1124,34 @@ struct MfEncoder {
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 if (odb.pSample) odb.pSample->Release();
                 else if (alloc_sample) alloc_sample->Release();
+                if (surface_status && (status & MFT_PROCESS_OUTPUT_STATUS_NEW_STREAMS)) {
+                    *surface_status = hr;
+                    return false;
+                }
 
                 IMFMediaType *new_out = nullptr;
-                if (SUCCEEDED(mft->GetOutputAvailableType(0, 0, &new_out)) && new_out) {
-                    mft->SetOutputType(0, new_out, 0);
+                HRESULT format_hr = mft->GetOutputAvailableType(0, 0, &new_out);
+                if (SUCCEEDED(format_hr) && new_out) {
+                    if (surface_status) {
+                        GUID subtype = {};
+                        format_hr = new_out->GetGUID(MF_MT_SUBTYPE, &subtype);
+                        if (SUCCEEDED(format_hr) && subtype != (is_hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264)) {
+                            format_hr = MF_E_INVALIDMEDIATYPE;
+                        }
+                    }
+                    if (SUCCEEDED(format_hr)) format_hr = mft->SetOutputType(0, new_out, 0);
                     new_out->Release();
+                } else if (SUCCEEDED(format_hr)) {
+                    format_hr = E_UNEXPECTED;
                 }
                 MFT_OUTPUT_STREAM_INFO osi = {};
                 if (SUCCEEDED(mft->GetOutputStreamInfo(0, &osi))) {
                     output_provides_samples = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
                     if (osi.cbSize > 0) out_buf_size = osi.cbSize;
+                }
+                if (surface_status) {
+                    *surface_status = format_hr;
+                    return false; // Wait for the asynchronous MFT's next HaveOutput event.
                 }
                 continue;
             }
@@ -900,10 +1165,12 @@ struct MfEncoder {
                 if (SUCCEEDED(odb.pSample->ConvertToContiguousBuffer(&contig)) && contig) {
                     BYTE *ptr = nullptr;
                     DWORD cur_len = 0;
-                    if (SUCCEEDED(contig->Lock(&ptr, nullptr, &cur_len)) && ptr && cur_len > 0) {
-                        out_annexb.assign(ptr, ptr + cur_len);
-                        out_is_idr = (clean_pt != 0) || detect_annexb_idr(ptr, cur_len, is_hevc);
-                        ok = true;
+                    if (SUCCEEDED(contig->Lock(&ptr, nullptr, &cur_len))) {
+                        if (ptr && cur_len > 0) {
+                            out_annexb.assign(ptr, ptr + cur_len);
+                            out_is_idr = (clean_pt != 0) || detect_annexb_idr(ptr, cur_len, is_hevc);
+                            ok = true;
+                        }
                         contig->Unlock();
                     }
                     contig->Release();
@@ -915,6 +1182,7 @@ struct MfEncoder {
             } else if (alloc_sample) {
                 alloc_sample->Release();
             }
+            if (surface_status) *surface_status = ok ? S_OK : (FAILED(hr) ? hr : E_UNEXPECTED);
             return ok;
         }
         return false;
@@ -3254,7 +3522,7 @@ struct WinCaptureSession {
             enc.fps = fps;
             enc.bitrate_kbps = active_bitrate_kbps;
             // Strictly match client-negotiated codec family (never feed H.264 NALUs to an HEVC decoder)
-            use_mf = enc.try_init_codec(codec_mode != 0);
+            use_mf = enc.try_init_for_capture(codec_mode != 0, dev, dctx);
         }
         if (!use_nvenc && !use_mf) {
             safe_release(staging);
@@ -3274,6 +3542,8 @@ struct WinCaptureSession {
         uint64_t start_us = now_us();
         uint64_t last_emit_us = 0;
         uint64_t last_pix_emit_us = 0;
+        uint64_t last_surface_submit_us = 0;
+        uint64_t next_surface_deadline_us = 0;
         uint64_t next_emit_deadline_us = 0;
         uint64_t next_pix_deadline_us = 0;
         uint64_t last_desk_check_us = start_us;
@@ -3324,6 +3594,21 @@ struct WinCaptureSession {
         uint64_t perf_sg_to = 0;
         bool pending_has_pix = false;
         const char *perf_path = use_nvenc ? (nvenc.same_gpu ? "same_gpu" : "pending") : "mf";
+        auto fallback_mf_surface = [&](const char *reason, HRESULT status, bool keep_last_frame) -> bool {
+            fprintf(stderr, "[FastDesk MF] Switching to CPU input after %s (0x%08lx)\n", reason,
+                    static_cast<unsigned long>(status));
+            has_frame = keep_last_frame && has_frame && gpu_conv.copy_to_memory(dev, dctx, nv12.data());
+            pending_dirty = has_frame;
+            pending_has_pix = false;
+            perf_path = "mf_cpu";
+            use_mf = enc.fallback_to_memory(active_bitrate_kbps);
+            if (!use_mf) {
+                fprintf(stderr, "[FastDesk MF] Same-codec CPU input initialization failed\n");
+                has_frame = false;
+                Sleep(200);
+            }
+            return use_mf;
+        };
         {
             FILE *pf = fopen("C:\\ProgramData\\FastDesk\\core_perf.log", gen_index == 0 ? "w" : "a");
             if (pf) {
@@ -3850,7 +4135,8 @@ struct WinCaptureSession {
                 } else if (use_nvenc) {
                     ok = nvenc.upload_cpu_bgra(gdi_bgra.data(), sw, sh, sw * 4);
                 } else if (use_mf && !nv12.empty()) {
-                    convert_bgra_to_nv12(gdi_bgra.data(), sw, sh, sw * 4, nv12.data(), width, height);
+                    ok = !enc.uses_d3d11() || fallback_mf_surface("GDI capture", S_OK, false);
+                    if (ok) convert_bgra_to_nv12(gdi_bgra.data(), sw, sh, sw * 4, nv12.data(), width, height);
                 } else {
                     ok = false;
                 }
@@ -3945,7 +4231,8 @@ struct WinCaptureSession {
             }
         };
 
-        while (running.load(std::memory_order_relaxed) && !reconfig_pending.load(std::memory_order_acquire)) {
+        while ((use_nvenc || use_mf) && running.load(std::memory_order_relaxed) &&
+               !reconfig_pending.load(std::memory_order_acquire)) {
             if (!async_nvenc && use_nvenc) {
                 while (sg_q_count > 0 && nvenc.is_slot_ready(sg_slot_q[sg_q_head], 0)) {
                     sg_emit_oldest();
@@ -3959,7 +4246,8 @@ struct WinCaptureSession {
                         while (sg_q_count > 0) sg_emit_oldest();
                         nvenc.reconfigure_bitrate(req_br);
                     } else if (use_mf) {
-                        enc.reconfigure_bitrate(req_br);
+                        if (!enc.reconfigure_bitrate(req_br) && enc.uses_d3d11() &&
+                            !fallback_mf_surface("live bitrate change", E_FAIL, true)) break;
                     }
                 }
             } else if (pending_bitrate_kbps.load(std::memory_order_relaxed) >= 1000 ||
@@ -3994,6 +4282,7 @@ struct WinCaptureSession {
                     reconfig_pending.store(true, std::memory_order_release);
                     break;
                 }
+                if (enc.uses_d3d11() && !fallback_mf_surface("DXGI device recreation", S_OK, true)) break;
                 open_dupl();
                 rebind_encoder_to_dupl();
                 if (!dupl && dupl_lost_since_us > 0 && loop_now > dupl_lost_since_us + 2500000ULL) {
@@ -4197,12 +4486,17 @@ struct WinCaptureSession {
                                             dctx->Unmap(staging, 0);
                                         }
                                     }
-                                } else if (gpu_conv.convert(
+                                } else if (enc.uses_d3d11() && gpu_conv.convert_to_surface(
+                                        dev, dctx, bgra_tex, bgra_w, bgra_h, width, height)) {
+                                    got_new = true;
+                                    has_frame = true;
+                                } else if ((!enc.uses_d3d11() || fallback_mf_surface("BGRA to NV12", E_FAIL, false)) &&
+                                           gpu_conv.convert(
                                         dev, dctx, bgra_tex, bgra_w, bgra_h, width, height, nv12.data())) {
                                     perf_path = "mf_gpu";
                                     got_new = true;
                                     has_frame = true;
-                                } else if (ensure_staging(bgra_w, bgra_h, DXGI_FORMAT_B8G8R8A8_UNORM) && dctx) {
+                                } else if (use_mf && ensure_staging(bgra_w, bgra_h, DXGI_FORMAT_B8G8R8A8_UNORM) && dctx) {
                                     dctx->CopyResource(staging, bgra_tex);
                                     D3D11_MAPPED_SUBRESOURCE mapped = {};
                                     if (SUCCEEDED(dctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -4251,7 +4545,8 @@ struct WinCaptureSession {
                                             got_new = true;
                                             has_frame = true;
                                         }
-                                    } else {
+                                    } else if (use_mf && (!enc.uses_d3d11() ||
+                                               fallback_mf_surface("CPU HDR conversion", S_OK, false))) {
                                         convert_bgra_to_nv12(hdr_cpu_bgra.data(), src_w, src_h, src_w * 4, nv12.data(), width, height);
                                         got_new = true;
                                         has_frame = true;
@@ -4297,6 +4592,7 @@ struct WinCaptureSession {
                         reconfig_pending.store(true, std::memory_order_release);
                         break;
                     }
+                    if (enc.uses_d3d11() && !fallback_mf_surface("DXGI device recreation", hr, true)) break;
                     open_dupl();
                     rebind_encoder_to_dupl();
                 }
@@ -4342,23 +4638,33 @@ struct WinCaptureSession {
             }
 
             bool want_idr = force_idr.exchange(false, std::memory_order_acq_rel);
-            bool stale = has_frame && (last_emit_us == 0 || now > last_emit_us + 350000ULL);
+            const bool use_surface = enc.uses_d3d11();
+            const uint64_t last_input_or_output_us = use_surface ? last_surface_submit_us : last_emit_us;
+            bool stale = has_frame && (last_input_or_output_us == 0 || now > last_input_or_output_us + 350000ULL);
             bool warmup_idr = has_frame && (frame_seq <= 1) && (now < start_us + 1200000ULL) && (now > last_emit_us + 350000ULL);
 
             if (got_new) {
                 pending_dirty = true;
                 if (got_pix) pending_has_pix = true;
             }
-            bool paced_ready = pending_dirty && (
+            const bool surface_due = use_surface && phase_is_due(now, next_surface_deadline_us, last_surface_submit_us,
+                                                                 min_emit_interval_us);
+            bool paced_ready = pending_dirty && (use_surface ? surface_due : (
                 pending_has_pix
                     ? phase_is_due(now, next_pix_deadline_us, last_pix_emit_us, min_pix_emit_interval_us)
                     : phase_is_due(now, next_emit_deadline_us, last_emit_us, min_emit_interval_us)
-            );
+            ));
+            // Allow the encoder to prime with a static desktop before the first output arrives.
+            const bool surface_priming = surface_due && enc.mf_output_seq == 0;
+            const bool submit_frame = has_frame && (paced_ready || want_idr || stale ||
+                (use_surface ? surface_priming || (warmup_idr && !enc.surface_output_pending()) : warmup_idr));
 
-            if (has_frame && (paced_ready || want_idr || stale || warmup_idr)) {
+            if (submit_frame || enc.surface_output_pending()) {
                 bool was_pix = pending_has_pix;
-                pending_dirty = false;
-                pending_has_pix = false;
+                if (submit_frame) {
+                    pending_dirty = false;
+                    pending_has_pix = false;
+                }
                 uint64_t t0 = now_us();
                 bool need_idr = want_idr || warmup_idr || (frame_seq == 0);
                 if (use_nvenc) {
@@ -4392,14 +4698,28 @@ struct WinCaptureSession {
                 } else {
                     bool is_idr = false;
                     annexb.clear();
-                    bool encoded_ok = enc.encode_nv12(
-                        nv12.data(),
-                        nv12.size(),
-                        frame_seq * dur_100ns,
-                        dur_100ns,
-                        need_idr,
-                        annexb,
-                        is_idr);
+                    bool encoded_ok = false;
+                    if (use_surface) {
+                        const auto result = enc.encode_surface(submit_frame ? gpu_conv.nv12_gpu : nullptr,
+                            dctx, frame_seq * dur_100ns, dur_100ns, want_idr || enc.mf_input_seq == 0,
+                            annexb, is_idr);
+                        if (FAILED(result.status)) {
+                            if (!fallback_mf_surface("D3D11 encode", result.status, true)) break;
+                        } else {
+                            encoded_ok = result.output;
+                            if (result.submitted) {
+                                perf_path = "mf_d3d11";
+                                last_surface_submit_us = t0;
+                                advance_phase_deadline(next_surface_deadline_us, t0);
+                            } else if (submit_frame) {
+                                pending_dirty = true;
+                                pending_has_pix = was_pix;
+                            }
+                        }
+                    } else if (use_mf) {
+                        encoded_ok = enc.encode_nv12(nv12.data(), nv12.size(), frame_seq * dur_100ns,
+                                                     dur_100ns, need_idr || enc.mf_input_seq == 0, annexb, is_idr);
+                    }
                     if (encoded_ok && !annexb.empty()) {
                         uint64_t t1 = now_us();
                         uint64_t enc_dt = (t1 > t0 ? (t1 - t0) : 0);
