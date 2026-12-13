@@ -37,8 +37,14 @@ lto = false
 incremental = false
 
 # The 60-frame loopback test runs both QUIC endpoints on one runtime. Keep the
-# transport dependencies optimized under the real-time budget, with debug
-# assertions and the normal test settings for the FastDesk code under test.
+# packet path optimized under the real-time budget, with debug assertions
+# and overflow checks still enabled. No release profile changes.
+[profile.test.package.fastdesk-core-proto]
+opt-level = 2
+
+[profile.test.package.tokio]
+opt-level = 2
+
 [profile.test.package.noq-proto]
 opt-level = 2
 
