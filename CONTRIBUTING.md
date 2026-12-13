@@ -43,13 +43,17 @@ FastDesk/
 
 ## Local Development
 
-1. Clone the repository and fetch `third_party/moonlight-common-c`:
+1. Clone the repository and fetch the pinned `third_party/moonlight-common-c` revision (`f007641bd148a0d2f3b611178f4f606facb9156b`):
    ```bash
    git clone https://github.com/PineappleEater/FastDesk.git
    cd FastDesk
    bash scripts/setup-deps.sh
-   # Or manually:
-   # git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+   # Or manually pin the verified commit (upstream HEAD removed logMessage and added libexpat):
+   # git init third_party/moonlight-common-c && \
+   #   git -C third_party/moonlight-common-c remote add origin https://github.com/moonlight-stream/moonlight-common-c.git && \
+   #   git -C third_party/moonlight-common-c fetch --depth 1 origin f007641bd148a0d2f3b611178f4f606facb9156b && \
+   #   git -C third_party/moonlight-common-c checkout FETCH_HEAD && \
+   #   git -C third_party/moonlight-common-c submodule update --init --recursive --depth 1
    ```
 2. Build the desktop frontend (or run `npm run dev` during UI work):
    ```bash
@@ -57,14 +61,14 @@ FastDesk/
    npm ci
    npm run build
    ```
-3. Run workspace and mobile core tests:
+3. Run workspace and mobile core tests from the repository root:
    ```bash
    cd ../..
    cargo test --workspace --exclude fastdesk-render-win  # on macOS
    cargo test --workspace --exclude fastdesk-render-mac  # on Windows
-   cd apps/mobile/rust-core && cargo test --all-targets
+   (cd apps/mobile/rust-core && cargo test --all-targets)
    ```
-4. Check formatting and build release binaries:
+4. Check formatting and build release binaries (still from the repository root):
    ```bash
    cargo fmt --check
    cargo build --release -p fastdesk-desktop -p fastdesk-sidecar

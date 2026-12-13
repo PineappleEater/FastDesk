@@ -165,7 +165,7 @@ FastDesk Core automatically probes local GPU encode/decode capabilities at start
 
 ## Optional Self-Hosted Blind Relay
 
-Direct P2P works on most home, hotspot, and campus networks (`iroh` uses n0's public STUN/relay signaling by default for NAT hole-punching while keeping all traffic E2E QUIC encrypted). To remove third-party relays completely or connect across strict symmetric NATs, enable **Direct-Only** or deploy your own private blind relay on any Linux VPS (`128 MB` RAM cap, zero visibility into device names or video streams):
+Direct P2P works on most home, hotspot, and campus networks; by default FastDesk enables a built-in Hong Kong public relay (`relay.alex-liang.com`) and blinded rendezvous (`rv.alex-liang.com`) for zero-config discovery and NAT traversal fallback while keeping all traffic E2E QUIC encrypted. To avoid public relays completely or connect across strict symmetric NATs with your own node, enable **Direct-Only**, disable the built-in relay, or deploy your own private blind relay on any Linux VPS (`128 MB` RAM cap, zero visibility into device names or video streams):
 
 ```bash
 # Run from your local machine (deploys via SSH and configures systemd on your Linux VPS;
@@ -198,7 +198,7 @@ The setup script prints a one-click `fastdesk://relay?data=...` import URI that 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # clones third_party/moonlight-common-c recursively
+bash scripts/setup-deps.sh   # fetches the pinned third_party/moonlight-common-c revision recursively
 
 # Frontend
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -223,7 +223,7 @@ cargo test --workspace --exclude fastdesk-render-win
 cargo test --workspace --exclude fastdesk-render-mac
 
 # Mobile Rust core (crypto, blinded rendezvous, iroh loopback tunnel, C ABI)
-cd apps/mobile/rust-core && cargo test --all-targets
+(cd apps/mobile/rust-core && cargo test --all-targets)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [apps/mobile/README.md](apps/mobile/README.md) for iOS (`xcodegen`) and Android (`cargo-ndk`) build steps.

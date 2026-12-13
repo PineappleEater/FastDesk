@@ -118,7 +118,8 @@ cargo ndk \
   build --release
 
 cd ../android
-./gradlew assembleDebug
+# Requires Gradle 8.10.2+ on PATH (no Gradle wrapper is checked into apps/mobile/android/)
+gradle assembleDebug
 ```
 
 ### 4. Mobile Companion Web Simulator (`companion-web/`)

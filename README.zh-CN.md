@@ -165,7 +165,7 @@ FastDesk Core 会在启动和建连握手时自动探测本机硬件编解码能
 
 ## 可选自建盲中继
 
-日常家庭宽带、热点与校园网下默认采用点对点直连（`iroh` 默认使用 n0 公共 STUN/中继信令辅助 NAT 打洞，传输内容全程端到端 QUIC 加密）。如需完全避免第三方中继或在严格对称 NAT 环境下使用，可开启**仅直连**，或在自有 Linux VPS 部署轻量盲中继（限制 `128 MB` 内存，仅转发密文，不可见设备名与视频内容）：
+日常家庭宽带、热点与校园网下优先建立点对点直连；默认启用内置香港公共盲中继（`relay.alex-liang.com`）与盲信令（`rv.alex-liang.com`）实现零配置发现与打洞回退，所有传输内容全程端到端 QUIC 加密。如需完全不经由公共中继或在严格对称 NAT 环境下使用自有节点，可开启**仅直连**、停用内置节点，或在自有 Linux VPS 部署轻量盲中继（限制 `128 MB` 内存，仅转发密文，不可见设备名与视频内容）：
 
 ```bash
 # 在你的本地电脑运行（通过 SSH 自动部署并配置 Linux VPS 的 systemd；
@@ -198,7 +198,7 @@ chmod +x fastdesk-server-linux-x64
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # 递归拉取 third_party/moonlight-common-c
+bash scripts/setup-deps.sh   # 递归拉取固定版本的 third_party/moonlight-common-c
 
 # 构建前端资源
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -223,7 +223,7 @@ cargo test --workspace --exclude fastdesk-render-win
 cargo test --workspace --exclude fastdesk-render-mac
 
 # 移动端 Rust 核心测试（加密、盲信令、iroh 回环隧道与 C ABI）
-cd apps/mobile/rust-core && cargo test --all-targets
+(cd apps/mobile/rust-core && cargo test --all-targets)
 ```
 
 iOS（`xcodegen`）与 Android（`cargo-ndk`）构建说明见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [apps/mobile/README.md](apps/mobile/README.md)。
