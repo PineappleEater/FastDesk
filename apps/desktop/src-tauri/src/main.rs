@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod display_request;
 mod routing;
 mod sidecar_client;
 mod updater;
@@ -9120,24 +9122,20 @@ async fn reconfigure_stream(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             if need_display {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                if let Ok(mut slot) = core_sess.pending_display.lock() {
-                    *slot = Some(tx);
-                }
-                core_sess
-                    .client
-                    .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                        width: tw,
-                        height: th,
-                        fps,
-                        virtual_display: eff_vd,
-                        dpi_percent,
-                        display_mode: Some(eff_mode),
-                        target_display_id: target_display_id.clone(),
-                    })
-                    .await?;
-                if let Ok(Ok((aw, ah, afps, amode, adpi, aid, adisps))) =
-                    tokio::time::timeout(Duration::from_secs(6), rx).await
+                if let Some((aw, ah, afps, amode, adpi, aid, adisps)) = core_sess
+                    .request_display_update(
+                        fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                            width: tw,
+                            height: th,
+                            fps,
+                            virtual_display: eff_vd,
+                            dpi_percent,
+                            display_mode: Some(eff_mode),
+                            target_display_id: target_display_id.clone(),
+                        },
+                        Duration::from_secs(6),
+                    )
+                    .await?
                 {
                     out_w = aw;
                     out_h = ah;
@@ -9151,9 +9149,6 @@ async fn reconfigure_stream(
                         out_displays = adisps;
                     }
                 } else {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
                     out_w = tw;
                     out_h = th;
                     out_fps = fps;
@@ -9514,6 +9509,24 @@ fn cap_aspect_even(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     (out_w, out_h)
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ActiveCoreSession {
+    // Every caller holds session_op_lock until this request releases the shared reply slot.
+    async fn request_display_update(
+        &self,
+        message: fastdesk_core_proto::control::ControlMessage,
+        timeout: Duration,
+    ) -> Result<Option<PendingDisplayReply>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _request = display_request::PendingDisplayRequest::reserve(&self.pending_display, tx)?;
+        self.client.send_control(message).await?;
+        Ok(tokio::time::timeout(timeout, rx)
+            .await
+            .ok()
+            .and_then(Result::ok))
+    }
+}
+
 #[tauri::command]
 async fn switch_remote_display(
     state: State<'_, AppState>,
@@ -9536,56 +9549,32 @@ async fn switch_remote_display(
         let target_disp = core_sess
             .displays
             .lock()
-            .ok()
-            .and_then(|dl| dl.iter().find(|d| d.id == display_id).cloned());
-        let (target_w, target_h) = if let Some(ref d) = target_disp {
-            if d.width >= 320 && d.height >= 240 {
-                (d.width, d.height)
-            } else {
-                (spec.width, spec.height)
-            }
+            .map_err(|e| e.to_string())?
+            .iter()
+            .find(|d| d.enabled && !d.id.is_empty() && d.id == display_id)
+            .cloned()
+            .ok_or("远端显示器不存在或已禁用")?;
+        let (target_w, target_h) = if target_disp.width >= 320 && target_disp.height >= 240 {
+            (target_disp.width, target_disp.height)
         } else {
             (spec.width, spec.height)
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                width: target_w,
-                height: target_h,
-                fps: spec.fps,
-                virtual_display: spec.display_mode.uses_virtual_display(),
-                dpi_percent: spec.dpi_percent,
-                display_mode: Some(spec.display_mode),
-                target_display_id: Some(display_id.clone()),
-            })
+        let reply = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                    width: target_w,
+                    height: target_h,
+                    fps: spec.fps,
+                    virtual_display: spec.display_mode.uses_virtual_display(),
+                    dpi_percent: spec.dpi_percent,
+                    display_mode: Some(spec.display_mode),
+                    target_display_id: Some(display_id.clone()),
+                },
+                Duration::from_secs(4),
+            )
             .await?;
         let (aw, ah, afps, amode, adpi, aid, adisps) =
-            match tokio::time::timeout(Duration::from_secs(4), rx).await {
-                Ok(Ok(reply)) => reply,
-                _ => {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
-                    let cur_disps = core_sess
-                        .displays
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    (
-                        target_w,
-                        target_h,
-                        spec.fps,
-                        spec.display_mode,
-                        spec.dpi_percent,
-                        display_id.clone(),
-                        cur_disps,
-                    )
-                }
-            };
+            display_request::confirm_display_switch(&display_id, reply, |r| r.5.as_str())?;
         Ok(json!({
             "ok": true,
             "width": aw,
@@ -9622,27 +9611,16 @@ async fn set_remote_display_enabled(
             .ok()
             .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
             .ok_or_else(|| "开关单个显示器需要 FastDesk Core 会话".to_string())?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplayEnabled {
-                display_id: display_id.clone(),
-                enabled,
-            })
-            .await?;
-        let (aw, ah, afps, amode, adpi, aid, adisps) =
-            match tokio::time::timeout(Duration::from_secs(6), rx).await {
-                Ok(Ok(reply)) => reply,
-                _ => {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
-                    return Err("远端响应开关显示器超时".into());
-                }
-            };
+        let (aw, ah, afps, amode, adpi, aid, adisps) = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplayEnabled {
+                    display_id: display_id.clone(),
+                    enabled,
+                },
+                Duration::from_secs(6),
+            )
+            .await?
+            .ok_or("远端响应开关显示器超时")?;
         if !enabled
             && adisps
                 .iter()
@@ -10417,6 +10395,8 @@ async fn set_remote_display_scale(
     state: State<'_, AppState>,
     percent: u32,
 ) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let _op_guard = state.session_op_lock.lock().await;
     let (ip, sport, core_snap) = state
         .meta
         .lock()
@@ -10438,31 +10418,22 @@ async fn set_remote_display_scale(
             .lock()
             .map(|s| s.clone())
             .map_err(|e| e.to_string())?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                width: spec.width,
-                height: spec.height,
-                fps: spec.fps,
-                virtual_display: spec.display_mode.uses_virtual_display(),
-                dpi_percent: Some(percent),
-                display_mode: Some(spec.display_mode),
-                target_display_id: None,
-            })
-            .await?;
-        let applied = match tokio::time::timeout(Duration::from_secs(4), rx).await {
-            Ok(Ok((_, _, _, _, adpi, _, _))) => adpi.unwrap_or(percent),
-            _ => {
-                if let Ok(mut slot) = core_sess.pending_display.lock() {
-                    *slot = None;
-                }
-                percent
-            }
-        };
+        let applied = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                    width: spec.width,
+                    height: spec.height,
+                    fps: spec.fps,
+                    virtual_display: spec.display_mode.uses_virtual_display(),
+                    dpi_percent: Some(percent),
+                    display_mode: Some(spec.display_mode),
+                    target_display_id: None,
+                },
+                Duration::from_secs(4),
+            )
+            .await?
+            .and_then(|(_, _, _, _, adpi, _, _)| adpi)
+            .unwrap_or(percent);
         if let Ok(mut sg) = core_sess.spec.lock() {
             sg.dpi_percent = Some(applied);
         }
@@ -10480,6 +10451,8 @@ async fn set_remote_display_scale(
             "supported_percents": [100, 125, 150, 175, 200],
         }));
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    drop(_op_guard);
     sidecar_client::set_display_scale(&ip, sport, percent).await
 }
 
