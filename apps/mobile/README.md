@@ -129,3 +129,20 @@ npm install
 npm run dev      # Local interactive iPhone & responsive simulator (http://localhost:5178)
 npm run build    # Type-check & production bundle verification
 ```
+
+## Quick-bar input regression check
+
+Run on each native client in portrait and landscape, in both direct-touch and relative
+trackpad modes. Use a disposable drawing surface with a click counter and a focused text
+field on the remote host. Record the starting counts and focus before opening the bar.
+
+| Action | Expected result |
+| --- | --- |
+| Tap outside the open bar, then tap the canvas again | The first tap only closes the bar. Focus and counts stay unchanged. The second tap produces one left press and one release. |
+| Reopen the bar before each long press, drag across the bar, second-finger contact or system cancellation | No stroke, context menu, keyboard toggle or stuck button. The next gesture works normally. |
+| Tap a bar action or swipe along an overflowing bar | The action runs once or the row scrolls. No canvas input reaches the host. |
+| On iOS, dismiss with a trackpad scroll or a three-finger tap | No scroll deltas or keyboard toggle from the dismissing gesture, including its final callback. A fresh gesture works. |
+| Start a normal drag, then release or cancel it | The remote button is released once. Moving the pointer leaves no further marks. |
+
+Record OS, orientation, mode, commit and remote observations. A local input callback
+trace can check event routing but does not establish remote focus or drawing behavior.

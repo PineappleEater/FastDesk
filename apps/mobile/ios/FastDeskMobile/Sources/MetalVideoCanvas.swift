@@ -252,6 +252,8 @@ final class VideoCanvasUIView: UIView {
     private var translator: TouchTranslatorWrapper
     private var touchIds: [ObjectIdentifier: UInt32] = [:]
     private var swallowedTouches: Set<ObjectIdentifier> = []
+    private var suppressThreeFingerTap = false
+    private var swallowingIndirectScroll = false
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
     private var currentZoom: CGFloat = 1.0
@@ -390,7 +392,15 @@ final class VideoCanvasUIView: UIView {
     }
 
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
-        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+        // The menu closes on the first callback, but the same pan can keep producing deltas.
+        if recognizer.state == .began {
+            swallowingIndirectScroll = false
+        }
+        if swallowingIndirectScroll || !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+            swallowingIndirectScroll = true
+            recognizer.setTranslation(.zero, in: self)
+            indirectScrollAccumV = 0
+            indirectScrollAccumH = 0
             return
         }
         switch recognizer.state {
@@ -430,7 +440,7 @@ final class VideoCanvasUIView: UIView {
 
     @objc private func handleThreeFingerTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
-        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+        if suppressThreeFingerTap || !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             return
         }
         rightClickHaptic.impactOccurred()
@@ -606,9 +616,15 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // The recognizer can finish after touchesEnded has removed the last swallowed ID.
+        // Keep the decision until a fresh direct-touch sequence starts.
+        if touchIds.isEmpty && swallowedTouches.isEmpty && touches.contains(where: { $0.type == .direct }) {
+            suppressThreeFingerTap = false
+        }
         // If the floating quick bar is open (or a dismiss gesture is still held down),
         // collapse the menu and swallow the entire touch sequence so zero clicks/strokes leak remotely.
         if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+            suppressThreeFingerTap = true
             for t in touches {
                 swallowedTouches.insert(ObjectIdentifier(t))
             }
