@@ -4,9 +4,12 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.provider.Settings
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,7 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
@@ -68,6 +77,7 @@ fun OnboardingScreen(
     var showScanner by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var importMessage by remember { mutableStateOf<String?>(null) }
     var nsPreview by remember { mutableStateOf("未派生") }
     var joining by remember { mutableStateOf(false) }
 
@@ -144,9 +154,30 @@ fun OnboardingScreen(
                 }
             }
 
+            FilledTonalButton(
+                onClick = { showScanner = true },
+                enabled = !joining,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("扫描桌面二维码或粘贴链接")
+            }
+
+            importMessage?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+            }
+
             OutlinedTextField(
                 value = config.passphrase,
-                onValueChange = { onConfigChange(config.copy(passphrase = it)) },
+                onValueChange = {
+                    importMessage = null
+                    onConfigChange(config.copy(passphrase = it))
+                },
                 label = { Text("工作区密语") },
                 singleLine = true,
                 visualTransformation = if (revealPass) VisualTransformation.None else PasswordVisualTransformation(),
@@ -170,6 +201,7 @@ fun OnboardingScreen(
                     val generated = NativeCore.generatePassphrase()
                     onConfigChange(config.copy(passphrase = generated))
                     errorMsg = null
+                    importMessage = null
                 }) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -181,6 +213,43 @@ fun OnboardingScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (errorMsg != null) {
+                Text(
+                    text = errorMsg ?: "",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            Button(
+                onClick = {
+                    if (joining) return@Button
+                    joining = true
+                    val pass = config.passphrase
+                    scope.launch {
+                        val raw = withContext(Dispatchers.IO) {
+                            NativeCore.deriveWorkspaceJson(pass)
+                        }
+                        val parsed = runCatching {
+                            NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
+                        }.getOrNull()
+                        joining = false
+                        if (parsed?.ok == true && parsed.namespace_id != null) {
+                            errorMsg = null
+                            onJoinWorkspace(parsed.namespace_id)
+                        } else {
+                            errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                        }
+                    }
+                },
+                enabled = config.passphrase.isNotBlank() && !joining,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Text("进入加密工作区", fontWeight = FontWeight.SemiBold)
             }
 
             OutlinedTextField(
@@ -216,65 +285,14 @@ fun OnboardingScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (errorMsg != null) {
-                Text(
-                    text = errorMsg ?: "",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Button(
-                onClick = {
-                    if (joining) return@Button
-                    joining = true
-                    val pass = config.passphrase
-                    scope.launch {
-                        val raw = withContext(Dispatchers.IO) {
-                            NativeCore.deriveWorkspaceJson(pass)
-                        }
-                        val parsed = runCatching {
-                            NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
-                        }.getOrNull()
-                        joining = false
-                        if (parsed?.ok == true && parsed.namespace_id != null) {
-                            errorMsg = null
-                            onJoinWorkspace(parsed.namespace_id)
-                        } else {
-                            errorMsg = parsed?.error ?: "派生工作区密钥失败"
-                        }
-                    }
-                },
-                enabled = config.passphrase.isNotBlank() && !joining,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+            OutlinedButton(
+                onClick = { showQrDialog = true },
+                enabled = config.passphrase.isNotEmpty() && !joining,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("进入加密工作区", fontWeight = FontWeight.SemiBold)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { showScanner = true },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("扫码加入")
-                }
-
-                OutlinedButton(
-                    onClick = { showQrDialog = true },
-                    enabled = config.passphrase.isNotEmpty(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("生成二维码")
-                }
+                Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("生成二维码")
             }
         }
     }
@@ -283,45 +301,48 @@ fun OnboardingScreen(
         QrScannerDialog(
             onDismiss = { showScanner = false },
             onDetectedUri = { uri ->
-                showScanner = false
                 val trimmed = uri.trim()
-                if (trimmed.startsWith("fastdesk://relay")) {
-                    val raw = NativeCore.parseRelayUri(trimmed)
+                if (trimmed.startsWith("fastdesk://relay?data=")) {
                     val parsed = runCatching {
+                        val raw = NativeCore.parseRelayUri(trimmed)
                         NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
                     }.getOrNull()
-                    if (parsed?.ok == true) {
-                        onConfigChange(
-                            config.copy(
-                                relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                                rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                                inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
-                            )
-                        )
-                        errorMsg = null
-                    } else {
-                        errorMsg = parsed?.error ?: "无效的中继配置链接"
+                    if (parsed?.ok != true) {
+                        return@QrScannerDialog "无法导入中继配置，请让桌面端重新生成链接。"
                     }
-                    return@QrScannerDialog
-                }
-                val raw = NativeCore.parseQrUri(trimmed)
-                val parsed = runCatching {
-                    NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
-                }.getOrNull()
-                if (parsed?.ok == true && parsed.passphrase != null) {
                     onConfigChange(
                         config.copy(
-                            passphrase = parsed.passphrase,
-                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
                             relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                            inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
+                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
+                            inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
                         )
                     )
-                    PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
                     errorMsg = null
-                } else {
-                    errorMsg = parsed?.error ?: "无效的 FastDesk 二维码"
+                    importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
+                    return@QrScannerDialog null
                 }
+                if (!trimmed.startsWith("fastdesk://join?data=")) {
+                    return@QrScannerDialog "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
+                }
+                val parsed = runCatching {
+                    val raw = NativeCore.parseQrUri(trimmed)
+                    NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
+                }.getOrNull()
+                if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
+                    return@QrScannerDialog "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
+                }
+                onConfigChange(
+                    config.copy(
+                        passphrase = parsed.passphrase,
+                        rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
+                        relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
+                        inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
+                    )
+                )
+                PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
+                errorMsg = null
+                importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
+                null
             }
         )
     }
@@ -331,11 +352,10 @@ fun OnboardingScreen(
     }
 }
 
-@OptIn(ExperimentalGetImage::class)
 @Composable
-fun QrScannerDialog(
+private fun QrScannerDialog(
     onDismiss: () -> Unit,
-    onDetectedUri: (String) -> Unit
+    onDetectedUri: (String) -> String?
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -346,23 +366,33 @@ fun QrScannerDialog(
         )
     }
     var pasteText by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    val scanPaused = remember { AtomicBoolean(false) }
+    val latestImport by rememberUpdatedState(onDetectedUri)
+    val latestDismiss by rememberUpdatedState(onDismiss)
+
+    fun importLink(value: String) {
+        importError = latestImport(value)
+        if (importError == null) {
+            scanPaused.set(true)
+            latestDismiss()
+        }
+    }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPerm = granted
     }
 
-    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val barcodeScanner = remember { BarcodeScanning.getClient() }
-    val isDisposed = remember { AtomicBoolean(false) }
-    var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            isDisposed.set(true)
-            runCatching { boundCameraProvider?.unbindAll() }
-            runCatching { barcodeScanner.close() }
-            cameraExecutor.shutdown()
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -375,95 +405,70 @@ fun QrScannerDialog(
         onDismissRequest = onDismiss,
         title = { Text("扫描 FastDesk 二维码") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (hasCameraPerm) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(230.dp)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                val previewView = PreviewView(ctx)
-                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                var delivered = false
-
-                                cameraProviderFuture.addListener({
-                                    if (isDisposed.get()) return@addListener
-                                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
-                                        ?: return@addListener
-                                    if (isDisposed.get()) return@addListener
-                                    boundCameraProvider = cameraProvider
-                                    val preview = Preview.Builder().build().also {
-                                        it.surfaceProvider = previewView.surfaceProvider
-                                    }
-                                    val analysis = ImageAnalysis.Builder()
-                                        .setTargetResolution(Size(1280, 720))
-                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                        .build()
-                                    analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                        val mediaImage = imageProxy.image
-                                        if (mediaImage != null && !delivered && !isDisposed.get()) {
-                                            val img = InputImage.fromMediaImage(
-                                                mediaImage,
-                                                imageProxy.imageInfo.rotationDegrees
-                                            )
-                                            barcodeScanner.process(img)
-                                                .addOnSuccessListener { barcodes ->
-                                                    if (isDisposed.get()) return@addOnSuccessListener
-                                                    for (bc in barcodes) {
-                                                        if (bc.format == Barcode.FORMAT_QR_CODE) {
-                                                            val rawVal = bc.rawValue ?: continue
-                                                            if (rawVal.startsWith("fastdesk://") && !delivered) {
-                                                                delivered = true
-                                                                onDetectedUri(rawVal)
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                .addOnCompleteListener { imageProxy.close() }
-                                        } else {
-                                            imageProxy.close()
-                                        }
-                                    }
-                                    if (!isDisposed.get()) {
-                                        runCatching {
-                                            cameraProvider.unbindAll()
-                                            cameraProvider.bindToLifecycle(
-                                                lifecycleOwner,
-                                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                                preview,
-                                                analysis
-                                            )
-                                        }
-                                    }
-                                }, ContextCompat.getMainExecutor(ctx))
-                                previewView
-                            },
-                            modifier = Modifier.fillMaxSize()
+                    if (cameraError != null) {
+                        Text(
+                            cameraError.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                        TextButton(onClick = {
+                            scanPaused.set(false)
+                            cameraError = null
+                            importError = null
+                        }) { Text("重试相机") }
+                    } else {
+                        QrCameraPreview(
+                            scanPaused = scanPaused,
+                            onCode = ::importLink,
+                            onFailure = { cameraError = it }
                         )
                     }
                 } else {
                     Text(
-                        "未授予相机权限，可直接粘贴桌面生成的 fastdesk://join 链接。",
+                        "请在系统设置中允许使用相机，或直接粘贴配对链接。",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    TextButton(onClick = {
+                        val settings = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                        context.startActivity(settings)
+                    }) { Text("打开应用设置") }
                 }
 
                 OutlinedTextField(
                     value = pasteText,
                     onValueChange = { pasteText = it },
-                    label = { Text("或粘贴 fastdesk://join 或 relay 链接") },
+                    label = { Text("粘贴配对或中继链接") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (importError != null) {
+                    Text(
+                        importError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    if (hasCameraPerm && cameraError == null && scanPaused.get()) {
+                        TextButton(onClick = {
+                            importError = null
+                            scanPaused.set(false)
+                        }) { Text("重新扫码") }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onDetectedUri(pasteText.trim()) },
-                enabled = pasteText.trim().startsWith("fastdesk://")
+                onClick = { importLink(pasteText.trim()) },
+                enabled = pasteText.isNotBlank()
             ) {
                 Text("导入链接")
             }
@@ -471,6 +476,100 @@ fun QrScannerDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         }
+    )
+}
+
+@OptIn(ExperimentalGetImage::class)
+@Composable
+private fun QrCameraPreview(
+    scanPaused: AtomicBoolean,
+    onCode: (String) -> Unit,
+    onFailure: (String) -> Unit
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestCode by rememberUpdatedState(onCode)
+    val latestFailure by rememberUpdatedState(onFailure)
+    val active = remember { AtomicBoolean(true) }
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val barcodeScanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        )
+    }
+    val preview = remember { Preview.Builder().build() }
+    val analysis = remember {
+        ImageAnalysis.Builder()
+            .setTargetResolution(Size(1280, 720))
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+    }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            active.set(false)
+            analysis.clearAnalyzer()
+            boundProvider?.unbind(preview, analysis)
+            barcodeScanner.close()
+            cameraExecutor.shutdown()
+        }
+    }
+
+    AndroidView(
+        factory = { context ->
+            val previewView = PreviewView(context)
+            val mainExecutor = ContextCompat.getMainExecutor(context)
+            val provider = ProcessCameraProvider.getInstance(context)
+            fun cameraReadFailed() {
+                if (active.get() && scanPaused.compareAndSet(false, true)) {
+                    latestFailure("相机未能读取二维码。请重试相机或粘贴配对链接。")
+                }
+            }
+
+            provider.addListener({
+                if (!active.get()) return@addListener
+                runCatching {
+                    val cameraProvider = provider.get()
+                    preview.surfaceProvider = previewView.surfaceProvider
+                    analysis.setAnalyzer(cameraExecutor) { frame ->
+                        val mediaImage = frame.image
+                        if (mediaImage == null || !active.get() || scanPaused.get()) {
+                            frame.close()
+                            return@setAnalyzer
+                        }
+                        runCatching {
+                            val image = InputImage.fromMediaImage(mediaImage, frame.imageInfo.rotationDegrees)
+                            barcodeScanner.process(image)
+                                .addOnSuccessListener(mainExecutor) { barcodes ->
+                                    val codes = barcodes.mapNotNull { it.rawValue }
+                                    val code = codes.firstOrNull { it.trim().startsWith("fastdesk://") }
+                                        ?: codes.firstOrNull()
+                                    if (active.get() && code != null && scanPaused.compareAndSet(false, true)) {
+                                        latestCode(code)
+                                    }
+                                }
+                                .addOnFailureListener(mainExecutor) { cameraReadFailed() }
+                                .addOnCompleteListener { frame.close() }
+                        }.onFailure {
+                            frame.close()
+                            mainExecutor.execute { cameraReadFailed() }
+                        }
+                    }
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis
+                    )
+                    boundProvider = cameraProvider
+                }.onFailure {
+                    latestFailure("相机无法启动。请重试相机或粘贴配对链接。")
+                }
+            }, mainExecutor)
+            previewView
+        },
+        modifier = Modifier.fillMaxWidth().height(220.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
     )
 }
 

@@ -11,12 +11,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,13 +27,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -61,14 +70,20 @@ fun DeviceListScreen(
     }
     val latestKnownPeers by rememberUpdatedState(knownPeers)
 
-    var peers by remember { mutableStateOf<List<PeerDevice>>(knownPeers) }
+    val discoveryKey = Triple(namespaceId, config.rendezvousUrl, config.inviteCode)
+    val discoveryScope = remember(discoveryKey, config.passphrase) { DiscoveryRefreshState() }
+    var peers by remember(discoveryScope) {
+        mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
+    }
     var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var refreshing by remember { mutableStateOf(false) }
+    val refreshing = discoveryScope.refreshing
     var connectingId by remember { mutableStateOf<String?>(null) }
     var wakingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var lanFoundCount by remember { mutableIntStateOf(0) }
+    var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lanFoundCount by remember(discoveryScope) { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var discoveryError by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
 
@@ -92,53 +107,66 @@ fun DeviceListScreen(
         }
     }
 
-    fun refreshPeers() {
-        scope.launch {
-            refreshing = true
-            val (lanResp, rvResp) = coroutineScope {
-                val lanDeferred = async(Dispatchers.IO) {
-                    discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
+    fun refreshPeers(): Deferred<Unit> {
+        discoveryScope.task?.takeIf { !it.isCompleted }?.let { return it }
+        val task = scope.async(start = CoroutineStart.LAZY) {
+            try {
+                val (lanResp, rvResp) = coroutineScope {
+                    val lanDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
+                        }.getOrNull()
+                    }
+                    val rvDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            val raw = NativeCore.rendezvousPeers(
+                                config.rendezvousUrl,
+                                config.inviteCode,
+                                config.passphrase,
+                                selfDeviceId
+                            )
+                            NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
+                        }.getOrNull()
+                    }
+                    lanDeferred.await() to rvDeferred.await()
                 }
-                val rvDeferred = async(Dispatchers.IO) {
-                    val raw = NativeCore.rendezvousPeers(
-                        config.rendezvousUrl,
-                        config.inviteCode,
-                        config.passphrase,
-                        selfDeviceId
-                    )
-                    runCatching {
-                        NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
-                    }.getOrNull()
+
+                val lanOk = lanResp?.ok == true
+                val rvOk = rvResp?.ok == true
+                val lanPeers = lanResp?.takeIf { it.ok }?.peers.orEmpty()
+                val rvPeers = rvResp?.takeIf { it.ok }?.peers.orEmpty()
+                val advertisedOnline = (lanPeers + rvPeers)
+                    .filter { it.online }
+                    .mapTo(hashSetOf(), PeerDevice::discoveryId)
+                lanFoundCount = lanPeers.size
+                discoveryError = when {
+                    !lanOk && !rvOk -> "局域网和云端扫描均失败。检查网络连接后重试。"
+                    advertisedOnline.isEmpty() && !rvOk ->
+                        "云端扫描失败。检查网络连接或工作区设置后重试。"
+                    advertisedOnline.isEmpty() && !lanOk ->
+                        "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
+                    else -> null
                 }
-                lanDeferred.await() to rvDeferred.await()
-            }
-
-            val lanPeers = if (lanResp?.ok == true) lanResp.peers else emptyList()
-            val rvPeers = if (rvResp?.ok == true) rvResp.peers else emptyList()
-            lanFoundCount = lanPeers.size
-
-            val merged = mergeDiscoveredPeers(
-                lanPeers = lanPeers,
-                rvPeers = rvPeers,
-                knownPeers = latestKnownPeers,
-                hasRendezvous = rvResp?.ok == true
-            )
-            peers = merged
-
-            val freshlySeen = merged.filter { it.online }
-            if (freshlySeen.isNotEmpty()) {
-                onPeersDiscovered(freshlySeen)
-            }
-
-            errorMsg = when {
-                merged.any { it.online } -> null
-                rvResp != null && !rvResp.ok -> {
-                    rvResp.error ?: "云端发现失败（已同时扫描局域网 mDNS）"
+                if (!lanOk && !rvOk) {
+                    val retainedIds = peers.mapTo(hashSetOf(), PeerDevice::discoveryId)
+                    val newlyKnown = latestKnownPeers.filter { it.discoveryId !in retainedIds }
+                    peers = peers + mergeDiscoveredPeers(emptyList(), emptyList(), newlyKnown)
+                    return@async
                 }
-                else -> null
+
+                val merged = mergeDiscoveredPeers(lanPeers, rvPeers, latestKnownPeers)
+                peers = merged
+                wakeMessages = wakeMessages - advertisedOnline
+                val freshlySeen = merged.filter { it.online && it.discoveryId in advertisedOnline }
+                if (freshlySeen.isNotEmpty()) onPeersDiscovered(freshlySeen)
+            } finally {
+                discoveryScope.refreshing = false
             }
-            refreshing = false
         }
+        discoveryScope.task = task
+        discoveryScope.refreshing = true
+        task.start()
+        return task
     }
 
     DisposableEffect(Unit) {
@@ -154,8 +182,12 @@ fun DeviceListScreen(
         }
     }
 
-    LaunchedEffect(namespaceId, config.rendezvousUrl, config.passphrase) {
-        refreshPeers()
+    DisposableEffect(discoveryScope) {
+        onDispose { discoveryScope.task?.cancel() }
+    }
+
+    LaunchedEffect(discoveryScope) {
+        refreshPeers().await()
     }
 
     Scaffold(
@@ -176,8 +208,8 @@ fun DeviceListScreen(
                             contentDescription = "切换主题"
                         )
                     }
-                    IconButton(onClick = { refreshPeers() }) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
+                    IconButton(onClick = { refreshPeers() }, enabled = !refreshing) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "扫描设备")
                     }
                     IconButton(onClick = onEditWorkspace) {
                         Icon(Icons.Outlined.Settings, contentDescription = "工作区设置")
@@ -186,14 +218,7 @@ fun DeviceListScreen(
             )
         }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .padding(padding)
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        val listContent: LazyListScope.() -> Unit = {
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -296,7 +321,7 @@ fun DeviceListScreen(
                 }
             }
 
-            if (peers.isEmpty() && !refreshing) {
+            if (!refreshing && (peers.none { it.online } || discoveryError != null)) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -304,19 +329,28 @@ fun DeviceListScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(28.dp),
+                            modifier = Modifier.padding(if (peers.isEmpty()) 28.dp else 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Outlined.DesktopWindows,
-                                contentDescription = null,
-                                modifier = Modifier.size(36.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text("暂未发现同工作区在线桌面", fontWeight = FontWeight.SemiBold)
+                            if (peers.isEmpty()) {
+                                Icon(
+                                    Icons.Outlined.DesktopWindows,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(36.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                "同局域网 Wi-Fi 设备将通过 mDNS 自动发现，跨网设备需使用相同密语连接同一房间。",
+                                if (discoveryError != null) "设备扫描遇到问题" else "暂未发现在线桌面",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                discoveryError ?: if (peers.isEmpty()) {
+                                    "请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。"
+                                } else {
+                                    "可以唤醒支持网络唤醒的离线桌面，或重新扫描。"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -328,12 +362,14 @@ fun DeviceListScreen(
                 }
             }
 
-            items(peers, key = { it.endpoint_id.ifBlank { it.device_id } }) { peer ->
+            items(peers, key = { it.discoveryId }) { peer ->
+                val peerKey = peer.discoveryId
                 PeerCard(
                     peer = peer,
                     previewBitmap = previews[peer.device_id],
                     connecting = connectingId == peer.device_id,
-                    waking = peer.device_id in wakingIds,
+                    waking = peerKey in wakingIds,
+                    wakeMessage = wakeMessages[peerKey],
                     previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
                     onConnect = {
@@ -427,10 +463,10 @@ fun DeviceListScreen(
                         unlockTargetPeer = peer
                     },
                     onWakeWol = {
-                        if (peer.device_id in wakingIds) return@PeerCard
+                        if (peerKey in wakingIds) return@PeerCard
+                        wakingIds = wakingIds + peerKey
+                        wakeMessages = wakeMessages - peerKey
                         scope.launch {
-                            wakingIds = wakingIds + peer.device_id
-                            errorMsg = null
                             try {
                                 val macs = peer.macAddrs.filter { it.isNotBlank() }
                                 var localOkCount = 0
@@ -446,7 +482,7 @@ fun DeviceListScreen(
 
                                 // Also relay WoL through an online peer in the workspace (works even over cellular!)
                                 val onlineRelays = peers
-                                    .filter { it.online && it.endpoint_id != peer.endpoint_id }
+                                    .filter { it.online && it.discoveryId != peerKey }
                                     .sortedByDescending { it.link_mode == "lan" }
                                 var relayedBy: String? = null
                                 if (onlineRelays.isNotEmpty() && macs.isNotEmpty()) {
@@ -487,14 +523,29 @@ fun DeviceListScreen(
                                         if (localOkCount > 0) add("本机局域网广播 ($localOkCount 个网卡)")
                                         if (relayedBy != null) add("经 $relayedBy 代理转发")
                                     }
-                                    infoMsg = "已向 ${peer.hostname} 发送唤醒魔术包（${parts.joinToString(" + ")}），正在等待主机上线..."
+                                    val sent = "已发送唤醒请求（${parts.joinToString(" + ")}）"
+                                    wakeMessages = wakeMessages + (peerKey to "$sent，正在检查主机是否上线…")
                                     delay(3500)
-                                    refreshPeers()
+                                    refreshPeers().await()
+                                    if (discoveryError == null && peers.any { it.discoveryId == peerKey && it.online }) {
+                                        infoMsg = "${peer.hostname} 已上线。"
+                                        wakeMessages = wakeMessages - peerKey
+                                    } else {
+                                        wakeMessages = wakeMessages + (
+                                            peerKey to "$sent。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                                        )
+                                    }
                                 } else {
-                                    errorMsg = "发送唤醒魔术包失败，请检查 Wi-Fi 连接或网卡 MAC 地址"
+                                    wakeMessages = wakeMessages + (
+                                        peerKey to "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
+                                    )
                                 }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                wakeMessages = wakeMessages + (peerKey to "唤醒请求发送失败，请重试。")
                             } finally {
-                                wakingIds = wakingIds - peer.device_id
+                                wakingIds = wakingIds - peerKey
                             }
                         }
                     },
@@ -546,6 +597,18 @@ fun DeviceListScreen(
                     }
                 )
             }
+        }
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { refreshPeers() },
+            modifier = Modifier.padding(padding).fillMaxSize()
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = listContent
+            )
         }
     }
 
@@ -631,6 +694,14 @@ fun DeviceListScreen(
     }
 }
 
+private class DiscoveryRefreshState {
+    var task: Deferred<Unit>? = null
+    var refreshing by mutableStateOf(false)
+}
+
+private val PeerDevice.discoveryId: String
+    get() = endpoint_id.ifBlank { device_id }
+
 private fun discoverLanWithMulticastLock(
     context: Context,
     passphrase: String,
@@ -661,12 +732,11 @@ private fun discoverLanWithMulticastLock(
 private fun mergeDiscoveredPeers(
     lanPeers: List<PeerDevice>,
     rvPeers: List<PeerDevice>,
-    knownPeers: List<PeerDevice>,
-    hasRendezvous: Boolean
+    knownPeers: List<PeerDevice>
 ): List<PeerDevice> {
-    val knownByEp = knownPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
-    val rvByEp = rvPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
-    val lanByEp = lanPeers.associateBy { it.endpoint_id.ifBlank { it.device_id } }
+    val knownByEp = knownPeers.associateBy { it.discoveryId }
+    val rvByEp = rvPeers.associateBy { it.discoveryId }
+    val lanByEp = lanPeers.associateBy { it.discoveryId }
 
     val allKeys = linkedSetOf<String>()
     allKeys.addAll(lanByEp.keys)
@@ -693,7 +763,7 @@ private fun mergeDiscoveredPeers(
             }
         }.toList()
 
-        val qrOnlyReachable = !hasRendezvous && lan == null && rv == null &&
+        val qrOnlyReachable = lan == null && rv == null &&
             prev != null && prev.device_id.startsWith("qr-")
         val isOnline = (lan?.online == true) || (rv?.online == true) || qrOnlyReachable
         val linkMode = when {
@@ -854,6 +924,7 @@ private fun PeerCard(
     previewBitmap: Bitmap?,
     connecting: Boolean,
     waking: Boolean,
+    wakeMessage: String?,
     previewing: Boolean,
     busy: Boolean,
     onConnect: () -> Unit,
@@ -937,7 +1008,11 @@ private fun PeerCard(
                                     .background(if (peer.online) Color(0xFF22C55E) else Color.Gray)
                             )
                             Text(
-                                if (peer.online) "在线" else "离线",
+                                when {
+                                    !peer.online -> "离线"
+                                    peer.device_id.startsWith("qr-") -> "已配对"
+                                    else -> "在线"
+                                },
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -960,62 +1035,64 @@ private fun PeerCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Column {
+                Text(
+                    peer.hostname,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${peer.os} · ${peer.codec_summary.ifBlank { "FastDesk Core / HEVC" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!peer.online && peer.macAddrs.isNotEmpty()) {
                     Text(
-                        "${peer.os} · ${peer.codec_summary.ifBlank { "FastDesk Core / HEVC" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "支持网络唤醒 · ${peer.macAddrs.first()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    if (!peer.online && peer.macAddrs.isNotEmpty()) {
-                        Text(
-                            "支持网络唤醒 · ${peer.macAddrs.first()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else if (peer.media_engine.equals("paused", ignoreCase = true)) {
-                        Text(
-                            "桌面画面已暂停（可使用终端、文件与剪贴板）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFD97706)
-                        )
-                    }
+                } else if (peer.online && peer.media_engine.equals("paused", ignoreCase = true)) {
+                    Text(
+                        "桌面画面已暂停（可使用终端、文件与剪贴板）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD97706)
+                    )
                 }
+            }
 
-                if (peer.online) {
-                    Button(
-                        onClick = onConnect,
-                        enabled = !busy
-                    ) {
-                        if (connecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Text("进入桌面")
-                        }
+            if (peer.online) {
+                Button(onClick = onConnect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    if (connecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
                     }
-                } else if (peer.macAddrs.isNotEmpty()) {
-                    FilledTonalButton(
-                        onClick = onWakeWol,
-                        enabled = !waking && !busy
-                    ) {
-                        if (waking) {
-                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("唤醒 (WOL)")
-                        }
+                    Text(if (connecting) "正在连接…" else "进入桌面")
+                }
+            } else if (peer.macAddrs.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onWakeWol,
+                    enabled = !waking && !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (waking) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (waking) "正在唤醒…" else "唤醒桌面")
+                }
+                if (wakeMessage != null) {
+                    Text(
+                        wakeMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
 
