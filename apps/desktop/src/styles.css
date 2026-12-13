@@ -2424,8 +2424,15 @@ select {
   outline-offset: 1px;
 }
 
+.topbar-mon-tab-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .topbar-mon-picker.pending svg {
+  .topbar-mon-picker.pending svg,
+  .topbar-mon-tab-pending svg {
     animation: spin360 850ms linear infinite;
   }
 }

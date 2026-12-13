@@ -13,6 +13,7 @@ typedef struct {
     bool forward;
     uint16_t vk_code;
     uint8_t modifiers; // Moonlight MODIFIER_* bitmask
+    bool release_modifiers; // True when a local shortcut intercepted a chord and held remote modifiers must be released
 } FastDeskMappedKey;
 
 typedef FastDeskMappedKey (*FastDeskKeyCallback)(
@@ -21,6 +22,7 @@ typedef FastDeskMappedKey (*FastDeskKeyCallback)(
     uint16_t default_vk,
     bool is_down,
     bool is_repeat,
+    bool read_only,
     bool shift,
     bool ctrl,
     bool opt,

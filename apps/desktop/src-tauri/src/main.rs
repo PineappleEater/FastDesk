@@ -9532,6 +9532,27 @@ impl ActiveCoreSession {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+fn emit_display_switch_state(
+    app: &tauri::AppHandle,
+    status: &str,
+    display_id: &str,
+    error: Option<&str>,
+) {
+    let payload = match error {
+        Some(err) => json!({
+            "status": status,
+            "display_id": display_id,
+            "error": err,
+        }),
+        None => json!({
+            "status": status,
+            "display_id": display_id,
+        }),
+    };
+    let _ = app.emit_to("orb", "fastdesk-display-switch-state", payload);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn display_shortcut_hook(
     app: tauri::AppHandle,
     session: std::sync::Weak<ActiveCoreSession>,
@@ -9554,6 +9575,10 @@ fn display_shortcut_hook(
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
             let Ok(_op) = state.session_op_lock.try_lock() else {
+                if !core.stop.load(Ordering::Acquire) && !core.reconnecting.load(Ordering::Acquire)
+                {
+                    emit_display_switch_state(&app, "busy", &id, None);
+                }
                 return;
             };
             if core.stop.load(Ordering::Acquire)
@@ -9562,8 +9587,10 @@ fn display_shortcut_hook(
             {
                 return;
             }
-            if let Err(error) = core.switch_display(id).await {
-                let _ = app.emit_to("orb", "fastdesk-display-switch-error", error);
+            emit_display_switch_state(&app, "switching", &id, None);
+            match core.switch_display(id.clone()).await {
+                Ok(_) => emit_display_switch_state(&app, "done", &id, None),
+                Err(error) => emit_display_switch_state(&app, "error", &id, Some(&error)),
             }
         });
         true

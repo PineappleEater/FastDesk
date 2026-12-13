@@ -4,17 +4,34 @@ use fastdesk_proto::{KeymapMode, OsKind};
 
 use crate::Modifiers;
 
+/// Callback installed by the primary Core window to switch to an enabled display index.
+pub type DisplayShortcutHook = Arc<dyn Fn(usize) -> bool + Send + Sync>;
+
+/// Outcome of inspecting a key event under a lock before running any external hook.
+pub enum DisplayShortcutStep {
+    /// Not a display shortcut; continue normal key handling.
+    PassThrough,
+    /// Release or auto-repeat of an already-intercepted shortcut key; swallow locally.
+    Consumed,
+    /// Fresh shortcut press matching the chord. Drop any mutex protecting `DisplayShortcuts`,
+    /// invoke `hook(index)`, and if it returns `true`, call `DisplayShortcuts::confirm_trigger`.
+    Invoke {
+        index: usize,
+        hook: DisplayShortcutHook,
+    },
+}
+
 /// The primary Core window installs a handler for its enabled displays.
 /// Remember the physical number keys we consumed until release, even if
 /// the user releases a modifier first or a display disappears meanwhile.
 #[derive(Default)]
 pub struct DisplayShortcuts {
-    action: Option<Arc<dyn Fn(usize) -> bool + Send + Sync>>,
+    action: Option<DisplayShortcutHook>,
     held: u16,
 }
 
 impl DisplayShortcuts {
-    pub fn install(&mut self, action: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+    pub fn install(&mut self, action: DisplayShortcutHook) {
         self.action = Some(action);
     }
 
@@ -29,28 +46,64 @@ impl DisplayShortcuts {
             }
     }
 
-    pub fn handle(&mut self, vk: u16, down: bool, repeat: bool, chord: bool) -> bool {
+    pub fn prepare(
+        &mut self,
+        vk: u16,
+        down: bool,
+        repeat: bool,
+        chord: bool,
+    ) -> DisplayShortcutStep {
         if !(0x31..=0x39).contains(&vk) {
-            return false;
+            return DisplayShortcutStep::PassThrough;
         }
         let index = (vk - 0x31) as usize;
         let bit = 1 << index;
         let intercepted = self.held & bit != 0;
         if !down {
             self.held &= !bit;
-            return intercepted;
+            return if intercepted {
+                DisplayShortcutStep::Consumed
+            } else {
+                DisplayShortcutStep::PassThrough
+            };
         }
         if repeat {
-            return intercepted;
+            return if intercepted {
+                DisplayShortcutStep::Consumed
+            } else {
+                DisplayShortcutStep::PassThrough
+            };
         }
         // AppKit can omit key-up while Command is held. A fresh press is
         // always a new decision, independent of the last gesture.
         self.held &= !bit;
-        if chord && self.action.as_ref().is_some_and(|select| select(index)) {
-            self.held |= bit;
-            return true;
+        if chord {
+            if let Some(hook) = self.action.clone() {
+                return DisplayShortcutStep::Invoke { index, hook };
+            }
         }
-        false
+        DisplayShortcutStep::PassThrough
+    }
+
+    pub fn confirm_trigger(&mut self, vk: u16) {
+        if (0x31..=0x39).contains(&vk) {
+            self.held |= 1 << (vk - 0x31);
+        }
+    }
+
+    pub fn handle(&mut self, vk: u16, down: bool, repeat: bool, chord: bool) -> bool {
+        match self.prepare(vk, down, repeat, chord) {
+            DisplayShortcutStep::PassThrough => false,
+            DisplayShortcutStep::Consumed => true,
+            DisplayShortcutStep::Invoke { index, hook } => {
+                if hook(index) {
+                    self.confirm_trigger(vk);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 }
 
@@ -123,5 +176,57 @@ mod tests {
         assert!(keys.handle(0x32, true, false, true));
         assert!(!keys.handle(0x32, true, false, false));
         assert!(!keys.handle(0x32, false, false, false));
+    }
+
+    #[test]
+    fn prepare_allows_invoking_hook_without_holding_lock_and_tracks_release() {
+        let state = Arc::new(Mutex::new(DisplayShortcuts::default()));
+        let state_for_hook = Arc::clone(&state);
+        state.lock().unwrap().install(Arc::new(move |index| {
+            // Proves the caller dropped the mutex before invoking the hook.
+            assert!(state_for_hook.try_lock().is_ok());
+            index == 1
+        }));
+
+        let step = state.lock().unwrap().prepare(0x32, true, false, true);
+        match step {
+            DisplayShortcutStep::Invoke { index, hook } => {
+                assert_eq!(index, 1);
+                assert!(hook(index));
+                state.lock().unwrap().confirm_trigger(0x32);
+            }
+            _ => panic!("expected Invoke step for matched display shortcut"),
+        }
+
+        assert!(matches!(
+            state.lock().unwrap().prepare(0x32, true, true, false),
+            DisplayShortcutStep::Consumed
+        ));
+        assert!(matches!(
+            state.lock().unwrap().prepare(0x32, false, false, false),
+            DisplayShortcutStep::Consumed
+        ));
+        assert!(matches!(
+            state.lock().unwrap().prepare(0x32, false, false, false),
+            DisplayShortcutStep::PassThrough
+        ));
+
+        // Out-of-range monitor index: hook returns false, so key is not marked held.
+        let miss = state.lock().unwrap().prepare(0x35, true, false, true);
+        match miss {
+            DisplayShortcutStep::Invoke { index, hook } => {
+                assert_eq!(index, 4);
+                assert!(!hook(index));
+            }
+            _ => panic!("expected Invoke step for chord with installed hook"),
+        }
+        assert!(matches!(
+            state.lock().unwrap().prepare(0x35, true, true, true),
+            DisplayShortcutStep::PassThrough
+        ));
+        assert!(matches!(
+            state.lock().unwrap().prepare(0x35, false, false, true),
+            DisplayShortcutStep::PassThrough
+        ));
     }
 }
