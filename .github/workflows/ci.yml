@@ -183,6 +183,16 @@ jobs:
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
           cd ../android
           gradle assembleDebug
+      - name: Verify packaged Rust libraries
+        working-directory: apps/mobile/android
+        run: |
+          apk_files=$(unzip -Z1 app/build/outputs/apk/debug/app-debug.apk)
+          for abi in arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libfastdesk_mobile_core.so" <<< "$apk_files" || {
+              echo "::error::Missing Rust library for $abi in the debug APK"
+              exit 1
+            }
+          done
 
   web-site:
     runs-on: ubuntu-latest
