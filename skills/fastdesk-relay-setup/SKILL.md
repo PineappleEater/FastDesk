@@ -5,7 +5,7 @@ description: Turn any Linux VPS (Ubuntu/Debian/Rocky/Alibaba/Tencent/AWS/Oracle/
 
 # FastDesk 私有中继部署（`fastdesk-relay-setup`）
 
-> FastDesk 默认**直接两台电脑 P2P 互连**（同局域网 mDNS 毫秒直达，跨网由 `iroh` 默认公共信令辅助 UDP 打洞，全程端到端 QUIC 加密）。如需完全避免第三方中继，或身处严格对称 NAT / 企业防火墙、希望自建一台 100% 受控的私有备用中继时使用本 skill。
+> FastDesk 优先直连，默认启用香港公共盲中继 `relay.alex-liang.com` 和信令服务 `rv.alex-liang.com`。需要自主管理中继或为难以直连的网络提供备用路径时，可用本技能部署私有节点。
 > **零知识保证**：中继只转发密文房间号（BLAKE3 盲化哈希）和端到端加密 QUIC 包；服务器管理员看不到任何明文主机名、画面或剪贴板内容。
 
 ## 0. 安全与资源红线
@@ -96,7 +96,7 @@ print(f"fastdesk://relay?data={b64}")
 PY
 ```
 
-用户在 FastDesk 桌面端：**右上角工作区图标 → 自建中继服务器（可选）→ 粘贴该 `fastdesk://relay?data=...` 点击「导入」**，工作区 125-bit 密钥保持不变，即可使用这台私有中继。
+在 FastDesk 桌面端打开**工作区 → 自建中继服务器（可选）**，粘贴 `fastdesk://relay?data=...` 并导入。导入保留工作区密钥与原有节点，并关闭「仅点对点直连」。如需指定私有节点，请手动选中该节点、停用公共节点，并核对「信令发现地址」。地址留空时使用公共信令服务。自动模式下，候选节点全部不可达时仍可回退到 `iroh` 默认中继。
 
 ## 5. 日常运维：查配额、查日志、卸载
 
