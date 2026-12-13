@@ -720,7 +720,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       docsBarCta: "查看文档与帮助",
       pipelineHeading: "为什么更快、更流畅，而且完全免费",
       pipelineLead:
-        "把游戏串流级的 120Hz 零拷贝硬件管线装进现代远程桌面，默认两台设备点对点直连——不烧官方中继带宽，自然没有会员墙与限速。",
+        "FastDesk 将 120Hz 零拷贝视频管线用于跨平台远程桌面。设备优先直连，必要时通过中继转发加密流量。",
       pipelineFastLabel: "FastDesk",
       pipelineFastBadge: "120Hz · 显存零拷贝",
       pipelineFastSteps: [
@@ -739,8 +739,8 @@ export const COPY: Record<Lang, SiteCopy> = {
       ],
       pillars: [
         {
-          title: "不烧官方带宽，无需会员墙",
-          desc: "局域网 mDNS 与跨网 QUIC 打洞默认两台设备直连，不依赖高价厂商中继机房，因此不必靠锁 60Hz、砍 4:4:4 或限速回本。",
+          title: "直连优先，支持中继回退",
+          desc: "设备通过局域网 mDNS 发现彼此，跨网时尝试 QUIC 打洞。直连失败时，可由公共或自建中继转发密文。",
         },
         {
           title: "UDP + FEC / RFI，丢包不冻屏",
@@ -776,7 +776,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           id: "quic",
           label: "跨网 QUIC 打洞",
           rtt: "16 ms",
-          desc: "跨运营商优先 QUIC 双向打洞，不经过商业中继。",
+          desc: "跨运营商优先尝试 QUIC 双向打洞。",
         },
         {
           id: "selfhost",
@@ -930,7 +930,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         items: [
           {
             q: "为什么不收费也能不限 120Hz 和 4:4:4 真彩？",
-            a: "FastDesk 默认通过局域网 mDNS 和跨网 QUIC 打洞让两台设备直接通信，不经官方中心机房转发视频流。没有商业中继带宽账单，就不需要用低帧率或会员墙来回本。",
+            a: "FastDesk 免费提供 120Hz 和 4:4:4。设备优先直连，直连时视频不占用中继带宽。实际显示效果取决于设备能力和网络状况。",
           },
           {
             q: "125-bit 密钥是否会与其他设备冲突？",
@@ -938,7 +938,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
           {
             q: "什么情况下需要配置自建中继？",
-            a: "绝大多数家庭宽带、手机热点与同校子网均可直接建立点对点连接。仅当双方均处于严格企业防火墙或对称 NAT 环境无法直连时，才需在自有 Linux 服务器运行 setup-relay.sh 部署加密中继。",
+            a: "默认配置已提供公共中继。要自己管理转发和设备发现，可在 Linux 服务器上部署这两项服务。",
           },
           {
             q: "在 Mac 上控制 Windows，终端 Ctrl+C 会不会被拦截？",
@@ -984,8 +984,8 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
       ],
       appStoreCallout: {
-        title: "App Store 隐私清单声明（Data Not Collected）",
-        body: "依据 Apple App Store 隐私标签规范与内置 PrivacyInfo.xcprivacy 清单：FastDesk 不会将任何个人数据、使用行为、设备标识符或诊断信息上传至开发者或任何第三方服务器（NSPrivacyTracking = false）。",
+        title: "iOS 隐私清单",
+        body: "应用内的 PrivacyInfo.xcprivacy 声明不进行追踪（NSPrivacyTracking = false）。设备发现服务会处理下文列出的连接信息。",
       },
       overview: {
         heading: "一、适用范围与零收集承诺",
@@ -994,7 +994,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           "不收集身份信息：FastDesk 不收集姓名、邮箱、电话号码、通讯录、地理位置或账户凭据。",
           "不收集使用遥测：我们不记录你的连接次数、会话时长、远端主机名、IP 历史或屏幕分辨率。",
           "不接入第三方分析与广告：应用内不集成 Google Analytics、Firebase、Sentry、广告联盟或任何第三方追踪 SDK。",
-          "无开发者托管服务器：日常直连完全在你的设备之间进行，开发者无从查看、记录或访问任何会话内容。",
+          "设备发现时，桌面主机会向信令服务发送派生的房间标识、端点 ID、加密的设备公告及其有效期。",
         ],
       },
       encryption: {
@@ -1013,8 +1013,8 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
         ],
         relayCallout: {
-          title: "可选零知识盲中继（Zero-Knowledge Blind Relay）",
-          body: "仅当双方均位于严格防火墙或对称 NAT 后无法直连时，你可选择将客户端指向自己部署在个人 VPS 上的 fastdesk-server。中继节点仅看到盲化后的房间哈希与不可读的端到端密文转发包，无法解密任何屏幕画面、输入指令、剪贴板文本、传输文件或设备真实密钥。",
+          title: "设备发现与加密中继",
+          body: "默认通过 rv.alex-liang.com 发现设备，并启用香港公共中继 relay.alex-liang.com。中继转发端到端加密的会话流量。桌面端无可选节点或自动探测全部失败时，可能使用 iroh 默认公共中继。「仅点对点直连」关闭中继转发，设备发现和 STUN 探测仍可访问公共服务。",
         },
       },
       permissions: {
@@ -1035,7 +1035,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           {
             permission: "系统剪贴板",
             purpose: "在会话中按你的主动操作或开关设置，在当前已配对的本机与远端主机间同步文本或截图。",
-            boundary: "仅在你主动触发或启用同步的加密会话内点对点直传，绝不静默后台读取，也不经过第三方云端。",
+            boundary: "仅在你主动触发或启用同步的加密会话内传输，不在后台静默读取。即使经过中继，剪贴板内容也保持加密。",
           },
           {
             permission: "文件与本地存储",
@@ -1045,7 +1045,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           {
             permission: "屏幕录制与辅助功能（桌面被控端）",
             purpose: "在 macOS / Windows 桌面端开启被控服务后，捕获画面并向你已授权的设备响应键鼠操作。",
-            boundary: "画面仅加密发送给你白名单中正在连接的控制端设备，不会在本地录屏留存，也不会上传至外部服务器。",
+            boundary: "画面在会话内加密后发给已授权的控制端，不在本地录屏留存。中继只能转发密文。",
           },
         ],
       },
@@ -1370,7 +1370,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       docsBarCta: "Read Docs & Help",
       pipelineHeading: "Why It Is Faster, Smoother, and Completely Free",
       pipelineLead:
-        "FastDesk puts a game-streaming 120Hz zero-copy GPU pipeline inside a cross-platform remote desktop with peer-to-peer QUIC by default—zero vendor relay bills means zero paywalls or FPS caps.",
+        "FastDesk brings a 120Hz zero-copy video pipeline to remote desktops. Peers prefer direct QUIC connections and can use an encrypted relay when needed.",
       pipelineFastLabel: "FastDesk",
       pipelineFastBadge: "120Hz · Zero-Copy GPU",
       pipelineFastSteps: [
@@ -1389,8 +1389,8 @@ export const COPY: Record<Lang, SiteCopy> = {
       ],
       pillars: [
         {
-          title: "No Vendor Relay Bills, No Paywalls",
-          desc: "LAN mDNS and cross-carrier QUIC hole-punching connect machines directly without commercial relay fleets—so we never need 60Hz caps or chroma tiers to cover bandwidth.",
+          title: "Direct first, with relay fallback",
+          desc: "Peers use mDNS on a LAN and try QUIC hole punching across networks. Public or private relays can forward encrypted traffic if a direct connection fails.",
         },
         {
           title: "UDP + FEC & RFI Prevents Stalls",
@@ -1580,7 +1580,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         items: [
           {
             q: "Why are 120Hz and 4:4:4 free with no tier limits?",
-            a: "FastDesk connects peers directly via LAN mDNS and QUIC hole-punching rather than paying for central video relay clusters, so we do not need FPS caps or chroma paywalls.",
+            a: "FastDesk offers 120Hz and 4:4:4 without a paid tier. Direct connections keep video off the relay. Display quality depends on hardware and network conditions.",
           },
           {
             q: "Can 125-bit pairing secrets collide with someone else?",
@@ -1588,7 +1588,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
           {
             q: "When do I need a private relay server?",
-            a: "Only when both machines sit behind strict corporate firewalls or symmetric NATs that block UDP hole-punching. Otherwise P2P connects directly with zero servers.",
+            a: "The defaults include a public relay. You can deploy forwarding and discovery on a Linux server to manage both services yourself.",
           },
           {
             q: "How do Mac shortcuts work when controlling Windows?",
@@ -1634,8 +1634,8 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
       ],
       appStoreCallout: {
-        title: "App Store Privacy Declaration (Data Not Collected)",
-        body: "Consistent with Apple App Store Privacy Nutrition Labels and our bundled PrivacyInfo.xcprivacy manifest, FastDesk collects zero personal data, diagnostics, usage metrics, or device identifiers, and performs zero tracking (NSPrivacyTracking = false).",
+        title: "iOS Privacy Manifest",
+        body: "The bundled PrivacyInfo.xcprivacy declares no tracking (NSPrivacyTracking = false). Device discovery uses the connection metadata described below.",
       },
       overview: {
         heading: "1. Scope & Zero-Collection Commitment",
@@ -1644,7 +1644,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           "No personal identifiers: FastDesk never collects names, email addresses, phone numbers, contacts, precise location, or account credentials.",
           "No telemetry or analytics: We do not log session frequency, duration, hostnames, IP histories, display resolutions, or feature usage.",
           "No third-party SDKs or ads: FastDesk embeds no Google Analytics, Firebase, Sentry, ad networks, or third-party tracking libraries.",
-          "No central developer servers: Remote sessions connect directly between your devices—the developers never have access to your sessions or metadata.",
+          "For discovery, desktop hosts send a derived room identifier, the endpoint ID, an encrypted device announcement and its lifetime to the rendezvous service.",
         ],
       },
       encryption: {
@@ -1663,8 +1663,8 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
         ],
         relayCallout: {
-          title: "Optional Zero-Knowledge Blind Relay",
-          body: "When strict corporate firewalls or symmetric NATs block direct hole-punching, you may optionally configure FastDesk to use your own self-hosted fastdesk-server on a Linux VPS. The blind relay sees only blinded room hashes and opaque encrypted ciphertext—it cannot read screen contents, keystrokes, clipboard data, transferred files, or device secrets.",
+          title: "Device Discovery and Encrypted Relay Traffic",
+          body: "FastDesk uses rv.alex-liang.com for discovery and enables the Hong Kong public relay relay.alex-liang.com by default. Relays forward end-to-end encrypted session traffic. The desktop client can fall back to iroh public relays if no candidates remain or all automatic probes fail. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public services.",
         },
       },
       permissions: {
@@ -1685,7 +1685,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           {
             permission: "Clipboard",
             purpose: "Transfers text or screenshots between your paired devices only when you initiate a copy/paste action or enable session clipboard sync.",
-            boundary: "Sent strictly peer-to-peer over your encrypted session channel—never read silently in the background and never routed through cloud servers.",
+            boundary: "Clipboard transfers use an encrypted session when you request a transfer or enable sync. FastDesk never reads the clipboard silently in the background. Relays cannot read the contents.",
           },
           {
             permission: "Files & Local Storage",
@@ -1695,7 +1695,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           {
             permission: "Screen Recording & Accessibility (Desktop Host)",
             purpose: "Allows macOS / Windows hosts to capture the screen and receive input when you connect from your own authorized devices.",
-            boundary: "Streams are encrypted exclusively for your allowlisted peer during active sessions; frames are never recorded to disk or sent to third parties.",
+            boundary: "Screen frames are encrypted for the authorized peer during an active session and are never recorded to disk. Relays forward ciphertext.",
           },
         ],
       },

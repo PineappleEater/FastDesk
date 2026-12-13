@@ -368,7 +368,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
         { order: "第 1 步", title: "同局域网直连", rtt: "约 1 ms", detail: "在同一 Wi-Fi 或同一路由器下自动发现对方，用满本地局域网带宽，几乎无感延迟。" },
         { order: "第 2 步", title: "校园网 / 跨子网直通", rtt: "2–5 ms", detail: "自动绕开电脑上可能开着的梯子或全局代理网卡，校内或办公室跨网段直接通连。" },
         { order: "第 3 步", title: "公网点对点直连", rtt: "10–30 ms", detail: "出门在外跨运营商连接时，直接打通两台设备间的加密直连通道，通话途中如发现更近线路还会无感升档。" },
-        { order: "第 4 步", title: "加密中继兜底", rtt: "视节点而定", detail: "仅当两边公司防火墙死锁无法直连时才接管兜底；你随时可以换成自己架设的私密小服务器。" },
+        { order: "第 4 步", title: "加密中继兜底", rtt: "视节点而定", detail: "直连失败时可通过公共或自建中继转发加密流量。" },
       ],
       compatTitle: "各设备支持情况一览",
       compatLead: "大多数常见 Windows、Mac 与手机都能开机即连；连接时程序会自动识别对方显卡支持的最佳画质。",
@@ -432,13 +432,13 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
       ],
       disclosure: {
         tone: "info",
-        title: "关于默认网络穿透与「完全不经第三方」的两种选法",
-        body: "保持默认设置时，两台处于不同外网下的电脑会借助 iroh 提供的公开穿透节点互相打招呼以建立直连（所有画面与输入始终全程端到端加密）。如果你所在网络极其讲究隔离、不希望经过任何第三方服务器，可以在工作区设置里直接打开「仅直连」，或者花 1 分钟在自己的空闲 Linux 服务器部署一个专属中继。",
+        title: "设备发现与中继转发分别设置",
+        body: "FastDesk 优先直连。默认通过 rv.alex-liang.com 发现设备，并启用香港公共中继 relay.alex-liang.com。仅停用香港节点后，若没有可选节点或自动探测全部失败，仍可能使用 iroh 默认公共中继。桌面端的「仅点对点直连」关闭中继转发，设备发现与 STUN 探测仍可访问公共服务。",
       },
       labTitle: "现场生成并体验本地配对口令",
       labDesc: "这组长口令只留在你自己的电脑和手机之间；向外发送连接请求前，会在本地被转换为一串无法反推出真实口令的匿名房间标识。",
       relayGuideHeading: "三步部署个人专属盲中继（可选）",
-      relayGuideLead: "绝大多数家用宽带、校园网与手机热点无需任何服务器即可直接连上。仅当单位内网屏蔽严苛导致经常连不通时，才需要准备一台 Linux 云服务器跑一遍下方命令。",
+      relayGuideLead: "默认配置无需自建服务器。如需自行管理转发和设备发现，可在 Linux 服务器上部署这两项服务。",
       tabs: [
         {
           id: "script",
@@ -484,7 +484,7 @@ sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`,
         {
           id: "ops",
           label: "03 导入客户端与日常管理",
-          summary: "拿到终端吐出来的 fastdesk://relay?data=... 链接后，打开 FastDesk 右上角工作区设置 →「自建中继服务器（可选）」粘贴点「导入」，原来的设备列表与配对口令完全不用改。",
+          summary: "在工作区设置的「自建中继服务器」中导入 fastdesk://relay?data=... 链接。导入会开启中继并保留已有节点。要使用私有节点，请手动选中它，停用公共节点，并确认「信令发现地址」指向自己的服务器。",
           codeTitle: "常用检查、看流量、看日志与完整卸载命令",
           code: `# 确认中继服务是否在线
 curl -s --max-time 5 http://203.0.113.10:3341/health
@@ -498,7 +498,7 @@ ssh -o ConnectTimeout=5 ubuntu@203.0.113.10 "journalctl -u fastdesk-server -n 50
 # 以后不用了，一条命令干净卸载清理
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10 --uninstall`,
           bullets: [
-            "小提示：两台电脑平时能直连的时候，根本不会消耗你云服务器的半分流量；只有死锁打不通洞时才临时借道转发。",
+            "直连时，画面不经中继转发。设备发现和节点探测仍可能产生少量流量。",
           ],
         },
       ],
@@ -518,7 +518,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "why-free-120",
           category: "network",
           q: "为什么不收会员费，也能免费开放 120Hz 和 4:4:4 高清画质？",
-          a: "商业远程软件把大家的视频流量全部经过自家中心机房中转，服务器带宽成本很高，所以往往免费限制 30/60 帧、付费才给高帧和真彩。而 FastDesk 默认让你的两台电脑直接握手相连，不花官方机房流量成本，自然也没必要拿画质设付费墙。",
+          a: "FastDesk 没有为 120Hz 或 4:4:4 设置付费门槛。设备优先直连，直连时视频不占用中继带宽。实际帧率和色度取决于设备能力及网络状况。",
         },
         {
           id: "vpn-bypass",
@@ -536,7 +536,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "when-relay",
           category: "network",
           q: "我什么时候需要自建中继服务器，一定要买域名吗？",
-          a: "在家里连公司或校园网互连基本都能直接通，不需要任何服务器。只有两端同时在极严格防火墙下长期打洞连不上时才需要自建一台。用直接填公网 IP 就行，底层画面照样是全程加密的，有域名也可以顺带加上。",
+          a: "默认配置已提供公共中继。若要自行管理转发路径，可以部署私有节点。服务可使用公网 IP，也可配置域名。",
         },
         {
           id: "headless-windows",
@@ -821,7 +821,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
         { order: "Step 1", title: "Same Wi-Fi / LAN", rtt: "~1 ms", detail: "Finds peers on your local network immediately for near-zero latency and full LAN speed." },
         { order: "Step 2", title: "Campus / Office Subnet", rtt: "2–5 ms", detail: "Picks physical network interfaces directly to avoid detours through system proxies or VPNs." },
         { order: "Step 3", title: "Direct Internet P2P", rtt: "10–30 ms", detail: "Builds a direct encrypted tunnel across ISPs and upgrades automatically if a shorter path appears." },
-        { order: "Step 4", title: "Encrypted Relay Backup", rtt: "By node", detail: "Used only when strict firewalls block direct connections; swap in your own VPS relay anytime." },
+        { order: "Step 4", title: "Encrypted Relay Backup", rtt: "By node", detail: "A public or self-hosted relay can forward encrypted traffic when a direct connection fails." },
       ],
       compatTitle: "Device & GPU Compatibility",
       compatLead: "FastDesk negotiates the best hardware decode profile each machine supports on every connect.",
@@ -868,7 +868,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
 
     relay: {
       heading: "Privacy & Optional Private Relay",
-      lead: "No accounts, no cloud device directory, and no central relay bottlenecks—only devices holding your local secret can discover each other.",
+      lead: "Pair devices with a local workspace secret. The discovery service receives encrypted device announcements, and no account is required.",
       privacyCards: [
         {
           title: "No Accounts Required",
@@ -885,13 +885,13 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
       ],
       disclosure: {
         tone: "info",
-        title: "Default Signaling vs. Completely Third-Party-Free Mode",
-        body: "By default, cross-network hole-punching uses iroh's public signaling servers to help two remote computers find each other while all traffic stays end-to-end encrypted. For zero third-party contact, enable Direct-Only in Workspace Settings or point FastDesk to your own Linux VPS relay below.",
+        title: "Device discovery and relay forwarding have separate settings",
+        body: "FastDesk prefers direct connections. It uses rv.alex-liang.com for discovery and enables the Hong Kong public relay relay.alex-liang.com by default. If no candidates remain or all automatic probes fail, the desktop client can use iroh public relays. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public servers.",
       },
       labTitle: "Try Generating a Local Pairing Secret",
       labDesc: "This secret stays strictly on your own devices. Before announcing on the network, it is transformed locally into an anonymous room ID that reveals nothing about your passphrase.",
       relayGuideHeading: "Optional: Host Your Own Blind Relay in 3 Steps",
-      relayGuideLead: "Home broadband, hotspots, and open networks usually connect directly without any server. Only deploy a small Linux VPS relay when strict office firewalls block direct UDP connections.",
+      relayGuideLead: "The defaults work without your own server. To manage forwarding and discovery yourself, deploy both services on a Linux VPS.",
       tabs: [
         {
           id: "script",
@@ -937,7 +937,7 @@ sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`,
         {
           id: "ops",
           label: "03 Import & Everyday Checks",
-          summary: "Paste the generated fastdesk://relay?data=... URI under Workspace Settings -> Self-Hosted Relay and click Import. Your existing pairing secret stays intact.",
+          summary: "Import the fastdesk://relay?data=... link under Workspace Settings → Self-Hosted Relay. Import enables relaying and keeps existing nodes. Select your private node in manual mode, disable public nodes and check that the Rendezvous Discovery URL points to your server.",
           codeTitle: "Check health, invite quota, logs, or uninstall cleanly",
           code: `# Check if relay service is healthy
 curl -s --max-time 5 http://203.0.113.10:3341/health
@@ -951,7 +951,7 @@ ssh -o ConnectTimeout=5 ubuntu@203.0.113.10 "journalctl -u fastdesk-server -n 50
 # Cleanly remove relay from VPS anytime
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10 --uninstall`,
           bullets: [
-            "Your VPS uses zero bandwidth whenever peers connect directly over Wi-Fi or direct P2P.",
+            "Direct connections keep video off the relay. Discovery and relay probes can still use a small amount of bandwidth.",
           ],
         },
       ],
@@ -971,7 +971,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "why-free-120",
           category: "network",
           q: "Why are 120Hz and 4:4:4 completely free without subscriptions?",
-          a: "Commercial remote desktop apps pay steep cloud server bills to relay everyone's video, so they limit free accounts to 30/60fps. FastDesk connects your computers directly peer-to-peer by default, avoiding central video bandwidth costs altogether.",
+          a: "FastDesk offers 120Hz and 4:4:4 without a paid tier. It prefers direct connections, which keep video off the relay. Actual frame rate and chroma depend on hardware and network conditions.",
         },
         {
           id: "vpn-bypass",
@@ -989,7 +989,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "when-relay",
           category: "network",
           q: "When do I actually need a private relay, and do I need a domain?",
-          a: "Only when strict corporate firewalls on both sides prevent direct UDP connections. You do not need a domain name—plain IP addresses still carry full end-to-end QUIC encryption.",
+          a: "The default configuration includes a public relay. You can host your own to control where relayed traffic goes. The service accepts a public IP address or a domain name.",
         },
         {
           id: "headless-windows",
