@@ -11,13 +11,14 @@ interface Props {
   switchingId: string | null;
   disabled: boolean;
   isMac: boolean;
+  shortcutsEnabled: boolean;
   onSelect: (id: string) => void;
 }
 
 // The native select can open outside the 38px WebView without expanding
 // the overlay over the remote desktop or creating a second control center.
 export default function DisplaySwitcher({
-  displays, activeId, switchingId, disabled, isMac, onSelect,
+  displays, activeId, switchingId, disabled, isMac, shortcutsEnabled, onSelect,
 }: Props) {
   const { tr, loc } = useI18n();
   const activeIndex = displays.findIndex((d) => d.id === activeId);
@@ -28,17 +29,25 @@ export default function DisplaySwitcher({
     const num = index + 1;
     const name = loc(d.name).trim();
     const type = d.is_virtual ? tr("虚拟屏", "Virtual display") : tr("屏", "Display");
+    const shortLabel = d.is_virtual ? tr(`虚${num}`, `V${num}`) : tr(`屏${num}`, `D${num}`);
+    const isPending = d.id === switchingId;
     const title = [
       `${type} ${num}`,
       name,
       `${d.width}×${d.height}`,
       d.is_primary && tr("主屏", "Primary"),
-      num <= 9 && (isMac ? `⌃⌘${num}` : `Ctrl+Alt+${num}`),
+      shortcutsEnabled && num <= 9 && (isMac ? `⌃⌘${num}` : `Ctrl+Alt+${num}`),
     ].filter(Boolean).join(" · ");
     return {
       id: d.id,
-      label: d.is_virtual ? tr(`虚${num}`, `V${num}`) : tr(`屏${num}`, `D${num}`),
-      title,
+      textLabel: shortLabel,
+      label: isPending ? (
+        <span className="topbar-mon-tab-pending">
+          <LoaderCircle aria-hidden size={11} />
+          {shortLabel}
+        </span>
+      ) : shortLabel,
+      title: isPending ? tr(`切换至${shortLabel}…`, `Switching to ${shortLabel}…`) : title,
       disabled: disabled || busy,
     };
   });
@@ -46,14 +55,14 @@ export default function DisplaySwitcher({
   const current = items[activeIndex];
   const pending = items[pendingIndex];
   const hint = pending
-    ? tr(`切换至${pending.label}…`, `Switching to ${pending.label}…`)
+    ? tr(`切换至${pending.textLabel}…`, `Switching to ${pending.textLabel}…`)
     : label;
   return (
     <>
       <LiquidTabs
         size="xs"
-        className="topbar-mon-lg-tabs"
-        ariaLabel={label}
+        className={`topbar-mon-lg-tabs${busy ? " pending" : ""}`}
+        ariaLabel={busy ? hint : label}
         activeId={activeId}
         items={items.slice(0, DIRECT_TABS)}
         onSelect={onSelect}
@@ -64,7 +73,7 @@ export default function DisplaySwitcher({
         }${busy ? " pending" : ""}`}
         title={current ? `${hint} · ${current.title}` : hint}
       >
-        <span aria-hidden="true">{current?.label ?? "–"}/{items.length}</span>
+        <span aria-hidden="true">{current?.textLabel ?? "–"}/{items.length}</span>
         {busy ? <LoaderCircle aria-hidden size={12} /> : <ChevronDown aria-hidden size={12} />}
         <select
           aria-label={hint}

@@ -568,6 +568,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     _Atomic uint32_t _drawableW;
     _Atomic uint32_t _drawableH;
     NSEventModifierFlags _lastModFlags;
+    NSEventModifierFlags _remoteModFlags;
     FastDeskKeyCallback _keyCb;
     void *_cbCtx;
     __weak FastDeskWindowController *_controller;
@@ -593,6 +594,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
 - (void)setHudVisible:(BOOL)visible targetAlpha:(CGFloat)alpha animated:(BOOL)animated;
 - (void)updateLocalCursorVisibility;
 - (void)restoreLocalCursorNow;
+- (void)releaseRemoteModifiers;
 @end
 
 @interface FastDeskWindowController : NSObject <NSWindowDelegate> {
@@ -1526,13 +1528,24 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     [NSCursor hide];
 }
 
+- (void)releaseRemoteModifiers {
+    // Release Option/Alt before Control so Windows hosts never treat Alt-up as a standalone menu tap.
+    if (_remoteModFlags & NSEventModifierFlagOption)  fd_ml_send_key(0xA4, false, 0);
+    if (_remoteModFlags & NSEventModifierFlagShift)   fd_ml_send_key(0xA0, false, 0);
+    if (_remoteModFlags & NSEventModifierFlagControl) fd_ml_send_key(0xA2, false, 0);
+    if (_remoteModFlags & NSEventModifierFlagCommand) fd_ml_send_key(0x5B, false, 0);
+    _remoteModFlags = 0;
+}
+
 - (void)releaseHeldModifiers {
     [self releaseCursorLock];
-    if (_lastModFlags & NSEventModifierFlagShift)   fd_ml_send_key(0xA0, false, 0);
-    if (_lastModFlags & NSEventModifierFlagControl) fd_ml_send_key(0xA2, false, 0);
-    if (_lastModFlags & NSEventModifierFlagOption)  fd_ml_send_key(0xA4, false, 0);
-    if (_lastModFlags & NSEventModifierFlagCommand) fd_ml_send_key(0x5B, false, 0);
+    NSEventModifierFlags held = atomic_load(&_readOnly) ? _remoteModFlags : (_lastModFlags | _remoteModFlags);
+    if (held & NSEventModifierFlagOption)  fd_ml_send_key(0xA4, false, 0);
+    if (held & NSEventModifierFlagShift)   fd_ml_send_key(0xA0, false, 0);
+    if (held & NSEventModifierFlagControl) fd_ml_send_key(0xA2, false, 0);
+    if (held & NSEventModifierFlagCommand) fd_ml_send_key(0x5B, false, 0);
     _lastModFlags = 0;
+    _remoteModFlags = 0;
 }
 
 - (void)updateDrawableSize {
@@ -1733,6 +1746,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     if (atomic_load(&_readOnly)) return;
     NSEventModifierFlags cur = event.modifierFlags;
     NSEventModifierFlags diff = cur ^ _lastModFlags;
+    NSEventModifierFlags prevRemote = _remoteModFlags;
     _lastModFlags = cur;
 
     // Ctrl+Opt releases LockedRelative cursor capture cleanly
@@ -1740,19 +1754,41 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         [self releaseCursorLock];
     }
 
-    char mlMods = 0;
-    if (cur & NSEventModifierFlagShift)   mlMods |= 0x01;
-    if (cur & NSEventModifierFlagControl) mlMods |= 0x02;
-    if (cur & NSEventModifierFlagOption)  mlMods |= 0x04;
-
     if (diff & NSEventModifierFlagShift) {
-        fd_ml_send_key(0xA0, (cur & NSEventModifierFlagShift) != 0, mlMods);
+        if (cur & NSEventModifierFlagShift) _remoteModFlags |= NSEventModifierFlagShift;
+        else _remoteModFlags &= ~NSEventModifierFlagShift;
     }
     if (diff & NSEventModifierFlagControl) {
-        fd_ml_send_key(0xA2, (cur & NSEventModifierFlagControl) != 0, mlMods);
+        if (cur & NSEventModifierFlagControl) _remoteModFlags |= NSEventModifierFlagControl;
+        else _remoteModFlags &= ~NSEventModifierFlagControl;
     }
     if (diff & NSEventModifierFlagOption) {
-        fd_ml_send_key(0xA4, (cur & NSEventModifierFlagOption) != 0, mlMods);
+        if (cur & NSEventModifierFlagOption) _remoteModFlags |= NSEventModifierFlagOption;
+        else _remoteModFlags &= ~NSEventModifierFlagOption;
+    }
+
+    char mlMods = 0;
+    if (_remoteModFlags & NSEventModifierFlagShift)   mlMods |= 0x01;
+    if (_remoteModFlags & NSEventModifierFlagControl) mlMods |= 0x02;
+    if (_remoteModFlags & NSEventModifierFlagOption)  mlMods |= 0x04;
+
+    if (diff & NSEventModifierFlagShift) {
+        bool down = (cur & NSEventModifierFlagShift) != 0;
+        if (down || (prevRemote & NSEventModifierFlagShift)) {
+            fd_ml_send_key(0xA0, down, mlMods);
+        }
+    }
+    if (diff & NSEventModifierFlagControl) {
+        bool down = (cur & NSEventModifierFlagControl) != 0;
+        if (down || (prevRemote & NSEventModifierFlagControl)) {
+            fd_ml_send_key(0xA2, down, mlMods);
+        }
+    }
+    if (diff & NSEventModifierFlagOption) {
+        bool down = (cur & NSEventModifierFlagOption) != 0;
+        if (down || (prevRemote & NSEventModifierFlagOption)) {
+            fd_ml_send_key(0xA4, down, mlMods);
+        }
     }
     if (diff & NSEventModifierFlagCapsLock) {
         fd_ml_send_key(0x14, true, mlMods);
@@ -1761,7 +1797,11 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 }
 
 - (BOOL)handleKeyEvent:(NSEvent *)event isDown:(BOOL)isDown {
-    if (atomic_load(&_readOnly)) {
+    const bool readOnly = atomic_load(&_readOnly);
+    uint16_t vk = mac_keycode_to_vk(event.keyCode);
+    // Switching the viewed monitor is local. A read-only session may use
+    // the number row for this, but must never send those keys to the host.
+    if (readOnly && (!_keyCb || vk < 0x31 || vk > 0x39)) {
         if (event.keyCode == 53 && isDown && _controller && _controller->_isFullScreen) {
             return NO;
         }
@@ -1774,7 +1814,6 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     bool opt   = (f & NSEventModifierFlagOption) != 0;
     bool cmd   = (f & NSEventModifierFlagCommand) != 0;
 
-    uint16_t vk = mac_keycode_to_vk(event.keyCode);
     NSString *chars = event.charactersIgnoringModifiers;
     if (event.keyCode == 48) chars = @"TAB";
     else if (event.keyCode == 53) chars = @"ESC";
@@ -1783,7 +1822,12 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     else if (event.keyCode == 51) chars = @"BACKSPACE";
     if (!chars || chars.length == 0) chars = @"KEY";
 
-    FastDeskMappedKey mapped = _keyCb(_cbCtx, chars.UTF8String, vk, isDown, shift, ctrl, opt, cmd);
+    FastDeskMappedKey mapped = _keyCb(_cbCtx, chars.UTF8String, vk, isDown,
+                                      isDown && event.isARepeat, readOnly, shift, ctrl, opt, cmd);
+    if (mapped.release_modifiers && !readOnly && !atomic_load(&_readOnly)) {
+        [self releaseRemoteModifiers];
+    }
+    if (readOnly || atomic_load(&_readOnly)) return YES;
     if (!mapped.forward) {
         // Return NO on Cmd+Tab so macOS handles it natively, YES on guarded Cmd+Q/H to swallow accidental quit
         return (event.keyCode == 48) ? NO : YES;
@@ -3312,6 +3356,9 @@ void fastdesk_mac_set_window_options(void *handle,
                 [ctrl toggleCustomFullScreen:nil];
             }
             if (ctrl->_metalView) {
+                if (read_only) {
+                    [ctrl->_metalView releaseRemoteModifiers];
+                }
                 atomic_store(&ctrl->_metalView->_scaleMode, scale_mode);
                 atomic_store(&ctrl->_metalView->_readOnly, read_only);
                 [ctrl->_metalView applyVideoScaleLayout];
@@ -3319,6 +3366,9 @@ void fastdesk_mac_set_window_options(void *handle,
             return;
         }
         if (ctrl->_metalView) {
+            if (read_only) {
+                [ctrl->_metalView releaseRemoteModifiers];
+            }
             atomic_store(&ctrl->_metalView->_scaleMode, scale_mode);
             atomic_store(&ctrl->_metalView->_readOnly, read_only);
             [ctrl->_metalView applyVideoScaleLayout];

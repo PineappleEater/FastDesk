@@ -693,6 +693,7 @@ export default function OrbView() {
             setFsBarVisible(true);
             setBetterRouteOffer(null);
             setSwitchingRoute(null);
+            setSwitchingDisplayId(null);
             setReconfiguring(false);
             setProbingRoutes(false);
             setResKey("2560x1600");
@@ -898,6 +899,45 @@ export default function OrbView() {
     }
   }, [isFsInstant, tel?.is_fullscreen]);
 
+  useEffect(() => {
+    type DisplaySwitchStateEvent = {
+      status: "switching" | "done" | "busy" | "error";
+      display_id: string;
+      error?: string;
+    };
+    let active = true;
+    const listener = listen<DisplaySwitchStateEvent>(
+      "fastdesk-display-switch-state",
+      ({ payload }) => {
+        if (!active || !payload) return;
+        if (payload.status === "switching") {
+          setSwitchingDisplayId(payload.display_id);
+        } else if (payload.status === "done") {
+          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+        } else if (payload.status === "busy") {
+          flashNotice(
+            tr(
+              "已有切换或重协商操作进行中，请稍候…",
+              "Another display or stream operation is in progress…"
+            )
+          );
+        } else if (payload.status === "error") {
+          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+          flashNotice(
+            tr(
+              `切换显示器失败: ${payload.error ?? ""}`,
+              `Display switch failed: ${payload.error ?? ""}`
+            )
+          );
+        }
+      }
+    );
+    return () => {
+      active = false;
+      listener.then((off) => off()).catch(() => {});
+    };
+  }, [isEn]);
+
   // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -906,23 +946,36 @@ export default function OrbView() {
         setControlCenter(false);
         return;
       }
+      if (keymapMode === "passthrough") return;
       const modOk = isMacClient
         ? e.ctrlKey && e.metaKey && !e.altKey
-        : e.ctrlKey && e.altKey && !e.metaKey;
-      // Option can change event.key on macOS. Match the physical number row too.
-      const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? e.key;
-      if (modOk && !e.shiftKey && !e.isComposing && !e.defaultPrevented && /^[1-9]$/.test(digit)) {
+        : e.ctrlKey && e.altKey && !e.metaKey && !e.getModifierState("AltGraph");
+      // Match only physical top-row Digit1..Digit9 (excluding Numpad1..Numpad9),
+      // consistent with the native layer excluding VK_NUMPAD1..9.
+      const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+      if (modOk && !e.shiftKey && !e.isComposing && !e.defaultPrevented && digit) {
         const list = (tel?.displays ?? []).filter((d) => d.enabled !== false);
         const idx = Number(digit) - 1;
         if (tel?.stream_engine === "core" && list.length > 1 && idx < list.length) {
           e.preventDefault();
-          if (!e.repeat) handleSwitchDisplay(list[idx].id);
+          if (!e.repeat) {
+            if (switchingDisplayId || togglingDisplayId || reconfiguring) {
+              flashNotice(
+                tr(
+                  "已有切换或重协商操作进行中，请稍候…",
+                  "Another display or stream operation is in progress…"
+                )
+              );
+            } else {
+              handleSwitchDisplay(list[idx].id);
+            }
+          }
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, isMacClient, tel?.displays, tel?.active_display_id, tel?.stream_engine,
+  }, [menuOpen, isMacClient, keymapMode, isEn, tel?.displays, tel?.active_display_id, tel?.stream_engine,
       switchingDisplayId, togglingDisplayId, reconfiguring]);
 
   function cancelHoverIntent() {
@@ -1804,6 +1857,7 @@ export default function OrbView() {
                   switchingId={switchingDisplayId}
                   disabled={reconfiguring || Boolean(togglingDisplayId)}
                   isMac={isMacClient}
+                  shortcutsEnabled={keymapMode === "office_smart"}
                   onSelect={handleSwitchDisplay}
                 />
                 {popTarget && (
@@ -1878,13 +1932,17 @@ export default function OrbView() {
                 {tr("重连", "Reconnect")}
               </button>
             </span>
-          ) : notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
+          ) : notice || reconfiguring || switchingRoute || switchingDisplayId || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {switchingRoute
                 ? tr("正在后台预热并切换链路...", "Prewarming & switching route...")
                 : reconfiguring
                 ? tr("正在重协商画面...", "Reconfiguring stream...")
-                : notice || tel?.last_shortcut}
+                : notice
+                ? notice
+                : switchingDisplayId
+                ? tr("正在切换远端显示器...", "Switching remote display...")
+                : tel?.last_shortcut}
             </span>
           ) : (
             <button

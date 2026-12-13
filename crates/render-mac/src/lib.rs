@@ -1,10 +1,13 @@
 use fastdesk_core_proto::control::{CoreInputEvent, LocalDecoderCaps};
-use fastdesk_input_map::{KeyAction, Modifiers, ShortcutMapper};
+use fastdesk_input_map::{
+    display::{DisplayShortcutStep, DisplayShortcuts},
+    KeyAction, Modifiers, ShortcutMapper,
+};
 use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex, OnceLock, RwLock,
 };
 
@@ -13,11 +16,12 @@ use std::sync::{
 use fastdesk_moonlight_sys::MOONLIGHT_LINKED;
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct FastDeskMappedKey {
     forward: bool,
     vk_code: u16,
     modifiers: u8,
+    release_modifiers: bool,
 }
 
 #[repr(C)]
@@ -110,7 +114,18 @@ extern "C" {
         height: f64,
         orb_ns_window: *mut c_void,
         ml_params: *const FastDeskMoonlightParams,
-        key_cb: extern "C" fn(*mut c_void, *const c_char, u16, bool, bool, bool, bool, bool) -> FastDeskMappedKey,
+        key_cb: extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            u16,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) -> FastDeskMappedKey,
         closed_cb: extern "C" fn(*mut c_void),
         cb_ctx: *mut c_void,
     ) -> *mut c_void;
@@ -310,6 +325,7 @@ struct SharedCallbackState {
     hide_local_cursor: bool,
     on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     orb_state_hook: Option<Arc<dyn Fn(bool, bool) + Send + Sync>>,
+    display_shortcuts: DisplayShortcuts,
 }
 
 fn safe_cstring(s: &str) -> CString {
@@ -364,6 +380,7 @@ struct CallbackContext {
     state: Mutex<SharedCallbackState>,
     host_os: AtomicU8,
     keymap_mode: AtomicU8,
+    read_only: AtomicBool,
 }
 
 fn encode_os_kind(os: OsKind) -> u8 {
@@ -401,6 +418,8 @@ extern "C" fn on_native_key(
     key: *const c_char,
     default_vk: u16,
     is_down: bool,
+    is_repeat: bool,
+    read_only: bool,
     shift: bool,
     ctrl: bool,
     opt: bool,
@@ -409,26 +428,67 @@ extern "C" fn on_native_key(
     if ctx.is_null() || key.is_null() {
         return FastDeskMappedKey::default();
     }
-    // Zero-lock fast path for plain unmodified keystrokes (e.g. rapid 0-9 / letters typing)
-    if !shift && !ctrl && !opt && !cmd {
-        return FastDeskMappedKey {
-            forward: true,
-            vk_code: default_vk,
-            modifiers: 0,
-        };
-    }
-
     let holder = unsafe { &*(ctx as *const CallbackContext) };
-    let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
-    let host_os = decode_os_kind(holder.host_os.load(Ordering::Relaxed));
+    let read_only = read_only || holder.read_only.load(Ordering::Relaxed);
     let keymap_mode = decode_keymap_mode(holder.keymap_mode.load(Ordering::Relaxed));
-    let mapper = ShortcutMapper::new(OsKind::MacOS, host_os, keymap_mode);
     let mods = Modifiers {
         shift,
         ctrl,
         alt_or_opt: opt,
         meta_or_cmd: cmd,
     };
+    if (0x31..=0x39).contains(&default_vk) {
+        let chord = DisplayShortcuts::matches(OsKind::MacOS, keymap_mode, mods);
+        let step = holder
+            .state
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                guard
+                    .display_shortcuts
+                    .prepare(default_vk, is_down, is_repeat, chord)
+            })
+            .unwrap_or(DisplayShortcutStep::PassThrough);
+        match step {
+            DisplayShortcutStep::Consumed => {
+                return FastDeskMappedKey::default();
+            }
+            DisplayShortcutStep::Invoke { index, hook } => {
+                // Mutex is dropped before invoking external display_shortcut_hook.
+                if hook(index) {
+                    if let Ok(mut guard) = holder.state.lock() {
+                        guard.display_shortcuts.confirm_trigger(default_vk);
+                    }
+                    let effective_read_only = read_only || holder.read_only.load(Ordering::Relaxed);
+                    return FastDeskMappedKey {
+                        forward: false,
+                        vk_code: 0,
+                        modifiers: 0,
+                        release_modifiers: !effective_read_only,
+                    };
+                }
+            }
+            DisplayShortcutStep::PassThrough => {}
+        }
+    }
+    // In read-only mode, only matched local display-switch shortcuts execute;
+    // never enter ShortcutMapper or mutate last_shortcut hints.
+    if read_only {
+        return FastDeskMappedKey::default();
+    }
+    // Unmodified keys other than digits need no shared state lock.
+    if !shift && !ctrl && !opt && !cmd {
+        return FastDeskMappedKey {
+            forward: true,
+            vk_code: default_vk,
+            modifiers: 0,
+            release_modifiers: false,
+        };
+    }
+
+    let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    let host_os = decode_os_kind(holder.host_os.load(Ordering::Relaxed));
+    let mapper = ShortcutMapper::new(OsKind::MacOS, host_os, keymap_mode);
     match mapper.map_key(&key_str, mods) {
         KeyAction::LocalGuard { reason } => {
             if is_down {
@@ -441,6 +501,7 @@ extern "C" fn on_native_key(
                 forward: false,
                 vk_code: 0,
                 modifiers: 0,
+                release_modifiers: false,
             }
         }
         KeyAction::Forward {
@@ -456,6 +517,7 @@ extern "C" fn on_native_key(
                 forward: true,
                 vk_code: default_vk,
                 modifiers: modifiers_to_moonlight_mask(modifiers),
+                release_modifiers: false,
             }
         }
     }
@@ -624,9 +686,11 @@ impl MacStreamHandle {
                 hide_local_cursor: true,
                 on_closed_hook: None,
                 orb_state_hook: None,
+                display_shortcuts: Default::default(),
             }),
             host_os: AtomicU8::new(encode_os_kind(host_os)),
             keymap_mode: AtomicU8::new(encode_keymap_mode(keymap_mode)),
+            read_only: AtomicBool::new(false),
         });
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_holder));
         let c_title = safe_cstring(title);
@@ -805,6 +869,7 @@ impl MacStreamHandle {
         read_only: bool,
         fs_pin_topbar: bool,
     ) {
+        self.cb_holder.read_only.store(read_only, Ordering::Relaxed);
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_window_options(
@@ -1041,6 +1106,12 @@ impl MacStreamHandle {
     pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.on_closed_hook = Some(hook);
+        }
+    }
+
+    pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+        if let Ok(mut state) = self.cb_holder.state.lock() {
+            state.display_shortcuts.install(hook);
         }
     }
 
@@ -3378,5 +3449,144 @@ mod live_decode_tests {
                 "10-bit 4:4:4 color mismatch: R={r10} G={g10} B={b10} (expected ~40,160,220)"
             );
         }
+    }
+
+    fn make_test_callback_ctx(
+        host_os: OsKind,
+        keymap_mode: KeymapMode,
+        read_only: bool,
+    ) -> Arc<CallbackContext> {
+        Arc::new(CallbackContext {
+            state: Mutex::new(SharedCallbackState {
+                host_name: "TestHost".into(),
+                host_ip: String::new(),
+                https_port: 0,
+                keymap_mode,
+                mouse_mode: MouseMode::FreeAbsolute,
+                privacy_screen: false,
+                virtual_display: false,
+                display_mode: DisplayMode::Physical,
+                stream_engine: "core".into(),
+                chroma444: false,
+                show_hud: false,
+                audio_muted: false,
+                last_shortcut: String::new(),
+                last_shortcut_at: None,
+                link_mode: String::new(),
+                relay_region: String::new(),
+                active_route_kind: String::new(),
+                active_route_label: String::new(),
+                active_rtt_ms: None,
+                target_fps: 60,
+                target_bitrate_kbps: 20_000,
+                closed: false,
+                hide_local_cursor: true,
+                on_closed_hook: None,
+                orb_state_hook: None,
+                display_shortcuts: DisplayShortcuts::default(),
+            }),
+            host_os: AtomicU8::new(encode_os_kind(host_os)),
+            keymap_mode: AtomicU8::new(encode_keymap_mode(keymap_mode)),
+            read_only: AtomicBool::new(read_only),
+        })
+    }
+
+    #[test]
+    fn read_only_allows_display_shortcut_without_leaking_shortcut_hints() {
+        let holder = make_test_callback_ctx(OsKind::Windows, KeymapMode::OfficeSmart, true);
+        let triggered = Arc::new(Mutex::new(Vec::new()));
+        let triggered_for_hook = Arc::clone(&triggered);
+        holder
+            .state
+            .lock()
+            .unwrap()
+            .display_shortcuts
+            .install(Arc::new(move |idx| {
+                triggered_for_hook.lock().unwrap().push(idx);
+                idx < 2
+            }));
+
+        let ptr = Arc::as_ptr(&holder) as *mut c_void;
+        let k1 = CString::new("1").unwrap();
+        let k2 = CString::new("2").unwrap();
+        let k3 = CString::new("3").unwrap();
+
+        // Non-display-switch combos in read-only mode must NOT leak last_shortcut.
+        let cmd_1 =
+            on_native_key(ptr, k1.as_ptr(), 0x31, true, false, true, false, false, false, true);
+        assert_eq!(cmd_1, FastDeskMappedKey::default());
+        let ctrl_2 =
+            on_native_key(ptr, k2.as_ptr(), 0x32, true, false, true, false, true, false, false);
+        assert_eq!(ctrl_2, FastDeskMappedKey::default());
+        // Out-of-range monitor index (idx 2, only 0..2 valid) must NOT enter ShortcutMapper.
+        let out_of_range =
+            on_native_key(ptr, k3.as_ptr(), 0x33, true, false, true, false, true, false, true);
+        assert_eq!(out_of_range, FastDeskMappedKey::default());
+        // Even if native caller passed read_only=false, Rust AtomicBool read_only guards it.
+        let rust_ro_guard =
+            on_native_key(ptr, k1.as_ptr(), 0x31, true, false, false, false, false, false, true);
+        assert_eq!(rust_ro_guard, FastDeskMappedKey::default());
+
+        // Matched display-switch chord runs the hook, with release_modifiers=false in read-only.
+        let matched =
+            on_native_key(ptr, k2.as_ptr(), 0x32, true, false, true, false, true, false, true);
+        assert_eq!(matched, FastDeskMappedKey::default());
+        assert_eq!(*triggered.lock().unwrap(), vec![2, 1]);
+
+        let state = holder.state.lock().unwrap();
+        assert!(
+            state.last_shortcut.is_empty(),
+            "expected no shortcut hint in read-only mode, got {:?}",
+            state.last_shortcut
+        );
+        assert!(state.last_shortcut_at.is_none());
+    }
+
+    #[test]
+    fn display_shortcut_releases_modifiers_and_invokes_hook_without_holding_state_lock() {
+        let holder = make_test_callback_ctx(OsKind::Windows, KeymapMode::OfficeSmart, false);
+        let holder_for_hook = Arc::clone(&holder);
+        let triggered = Arc::new(Mutex::new(Vec::new()));
+        let triggered_for_hook = Arc::clone(&triggered);
+        holder
+            .state
+            .lock()
+            .unwrap()
+            .display_shortcuts
+            .install(Arc::new(move |idx| {
+                // Must NOT deadlock: holder.state lock must be dropped before invoking hook.
+                assert!(
+                    holder_for_hook.state.try_lock().is_ok(),
+                    "holder.state mutex was still held while invoking display_shortcut_hook"
+                );
+                triggered_for_hook.lock().unwrap().push(idx);
+                idx < 2
+            }));
+
+        let ptr = Arc::as_ptr(&holder) as *mut c_void;
+        let k2 = CString::new("2").unwrap();
+        let k9 = CString::new("9").unwrap();
+
+        // Matched press triggers hook and asks native layer to release held remote modifiers.
+        let down =
+            on_native_key(ptr, k2.as_ptr(), 0x32, true, false, false, false, true, false, true);
+        assert!(!down.forward);
+        assert!(down.release_modifiers);
+
+        // Auto-repeat and key-up are consumed without re-invoking hook or re-releasing modifiers.
+        let rep =
+            on_native_key(ptr, k2.as_ptr(), 0x32, true, true, false, false, true, false, true);
+        assert_eq!(rep, FastDeskMappedKey::default());
+        let up =
+            on_native_key(ptr, k2.as_ptr(), 0x32, false, false, false, false, false, false, false);
+        assert_eq!(up, FastDeskMappedKey::default());
+
+        // Out-of-range display shortcut falls through normally when not read-only.
+        let miss =
+            on_native_key(ptr, k9.as_ptr(), 0x39, true, false, false, false, true, false, true);
+        assert!(miss.forward);
+        assert!(!miss.release_modifiers);
+
+        assert_eq!(*triggered.lock().unwrap(), vec![1, 8]);
     }
 }

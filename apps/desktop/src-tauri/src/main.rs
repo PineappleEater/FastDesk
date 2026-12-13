@@ -7568,6 +7568,10 @@ async fn open_stream_window(
                                         handle.set_stream_engine("core");
                                         handle.set_appearance(theme_mode);
                                         handle.set_core_color_full_range(neg.color_full_range);
+                                        handle.set_display_shortcut_hook(display_shortcut_hook(
+                                            app.clone(),
+                                            Arc::downgrade(&active_core),
+                                        ));
                                         handle.attach_core_session(
                                             neg.width,
                                             neg.height,
@@ -9549,26 +9553,81 @@ impl ActiveCoreSession {
     }
 }
 
-#[tauri::command]
-async fn switch_remote_display(
-    state: State<'_, AppState>,
-    display_id: String,
-) -> Result<Value, String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let _op_guard = state.session_op_lock.lock().await;
-        let core_sess = state
-            .meta
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn emit_display_switch_state(
+    app: &tauri::AppHandle,
+    status: &str,
+    display_id: &str,
+    error: Option<&str>,
+) {
+    let payload = match error {
+        Some(err) => json!({
+            "status": status,
+            "display_id": display_id,
+            "error": err,
+        }),
+        None => json!({
+            "status": status,
+            "display_id": display_id,
+        }),
+    };
+    let _ = app.emit_to("orb", "fastdesk-display-switch-state", payload);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn display_shortcut_hook(
+    app: tauri::AppHandle,
+    session: std::sync::Weak<ActiveCoreSession>,
+) -> Arc<dyn Fn(usize) -> bool + Send + Sync> {
+    Arc::new(move |index| {
+        let Some(core) = session.upgrade() else {
+            return false;
+        };
+        let Some(id) = core
+            .displays
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
-            .ok_or_else(|| "多屏无缝 Tab 切换需要 FastDesk Core 会话".to_string())?;
-        let spec = core_sess
+            .and_then(|list| display_request::shortcut_target(&list, index))
+        else {
+            return false;
+        };
+        // Never wait for a host reply on the native input thread. Bind to
+        // the original session so a delayed key cannot affect a new host.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            let Ok(_op) = state.session_op_lock.try_lock() else {
+                if !core.stop.load(Ordering::Acquire) && !core.reconnecting.load(Ordering::Acquire)
+                {
+                    emit_display_switch_state(&app, "busy", &id, None);
+                }
+                return;
+            };
+            if core.stop.load(Ordering::Acquire)
+                || core.reconnecting.load(Ordering::Acquire)
+                || core.active_display_id.lock().is_ok_and(|active| *active == id)
+            {
+                return;
+            }
+            emit_display_switch_state(&app, "switching", &id, None);
+            match core.switch_display(id.clone()).await {
+                Ok(_) => emit_display_switch_state(&app, "done", &id, None),
+                Err(error) => emit_display_switch_state(&app, "error", &id, Some(&error)),
+            }
+        });
+        true
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ActiveCoreSession {
+    async fn switch_display(&self, display_id: String) -> Result<Value, String> {
+        let spec = self
             .spec
             .lock()
             .map(|s| s.clone())
             .map_err(|e| e.to_string())?;
-        let target_disp = core_sess
+        let target_disp = self
             .displays
             .lock()
             .map_err(|e| e.to_string())?
@@ -9581,7 +9640,7 @@ async fn switch_remote_display(
         } else {
             (spec.width, spec.height)
         };
-        let reply = core_sess
+        let reply = self
             .request_display_update(
                 fastdesk_core_proto::control::ControlMessage::SetDisplay {
                     width: target_w,
@@ -9607,6 +9666,24 @@ async fn switch_remote_display(
             "active_display_id": aid,
             "displays": adisps,
         }))
+    }
+}
+
+#[tauri::command]
+async fn switch_remote_display(
+    state: State<'_, AppState>,
+    display_id: String,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _op_guard = state.session_op_lock.lock().await;
+        let core_sess = state
+            .meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
+            .ok_or_else(|| "多屏无缝 Tab 切换需要 FastDesk Core 会话".to_string())?;
+        core_sess.switch_display(display_id).await
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
