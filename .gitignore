@@ -16,6 +16,19 @@ dist/
 **/.wrangler/
 apps/desktop/src-tauri/gen/
 
+# Android / Gradle
+apps/mobile/android/.gradle/
+apps/mobile/android/.kotlin/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/app/src/main/jniLibs/*/libfastdesk_mobile_core.so
+apps/mobile/android/local.properties
+apps/mobile/android/.idea/
+
+# iOS / XcodeGen
+apps/mobile/ios/FastDeskMobile.xcodeproj/
+apps/mobile/ios/build/
+
 # Probes / build outputs
 probes/**/build/
 probes/**/out/

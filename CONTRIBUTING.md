@@ -39,32 +39,34 @@ FastDesk/
 - **Windows**: Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`), and `opus` via `vcpkg` (`vcpkg install opus:x64-windows-static-md`, exported as `OPUS_ROOT_DIR`).
 - **Mobile (`apps/mobile/`)**:
   - **iOS**: Xcode 16+, XcodeGen, and `rustup target add aarch64-apple-ios`.
-  - **Android**: Android SDK/NDK, `cargo-ndk`, and `rustup target add aarch64-linux-android`.
+  - **Android**: Android SDK 35, NDK, JDK 17, Gradle 8.10.2 and `cargo-ndk`. See the [mobile guide](apps/mobile/README.md) for the Rust targets and packaging checks.
 
 ## Local Development
 
-1. Clone the repository and fetch `third_party/moonlight-common-c`:
+1. Clone the repository and fetch the pinned `third_party/moonlight-common-c` revision (`f007641bd148a0d2f3b611178f4f606facb9156b`):
    ```bash
    git clone https://github.com/PineappleEater/FastDesk.git
    cd FastDesk
    bash scripts/setup-deps.sh
-   # Or manually:
-   # git clone --depth 1 --recursive https://github.com/moonlight-stream/moonlight-common-c third_party/moonlight-common-c
+   # Or manually pin the verified commit (upstream HEAD removed logMessage and added libexpat):
+   # git init third_party/moonlight-common-c && \
+   #   git -C third_party/moonlight-common-c remote add origin https://github.com/moonlight-stream/moonlight-common-c.git && \
+   #   git -C third_party/moonlight-common-c fetch --depth 1 origin f007641bd148a0d2f3b611178f4f606facb9156b && \
+   #   git -C third_party/moonlight-common-c checkout FETCH_HEAD && \
+   #   git -C third_party/moonlight-common-c submodule update --init --recursive --depth 1
    ```
+   When reusing a shared `third_party/` checkout, replace the setup command with `bash scripts/setup-deps.sh --check`. It checks the revision and submodules without modifying the shared checkout.
 2. Build the desktop frontend (or run `npm run dev` during UI work):
    ```bash
-   cd apps/desktop
-   npm ci
-   npm run build
+   (cd apps/desktop && npm ci && npm run build)
    ```
-3. Run workspace and mobile core tests:
+3. Run workspace and mobile core tests from the repository root:
    ```bash
-   cd ../..
    cargo test --workspace --exclude fastdesk-render-win  # on macOS
    cargo test --workspace --exclude fastdesk-render-mac  # on Windows
-   cd apps/mobile/rust-core && cargo test --all-targets
+   (cd apps/mobile/rust-core && RUSTFLAGS="-D warnings" cargo test --all-targets)
    ```
-4. Check formatting and build release binaries:
+4. Check formatting and build release binaries (still from the repository root):
    ```bash
    cargo fmt --check
    cargo build --release -p fastdesk-desktop -p fastdesk-sidecar

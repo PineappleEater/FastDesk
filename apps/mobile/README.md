@@ -17,6 +17,7 @@ apps/mobile/
 │   └── src/
 │       ├── lib.rs             # Shared Tokio runtime, TunnelRegistry, full unit & e2e tests
 │       ├── crypto.rs          # PBKDF2-HMAC-SHA256 + BLAKE3 + ChaCha20Poly1305 + QR + Tunnel HMAC
+│       ├── core_client.rs     # Native Core QUIC video, input and compatibility fallback
 │       ├── ml_crypto.rs       # Pure-Rust PlatformCrypto.h shim (AES-GCM 12B/16B IV + CBC + replay)
 │       ├── ml_client.rs       # Pure-Rust Apollo/Sunshine Gen7 pairing, rustls mTLS & /launch
 │       ├── stream_engine.rs   # Annex-B splitter, HVCC/AVCC + Annex-B output, live ENet input
@@ -54,7 +55,8 @@ apps/mobile/
 - **Blinded Rendezvous HTTP API**:
   - `POST /v1/rooms/{namespace_id}/announce` (`X-Invite-Code` header, JSON `{"device_id","ciphertext_b64","ttl_secs":90}`)
   - `GET /v1/rooms/{namespace_id}/peers` (`X-Invite-Code` header)
-- **`iroh 1.6.0` Tunnel Protocol**:
+- **FastDesk Core**: iOS and Android first try native QUIC streaming with ALPN `fastdesk-core/1`. Compatible hosts can also use the Apollo/Moonlight fallback.
+- **Sidecar and compatibility tunnel** (`iroh 1.6.0`):
   - ALPN: `fastdesk/tunnel/1`
   - Stream #0 (BiStream): `[0xFD, 0x00, 8B BE unix_secs, 32B HMAC-SHA256]` -> Host replies `[0xFD, 0x01]` or `[0xFD, 0xFF]`.
   - TCP Proxy BiStream: `[0xFD, 0x01, port_hi, port_lo]` followed by bidirectional TCP stream (`27995` Sidecar, `27984/27989/28010` Apollo).
@@ -62,12 +64,13 @@ apps/mobile/
 
 ## Build & Verification Commands
 
+Start each section at the repository root. Before the first native build, run `bash scripts/setup-deps.sh` to fetch the pinned Moonlight sources and submodules. If the checkout shares `third_party/` with another worktree, use `bash scripts/setup-deps.sh --check` to verify them in place.
+
 ### 1. Rust Core (`rust-core/`)
 
-Clone `moonlight-common-c` once at the repository root (no OpenSSL required — `src/ml_crypto.rs` and `src/ml_client.rs` implement all crypto and mTLS in pure Rust), then run all unit, mTLS, HTTP integration, and end-to-end `iroh` loopback tunnel tests:
+The mobile core uses Rust for crypto and mTLS. It builds without OpenSSL.
 
 ```bash
-bash scripts/setup-deps.sh
 cd apps/mobile/rust-core
 RUSTFLAGS="-D warnings" cargo test --all-targets
 cargo build --release
@@ -75,20 +78,20 @@ cargo build --release
 
 ### 2. iOS (`ios/`)
 
-Build static libraries for device & Apple Silicon simulator, combine or link via XcodeGen:
+XcodeGen links the device archive and the universal simulator archive from `rust-core/target/`. Use a worktree-local target directory for these builds even if the desktop workspace sets `CARGO_TARGET_DIR`.
 
 ```bash
 # Install Rust iOS targets if needed
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
 cd apps/mobile/rust-core
-cargo build --release --target aarch64-apple-ios
-cargo build --release --target aarch64-apple-ios-sim
-cargo build --release --target x86_64-apple-ios
+cargo build --release --target-dir target --target aarch64-apple-ios
+cargo build --release --target-dir target --target aarch64-apple-ios-sim
+cargo build --release --target-dir target --target x86_64-apple-ios
 # Remove companion .dylib so Xcode always links the static archive libfastdesk_mobile_core.a
 rm -f target/*/release/libfastdesk_mobile_core.dylib
 
-# Optional universal simulator fat library
+# Required for the simulator target in ios/project.yml
 mkdir -p target/universal-ios/release
 lipo -create \
   target/aarch64-apple-ios-sim/release/libfastdesk_mobile_core.a \
@@ -103,7 +106,7 @@ open FastDeskMobile.xcodeproj
 
 ### 3. Android (`android/`)
 
-Build JNI `.so` libraries with `cargo-ndk` into `android/app/src/main/jniLibs/` and build the APK:
+Install Android SDK 35, the NDK, JDK 17 and Gradle 8.10.2 on `PATH` (the version used by CI). There is no Gradle wrapper. Build the JNI libraries before assembling the APK. CI covers ARM64 and x86-64. The commands below also include 32-bit ARM.
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -118,16 +121,19 @@ cargo ndk \
   build --release
 
 cd ../android
-./gradlew assembleDebug
+gradle assembleDebug
+
+# Expect one entry for each ABI passed to cargo ndk.
+unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep '/libfastdesk_mobile_core\.so$'
 ```
 
 ### 4. Mobile Companion Web Simulator (`companion-web/`)
 
 ```bash
 cd apps/mobile/companion-web
-npm install
-npm run dev      # Local interactive iPhone & responsive simulator (http://localhost:5178)
+npm ci
 npm run build    # Type-check & production bundle verification
+npm run dev      # Optional interactive simulator (http://localhost:5178)
 ```
 
 ## Quick-bar input regression check

@@ -51,7 +51,7 @@ FastDesk 将**自研单路 QUIC 120Hz 原生硬件媒体内核（`FastDesk Core`
 - **多显示器顶栏 Tab 热切与双窗口同时看多屏** — 自动枚举 Windows 与 macOS 被控端全部活跃与已关闭显示器；支持 Liquid Glass 顶栏标签或快捷键（`⌃⌘1..9` / `Ctrl+Alt+1..9`）`<10 ms` 无断线切换，并支持一键弹出**独立原生副窗口**同时观看并操作多个远端屏幕（接入双显示器时自动停靠到本机副屏）。
 - **跨平台真 10-bit 4:4:4 全范围色彩 + 专业编解码规则** — 建连前自动探测本机真实硬件解码能力：**Apple Silicon**（`VideoToolbox` + Metal）与 **Windows x64**（`D3D11VA` `DXGI_FORMAT_Y410`，已在 NVIDIA RTX 与 Intel Core Ultra 真机验证）均原生硬解 `HEVC 10-bit 4:4:4` Full Range（`yuv444p10le`，Rec.709），老显卡与 Intel Mac 自动回落 `4:2:0` 或 `H.264` 杜绝黑屏；折叠区内置可选专业编解码规则（`HEVC / H.264 / AV1`、色深、色度、色彩范围、FEC、VFR）零重启即时生效。
 - **内置后台 `Sidecar` 服务（`:27995`）与 `~0.7 s` 锁屏免密解锁** — 提供双向图文剪贴板、文件快传、实时桌面预览、远端 DPI 缩放，以及本地加密凭据驱动的 Windows 11 锁屏一键快速解锁（约 `0.7 s`，键入期间自动屏蔽远端意外输入，凭据永不离机）。
-- **直连优先、端到端加密 P2P** — 并发探测局域网 `mDNS`、路由局域网 / 校园网三层直连与 `iroh` QUIC 点对点通道（支持物理网卡绕过 VPN TUN）。本地 125-bit 随机密钥经 `PBKDF2-100k`、`BLAKE3` 与 `ChaCha20Poly1305` 派生加密，结合 `Ed25519` 设备白名单校验，无需注册第三方账号；开启**仅直连**或部署**自建盲中继**即可完全不经过第三方中继。
+- **直连优先、端到端加密 P2P** — 并发探测局域网 `mDNS`、路由局域网和 `iroh` QUIC 点对点通道，支持物理网卡绕过 VPN TUN。本地 125-bit 随机密钥经 `PBKDF2-100k`、`BLAKE3` 与 `ChaCha20Poly1305` 派生加密，结合 `Ed25519` 设备白名单校验，无需注册第三方账号。桌面端可关闭中继转发，也可[配置自建中继](#可选自建盲中继)。
 - **原生 iOS、iPadOS 与 Android 客户端** — 共享同一套 Rust P2P 内核，Apple 端采用 SwiftUI 与 `AVSampleBufferDisplayLayer` 硬解，Android 端采用 Jetpack Compose 与 `MediaCodec` 硬解。
 
 ### 方案定位对比
@@ -152,7 +152,7 @@ FastDesk Core 会在启动和建连握手时自动探测本机硬件编解码能
 | **macOS 主控端（Apple Silicon）** | **真机验证** | `VideoToolbox → AVSampleBufferDisplayLayer` 零拷贝 120Hz HEVC 10-bit 4:4:4，支持独立原生副窗口（双窗口同时看多屏）。 |
 | **macOS 主控端（Intel）** | **自动协商** | 根据 `VTIsHardwareDecodeSupported` 自动降级为 `HEVC 10-bit/8-bit 4:2:0` 或 `H.264`。 |
 | **Windows 主控端（x64）** | **真机验证（NVIDIA + Intel）** | 零拷贝 `MediaFoundation D3D11VA → DXGI SwapChain` 原生主窗口与独立副窗口；自动协商**真 10-bit 4:4:4 Full-Range（`DXGI_FORMAT_Y410`）**全真原色硬解（RTX 5090 实测 `1.0 ms/帧`，Intel Core Ultra 核显 `4.7 ms/帧`），老显卡自动回落 `P010` 4:2:0 或 `H.264`。 |
-| **iOS / iPadOS / Android 客户端** | **构建与核心验证** | 共享 Rust P2P 内核 + `AVSampleBufferDisplayLayer`（iOS）/ `MediaCodec`（Android），经内置兼容引擎连接。 |
+| **iOS / iPadOS / Android 客户端** | **构建与核心验证** | 共享 Rust 内核优先连接 FastDesk Core，兼容 Apollo/Moonlight 回退。iOS 使用 `AVSampleBufferDisplayLayer`，Android 使用 `MediaCodec`。 |
 | **Linux** | **仅自建中继** | 提供独立 `fastdesk-server` 盲中继与信令二进制（`x86_64`）；Linux 桌面主/被控端暂未支持。 |
 
 ## 跨系统键鼠映射
@@ -165,7 +165,11 @@ FastDesk Core 会在启动和建连握手时自动探测本机硬件编解码能
 
 ## 可选自建盲中继
 
-日常家庭宽带、热点与校园网下默认采用点对点直连（`iroh` 默认使用 n0 公共 STUN/中继信令辅助 NAT 打洞，传输内容全程端到端 QUIC 加密）。如需完全避免第三方中继或在严格对称 NAT 环境下使用，可开启**仅直连**，或在自有 Linux VPS 部署轻量盲中继（限制 `128 MB` 内存，仅转发密文，不可见设备名与视频内容）：
+FastDesk 优先直连。默认工作区通过 `rv.alex-liang.com` 发现设备，并启用香港公共盲中继 `relay.alex-liang.com` 转发加密的 QUIC 流量。
+
+桌面端开启**仅点对点直连**会关闭中继转发。设备发现和 STUN 探测仍可能访问公共服务。单独停用香港节点后，如果没有其他候选节点，或自动探测全部失败，客户端仍可回退到 `iroh` 默认公共中继。
+
+如需在 Linux VPS 上自建中继与信令服务，可运行以下脚本。
 
 ```bash
 # 在你的本地电脑运行（通过 SSH 自动部署并配置 Linux VPS 的 systemd；
@@ -180,7 +184,7 @@ chmod +x fastdesk-server-linux-x64
 ./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
 ```
 
-部署脚本会输出一条 `fastdesk://relay?data=...` 导入链接，粘贴到**工作区 → 自建中继服务器**即可生效。
+在**工作区 → 自建中继服务器**导入脚本生成的 `fastdesk://relay?data=...` 链接。导入会开启中继转发并保留已有节点。要使用自建服务，请在每台桌面设备上手动选中私有节点、停用公共节点，并核对**信令发现地址**。该地址留空时仍使用公共信令服务。
 
 ## 从源码构建
 
@@ -190,15 +194,15 @@ chmod +x fastdesk-server-linux-x64
 ### 依赖环境
 
 - Rust `1.91+`（`rustup`）、Node.js `20+`、CMake `3.20+`、Git
-- **macOS**（所有本地构建均必需）：`brew install openssl@3 opus`
-- **Windows**（所有本地构建均必需）：Visual Studio Build Tools（MSVC x64）、OpenSSL Win64（`OPENSSL_ROOT_DIR`）与通过 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）
+- **macOS** 桌面端使用 `brew install openssl@3 opus` 安装依赖。
+- **Windows** 桌面端需要 Visual Studio Build Tools（MSVC x64）、OpenSSL Win64（`OPENSSL_ROOT_DIR`）与通过 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）。
 
 ### 构建桌面端
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # 递归拉取 third_party/moonlight-common-c
+bash scripts/setup-deps.sh   # 递归拉取固定版本的 third_party/moonlight-common-c
 
 # 构建前端资源
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -223,7 +227,7 @@ cargo test --workspace --exclude fastdesk-render-win
 cargo test --workspace --exclude fastdesk-render-mac
 
 # 移动端 Rust 核心测试（加密、盲信令、iroh 回环隧道与 C ABI）
-cd apps/mobile/rust-core && cargo test --all-targets
+(cd apps/mobile/rust-core && cargo test --all-targets)
 ```
 
 iOS（`xcodegen`）与 Android（`cargo-ndk`）构建说明见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [apps/mobile/README.md](apps/mobile/README.md)。
@@ -234,7 +238,7 @@ iOS（`xcodegen`）与 Android（`cargo-ndk`）构建说明见 [CONTRIBUTING.md]
 
 FastDesk 的底层媒体与网络能力得益于以下开源项目：
 
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — 低延迟 RTP / ENet / FEC 串流协议栈（用于可选 Apollo 后备模式与移动端客户端）
+- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — 低延迟 RTP / ENet / FEC 串流协议栈，用于桌面端和移动端的 Apollo/Moonlight 兼容回退
 - [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示器驱动协议）与 [Sunshine](https://github.com/LizardByte/Sunshine) — 高刷虚拟显示驱动与兼容主机生态（GPL-3.0）
 - [iroh](https://github.com/n0-computer/iroh) — 直连优先的 QUIC 点对点网络与穿透框架
 - [Tauri](https://tauri.app) — 轻量跨平台控制台与悬浮覆盖层框架
