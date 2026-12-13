@@ -7798,6 +7798,10 @@ async fn open_stream_window(
                                         let mut health_notified_disconnected = false;
                                         let mut tick =
                                             tokio::time::interval(Duration::from_secs(1));
+                                        // Missed ticks cannot provide independent queue samples.
+                                        tick.set_missed_tick_behavior(
+                                            tokio::time::MissedTickBehavior::Delay,
+                                        );
                                         loop {
                                             tokio::select! {
                                                 _ = &mut fallback_unlock_sleep, if !initial_unlock_done && auto_unlock_armed && !auto_unlock_in_flight => {
@@ -7824,6 +7828,7 @@ async fn open_stream_window(
                                                         break;
                                                     }
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
+                                                        abr.reset_client_queue_streak();
                                                         continue;
                                                     }
                                                     if !cli_c.is_connection_broken()
@@ -7844,6 +7849,7 @@ async fn open_stream_window(
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
+                                                        abr.reset_client_queue_streak();
                                                         let st = app_c.state::<AppState>();
                                                         match reconnect_active_core_session(&app_c, &st, core_session_id).await {
                                                             Ok(()) => {
@@ -8032,7 +8038,7 @@ async fn open_stream_window(
                                                                 rtt_ms: rtt,
                                                                 loss_ppm: real_loss_ppm,
                                                                 is_relay: path.is_relay,
-                                                                client_queue_frames: 0,
+                                                                client_queue_frames: active_core_c.decode_queue_frames(),
                                                             },
                                                         );
                                                         if dec.changed {
