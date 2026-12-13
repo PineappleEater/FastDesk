@@ -18,9 +18,9 @@ use crate::sidecar::{
     upload_remote_file,
 };
 use crate::stream_engine::{
-    core_audio_generation, poll_core_audio_packet, poll_next_frame, register_video_callback,
-    request_idr_frame, send_input_events, start_stream, stop_stream, stream_status,
-    FdVideoFrameCallback, StreamStartRequest,
+    core_audio_generation, poll_core_audio_packet, poll_next_frame, poll_next_frame_for_session,
+    register_video_callback, request_idr_frame, send_input_events, start_stream, stop_stream,
+    stream_status, FdVideoFrameCallback, StreamStartRequest,
 };
 use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
@@ -1009,9 +1009,8 @@ pub extern "C" fn fastdesk_mobile_stream_send_input(
     send_input_events(&events)
 }
 
-#[no_mangle]
-pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBuffer {
-    match poll_next_frame(timeout_ms) {
+fn frame_to_byte_buffer(frame: Option<crate::stream_engine::EncodedVideoFrame>) -> FdByteBuffer {
+    match frame {
         Some(frame) => {
             let data = frame.to_wire_bytes();
             let len = data.len();
@@ -1029,6 +1028,19 @@ pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBu
             error: null_mut(),
         },
     }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBuffer {
+    frame_to_byte_buffer(poll_next_frame(timeout_ms))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_poll_frame_for_session(
+    session_gen: u64,
+    timeout_ms: u64,
+) -> FdByteBuffer {
+    frame_to_byte_buffer(poll_next_frame_for_session(session_gen, timeout_ms))
 }
 
 /* =========================================================================

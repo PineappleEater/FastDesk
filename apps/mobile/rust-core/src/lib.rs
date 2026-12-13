@@ -1017,6 +1017,10 @@ mod tests {
         assert!(empty.ptr.is_null());
         assert_eq!(empty.len, 0);
         ffi::fastdesk_mobile_free_bytes(empty);
+        let stale = ffi::fastdesk_mobile_stream_poll_frame_for_session(999, 0);
+        assert!(stale.ptr.is_null());
+        assert_eq!(stale.len, 0);
+        ffi::fastdesk_mobile_free_bytes(stale);
 
         // 4. Send input when disconnected safely returns 0 without crashing
         let ev = ffi::FdInputEvent {

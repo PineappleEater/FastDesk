@@ -143,6 +143,9 @@ impl AudioQueue {
 }
 
 /// Validate the RFC 6716 packet framing for the negotiated single coupled stream.
+/// Per RFC 6716 §3.1, a stereo encoder (e.g. Apollo/Sunshine with `OPUS_AUTO`)
+/// may emit mono-coded TOC frames (`s = 0`) for silence or mono segments, which
+/// stereo Opus decoders decode into stereo PCM.
 /// The consumer still validates the encoded frames while decoding.
 pub(crate) fn is_moonlight_stereo_opus(packet: &[u8], samples_per_packet: usize) -> bool {
     opus_packet_layout(packet) == Some(samples_per_packet)
@@ -150,7 +153,7 @@ pub(crate) fn is_moonlight_stereo_opus(packet: &[u8], samples_per_packet: usize)
 
 fn opus_packet_layout(packet: &[u8]) -> Option<usize> {
     let (&toc, mut frames) = packet.split_first()?;
-    if toc & 0x04 == 0 || packet.len() > MAX_MOONLIGHT_OPUS_BYTES {
+    if packet.len() > MAX_MOONLIGHT_OPUS_BYTES {
         return None;
     }
     let config = usize::from(toc >> 3);
@@ -223,36 +226,49 @@ mod tests {
     }
 
     #[test]
-    fn validates_opus_stereo_framing_and_negotiated_duration() {
+    fn validates_opus_stereo_and_mono_toc_framing_and_negotiated_duration() {
         let five_ms_packets: &[&[u8]] = &[
-            &[0xec, 0x5a],                      // One 5 ms frame
-            &[0xe5, 0x5a, 0x5b],                // Two CBR frames
-            &[0xe6, 1, 0x5a, 0x5b, 0x5c],       // Two VBR frames
-            &[0xe7, 0xc2, 1, 1, 0x5a, 0x5b, 0], // Two padded VBR frames
+            &[0xec, 0x5a],                      // One 5 ms stereo-coded frame
+            &[0xe8, 0x5a],                      // One 5 ms mono-coded frame (OPUS_AUTO)
+            &[0xe5, 0x5a, 0x5b],                // Two stereo CBR frames (2x2.5 ms)
+            &[0xe1, 0x5a, 0x5b],                // Two mono-coded CBR frames (2x2.5 ms)
+            &[0xe6, 1, 0x5a, 0x5b, 0x5c],       // Two stereo VBR frames
+            &[0xe2, 1, 0x5a, 0x5b, 0x5c],       // Two mono-coded VBR frames
+            &[0xe7, 0xc2, 1, 1, 0x5a, 0x5b, 0], // Two padded stereo VBR frames
+            &[0xe3, 0xc2, 1, 1, 0x5a, 0x5b, 0], // Two padded mono-coded VBR frames
         ];
         for packet in five_ms_packets {
             assert!(is_moonlight_stereo_opus(packet, 240));
             assert!(!is_moonlight_stereo_opus(packet, 480));
         }
-        assert!(is_moonlight_stereo_opus(&[0xf4, 0x5a], 480));
+        assert!(is_moonlight_stereo_opus(&[0xf4, 0x5a], 480)); // 10 ms stereo
+        assert!(is_moonlight_stereo_opus(&[0xf0, 0x5a], 480)); // 10 ms mono-coded
+        assert!(is_moonlight_stereo_opus(&[0xf8, 0x5a], 960)); // 20 ms mono-coded
     }
 
     #[test]
-    fn rejects_mono_and_malformed_opus() {
+    fn rejects_malformed_and_oversized_opus() {
         let invalid_packets: &[&[u8]] = &[
             &[],
-            &[0xe8, 0x5a],            // Coded mono
-            &[0xe5, 0x5a],            // Uneven CBR split
+            &[0xe5, 0x5a],            // Uneven CBR split (stereo)
+            &[0xe1, 0x5a],            // Uneven CBR split (mono-coded)
             &[0xe6, 252],             // Truncated VBR length
             &[0xe6, 3, 0x5a, 0x5b],   // VBR length beyond the packet end
             &[0xe7, 0],               // Zero frames
             &[0xe7, 0x42, 3, 0x5a],   // Padding beyond the packet end
             &[0xe7, 0x42, 255, 0x5a], // Truncated padding continuation
+            &[0x1f, 3, 1, 2, 3],      // Duration > 120 ms (3x60 ms = 8640 samples)
         ];
         for packet in invalid_packets {
             assert!(!is_moonlight_stereo_opus(packet, 240));
         }
+        // Single frame exceeds 1275-byte RFC 6716 per-frame limit (1 TOC + 1276 bytes).
         assert!(!is_moonlight_stereo_opus(&[0xec; 1277], 240));
+        assert!(!is_moonlight_stereo_opus(&[0xe8; 1277], 240));
+        // Packet exceeds MAX_MOONLIGHT_OPUS_BYTES (1400).
+        let mut oversized_cbr = vec![0x5a; MAX_MOONLIGHT_OPUS_BYTES + 1];
+        oversized_cbr[0] = 0xe5; // 2x2.5 ms CBR = 240 samples, even payload (1400 bytes -> 700/frame)
+        assert!(!is_moonlight_stereo_opus(&oversized_cbr, 240));
     }
 
     #[test]

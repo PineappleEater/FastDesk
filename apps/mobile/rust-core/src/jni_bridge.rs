@@ -19,7 +19,7 @@ use crate::sidecar::{
     terminal_poll_output, terminal_resize, terminal_send_input, upload_remote_file,
 };
 use crate::stream_engine::{
-    core_audio_generation, poll_core_audio_packet, poll_next_frame, request_idr_frame,
+    core_audio_generation, poll_core_audio_packet, poll_next_frame_for_session, request_idr_frame,
     send_input_events, start_stream, stop_stream, stream_status, StreamStartRequest,
 };
 use crate::touch::{
@@ -760,10 +760,12 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamSendInputJson(
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamNextFrame(
     env: JNIEnv,
     _cls: JClass,
+    session_gen: jlong,
     timeout_ms: jlong,
 ) -> jni::sys::jbyteArray {
+    let expected_gen = session_gen.max(0) as u64;
     let ms = timeout_ms.clamp(0, 5000) as u64;
-    match poll_next_frame(ms) {
+    match poll_next_frame_for_session(expected_gen, ms) {
         Some(frame) => {
             let wire = frame.to_wire_bytes();
             env.byte_array_from_slice(&wire)

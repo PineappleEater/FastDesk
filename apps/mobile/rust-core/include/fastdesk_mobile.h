@@ -333,6 +333,15 @@ size_t fastdesk_mobile_stream_send_input(
  * Free the returned buffer via fastdesk_mobile_free_bytes(). */
 FdByteBuffer fastdesk_mobile_stream_poll_frame(uint64_t timeout_ms);
 
+/* Session-isolated variant of fastdesk_mobile_stream_poll_frame.
+ * Only pops frames belonging to `session_gen` (0 matches any active session) and
+ * returns an empty buffer immediately if the session has stopped or restarted.
+ * Free the returned buffer via fastdesk_mobile_free_bytes(). */
+FdByteBuffer fastdesk_mobile_stream_poll_frame_for_session(
+    uint64_t session_gen,
+    uint64_t timeout_ms
+);
+
 /* =========================================================================
  * v0.3.0: Native FastDesk Core (fastdesk-core/1) Streaming & Live Controls
  * ========================================================================= */

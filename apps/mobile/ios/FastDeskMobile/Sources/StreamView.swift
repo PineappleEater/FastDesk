@@ -1308,6 +1308,51 @@ private struct DockedKeyboardInsetReader: UIViewRepresentable {
     }
 }
 
+private final class TextOrderBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var pendingCount: Int = 0
+
+    func reset() {
+        lock.lock()
+        generation &+= 1
+        pendingCount = 0
+        lock.unlock()
+    }
+
+    func beginText() -> UInt64 {
+        lock.lock()
+        let gen = generation
+        pendingCount += 1
+        lock.unlock()
+        return gen
+    }
+
+    func beginDeferredKeyIfNeeded() -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pendingCount > 0 else { return nil }
+        let gen = generation
+        pendingCount += 1
+        return gen
+    }
+
+    func isCurrent(_ expected: UInt64) -> Bool {
+        lock.lock()
+        let ok = (generation == expected)
+        lock.unlock()
+        return ok
+    }
+
+    func finish(_ expected: UInt64) {
+        lock.lock()
+        if generation == expected && pendingCount > 0 {
+            pendingCount -= 1
+        }
+        lock.unlock()
+    }
+}
+
 @MainActor
 private final class StreamInputSession {
     weak var keyboard: RemoteKeyboardHostView?
@@ -1315,20 +1360,72 @@ private final class StreamInputSession {
     var acceptsInput = false
 
     private let queue = DispatchQueue(label: "com.fastdesk.mobile.stream-input", qos: .userInteractive)
+    private let textQueue = DispatchQueue(label: "com.fastdesk.mobile.stream-text-input", qos: .userInitiated)
+    private let textOrder = TextOrderBox()
 
     func send(_ events: [DecodedInputEvent]) {
         guard acceptsInput else { return }
         let encoded = events.compactMap(RustCoreBridge.encodeCEvent)
         guard !encoded.isEmpty else { return }
-        queue.async {
+        let inputQueue = queue
+        inputQueue.async {
             encoded.withUnsafeBufferPointer { events in
                 _ = fastdesk_mobile_stream_send_input(events.baseAddress, events.count)
             }
         }
     }
 
+    /// Sends key events immediately when no Unicode HTTP text send is in flight, or
+    /// queues them behind pending `sendUnicodeText` calls so Enter/Backspace never race
+    /// ahead of committed CJK/Unicode text while keeping mouse/touch input unblocked.
+    func sendTextOrdered(_ events: [DecodedInputEvent]) {
+        guard acceptsInput else { return }
+        let encoded = events.compactMap(RustCoreBridge.encodeCEvent)
+        guard !encoded.isEmpty else { return }
+        let inputQueue = queue
+        guard let expectedGen = textOrder.beginDeferredKeyIfNeeded() else {
+            inputQueue.async {
+                encoded.withUnsafeBufferPointer { events in
+                    _ = fastdesk_mobile_stream_send_input(events.baseAddress, events.count)
+                }
+            }
+            return
+        }
+        let order = textOrder
+        textQueue.async {
+            defer { order.finish(expectedGen) }
+            guard order.isCurrent(expectedGen) else { return }
+            inputQueue.async {
+                guard order.isCurrent(expectedGen) else { return }
+                encoded.withUnsafeBufferPointer { events in
+                    _ = fastdesk_mobile_stream_send_input(events.baseAddress, events.count)
+                }
+            }
+        }
+    }
+
+    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String) {
+        guard acceptsInput, !text.isEmpty else { return }
+        let expectedGen = textOrder.beginText()
+        let order = textOrder
+        textQueue.async {
+            defer { order.finish(expectedGen) }
+            guard order.isCurrent(expectedGen) else { return }
+            baseURL.withCString { cBase in
+                trustToken.withCString { cTok in
+                    text.withCString { cText in
+                        if let ptr = fastdesk_mobile_sidecar_input_text(cBase, cTok, cText) {
+                            fastdesk_mobile_free_string(ptr)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func suspend() {
         acceptsInput = false
+        textOrder.reset()
         // Deliver any queued releases to the old backend before stopping it.
         queue.sync {}
     }
@@ -2163,6 +2260,9 @@ struct StreamView: View {
 
         // Route CJK/Unicode IME or multi-character swipe/dictation commits via /v1/input/text
         if hasNonASCII || (text.count > 1 && stickyMask == 0) {
+            if stickyMask != 0 {
+                _ = stickyModifiers.consumeOneShots()
+            }
             sendUnicodeText(text)
             return
         }
@@ -2172,6 +2272,9 @@ struct StreamView: View {
         mapped.reserveCapacity(text.unicodeScalars.count)
         for scalar in text.unicodeScalars {
             guard let pair = HardwareKeyMapper.mapAsciiScalar(scalar) else {
+                if stickyMask != 0 {
+                    _ = stickyModifiers.consumeOneShots()
+                }
                 sendUnicodeText(text)
                 return
             }
@@ -2184,7 +2287,7 @@ struct StreamView: View {
             events.append(contentsOf: HardwareKeyMapper.wrapKeyPress(vk: vk, extended: false, modifiers: combined))
         }
         if !events.isEmpty {
-            inputSession.send(events)
+            inputSession.sendTextOrdered(events)
         }
         if stickyMask != 0 {
             _ = stickyModifiers.consumeOneShots()
@@ -2195,22 +2298,18 @@ struct StreamView: View {
         guard inputSession.acceptsInput else { return }
         let stickyMask = stickyModifiers.activeMask
         let events = HardwareKeyMapper.wrapKeyPress(vk: vk, extended: extended, modifiers: stickyMask)
-        inputSession.send(events)
+        inputSession.sendTextOrdered(events)
         if stickyMask != 0 {
             _ = stickyModifiers.consumeOneShots()
         }
     }
 
     private func sendUnicodeText(_ text: String) {
-        let baseURL = tunnel.sidecarBaseURL
-        let token = config.trustToken
-        Task.detached(priority: .userInitiated) {
-            _ = try? await RustCoreBridge.sidecarInputText(
-                baseURL: baseURL,
-                trustToken: token,
-                text: text
-            )
-        }
+        inputSession.sendUnicodeText(
+            text,
+            baseURL: tunnel.sidecarBaseURL,
+            trustToken: config.trustToken
+        )
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
@@ -2294,6 +2393,7 @@ struct StreamView: View {
             RustCoreBridge.stopStream()
             ownsStream = false
         }
+        inputSession.canvas?.resetVideoDecoder()
     }
 
     private var streamAudioMuted: Bool {
@@ -2445,6 +2545,8 @@ struct StreamView: View {
             wire_format: UInt8(FD_WIRE_HVCC_AVCC),
             fallback_moonlight: fallbackMoonlight
         )
+
+        inputSession.canvas?.resetVideoDecoder()
 
         do {
             _ = try RustCoreBridge.coreStartStream(coreReq)

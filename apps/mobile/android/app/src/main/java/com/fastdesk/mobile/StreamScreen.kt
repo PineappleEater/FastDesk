@@ -74,7 +74,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,6 +88,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -129,6 +135,8 @@ class MediaCodecVideoDecoder(
     private var currentWidth: Int = initialWidth.coerceAtLeast(64)
     private var currentHeight: Int = initialHeight.coerceAtLeast(64)
     private var cachedConfig: ByteArray? = null
+    private var activeSessionGen: Long = 0L
+    private var latestSessionGen: Long = 0L
 
     @Synchronized
     fun attachSurface(surface: Surface) {
@@ -146,12 +154,23 @@ class MediaCodecVideoDecoder(
 
     @Synchronized
     fun resetSession() {
+        activeSessionGen = 0L
         releaseLocked()
         cachedConfig = null
     }
 
     @Synchronized
-    fun submitWirePacket(packet: ByteArray) {
+    fun beginSession(sessionGen: Long) {
+        if (sessionGen <= 0L || sessionGen < latestSessionGen) return
+        latestSessionGen = sessionGen
+        activeSessionGen = sessionGen
+        releaseLocked()
+        cachedConfig = null
+    }
+
+    @Synchronized
+    fun submitWirePacket(packet: ByteArray, sessionGen: Long = 0L) {
+        if (sessionGen > 0L && sessionGen != activeSessionGen) return
         if (packet.size <= 17) return
         val flags = packet[0].toInt() and 0xFF
         val bb = ByteBuffer.wrap(packet, 1, 16)
@@ -237,6 +256,7 @@ class MediaCodecVideoDecoder(
 
     @Synchronized
     fun release() {
+        activeSessionGen = 0L
         releaseLocked()
         activeSurface = null
         cachedConfig = null
@@ -246,11 +266,20 @@ class MediaCodecVideoDecoder(
 /**
  * Serializes translated input events into Rust's live FastDesk Core / Moonlight input channel
  * so touches, trackpad deltas, and keyboard chords arrive in strict FIFO order.
+ * Slow HTTP Unicode text requests run on a separate serial executor so they never stall
+ * pointer/key events, while Enter/Backspace wait behind any in-flight Unicode text.
  */
 class MoonlightInputDispatcher {
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "fastdesk-input").apply { isDaemon = true }
     }
+    private val textExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fastdesk-text-input").apply { isDaemon = true }
+    }
+
+    private val textStateLock = Any()
+    private var activeTextGen = 0L
+    private var pendingTextCount = 0
 
     @Volatile private var generation = 0L
     @Volatile var enabled = false
@@ -258,19 +287,29 @@ class MoonlightInputDispatcher {
 
     fun invalidate() {
         enabled = false
-        generation++
+        val nextGen = generation + 1L
+        generation = nextGen
+        synchronized(textStateLock) {
+            activeTextGen = nextGen
+            pendingTextCount = 0
+        }
     }
 
     fun enable() {
         enabled = true
     }
 
+    private fun enqueueForGeneration(expected: Long, block: () -> Unit) {
+        runCatching {
+            executor.execute {
+                if (enabled && expected == generation) block()
+            }
+        }
+    }
+
     fun enqueue(block: () -> Unit) {
         if (!enabled) return
-        val expected = generation
-        executor.execute {
-            if (enabled && expected == generation) block()
-        }
+        enqueueForGeneration(generation, block)
     }
 
     fun sendEvents(events: List<MoonlightInputEventDto>) {
@@ -282,9 +321,117 @@ class MoonlightInputDispatcher {
         enqueue { NativeCore.streamSendInputJson(payload) }
     }
 
-    fun close() {
+    /**
+     * Enqueues key/button release events so they still drain on `fastdesk-input` even if
+     * [invalidate] is called immediately afterwards on the UI thread before stream teardown.
+     */
+    fun sendReleaseEvents(events: List<MoonlightInputEventDto>) {
+        if (events.isEmpty() || !enabled) return
+        val payload = NativeCore.json.encodeToString(
+            ListSerializer(MoonlightInputEventDto.serializer()),
+            events
+        )
+        runCatching {
+            executor.execute {
+                NativeCore.streamSendInputJson(payload)
+            }
+        }
+    }
+
+    fun enqueueText(block: () -> Unit) {
+        if (!enabled) return
+        val expected = generation
+        synchronized(textStateLock) {
+            if (activeTextGen != expected) {
+                activeTextGen = expected
+                pendingTextCount = 0
+            }
+            pendingTextCount++
+        }
+        val submitted = runCatching {
+            textExecutor.execute {
+                try {
+                    if (enabled && expected == generation) {
+                        block()
+                    }
+                } finally {
+                    synchronized(textStateLock) {
+                        if (activeTextGen == expected && pendingTextCount > 0) {
+                            pendingTextCount--
+                        }
+                    }
+                }
+            }
+        }.isSuccess
+        if (!submitted) {
+            synchronized(textStateLock) {
+                if (activeTextGen == expected && pendingTextCount > 0) {
+                    pendingTextCount--
+                }
+            }
+        }
+    }
+
+    fun sendTextOrderedEvents(events: List<MoonlightInputEventDto>) {
+        if (events.isEmpty() || !enabled) return
+        val expected = generation
+        val deferBehindText = synchronized(textStateLock) {
+            if (activeTextGen == expected && pendingTextCount > 0) {
+                pendingTextCount++
+                true
+            } else {
+                false
+            }
+        }
+        if (!deferBehindText) {
+            sendEvents(events)
+            return
+        }
+        val payload = NativeCore.json.encodeToString(
+            ListSerializer(MoonlightInputEventDto.serializer()),
+            events
+        )
+        val submitted = runCatching {
+            textExecutor.execute {
+                try {
+                    if (enabled && expected == generation) {
+                        enqueueForGeneration(expected) {
+                            NativeCore.streamSendInputJson(payload)
+                        }
+                    }
+                } finally {
+                    synchronized(textStateLock) {
+                        if (activeTextGen == expected && pendingTextCount > 0) {
+                            pendingTextCount--
+                        }
+                    }
+                }
+            }
+        }.isSuccess
+        if (!submitted) {
+            synchronized(textStateLock) {
+                if (activeTextGen == expected && pendingTextCount > 0) {
+                    pendingTextCount--
+                }
+            }
+        }
+    }
+
+    fun flush(timeoutMs: Long = 150L) {
+        val barrier = runCatching { executor.submit {} }.getOrNull() ?: return
+        runCatching { barrier.get(timeoutMs, TimeUnit.MILLISECONDS) }
+    }
+
+    fun flushAndClose(timeoutMs: Long = 150L) {
         invalidate()
+        textExecutor.shutdownNow()
+        executor.shutdown()
+        runCatching { executor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) }
         executor.shutdownNow()
+    }
+
+    fun close() {
+        flushAndClose(150L)
     }
 }
 
@@ -348,6 +495,7 @@ fun StreamScreen(
     var ballDimmed by remember { mutableStateOf(false) }
 
     var touchOverlayView by remember { mutableStateOf<android.view.View?>(null) }
+    var resetTouchOverlayState by remember { mutableStateOf<(() -> Unit)?>(null) }
     val interceptedHardwareKeys = remember { HashMap<Int, Pair<Int, Int>>() }
 
     var customMacros by remember {
@@ -370,10 +518,31 @@ fun StreamScreen(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     val inputDispatcher = remember { MoonlightInputDispatcher() }
-    val audioPlayer = remember { StreamAudioPlayer(options.localAudioMuted) }
+    val audioPlayer = remember {
+        StreamAudioPlayer(
+            initiallyMuted = options.localAudioMuted,
+            initiallyBackgrounded = !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
+    }
     LaunchedEffect(audioPlayer, options.localAudioMuted) {
         audioPlayer.setMuted(options.localAudioMuted)
+    }
+    DisposableEffect(lifecycleOwner, audioPlayer) {
+        audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> audioPlayer.setBackgrounded(true)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
     val videoDecoder = remember {
         MediaCodecVideoDecoder(initialWidth = options.width, initialHeight = options.height)
@@ -422,7 +591,7 @@ fun StreamScreen(
             toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LCONTROL.toShort(), down = false, modifiers = 0))
         }
         if (toRelease.isNotEmpty()) {
-            inputDispatcher.sendEvents(toRelease)
+            inputDispatcher.sendReleaseEvents(toRelease)
         }
         stickyCtrl = StickyModState.OFF
         stickyAlt = StickyModState.OFF
@@ -509,13 +678,16 @@ fun StreamScreen(
                     MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
                 }
                 interceptedHardwareKeys.clear()
-                inputDispatcher.sendEvents(upEvs)
+                inputDispatcher.sendReleaseEvents(upEvs)
             }
+            resetTouchOverlayState?.invoke()
+            resetTouchOverlayState = null
             touchOverlayView = null
             audioPlayer.close()
+            // Flush queued key-up events briefly before stopping the native stream.
+            inputDispatcher.flushAndClose(timeoutMs = 150L)
             NativeCore.streamStop()
             videoDecoder.release()
-            inputDispatcher.close()
         }
     }
 
@@ -532,18 +704,46 @@ fun StreamScreen(
         retryToken,
         reconnectCancelled
     ) {
-        fun clearRemoteInput() {
-            inputDispatcher.invalidate()
+        suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            val wasEnabled = inputDispatcher.enabled
             releaseAllStickyModifiers()
-            interceptedHardwareKeys.clear()
-            NativeCore.touchSetDragLockJson(touchHandle, false)
-            NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
+            if (interceptedHardwareKeys.isNotEmpty()) {
+                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
+                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+                }
+                interceptedHardwareKeys.clear()
+                inputDispatcher.sendReleaseEvents(upEvs)
+            }
+            val touchReleases = buildList {
+                val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
+                if (dragRaw != "[]") {
+                    runCatching {
+                        NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(dragRaw)
+                    }.getOrNull()?.let(::addAll)
+                }
+                val modeRaw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
+                if (modeRaw != "[]") {
+                    runCatching {
+                        NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(modeRaw)
+                    }.getOrNull()?.let(::addAll)
+                }
+            }
+            if (touchReleases.isNotEmpty()) {
+                inputDispatcher.sendReleaseEvents(touchReleases)
+            }
+            resetTouchOverlayState?.invoke()
+            inputDispatcher.invalidate()
+            if (flushBeforeStop && wasEnabled) {
+                withContext(Dispatchers.IO) {
+                    inputDispatcher.flush(timeoutMs = 150L)
+                }
+            }
             options = options.copy(dragLock = false)
             systemKeyboardActive = false
             kbdFieldValue = TextFieldValue(" ", TextRange(1))
         }
 
-        clearRemoteInput()
+        clearRemoteInput(flushBeforeStop = true)
         reconnectAttempt = 0
         if (reconnectCancelled) {
             NativeCore.streamStop()
@@ -612,15 +812,22 @@ fun StreamScreen(
             val request = if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
-            videoDecoder.resetSession()
-            // JNI schedules the connection on Tokio and returns immediately.
-            val startJson = NativeCore.coreStartStream(
-                NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), request)
-            )
-            val launchResult = runCatching {
-                NativeCore.json.decodeFromString(GenericOkResp.serializer(), startJson)
-            }.getOrNull()
-            if (launchResult?.ok != true) {
+            val launchResult = withContext(Dispatchers.IO) {
+                videoDecoder.resetSession()
+                // JNI schedules the connection on Tokio and returns immediately.
+                val startJson = NativeCore.coreStartStream(
+                    NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), request)
+                )
+                val parsed = runCatching {
+                    NativeCore.json.decodeFromString(StreamStartResp.serializer(), startJson)
+                }.getOrNull()
+                if (parsed?.ok == true && parsed.session_gen > 0L) {
+                    videoDecoder.beginSession(parsed.session_gen)
+                }
+                parsed
+            }
+            val sessionGen = launchResult?.session_gen ?: 0L
+            if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
                 NativeCore.streamStop()
                 reconnectAttempt = 0
@@ -632,8 +839,10 @@ fun StreamScreen(
             }
             val decoder = launch(Dispatchers.IO) {
                 while (isActive) {
-                    val packet = NativeCore.streamNextFrame(50L)
-                    if (isActive && packet != null && packet.size > 17) videoDecoder.submitWirePacket(packet)
+                    val packet = NativeCore.streamNextFrame(sessionGen, 50L)
+                    if (isActive && packet != null && packet.size > 17) {
+                        videoDecoder.submitWirePacket(packet, sessionGen)
+                    }
                 }
             }
             var healthySince = 0L
@@ -650,7 +859,7 @@ fun StreamScreen(
                         // between two polls. Rust keeps that frame count until restart.
                         if (st.isCoreEngine() && st.frames_received > 0L) established = true
                         if (st.stage == "error" || st.stage == "stopped") {
-                            clearRemoteInput()
+                            clearRemoteInput(flushBeforeStop = true)
                             retry = established && st.isCoreEngine() && failures < 3
                             if (retry) failures++
                             reconnectAttempt = if (retry) failures else 0
@@ -671,9 +880,10 @@ fun StreamScreen(
                     delay(500)
                 }
             } finally {
-                decoder.cancel()
+                withContext(NonCancellable) {
+                    decoder.cancelAndJoin()
+                }
             }
-            decoder.join()
             if (!retry) break
             delay(1_000L shl (failures - 1))
         }
@@ -862,7 +1072,7 @@ fun StreamScreen(
                 )
             }
         }
-        inputDispatcher.sendEvents(events)
+        inputDispatcher.sendTextOrderedEvents(events)
         consumeOneShotStickyModifiers()
     }
 
@@ -920,7 +1130,7 @@ fun StreamScreen(
 
     fun sendUnicodeTextViaSidecar(text: String) {
         if (text.isEmpty()) return
-        inputDispatcher.enqueue {
+        inputDispatcher.enqueueText {
             val raw = NativeCore.sidecarInputText(tunnel.sidecarBaseUrl(), config.trustToken, text)
             val res = runCatching {
                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
@@ -1131,16 +1341,19 @@ fun StreamScreen(
                             swapMetaToCtrl = swapMetaToCtrl,
                             stickyMask = activeStickyMask()
                         )
-                        inputDispatcher.sendEvents(
-                            listOf(
-                                MoonlightInputEventDto(
-                                    kind = "keyboard",
-                                    vk = vk.toShort(),
-                                    down = false,
-                                    modifiers = mods
-                                )
+                        val releaseEv = listOf(
+                            MoonlightInputEventDto(
+                                kind = "keyboard",
+                                vk = vk.toShort(),
+                                down = false,
+                                modifiers = mods
                             )
                         )
+                        if (vk == 0x0D || vk == 0x08) {
+                            inputDispatcher.sendTextOrderedEvents(releaseEv)
+                        } else {
+                            inputDispatcher.sendEvents(releaseEv)
+                        }
                         if (!isModifierVk(vk)) {
                             consumeOneShotStickyModifiers()
                         }
@@ -1205,16 +1418,19 @@ fun StreamScreen(
                 }
 
                 interceptedHardwareKeys[keyCode] = mapped
-                inputDispatcher.sendEvents(
-                    listOf(
-                        MoonlightInputEventDto(
-                            kind = "keyboard",
-                            vk = vk.toShort(),
-                            down = true,
-                            modifiers = mods
-                        )
+                val pressEv = listOf(
+                    MoonlightInputEventDto(
+                        kind = "keyboard",
+                        vk = vk.toShort(),
+                        down = true,
+                        modifiers = mods
                     )
                 )
+                if (vk == 0x0D || vk == 0x08) {
+                    inputDispatcher.sendTextOrderedEvents(pressEv)
+                } else {
+                    inputDispatcher.sendEvents(pressEv)
+                }
                 true
             }
     ) {
@@ -1368,6 +1584,42 @@ fun StreamScreen(
                         else -> null
                     }
 
+                    fun resetLocalTouchState(sendMouseReleases: Boolean) {
+                        if (sendMouseReleases && heldMouseButtons != 0) {
+                            val trackedButtons = intArrayOf(
+                                MotionEvent.BUTTON_PRIMARY,
+                                MotionEvent.BUTTON_SECONDARY,
+                                MotionEvent.BUTTON_TERTIARY,
+                                MotionEvent.BUTTON_BACK,
+                                MotionEvent.BUTTON_FORWARD
+                            )
+                            val relEvs = mutableListOf<MoonlightInputEventDto>()
+                            for (androidBtn in trackedButtons) {
+                                if ((heldMouseButtons and androidBtn) != 0) {
+                                    val mlBtn = mapAndroidMouseButton(androidBtn) ?: continue
+                                    relEvs.add(
+                                        MoonlightInputEventDto(
+                                            kind = "mouse_button",
+                                            action = BUTTON_ACTION_RELEASE,
+                                            button = mlBtn
+                                        )
+                                    )
+                                }
+                            }
+                            if (relEvs.isNotEmpty()) {
+                                inputDispatcher.sendReleaseEvents(relEvs)
+                            }
+                        }
+                        heldMouseButtons = 0
+                        swallowingQuickMenuDismiss = false
+                        gestureStartMs = 0L
+                        maxPointersInGesture = 0
+                        threeFingerCandidate = false
+                        threeFingerMoved = false
+                        threeFingerDownPos.clear()
+                    }
+                    resetTouchOverlayState = { resetLocalTouchState(sendMouseReleases = true) }
+
                     fun buildMouseAbsEvent(v: android.view.View, x: Float, y: Float): MoonlightInputEventDto {
                         val vw = v.width.toFloat().coerceAtLeast(1f)
                         val vh = v.height.toFloat().coerceAtLeast(1f)
@@ -1393,7 +1645,15 @@ fun StreamScreen(
                     }
 
                     setOnGenericMotionListener { v, event ->
-                        if (!inputDispatcher.enabled) return@setOnGenericMotionListener true
+                        if (!inputDispatcher.enabled) {
+                            resetLocalTouchState(sendMouseReleases = false)
+                            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && latestShowQuickMenu) {
+                                showQuickMenu = false
+                                ballInteractionNonce++
+                                return@setOnGenericMotionListener true
+                            }
+                            return@setOnGenericMotionListener false
+                        }
                         val isPointerSource = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
                             event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
                             event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
@@ -1479,13 +1739,23 @@ fun StreamScreen(
                     }
 
                     setOnTouchListener { v, event ->
-                        if (!inputDispatcher.enabled) return@setOnTouchListener true
+                        if (!inputDispatcher.enabled) {
+                            resetLocalTouchState(sendMouseReleases = false)
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN && latestShowQuickMenu) {
+                                showQuickMenu = false
+                                ballInteractionNonce++
+                            }
+                            return@setOnTouchListener false
+                        }
                         val touchAction = event.actionMasked
-                        if (touchAction == MotionEvent.ACTION_DOWN && latestShowQuickMenu) {
-                            swallowingQuickMenuDismiss = true
-                            showQuickMenu = false
-                            ballInteractionNonce++
-                            return@setOnTouchListener true
+                        if (touchAction == MotionEvent.ACTION_DOWN) {
+                            if (latestShowQuickMenu) {
+                                swallowingQuickMenuDismiss = true
+                                showQuickMenu = false
+                                ballInteractionNonce++
+                                return@setOnTouchListener true
+                            }
+                            swallowingQuickMenuDismiss = false
                         }
                         if (swallowingQuickMenuDismiss) {
                             if (touchAction == MotionEvent.ACTION_UP || touchAction == MotionEvent.ACTION_CANCEL) {

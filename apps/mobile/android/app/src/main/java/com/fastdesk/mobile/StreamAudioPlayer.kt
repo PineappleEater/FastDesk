@@ -9,11 +9,22 @@ import android.os.Process
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
-internal class StreamAudioPlayer(initiallyMuted: Boolean) {
+internal class StreamAudioPlayer(
+    initiallyMuted: Boolean,
+    initiallyBackgrounded: Boolean = false
+) {
+    private val pauseLock = ReentrantLock()
+    private val pauseCondition = pauseLock.newCondition()
     @Volatile private var muted = initiallyMuted
+    @Volatile private var backgrounded = initiallyBackgrounded
     @Volatile private var closed = false
     private var thread: Thread? = null
+
+    private val shouldPause: Boolean
+        get() = muted || backgrounded
 
     @Synchronized
     fun start() {
@@ -23,12 +34,39 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
     }
 
     fun setMuted(value: Boolean) {
-        muted = value
+        pauseLock.withLock {
+            if (muted == value) return
+            muted = value
+            pauseCondition.signalAll()
+        }
+    }
+
+    fun setBackgrounded(value: Boolean) {
+        pauseLock.withLock {
+            if (backgrounded == value) return
+            backgrounded = value
+            pauseCondition.signalAll()
+        }
     }
 
     @Synchronized
     fun close() {
-        closed = true
+        pauseLock.withLock {
+            closed = true
+            pauseCondition.signalAll()
+        }
+    }
+
+    private fun waitWhilePaused() {
+        pauseLock.withLock {
+            while (!closed && shouldPause) {
+                try {
+                    pauseCondition.await()
+                } catch (_: InterruptedException) {
+                    if (closed) return
+                }
+            }
+        }
     }
 
     private fun play() {
@@ -36,8 +74,29 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
         var generation = 0L
         var playback: OpusPlayback? = null
         var retryAtNs = 0L
+        var wasPaused = false
         try {
             while (!closed) {
+                if (shouldPause) {
+                    if (playback != null) {
+                        playback.close()
+                        playback = null
+                    }
+                    retryAtNs = 0L
+                    wasPaused = true
+                    waitWhilePaused()
+                    continue
+                }
+                if (wasPaused) {
+                    wasPaused = false
+                    generation = NativeCore.streamAudioGeneration()
+                    if (generation != 0L) {
+                        // Discard stale packets accumulated while muted or backgrounded.
+                        for (i in 0 until 16) {
+                            if (NativeCore.streamNextAudioPacket(generation, 0L) == null) break
+                        }
+                    }
+                }
                 val current = NativeCore.streamAudioGeneration()
                 if (generation != current) {
                     playback?.close()
@@ -49,12 +108,12 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
                     generation,
                     if (playback == null) 25L else 5L
                 )
-                if (closed || NativeCore.streamAudioGeneration() != generation) continue
+                if (closed || shouldPause || NativeCore.streamAudioGeneration() != generation) continue
 
                 try {
                     val active = playback
                     if (active != null) {
-                        active.drain(muted)
+                        active.drain()
                     }
                     if (packet != null && packet.size > AUDIO_HEADER_BYTES &&
                         ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).int == SAMPLE_RATE &&
@@ -62,8 +121,8 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
                     ) {
                         val decoder = playback ?: OpusPlayback().also { playback = it }
                         decoder.submit(packet)
-                        if (!closed && NativeCore.streamAudioGeneration() == generation) {
-                            decoder.drain(muted)
+                        if (!closed && !shouldPause && NativeCore.streamAudioGeneration() == generation) {
+                            decoder.drain()
                         }
                     }
                 } catch (error: Exception) {
@@ -87,7 +146,6 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
         private val bufferInfo = MediaCodec.BufferInfo()
         private var track: AudioTrack? = null
         private var pendingPcm: PcmBuffer? = null
-        private var appliedMute: Boolean? = null
         private val startNs = System.nanoTime()
 
         fun submit(packet: ByteArray) {
@@ -95,17 +153,26 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
             if (index < 0) return
             val length = packet.size - AUDIO_HEADER_BYTES
             val input = checkNotNull(codec.getInputBuffer(index))
+            input.clear()
+            if (input.remaining() < length) {
+                codec.queueInputBuffer(index, 0, 0, 0L, 0)
+                return
+            }
             input.put(packet, AUDIO_HEADER_BYTES, length)
             val timeUs = (System.nanoTime() - startNs) / 1_000L
             codec.queueInputBuffer(index, 0, length, timeUs, 0)
         }
 
-        fun drain(muted: Boolean) {
-            applyMute(muted)
+        fun drain() {
             while (true) {
                 val pending = pendingPcm
                 if (pending != null) {
-                    val sink = checkNotNull(track)
+                    val sink = track
+                    if (sink == null) {
+                        codec.releaseOutputBuffer(pending.index, false)
+                        pendingPcm = null
+                        return
+                    }
                     // Retry short writes while the sample is still fresh.
                     if (System.nanoTime() - pending.receivedAtNs < MAX_PCM_AGE_NS) {
                         val written = sink.write(
@@ -124,8 +191,6 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
                         track?.let(::releaseTrack)
                         track = null
                         track = openTrack(codec.outputFormat)
-                        appliedMute = null
-                        applyMute(muted)
                         track?.play()
                     }
                     else -> {
@@ -143,16 +208,11 @@ internal class StreamAudioPlayer(initiallyMuted: Boolean) {
             }
         }
 
-        private fun applyMute(muted: Boolean) {
-            val sink = track ?: return
-            if (appliedMute != muted) {
-                check(sink.setVolume(if (muted) 0f else 1f) == AudioTrack.SUCCESS)
-                appliedMute = muted
-            }
-        }
-
         fun close() {
             track?.let(::releaseTrack)
+            track = null
+            pendingPcm = null
+            runCatching { codec.stop() }
             runCatching { codec.release() }
         }
     }
