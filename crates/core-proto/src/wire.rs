@@ -37,6 +37,18 @@ pub const AUDIO_DGRAM_HEADER_LEN: usize = 12;
 /// Default MTU-safe payload cap (fits inside 1280-byte WireGuard/IPv6 MTU after QUIC + UDP overhead).
 pub const DEFAULT_MAX_VIDEO_SHARD_PAYLOAD: usize = 1120;
 
+/// Parity shards carry the XOR of the stripe's payload lengths before the XOR bytes.
+/// Reserve it before sending any data shard, or a late TooLarge can resend the whole frame.
+pub(crate) fn video_shard_capacity(max_datagram: usize, fec_group_size: u8) -> Option<usize> {
+    let parity_prefix = if fec_group_size == 0 {
+        0
+    } else {
+        std::mem::size_of::<u16>()
+    };
+    let capacity = max_datagram.checked_sub(VIDEO_DGRAM_HEADER_LEN + parity_prefix)?;
+    (capacity >= 256).then_some(capacity.min(DEFAULT_MAX_VIDEO_SHARD_PAYLOAD))
+}
+
 /// Above this shard count (~134 KB), prefer a reliable QUIC uni-stream instead of blasting
 /// hundreds of unreliable datagrams. Covers up to ~130 Mbps @ 120fps P-frames over datagrams
 /// while routing giant keyframes & scene-cut frames reliably in-order.
@@ -482,7 +494,7 @@ struct InFlightFrame {
 
 impl InFlightFrame {
     fn try_recover_with_fec(&mut self) {
-        if self.parity_shards == 0 || self.received_data >= self.data_shards {
+        if self.received_parity == 0 || self.received_data >= self.data_shards {
             return;
         }
         let p = self.parity_shards;
@@ -574,6 +586,8 @@ pub struct VideoReassembler {
     nack_retry_interval: Duration,
     nack_recovered_total: u64,
     idr_requested_total: u64,
+    #[cfg(test)]
+    test_time: Option<Instant>,
 }
 
 impl Default for VideoReassembler {
@@ -599,7 +613,23 @@ impl VideoReassembler {
             nack_retry_interval: Duration::from_millis(8),
             nack_recovered_total: 0,
             idr_requested_total: 0,
+            #[cfg(test)]
+            test_time: None,
         }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(t) = self.test_time {
+            return t;
+        }
+        Instant::now()
+    }
+
+    // Freeze only the reassembler under test, never the live QUIC loopback.
+    #[cfg(test)]
+    fn advance_ms(&mut self, ms: u64) {
+        self.test_time = Some(self.now() + Duration::from_millis(ms));
     }
 
     pub fn smoothness_stats(&self) -> (u64, u64) {
@@ -607,7 +637,8 @@ impl VideoReassembler {
     }
 
     fn collect_pending_nacks(&mut self, ev: &mut ReassembleEvent) {
-        let now = Instant::now();
+        const MAX_PER_NACK: usize = 16;
+        let now = self.now();
         let max_seen_id = self
             .in_flight
             .keys()
@@ -616,7 +647,12 @@ impl VideoReassembler {
             .max();
         for (&frame_id, f) in self.in_flight.iter_mut() {
             let missing_cnt = f.data_shards.saturating_sub(f.received_data);
-            if missing_cnt == 0 || missing_cnt > 16 {
+            // At most three batches fit the normal reorder window (4 + 8 + 8 ms).
+            if missing_cnt == 0 || missing_cnt > 3 * MAX_PER_NACK {
+                continue;
+            }
+            let large_gap = missing_cnt > MAX_PER_NACK;
+            if large_gap && (f.received_parity == 0 || f.received_data == 0) {
                 continue;
             }
             let has_newer = max_seen_id
@@ -632,6 +668,14 @@ impl VideoReassembler {
             if !stalled {
                 continue;
             }
+            // A parity shard confirms the sender reached the end of the data train.
+            // For a large burst, wait twice as long and require progress between batches.
+            if large_gap
+                && (idle < self.nack_delay.saturating_mul(2)
+                    || f.last_nack_sent.is_some_and(|sent| sent >= f.last_seen))
+            {
+                continue;
+            }
             if let Some(prev) = f.last_nack_sent {
                 if now.saturating_duration_since(prev) < self.nack_retry_interval {
                     continue;
@@ -642,12 +686,17 @@ impl VideoReassembler {
             let include_tail = f.received_parity > 0
                 || has_newer
                 || idle >= self.nack_delay.saturating_mul(2);
-            let mut missing_shards = Vec::with_capacity(missing_cnt);
+            let mut missing_shards = Vec::with_capacity(missing_cnt.min(MAX_PER_NACK));
             for (idx, slot) in f.data.iter().enumerate() {
                 if slot.is_none() && (include_tail || idx < f.max_data_shard_seen) {
                     let s_idx = idx as u16;
-                    f.nacked_shards.insert(s_idx);
+                    if !f.nacked_shards.insert(s_idx) && large_gap {
+                        continue;
+                    }
                     missing_shards.push(s_idx);
+                    if missing_shards.len() == MAX_PER_NACK {
+                        break;
+                    }
                 }
             }
             if !missing_shards.is_empty() {
@@ -721,7 +770,7 @@ impl VideoReassembler {
         if self.ready.is_empty() || self.awaiting_keyframe {
             return;
         }
-        let now = Instant::now();
+        let now = self.now();
         let oldest_age = self
             .ready
             .values()
@@ -729,6 +778,12 @@ impl VideoReassembler {
             .max()
             .unwrap_or_default();
         if oldest_age >= self.max_reorder_wait || self.ready.len() >= 5 {
+            #[cfg(test)]
+            eprintln!(
+                "reorder limit: last={:?} age={oldest_age:?} ready={:?}",
+                self.last_emitted_frame_id,
+                self.ready.keys()
+            );
             // Genuine unrecoverable gap before the buffered ready frames:
             // prune dead older in-flight/ready frames and request a clean IDR.
             let drop_cnt = self.ready.len().max(1) as u32;
@@ -803,7 +858,8 @@ impl VideoReassembler {
         } else {
             // Frame completed slightly ahead of an in-flight datagram or uni-stream frame:
             // hold it briefly in the reorder buffer instead of murdering the healthy older frame!
-            self.ready.entry(completed_id).or_insert((frame, Instant::now()));
+            let now = self.now();
+            self.ready.entry(completed_id).or_insert((frame, now));
             self.check_reorder_timeout(ev);
         }
     }
@@ -827,7 +883,7 @@ impl VideoReassembler {
             return ev;
         }
 
-        let now = Instant::now();
+        let now = self.now();
         let entry = self.in_flight.entry(header.frame_id).or_insert_with(|| {
             InFlightFrame {
                 meta: VideoFrameMeta {
@@ -910,7 +966,7 @@ impl VideoReassembler {
     }
 
     fn gc_expired(&mut self, ev: &mut ReassembleEvent) {
-        let now = Instant::now();
+        let now = self.now();
         let expired: Vec<u32> = self
             .in_flight
             .iter()
@@ -918,6 +974,19 @@ impl VideoReassembler {
             .map(|(&k, _)| k)
             .collect();
         for k in expired {
+            #[cfg(test)]
+            if let Some(f) = self.in_flight.get(&k) {
+                eprintln!(
+                    "expired: fid={k} age={:?} idle={:?} data={}/{} parity={}/{} nacked={:?}",
+                    now.duration_since(f.first_seen),
+                    now.duration_since(f.last_seen),
+                    f.received_data,
+                    f.data_shards,
+                    f.received_parity,
+                    f.parity_shards,
+                    f.nacked_shards
+                );
+            }
             self.in_flight.remove(&k);
             ev.dropped_frames += 1;
             self.interval_dropped += 1;
@@ -943,6 +1012,34 @@ impl VideoReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_video_datagrams_fit_negotiated_limit_including_fec_length() {
+        let meta = VideoFrameMeta {
+            frame_id: 1,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 0,
+        };
+        let payload = [0x5a; 4500];
+        assert_eq!(video_shard_capacity(277, 4), None);
+        assert_eq!(video_shard_capacity(1140, 0), Some(1120));
+        assert_eq!(video_shard_capacity(1140, 4), Some(1118));
+        for limit in [278, 1139, 1140, 1141, 1142, 1250] {
+            for fec in [0, 4] {
+                let cap = video_shard_capacity(limit, fec).unwrap();
+                let packets = packetize_video_frame(meta, &payload, cap, fec);
+                assert_eq!(
+                    packets.iter().any(|p| p[1] == DGRAM_KIND_VIDEO_PARITY),
+                    fec != 0
+                );
+                assert!(
+                    packets.iter().all(|p| p.len() <= limit),
+                    "limit={limit} fec={fec}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn packetize_and_reassemble_with_single_shard_loss_recovers_byte_for_byte() {
@@ -1259,6 +1356,7 @@ mod tests {
         assert_eq!(dgrams.len(), 12);
 
         let mut reasm = VideoReassembler::default();
+        reasm.advance_ms(0);
         for (idx, pkt) in dgrams.iter().enumerate() {
             if idx == 3 || idx == 7 {
                 continue;
@@ -1272,8 +1370,10 @@ mod tests {
             }
         }
 
-        // After nack_delay (3ms), poll_nacks emits targeted NACK for [3, 7] without IDR!
-        std::thread::sleep(Duration::from_millis(5));
+        // A hole inside the received range is eligible exactly at nack_delay.
+        reasm.advance_ms(1);
+        assert!(reasm.poll_nacks().nacks.is_empty());
+        reasm.advance_ms(1);
         let poll_ev = reasm.poll_nacks();
         assert!(!poll_ev.request_idr);
         assert_eq!(poll_ev.nacks.len(), 1);
@@ -1299,6 +1399,61 @@ mod tests {
     }
 
     #[test]
+    fn stalled_burst_loss_recovers_in_bounded_nack_batches() {
+        let meta = VideoFrameMeta {
+            frame_id: 11,
+            codec: VideoCodec::Hevc,
+            flags: VIDEO_FLAG_KEYFRAME,
+            capture_ts_us: 123,
+        };
+        let original: Vec<_> = (0..45 * 1024).map(|i| (i % 251) as u8).collect();
+        let packets = packetize_video_frame(meta, &original, 1120, 4);
+        let mut rx = VideoReassembler::default();
+        rx.advance_ms(0);
+        let deliver = |rx: &mut VideoReassembler, index: usize| {
+            let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
+                parse_media_datagram(packets[index].clone())
+            else {
+                panic!("expected video shard");
+            };
+            rx.push_shard(header, payload)
+        };
+        // Reproduce an observed 42-data / 11-parity train with only two of each delivered.
+        for i in [0, 1] {
+            assert!(deliver(&mut rx, i).nacks.is_empty());
+        }
+        rx.advance_ms(5);
+        assert!(rx.poll_nacks().nacks.is_empty(), "tail may still be in flight");
+        for i in [42, 43] {
+            assert!(deliver(&mut rx, i).nacks.is_empty());
+        }
+        let mut requested = HashSet::new();
+        for round in 0..3 {
+            rx.advance_ms(if round == 0 { 4 } else { 8 });
+            let nacks = rx.poll_nacks().nacks;
+            assert_eq!(nacks.len(), 1, "round {round}");
+            assert!(nacks[0].missing_shards.len() <= 16);
+            if round == 0 {
+                rx.advance_ms(8);
+                assert!(rx.poll_nacks().nacks.is_empty(), "no progress since NACK");
+            }
+            rx.advance_ms(1);
+            for &idx in &nacks[0].missing_shards {
+                assert!(requested.insert(idx));
+                let ev = deliver(&mut rx, idx as usize);
+                assert!(!ev.request_idr);
+                if let Some(frame) = ev.frames.first() {
+                    assert_eq!(frame.meta, meta);
+                    assert_eq!(frame.payload.as_ref(), original.as_slice());
+                    assert_eq!(rx.smoothness_stats(), (1, 0));
+                    return;
+                }
+            }
+        }
+        panic!("burst loss did not recover within three bounded rounds");
+    }
+
+    #[test]
     fn reassembler_does_not_nack_active_in_flight_tail_shards() {
         let payload: Vec<u8> = (0..11_500u32).map(|i| ((i * 19 + 3) & 0xFF) as u8).collect();
         let meta = VideoFrameMeta {
@@ -1311,11 +1466,11 @@ mod tests {
         assert_eq!(dgrams.len(), 12);
 
         let mut reasm = VideoReassembler::default();
-        // Deliver shards 0..10 steadily across >3ms (simulating a multi-ms datagram train
-        // without actual packet loss): tail shards 10..11 must NOT trigger premature NACKs!
+        reasm.advance_ms(0);
+        // The train spans longer than nack_delay, but the last shard is fresh.
         for (idx, pkt) in dgrams.iter().take(10).enumerate() {
             if idx == 5 {
-                std::thread::sleep(Duration::from_millis(3));
+                reasm.advance_ms(3);
             }
             if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
                 parse_media_datagram(pkt.clone())
@@ -1329,7 +1484,9 @@ mod tests {
             }
         }
         // Only once the tail actually stalls for >= 2*nack_delay (4ms+) should tail shards be NACKed.
-        std::thread::sleep(Duration::from_millis(6));
+        reasm.advance_ms(3);
+        assert!(reasm.poll_nacks().nacks.is_empty());
+        reasm.advance_ms(1);
         let poll_ev = reasm.poll_nacks();
         assert_eq!(poll_ev.nacks.len(), 1);
         assert_eq!(poll_ev.nacks[0].missing_shards, vec![10, 11]);

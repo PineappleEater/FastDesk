@@ -9,10 +9,9 @@ use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
     encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
     encode_video_nack_datagram, packetize_video_frame, parse_media_datagram,
-    read_clipboard_stream_after_magic, AudioPacket, CoreClipboardPacket, ParsedMediaDatagram,
-    VideoFrame, VideoFrameMeta, VideoReassembler, DEFAULT_MAX_VIDEO_SHARD_PAYLOAD,
-    DGRAM_KIND_VIDEO_DATA, MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
-    VIDEO_DGRAM_HEADER_LEN,
+    read_clipboard_stream_after_magic, video_shard_capacity, AudioPacket, CoreClipboardPacket,
+    ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler, DGRAM_KIND_VIDEO_DATA,
+    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
@@ -199,6 +198,8 @@ struct CoreFrameSinkInner {
     #[allow(dead_code)]
     target_fps: AtomicU32,
     retransmit_ring: Mutex<VecDeque<(u32, Vec<Bytes>)>>,
+    #[cfg(test)]
+    stream_fallbacks: AtomicU32,
     awaiting_clean_idr: AtomicBool,
     idr_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     tx_queue: mpsc::Sender<(VideoFrameMeta, Bytes)>,
@@ -228,6 +229,8 @@ impl CoreFrameSink {
             fec_group_size: AtomicU8::new(fec_group_size),
             target_fps: AtomicU32::new(120),
             retransmit_ring: Mutex::new(VecDeque::with_capacity(24)),
+            #[cfg(test)]
+            stream_fallbacks: AtomicU32::new(0),
             awaiting_clean_idr: AtomicBool::new(false),
             idr_cb: Mutex::new(None),
             tx_queue,
@@ -277,21 +280,15 @@ impl CoreFrameSink {
 
                 // Path A: Direct UDP -> Paced Stride-Interleaved XOR-FEC Datagrams (0ms HoL loss recovery!)
                 let max_dgram = conn.max_datagram_size().unwrap_or(0);
-                let use_direct_dgram = !cached_is_relay
-                    && max_dgram > VIDEO_DGRAM_HEADER_LEN + 256
-                    && payload.len() <= 180_000;
+                let fec_g = st.fec_group_size.load(Ordering::Relaxed);
+                let direct_cap = video_shard_capacity(max_dgram, fec_g)
+                    .filter(|_| !cached_is_relay && payload.len() <= 180_000);
 
-                if use_direct_dgram {
+                if let Some(shard_cap) = direct_cap {
                     if let Some((_, mut old)) = active_stream.take() {
                         let _ = old.finish();
                     }
-                    let shard_cap = max_dgram
-                        .saturating_sub(VIDEO_DGRAM_HEADER_LEN)
-                        .min(DEFAULT_MAX_VIDEO_SHARD_PAYLOAD)
-                        .max(256);
-                    let fec_g = st.fec_group_size.load(Ordering::Relaxed);
-                    let eff_fec = fec_g;
-                    let dgrams = packetize_video_frame(meta, &payload, shard_cap, eff_fec);
+                    let dgrams = packetize_video_frame(meta, &payload, shard_cap, fec_g);
                     let total = dgrams.len();
                     let data_cnt = dgrams
                         .iter()
@@ -350,6 +347,8 @@ impl CoreFrameSink {
                 }
 
                 // Path B: Relay (or datagram fallback) -> Persistent GOP-Framed QUIC Uni-Stream
+                #[cfg(test)]
+                st.stream_fallbacks.fetch_add(1, Ordering::Relaxed);
                 let need_new_stream = match active_stream {
                     Some((gen, _)) => gen != cur_gen,
                     None => true,
@@ -3614,9 +3613,12 @@ mod tests {
         host_ep.close().await;
     }
 
-    #[tokio::test]
+    // Give the local sender and receiver separate scheduling capacity, as on two hosts.
+    // A single worker serializes packetization, QUIC processing and reassembly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn direct_datagram_sink_sustains_high_fps_without_timer_sleep() {
-        let keys = derive_workspace_keys("high-fps-test-passphrase").unwrap();
+        // This fixture exercises the authenticated media path. Key derivation has its own tests.
+        let auth_key = [0x42u8; 32];
         let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
         let client_ep = bind_local_endpoint(None).await;
         let host_id = *host_ep.id().as_bytes();
@@ -3636,7 +3638,7 @@ mod tests {
         let srv = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
-                auth_key: keys.auth_key,
+                auth_key,
                 allowed_clients: None,
             },
         );
@@ -3658,16 +3660,10 @@ mod tests {
             .connect(host_ep.addr(), crate::CORE_ALPN)
             .await
             .unwrap();
-        let (client, mut streams) = CoreClientSession::attach(
-            conn,
-            client_id,
-            keys.auth_key,
-            "Mac".into(),
-            OsKind::MacOS,
-            spec,
-        )
-        .await
-        .expect("attach");
+        let (client, mut streams) =
+            CoreClientSession::attach(conn, client_id, auth_key, "Mac".into(), OsKind::MacOS, spec)
+                .await
+                .expect("attach");
 
         client.request_idr_throttled("fps_test_init").await;
         let first = tokio::time::timeout(Duration::from_secs(2), streams.video_rx.recv())
@@ -3678,16 +3674,18 @@ mod tests {
         sink.set_target_fps(120);
 
         let payload = vec![0x5Au8; 45 * 1024];
+        let host_conn = sink.inner.conn.read().unwrap().clone();
+        let initial_stats = host_conn.stats();
+        let mut batches = Vec::with_capacity(15);
+        let mut fec_recovered = 0;
         let t0 = Instant::now();
         let mut received = 0u32;
         let mut next_fid = first.meta.frame_id + 1;
-        let mut max_batch_ms = 0u128;
-        let mut worst_batch = 0u32;
-        // Send 60 x 45KB frames (~42 datagrams each) across 15 batches of 4 frames without overflowing
-        // the 16-slot tx_queue; old timer-sleep pacing added >=12ms/frame (>720ms+ on macOS, ~1-3s on Win).
+        // Four frames fit in the 12-slot tx queue. Defer printing until after the timed section.
         for batch in 0..15u32 {
             let bt0 = Instant::now();
             let batch_start_fid = next_fid;
+            let mut first_rx = Duration::ZERO;
             for j in 0..4u32 {
                 let fid = next_fid;
                 next_fid += 1;
@@ -3715,29 +3713,58 @@ mod tests {
                     other => {
                         let (nack_rec, idr_req) = client.smoothness_stats();
                         panic!(
-                            "frame timeout at batch={batch} rx_idx={rx_idx} sent_fids={batch_start_fid}..{} received={received} nack_rec={nack_rec} idr_req={idr_req} host_idr={} elapsed={:?}: {other:?}",
+                            "frame receive failed at batch={batch} rx_idx={rx_idx} sent_fids={batch_start_fid}..{} received={received} fec_rec={fec_recovered} nack_rec={nack_rec} idr_req={idr_req} host_idr={} fallbacks={} elapsed={:?} completed_batches={batches:?}: {other:?}",
                             next_fid - 1,
                             idr_count.load(Ordering::SeqCst),
+                            sink.inner.stream_fallbacks.load(Ordering::Relaxed),
                             t0.elapsed()
                         );
                     }
                 };
-                assert_eq!(f.payload.len(), payload.len());
+                if rx_idx == 0 {
+                    first_rx = bt0.elapsed();
+                }
+                assert_eq!(
+                    f.meta.frame_id,
+                    batch_start_fid + rx_idx,
+                    "batch={batch} rx_idx={rx_idx} bytes={} host_idr={} elapsed={:?}",
+                    f.payload.len(),
+                    idr_count.load(Ordering::SeqCst),
+                    t0.elapsed()
+                );
+                assert!(
+                    f.payload.as_ref() == payload.as_slice(),
+                    "corrupt frame {}",
+                    f.meta.frame_id
+                );
+                fec_recovered += u32::from(f.recovered_via_fec);
                 received += 1;
             }
-            let bms = bt0.elapsed().as_millis();
-            if bms > max_batch_ms {
-                max_batch_ms = bms;
-                worst_batch = batch;
-            }
+            batches.push((
+                batch_start_fid,
+                first_rx,
+                bt0.elapsed(),
+                client.smoothness_stats(),
+            ));
         }
         let elapsed = t0.elapsed();
         let (nack_rec, idr_req) = client.smoothness_stats();
+        let stats = host_conn.stats();
+        let fallbacks = sink.inner.stream_fallbacks.load(Ordering::Relaxed);
+        eprintln!(
+            "direct datagram: received={received} elapsed={elapsed:?} max_dgram={:?} tx_datagrams={} lost_packets={} fallbacks={fallbacks} fec_rec={fec_recovered} nack_rec={nack_rec} idr_req={idr_req} batches=(first_fid, first_rx, last_rx, cumulative_nack_idr) {batches:?}",
+            host_conn.max_datagram_size(),
+            stats.frame_tx.datagram - initial_stats.frame_tx.datagram,
+            stats.lost_packets - initial_stats.lost_packets,
+        );
         assert_eq!(received, 60, "expected all 60 direct frames received");
+        assert_eq!(
+            fallbacks, 0,
+            "stream fallback invalidates direct datagram measurement"
+        );
         assert!(
             elapsed < Duration::from_millis(500),
-            "direct datagram pacing took {:?} (>500ms suggests sleep throttle; worst_batch={worst_batch} {max_batch_ms}ms nack_rec={nack_rec} idr_req={idr_req})",
-            elapsed
+            "all 60 frames arrived, but direct datagram pacing took {elapsed:?} (budget <500ms)"
         );
 
         client.close(false).await;
