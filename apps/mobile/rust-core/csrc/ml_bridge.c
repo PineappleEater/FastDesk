@@ -26,6 +26,7 @@ typedef struct {
     uint8_t chroma444;
     uint8_t rikey[16];
     uint32_t rikey_id;
+    uint64_t session_gen;
 } FdMobMlParams;
 
 /* Callbacks implemented in Rust (src/stream_engine.rs) */
@@ -40,6 +41,15 @@ extern int fd_mob_rust_on_video_unit(
     uint32_t rtp_ts
 );
 extern void fd_mob_rust_on_conn_event(int event_kind, int code, const char *detail);
+extern void fd_mob_rust_on_moonlight_audio_start(uint64_t generation);
+extern void fd_mob_rust_on_moonlight_audio_stop(uint64_t generation);
+extern void fd_mob_rust_on_moonlight_audio_packet(
+    uint64_t generation,
+    uint16_t sequence,
+    int samples_per_packet,
+    const uint8_t *data,
+    size_t len
+);
 
 /* Reusable frame reassembly buffer (accessed exclusively on moonlight's video receive thread) */
 static uint8_t *g_frame_buf = NULL;
@@ -185,17 +195,46 @@ static void mob_cl_log(const char *fmt, ...) {
     (void)fmt;
 }
 
+/* Moonlight serializes connection setup/teardown. init runs before the audio
+ * receive thread starts, and cleanup runs after it joins. stop can run while
+ * decode is active, so it only closes the matching Rust queue. */
+static uint64_t g_audio_generation;
+static int g_audio_samples_per_packet;
+static uint16_t g_audio_sequence;
+
 static int mob_ar_init(int audio_cfg, const POPUS_MULTISTREAM_CONFIGURATION opus_cfg, void *ctx, int flags) {
-    (void)audio_cfg;
-    (void)opus_cfg;
-    (void)ctx;
     (void)flags;
+    g_audio_generation = 0;
+    if (audio_cfg == AUDIO_CONFIGURATION_STEREO && opus_cfg && ctx &&
+        opus_cfg->sampleRate == 48000 && opus_cfg->channelCount == 2 &&
+        opus_cfg->streams == 1 && opus_cfg->coupledStreams == 1 &&
+        opus_cfg->mapping[0] == 0 && opus_cfg->mapping[1] == 1 &&
+        opus_cfg->samplesPerFrame > 0 && opus_cfg->samplesPerFrame <= 5760) {
+        g_audio_generation = *(const uint64_t *)ctx;
+        g_audio_samples_per_packet = opus_cfg->samplesPerFrame;
+        g_audio_sequence = 0;
+        fd_mob_rust_on_moonlight_audio_start(g_audio_generation);
+    }
+    /* Unsupported audio layouts can still stream video. */
     return 0;
 }
 
+static void mob_ar_stop(void) {
+    if (g_audio_generation != 0) {
+        fd_mob_rust_on_moonlight_audio_stop(g_audio_generation);
+    }
+}
+
+static void mob_ar_cleanup(void) {
+    g_audio_generation = 0;
+}
+
 static void mob_ar_decode(char *sample_data, int sample_length) {
-    (void)sample_data;
-    (void)sample_length;
+    if (g_audio_generation != 0 && sample_data != NULL && sample_length > 0) {
+        fd_mob_rust_on_moonlight_audio_packet(
+            g_audio_generation, g_audio_sequence++, g_audio_samples_per_packet,
+            (const uint8_t *)sample_data, (size_t)sample_length);
+    }
 }
 
 int fd_mob_ml_start(const FdMobMlParams *params) {
@@ -265,10 +304,13 @@ int fd_mob_ml_start(const FdMobMlParams *params) {
     AUDIO_RENDERER_CALLBACKS ar;
     LiInitializeAudioCallbacks(&ar);
     ar.init = mob_ar_init;
+    ar.stop = mob_ar_stop;
+    ar.cleanup = mob_ar_cleanup;
     ar.decodeAndPlaySample = mob_ar_decode;
     ar.capabilities = CAPABILITY_DIRECT_SUBMIT;
 
-    return LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
+    uint64_t session_gen = params->session_gen;
+    return LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, &session_gen, 0);
 }
 
 void fd_mob_ml_interrupt(void) {

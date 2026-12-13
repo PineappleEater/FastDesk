@@ -143,7 +143,9 @@ object NativeCore {
     external fun streamRequestIdr()
     external fun streamStatusJson(): String
     external fun streamSendInputJson(eventsJson: String): Int
-    external fun streamNextFrame(timeoutMs: Long): ByteArray?
+    external fun streamNextFrame(sessionGen: Long, timeoutMs: Long): ByteArray?
+    external fun streamAudioGeneration(): Long
+    external fun streamNextAudioPacket(generation: Long, timeoutMs: Long): ByteArray?
 
     // v0.3.0: Native FastDesk Core (fastdesk-core/1) streaming & live controls
     external fun coreStartStream(requestJson: String): String

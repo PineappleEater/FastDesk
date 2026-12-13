@@ -7,8 +7,30 @@ import UIKit
 /// Hardware-accelerated HEVC 10-bit 4:4:4 / H.264 stream surface backed by `AVSampleBufferDisplayLayer`,
 /// paired with raw multi-touch recognition routed through `RustCoreBridge` `TouchTranslatorWrapper`.
 final class HardwareSampleVideoDecoder {
-    private(set) var formatDescription: CMVideoFormatDescription?
+    private let stateLock = NSLock()
+    private var _formatDescription: CMVideoFormatDescription?
     private var lastConfigSignature: Int = 0
+    private var resetGeneration: UInt64 = 0
+
+    var formatDescription: CMVideoFormatDescription? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _formatDescription
+    }
+
+    func reset() {
+        stateLock.lock()
+        _formatDescription = nil
+        lastConfigSignature = 0
+        resetGeneration &+= 1
+        stateLock.unlock()
+    }
+
+    private func isResetGenerationCurrent(_ expected: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return resetGeneration == expected
+    }
 
     /// Parses Annex-B HEVC (VPS/SPS/PPS) or H.264 (SPS/PPS) parameter sets and builds a
     /// `CMVideoFormatDescription` compatible with VideoToolbox hardware decoding.
@@ -19,7 +41,11 @@ final class HardwareSampleVideoDecoder {
         hasher.combine(isHEVC)
         for p in nonEmpty { hasher.combine(p) }
         let sig = hasher.finalize()
-        if sig == lastConfigSignature, formatDescription != nil {
+        stateLock.lock()
+        let unchanged = (sig == lastConfigSignature && _formatDescription != nil)
+        let expectedGen = resetGeneration
+        stateLock.unlock()
+        if unchanged {
             return true
         }
 
@@ -51,9 +77,14 @@ final class HardwareSampleVideoDecoder {
         }
 
         if status == noErr, let desc {
-            self.formatDescription = desc
-            self.lastConfigSignature = sig
-            return true
+            stateLock.lock()
+            let stillCurrent = (resetGeneration == expectedGen)
+            if stillCurrent {
+                self._formatDescription = desc
+                self.lastConfigSignature = sig
+            }
+            stateLock.unlock()
+            return stillCurrent
         }
         return false
     }
@@ -61,7 +92,11 @@ final class HardwareSampleVideoDecoder {
     /// Wraps an AVCC/HVCC length-prefixed access unit into a zero-delay `CMSampleBuffer`
     /// and enqueues it onto `AVSampleBufferDisplayLayer`.
     func enqueueAccessUnit(_ avccPayload: Data, to displayLayer: AVSampleBufferDisplayLayer) {
-        guard let fmt = formatDescription, !avccPayload.isEmpty else { return }
+        stateLock.lock()
+        let fmt = _formatDescription
+        let expectedGen = resetGeneration
+        stateLock.unlock()
+        guard let fmt, !avccPayload.isEmpty else { return }
 
         var blockBuffer: CMBlockBuffer?
         let status = avccPayload.withUnsafeBytes { rawBuf -> OSStatus in
@@ -119,7 +154,10 @@ final class HardwareSampleVideoDecoder {
             )
         }
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self, weak displayLayer] in
+            guard let self, let displayLayer, self.isResetGenerationCurrent(expectedGen) else {
+                return
+            }
             if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
                 displayLayer.flush()
                 RustCoreBridge.requestIdrFrame()
@@ -222,10 +260,7 @@ final class VideoCanvasUIView: UIView {
     var touchMode: TouchControlMode = .directTouch {
         didSet {
             if oldValue != touchMode {
-                let releaseEvs = translator.setMode(touchMode)
-                if !releaseEvs.isEmpty {
-                    dispatchEvents(releaseEvs)
-                }
+                releaseInput()
             }
         }
     }
@@ -236,24 +271,23 @@ final class VideoCanvasUIView: UIView {
             }
         }
     }
-    var keyboardHeight: CGFloat = 0 {
-        didSet {
-            if abs(oldValue - keyboardHeight) > 0.5 {
-                layoutDisplayLayer(animated: true)
-                updateViewportIfNeeded()
-            }
-        }
-    }
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
     var dismissOverlayMenuIfOpen: (() -> Bool)?
 
+    private struct WeakTouch {
+        weak var value: UITouch?
+    }
+
     private var translator: TouchTranslatorWrapper
     private var touchIds: [ObjectIdentifier: UInt32] = [:]
-    private var swallowedTouches: Set<ObjectIdentifier> = []
+    private var activeTouchRefs: [ObjectIdentifier: WeakTouch] = [:]
+    private var dismissSwallowedTouches: [ObjectIdentifier: WeakTouch] = [:]
+    private var ignoredTouches: [ObjectIdentifier: WeakTouch] = [:]
     private var suppressThreeFingerTap = false
     private var swallowingIndirectScroll = false
+    private weak var indirectScrollRecognizer: UIPanGestureRecognizer?
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
     private var currentZoom: CGFloat = 1.0
@@ -297,6 +331,7 @@ final class VideoCanvasUIView: UIView {
         scrollPan.allowedScrollTypesMask = .all
         scrollPan.allowedTouchTypes = []
         scrollPan.cancelsTouchesInView = false
+        indirectScrollRecognizer = scrollPan
         addGestureRecognizer(scrollPan)
 
         // 3-finger quick tap anywhere on canvas toggles the native system keyboard
@@ -329,22 +364,63 @@ final class VideoCanvasUIView: UIView {
         )
     }
 
-    private var effectiveCanvasSize: CGSize {
-        let w = max(bounds.width, 1)
-        let clampedKb = min(max(keyboardHeight, 0), max(0, bounds.height - 140))
-        let h = max(bounds.height - clampedKb, 1)
-        return CGSize(width: w, height: h)
+    func resetVideoDecoder() {
+        decoder.reset()
+        if Thread.isMainThread {
+            displayLayer.flushAndRemoveImage()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.displayLayer.flushAndRemoveImage()
+            }
+        }
     }
 
-    private func layoutDisplayLayer(animated: Bool) {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            dismissSwallowedTouches.removeAll()
+            ignoredTouches.removeAll()
+            activeTouchRefs.removeAll()
+            touchIds.removeAll()
+            indirectButtonMap.removeAll()
+            suppressThreeFingerTap = false
+            swallowingIndirectScroll = false
+            stopLongPressTimer()
+        }
+    }
+
+    private func pruneTouchDictionary(_ dict: inout [ObjectIdentifier: WeakTouch], event: UIEvent? = nil) {
+        guard !dict.isEmpty else { return }
+        let activeInEvent = event?.allTouches
+        dict = dict.filter { _, ref in
+            guard let touch = ref.value else { return false }
+            guard let touchWindow = touch.window, touchWindow === self.window else { return false }
+            guard touch.phase != .ended && touch.phase != .cancelled else { return false }
+            if let activeInEvent, !activeInEvent.contains(touch) {
+                let sameTypeInEvent = activeInEvent.contains {
+                    ($0.type == .indirectPointer) == (touch.type == .indirectPointer)
+                }
+                if sameTypeInEvent {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private func pruneSwallowedTouches(event: UIEvent? = nil) {
+        pruneTouchDictionary(&dismissSwallowedTouches, event: event)
+        pruneTouchDictionary(&ignoredTouches, event: event)
+    }
+
+    private var effectiveCanvasSize: CGSize {
+        CGSize(width: max(bounds.width, 1), height: max(bounds.height, 1))
+    }
+
+    private func layoutDisplayLayer() {
         let eff = effectiveCanvasSize
         CATransaction.begin()
-        if animated {
-            CATransaction.setAnimationDuration(0.24)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-        } else {
-            CATransaction.setDisableActions(true)
-        }
+        CATransaction.setDisableActions(true)
         displayLayer.bounds = CGRect(origin: .zero, size: eff)
         displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
         applyViewportTransform()
@@ -357,15 +433,30 @@ final class VideoCanvasUIView: UIView {
         lastViewportViewSize = eff
         lastViewportStreamSize = streamSize
         translator.setViewport(viewSize: eff, streamSize: streamSize)
+        // The Rust translator clamps pan when the viewport changes. Use the
+        // same limits for the layer and the indirect pointer's inverse transform.
+        let fit = fittedVideoSize(in: eff)
+        let maxPanX = max(0, (fit.width * currentZoom - eff.width) * 0.5)
+        let maxPanY = max(0, (fit.height * currentZoom - eff.height) * 0.5)
+        currentPan.x = min(max(currentPan.x, -maxPanX), maxPanX)
+        currentPan.y = min(max(currentPan.y, -maxPanY), maxPanY)
+        layoutDisplayLayer()
+    }
+
+    private func fittedVideoSize(in viewport: CGSize) -> CGSize {
+        let w = max(streamSize.width, 1)
+        let h = max(streamSize.height, 1)
+        let scale = min(viewport.width / w, viewport.height / h)
+        return CGSize(width: max(w * scale, 1), height: max(h * scale, 1))
     }
 
     private func viewToStreamCoords(_ point: CGPoint) -> (x: Int16, y: Int16, refW: Int16, refH: Int16) {
         let eff = effectiveCanvasSize
         let sw = max(streamSize.width, 1)
         let sh = max(streamSize.height, 1)
-        let scale = min(eff.width / sw, eff.height / sh)
-        let fitW = max(sw * scale, 1)
-        let fitH = max(sh * scale, 1)
+        let fit = fittedVideoSize(in: eff)
+        let fitW = fit.width
+        let fitH = fit.height
         let fitX = (eff.width - fitW) * 0.5
         let fitY = (eff.height - fitH) * 0.5
 
@@ -392,15 +483,19 @@ final class VideoCanvasUIView: UIView {
     }
 
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        pruneSwallowedTouches()
         // The menu closes on the first callback, but the same pan can keep producing deltas.
         if recognizer.state == .began {
             swallowingIndirectScroll = false
         }
-        if swallowingIndirectScroll || !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+        if swallowingIndirectScroll || !dismissSwallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             swallowingIndirectScroll = true
             recognizer.setTranslation(.zero, in: self)
             indirectScrollAccumV = 0
             indirectScrollAccumH = 0
+            if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+                swallowingIndirectScroll = false
+            }
             return
         }
         switch recognizer.state {
@@ -440,7 +535,8 @@ final class VideoCanvasUIView: UIView {
 
     @objc private func handleThreeFingerTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
-        if suppressThreeFingerTap || !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+        pruneSwallowedTouches()
+        if suppressThreeFingerTap || !dismissSwallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             return
         }
         rightClickHaptic.impactOccurred()
@@ -482,8 +578,44 @@ final class VideoCanvasUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layoutDisplayLayer(animated: false)
         updateViewportIfNeeded()
+    }
+
+    func releaseInput() {
+        pruneSwallowedTouches()
+        if !touchIds.isEmpty { suppressThreeFingerTap = true }
+        // Only ignore future Moved/Ended/Cancelled callbacks for touches that were live
+        // when input was released; never let them block subsequent new touchesBegan sequences.
+        for key in touchIds.keys {
+            if let ref = activeTouchRefs[key], let touch = ref.value,
+               touch.phase != .ended && touch.phase != .cancelled {
+                ignoredTouches[key] = ref
+            }
+        }
+        for key in indirectButtonMap.keys {
+            if let ref = activeTouchRefs[key], let touch = ref.value,
+               touch.phase != .ended && touch.phase != .cancelled {
+                ignoredTouches[key] = ref
+            }
+        }
+        for (key, ref) in dismissSwallowedTouches {
+            if let touch = ref.value, touch.phase != .ended && touch.phase != .cancelled {
+                ignoredTouches[key] = ref
+            }
+        }
+        dismissSwallowedTouches.removeAll()
+        activeTouchRefs.removeAll()
+        touchIds.removeAll()
+        stopLongPressTimer()
+        var releases = translator.setMode(touchMode)
+        releases += translator.setDragLock(false)
+        releases += Set(indirectButtonMap.values).map { .mouseButton(pressed: false, button: $0) }
+        indirectButtonMap.removeAll()
+        indirectScrollAccumV = 0
+        indirectScrollAccumH = 0
+        let scrollState = indirectScrollRecognizer?.state
+        swallowingIndirectScroll = (scrollState == .began || scrollState == .changed)
+        dispatchEvents(releases)
     }
 
     func setDragLock(_ enabled: Bool) {
@@ -505,6 +637,7 @@ final class VideoCanvasUIView: UIView {
 
     private func id(for touch: UITouch) -> UInt32 {
         let key = ObjectIdentifier(touch)
+        activeTouchRefs[key] = WeakTouch(value: touch)
         if let existing = touchIds[key] {
             return existing
         }
@@ -536,12 +669,14 @@ final class VideoCanvasUIView: UIView {
                     button = 1
                 }
                 indirectButtonMap[key] = button
+                activeTouchRefs[key] = WeakTouch(value: touch)
                 events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
                 events.append(.mouseButton(pressed: true, button: button))
             case UInt8(FD_TOUCH_PHASE_MOVED):
                 events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
             default:
                 let button = indirectButtonMap.removeValue(forKey: key) ?? 1
+                activeTouchRefs.removeValue(forKey: key)
                 events.append(.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH))
                 events.append(.mouseButton(pressed: false, button: button))
             }
@@ -561,7 +696,9 @@ final class VideoCanvasUIView: UIView {
             let tid = id(for: t)
             pts.append(FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase))
             if phase == UInt8(FD_TOUCH_PHASE_ENDED) || phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
-                touchIds.removeValue(forKey: ObjectIdentifier(t))
+                let key = ObjectIdentifier(t)
+                touchIds.removeValue(forKey: key)
+                activeTouchRefs.removeValue(forKey: key)
             }
         }
         let events = translator.process(points: pts, nowMs: nowMs)
@@ -577,20 +714,20 @@ final class VideoCanvasUIView: UIView {
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
-        var indirect: [UITouch] = []
-        var direct: [UITouch] = []
+        var indirectTouches: [UITouch] = []
+        var directTouches: [UITouch] = []
         for t in touches {
             if t.type == .indirectPointer {
-                indirect.append(t)
+                indirectTouches.append(t)
             } else {
-                direct.append(t)
+                directTouches.append(t)
             }
         }
-        if !indirect.isEmpty {
-            handleIndirectPointerTouches(indirect, phase: phase, event: event)
+        if !indirectTouches.isEmpty {
+            handleIndirectPointerTouches(indirectTouches, phase: phase, event: event)
         }
-        if !direct.isEmpty {
-            handleDirectTouches(direct, phase: phase)
+        if !directTouches.isEmpty {
+            handleDirectTouches(directTouches, phase: phase)
         }
     }
 
@@ -616,17 +753,21 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        pruneSwallowedTouches(event: event)
+        for t in touches {
+            ignoredTouches.removeValue(forKey: ObjectIdentifier(t))
+        }
         // The recognizer can finish after touchesEnded has removed the last swallowed ID.
         // Keep the decision until a fresh direct-touch sequence starts.
-        if touchIds.isEmpty && swallowedTouches.isEmpty && touches.contains(where: { $0.type == .direct }) {
+        if touchIds.isEmpty && dismissSwallowedTouches.isEmpty && touches.contains(where: { $0.type == .direct }) {
             suppressThreeFingerTap = false
         }
         // If the floating quick bar is open (or a dismiss gesture is still held down),
         // collapse the menu and swallow the entire touch sequence so zero clicks/strokes leak remotely.
-        if !swallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
+        if !dismissSwallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             suppressThreeFingerTap = true
             for t in touches {
-                swallowedTouches.insert(ObjectIdentifier(t))
+                dismissSwallowedTouches[ObjectIdentifier(t)] = WeakTouch(value: t)
             }
             return
         }
@@ -635,33 +776,52 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !swallowedTouches.isEmpty {
-            let active = touches.filter { !swallowedTouches.contains(ObjectIdentifier($0)) }
-            guard !active.isEmpty else { return }
-            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
-            return
+        let active: Set<UITouch>
+        if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
+            active = touches.filter { touch in
+                let key = ObjectIdentifier(touch)
+                return dismissSwallowedTouches[key] == nil && ignoredTouches[key] == nil
+            }
+            pruneSwallowedTouches(event: event)
+        } else {
+            active = touches
         }
-        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
+        guard !active.isEmpty else { return }
+        routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_MOVED), event: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !swallowedTouches.isEmpty {
-            let active = touches.filter { swallowedTouches.remove(ObjectIdentifier($0)) == nil }
-            guard !active.isEmpty else { return }
-            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
-            return
+        let active: Set<UITouch>
+        if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
+            active = touches.filter { touch in
+                let key = ObjectIdentifier(touch)
+                let wasDismissSwallowed = dismissSwallowedTouches.removeValue(forKey: key) != nil
+                let wasIgnored = ignoredTouches.removeValue(forKey: key) != nil
+                return !wasDismissSwallowed && !wasIgnored
+            }
+            pruneSwallowedTouches(event: event)
+        } else {
+            active = touches
         }
-        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
+        guard !active.isEmpty else { return }
+        routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !swallowedTouches.isEmpty {
-            let active = touches.filter { swallowedTouches.remove(ObjectIdentifier($0)) == nil }
-            guard !active.isEmpty else { return }
-            routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
-            return
+        let active: Set<UITouch>
+        if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
+            active = touches.filter { touch in
+                let key = ObjectIdentifier(touch)
+                let wasDismissSwallowed = dismissSwallowedTouches.removeValue(forKey: key) != nil
+                let wasIgnored = ignoredTouches.removeValue(forKey: key) != nil
+                return !wasDismissSwallowed && !wasIgnored
+            }
+            pruneSwallowedTouches(event: event)
+        } else {
+            active = touches
         }
-        routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
+        guard !active.isEmpty else { return }
+        routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
     }
 }
 
@@ -670,11 +830,11 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var streamSize: CGSize
     var dragLock: Bool
     var resetZoomToken: Int
-    var keyboardHeight: CGFloat = 0
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
+    var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
 
     final class Coordinator {
         var lastResetToken: Int = 0
@@ -689,18 +849,17 @@ struct MetalVideoCanvas: UIViewRepresentable {
         let v = VideoCanvasUIView(frame: .zero)
         v.touchMode = touchMode
         v.streamSize = streamSize
-        v.keyboardHeight = keyboardHeight
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
+        onViewCreated?(v)
         return v
     }
 
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
-        uiView.keyboardHeight = keyboardHeight
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
