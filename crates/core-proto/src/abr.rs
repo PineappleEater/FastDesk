@@ -150,7 +150,8 @@ impl AdaptiveBitrateController {
         } else {
             self.reset_client_queue_streak();
         }
-        let queue_backoff = self.consec_queue_backed_up >= 2 && self.ticks_since_bitrate_change >= 3;
+        let queue_backoff =
+            self.consec_queue_backed_up >= 2 && self.ticks_since_bitrate_change >= 3;
 
         if severe_loss || queue_backoff {
             self.clean_ticks = 0;
