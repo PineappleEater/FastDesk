@@ -5,7 +5,8 @@ pub struct NetworkSample {
     pub rtt_ms: u32,
     pub loss_ppm: u32,
     pub is_relay: bool,
-    pub client_queue_frames: u8,
+    /// Complete frames waiting to enter the native decoder, when sampled.
+    pub client_queue_frames: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct AdaptiveBitrateController {
     was_relay: bool,
     clean_ticks: u32,
     consec_congested: u32,
+    consec_queue_backed_up: u32,
     ticks_since_bitrate_change: u32,
 }
 
@@ -63,6 +65,7 @@ impl AdaptiveBitrateController {
             was_relay: initial_is_relay,
             clean_ticks: 0,
             consec_congested: 0,
+            consec_queue_backed_up: 0,
             ticks_since_bitrate_change: 4,
         }
     }
@@ -73,6 +76,11 @@ impl AdaptiveBitrateController {
 
     pub fn current_fec_group_size(&self) -> u8 {
         self.fec_group_size
+    }
+
+    /// Discard queue history when sampling is interrupted.
+    pub fn reset_client_queue_streak(&mut self) {
+        self.consec_queue_backed_up = 0;
     }
 
     pub fn on_sample(&mut self, sample: NetworkSample) -> AbrDecision {
@@ -92,6 +100,7 @@ impl AdaptiveBitrateController {
             self.ema_rtt_ms = Some(r as f64);
             self.clean_ticks = 0;
             self.consec_congested = 0;
+            self.reset_client_queue_streak();
             self.ticks_since_bitrate_change = 0;
             if self.was_relay && !sample.is_relay {
                 // Relay -> Direct promotion: jump immediately to 65% of Direct cap
@@ -135,14 +144,25 @@ impl AdaptiveBitrateController {
         let severe_loss = sample.loss_ppm >= 20_000; // >= 2.0%
         let moderate_loss = sample.loss_ppm >= 5_000; // >= 0.5%
         let rtt_bloat = (ema as u32) > base_rtt.saturating_mul(2).saturating_add(30);
-        let queue_backed_up = sample.client_queue_frames >= 4;
+        let queue_backed_up = sample.client_queue_frames.is_some_and(|depth| depth >= 4);
+        if queue_backed_up {
+            self.consec_queue_backed_up = self.consec_queue_backed_up.saturating_add(1);
+        } else {
+            self.reset_client_queue_streak();
+        }
+        let queue_backoff =
+            self.consec_queue_backed_up >= 2 && self.ticks_since_bitrate_change >= 3;
 
-        if severe_loss || queue_backed_up {
+        if severe_loss || queue_backoff {
             self.clean_ticks = 0;
-            self.consec_congested = self.consec_congested.saturating_add(1);
             self.current_kbps = ((self.current_kbps as u64 * 75) / 100)
                 .clamp(self.min_kbps as u64, cap as u64) as u32;
-            self.fec_group_size = 4;
+            if severe_loss {
+                self.consec_congested = self.consec_congested.saturating_add(1);
+                self.fec_group_size = 4;
+            } else {
+                self.consec_congested = 0;
+            }
             self.ticks_since_bitrate_change = 0;
         } else if moderate_loss || rtt_bloat {
             self.clean_ticks = 0;
@@ -155,6 +175,10 @@ impl AdaptiveBitrateController {
                 self.fec_group_size = 4;
                 self.ticks_since_bitrate_change = 0;
             }
+        } else if queue_backed_up {
+            // Wait for another backed-up sample and keep the bitrate from ramping up.
+            self.clean_ticks = 0;
+            self.consec_congested = 0;
         } else {
             self.consec_congested = 0;
             self.clean_ticks = self.clean_ticks.saturating_add(1);
@@ -204,7 +228,7 @@ mod tests {
             rtt_ms: 2,
             loss_ppm: 0,
             is_relay: false,
-            client_queue_frames: 0,
+            client_queue_frames: Some(0),
         });
         assert!(d1.changed);
         assert_eq!(d1.target_bitrate_kbps, 52_000);
@@ -215,7 +239,7 @@ mod tests {
             rtt_ms: 45,
             loss_ppm: 0,
             is_relay: false,
-            client_queue_frames: 0,
+            client_queue_frames: Some(0),
         });
         assert!(!blip.changed, "single RTT blip should not thrash NVENC bitrate");
 
@@ -226,7 +250,7 @@ mod tests {
                 rtt_ms: 2,
                 loss_ppm: 0,
                 is_relay: false,
-                client_queue_frames: 0,
+                client_queue_frames: Some(0),
             });
         }
         assert!(last.target_bitrate_kbps > 52_000);
@@ -236,10 +260,37 @@ mod tests {
             rtt_ms: 35,
             loss_ppm: 25_000,
             is_relay: false,
-            client_queue_frames: 0,
+            client_queue_frames: None,
         });
         assert!(d3.changed);
         assert!(d3.target_bitrate_kbps < last.target_bitrate_kbps);
         assert_eq!(d3.fec_group_size, 4);
+    }
+
+    #[test]
+    fn decode_queue_backoff_requires_consecutive_samples_and_a_cooldown() {
+        let mut abr = AdaptiveBitrateController::new(40_000, false, false);
+        let sample = |client_queue_frames| NetworkSample {
+            rtt_ms: 10,
+            loss_ppm: 0,
+            is_relay: false,
+            client_queue_frames,
+        };
+
+        for depth in [Some(4), None, Some(4), Some(0), Some(4)] {
+            assert!(!abr.on_sample(sample(depth)).changed);
+        }
+        abr.reset_client_queue_streak();
+        assert!(!abr.on_sample(sample(Some(5))).changed);
+        assert_eq!(abr.on_sample(sample(Some(4))).target_bitrate_kbps, 30_000);
+
+        assert!(!abr.on_sample(sample(Some(8))).changed);
+        assert!(!abr.on_sample(sample(Some(6))).changed);
+        assert_eq!(abr.on_sample(sample(Some(4))).target_bitrate_kbps, 22_500);
+
+        for _ in 0..5 {
+            assert!(!abr.on_sample(sample(Some(0))).changed);
+        }
+        assert!(abr.on_sample(sample(Some(0))).target_bitrate_kbps > 22_500);
     }
 }

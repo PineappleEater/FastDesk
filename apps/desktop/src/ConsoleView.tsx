@@ -3014,7 +3014,17 @@ export default function ConsoleView({
                   );
                 })()}
                 {telemetry?.active && telemetry.host_name === currentDevice.name && (
-                  <span className="fd-link-badge">
+                  <span
+                    className="fd-link-badge"
+                    title={
+                      telemetry.decode_queue_frames == null
+                        ? tr("暂无解码队列数据", "Decode queue unavailable")
+                        : tr(
+                            `等待解码 · ${telemetry.decode_queue_frames} 帧`,
+                            `Frames awaiting decode · ${telemetry.decode_queue_frames}`
+                          )
+                    }
+                  >
                     {tr(
                       `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`,
                       `Streaming · ${telemetry.measured_fps.toFixed(0)} fps`

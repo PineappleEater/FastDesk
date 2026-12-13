@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod display_request;
 mod routing;
 mod sidecar_client;
 mod updater;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod video_queue;
 
 use base64::Engine;
 use fastdesk_moonlight_client::{
@@ -475,10 +479,21 @@ struct ActiveCoreSession {
     active_display_id: Mutex<String>,
     stop: Arc<AtomicBool>,
     reconnecting: AtomicBool,
+    video_queue_depth: video_queue::VideoQueueDepth<fastdesk_core_proto::wire::VideoFrame>,
     unlock_password: Mutex<Option<String>>,
     pending_unlock: Mutex<Option<tokio::sync::oneshot::Sender<(bool, String)>>>,
     pending_display: Mutex<Option<tokio::sync::oneshot::Sender<PendingDisplayReply>>>,
     clipboard: Option<Arc<CoreClipboardSync>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ActiveCoreSession {
+    fn decode_queue_frames(&self) -> Option<usize> {
+        if self.stop.load(Ordering::Relaxed) || self.reconnecting.load(Ordering::Acquire) {
+            return None;
+        }
+        self.video_queue_depth.sample()
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -7442,6 +7457,8 @@ async fn open_stream_window(
                                     } else {
                                         None
                                     };
+                                    let (mut video_queue, video_queue_depth) =
+                                        video_queue::VideoQueue::new(streams.video_rx);
                                     let active_core = Arc::new(ActiveCoreSession {
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
@@ -7452,6 +7469,7 @@ async fn open_stream_window(
                                         active_display_id: Mutex::new(init_active_display_id),
                                         stop: Arc::clone(&core_stop),
                                         reconnecting: AtomicBool::new(false),
+                                        video_queue_depth,
                                         unlock_password: Mutex::new(auto_unlock_pw.clone()),
                                         pending_unlock: Mutex::new(None),
                                         pending_display: Mutex::new(None),
@@ -7654,12 +7672,12 @@ async fn open_stream_window(
                                         );
                                     }
 
-                                    // Pump 1: Lock-free video frames -> native hardware decoder (ZERO state.stream lock!)
+                                    // Pump 1: Queued video frames -> native hardware decoder without the state.stream lock.
                                     let feeder_v = core_feeder.clone();
                                     let stop_v = Arc::clone(&core_stop);
                                     let cli_v = Arc::clone(&client_arc);
                                     tauri::async_runtime::spawn(async move {
-                                        while let Some(vf) = streams.video_rx.recv().await {
+                                        while let Some(vf) = video_queue.recv().await {
                                             if stop_v.load(Ordering::Relaxed) {
                                                 break;
                                             }
@@ -7782,6 +7800,10 @@ async fn open_stream_window(
                                         let mut health_notified_disconnected = false;
                                         let mut tick =
                                             tokio::time::interval(Duration::from_secs(1));
+                                        // Missed ticks cannot provide independent queue samples.
+                                        tick.set_missed_tick_behavior(
+                                            tokio::time::MissedTickBehavior::Delay,
+                                        );
                                         loop {
                                             tokio::select! {
                                                 _ = &mut fallback_unlock_sleep, if !initial_unlock_done && auto_unlock_armed && !auto_unlock_in_flight => {
@@ -7808,6 +7830,7 @@ async fn open_stream_window(
                                                         break;
                                                     }
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
+                                                        abr.reset_client_queue_streak();
                                                         continue;
                                                     }
                                                     if !cli_c.is_connection_broken()
@@ -7828,6 +7851,7 @@ async fn open_stream_window(
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
+                                                        abr.reset_client_queue_streak();
                                                         let st = app_c.state::<AppState>();
                                                         match reconnect_active_core_session(&app_c, &st, core_session_id).await {
                                                             Ok(()) => {
@@ -8016,7 +8040,7 @@ async fn open_stream_window(
                                                                 rtt_ms: rtt,
                                                                 loss_ppm: real_loss_ppm,
                                                                 is_relay: path.is_relay,
-                                                                client_queue_frames: 0,
+                                                                client_queue_frames: active_core_c.decode_queue_frames(),
                                                             },
                                                         );
                                                         if dec.changed {
@@ -9120,24 +9144,20 @@ async fn reconfigure_stream(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             if need_display {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                if let Ok(mut slot) = core_sess.pending_display.lock() {
-                    *slot = Some(tx);
-                }
-                core_sess
-                    .client
-                    .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                        width: tw,
-                        height: th,
-                        fps,
-                        virtual_display: eff_vd,
-                        dpi_percent,
-                        display_mode: Some(eff_mode),
-                        target_display_id: target_display_id.clone(),
-                    })
-                    .await?;
-                if let Ok(Ok((aw, ah, afps, amode, adpi, aid, adisps))) =
-                    tokio::time::timeout(Duration::from_secs(6), rx).await
+                if let Some((aw, ah, afps, amode, adpi, aid, adisps)) = core_sess
+                    .request_display_update(
+                        fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                            width: tw,
+                            height: th,
+                            fps,
+                            virtual_display: eff_vd,
+                            dpi_percent,
+                            display_mode: Some(eff_mode),
+                            target_display_id: target_display_id.clone(),
+                        },
+                        Duration::from_secs(6),
+                    )
+                    .await?
                 {
                     out_w = aw;
                     out_h = ah;
@@ -9151,9 +9171,6 @@ async fn reconfigure_stream(
                         out_displays = adisps;
                     }
                 } else {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
                     out_w = tw;
                     out_h = th;
                     out_fps = fps;
@@ -9514,6 +9531,24 @@ fn cap_aspect_even(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     (out_w, out_h)
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ActiveCoreSession {
+    // Every caller holds session_op_lock until this request releases the shared reply slot.
+    async fn request_display_update(
+        &self,
+        message: fastdesk_core_proto::control::ControlMessage,
+        timeout: Duration,
+    ) -> Result<Option<PendingDisplayReply>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _request = display_request::PendingDisplayRequest::reserve(&self.pending_display, tx)?;
+        self.client.send_control(message).await?;
+        Ok(tokio::time::timeout(timeout, rx)
+            .await
+            .ok()
+            .and_then(Result::ok))
+    }
+}
+
 #[tauri::command]
 async fn switch_remote_display(
     state: State<'_, AppState>,
@@ -9536,56 +9571,32 @@ async fn switch_remote_display(
         let target_disp = core_sess
             .displays
             .lock()
-            .ok()
-            .and_then(|dl| dl.iter().find(|d| d.id == display_id).cloned());
-        let (target_w, target_h) = if let Some(ref d) = target_disp {
-            if d.width >= 320 && d.height >= 240 {
-                (d.width, d.height)
-            } else {
-                (spec.width, spec.height)
-            }
+            .map_err(|e| e.to_string())?
+            .iter()
+            .find(|d| d.enabled && !d.id.is_empty() && d.id == display_id)
+            .cloned()
+            .ok_or("远端显示器不存在或已禁用")?;
+        let (target_w, target_h) = if target_disp.width >= 320 && target_disp.height >= 240 {
+            (target_disp.width, target_disp.height)
         } else {
             (spec.width, spec.height)
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                width: target_w,
-                height: target_h,
-                fps: spec.fps,
-                virtual_display: spec.display_mode.uses_virtual_display(),
-                dpi_percent: spec.dpi_percent,
-                display_mode: Some(spec.display_mode),
-                target_display_id: Some(display_id.clone()),
-            })
+        let reply = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                    width: target_w,
+                    height: target_h,
+                    fps: spec.fps,
+                    virtual_display: spec.display_mode.uses_virtual_display(),
+                    dpi_percent: spec.dpi_percent,
+                    display_mode: Some(spec.display_mode),
+                    target_display_id: Some(display_id.clone()),
+                },
+                Duration::from_secs(4),
+            )
             .await?;
         let (aw, ah, afps, amode, adpi, aid, adisps) =
-            match tokio::time::timeout(Duration::from_secs(4), rx).await {
-                Ok(Ok(reply)) => reply,
-                _ => {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
-                    let cur_disps = core_sess
-                        .displays
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    (
-                        target_w,
-                        target_h,
-                        spec.fps,
-                        spec.display_mode,
-                        spec.dpi_percent,
-                        display_id.clone(),
-                        cur_disps,
-                    )
-                }
-            };
+            display_request::confirm_display_switch(&display_id, reply, |r| r.5.as_str())?;
         Ok(json!({
             "ok": true,
             "width": aw,
@@ -9622,27 +9633,16 @@ async fn set_remote_display_enabled(
             .ok()
             .and_then(|g| g.as_ref().and_then(|m| m.core.clone()))
             .ok_or_else(|| "开关单个显示器需要 FastDesk Core 会话".to_string())?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplayEnabled {
-                display_id: display_id.clone(),
-                enabled,
-            })
-            .await?;
-        let (aw, ah, afps, amode, adpi, aid, adisps) =
-            match tokio::time::timeout(Duration::from_secs(6), rx).await {
-                Ok(Ok(reply)) => reply,
-                _ => {
-                    if let Ok(mut slot) = core_sess.pending_display.lock() {
-                        *slot = None;
-                    }
-                    return Err("远端响应开关显示器超时".into());
-                }
-            };
+        let (aw, ah, afps, amode, adpi, aid, adisps) = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplayEnabled {
+                    display_id: display_id.clone(),
+                    enabled,
+                },
+                Duration::from_secs(6),
+            )
+            .await?
+            .ok_or("远端响应开关显示器超时")?;
         if !enabled
             && adisps
                 .iter()
@@ -10417,6 +10417,8 @@ async fn set_remote_display_scale(
     state: State<'_, AppState>,
     percent: u32,
 ) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let _op_guard = state.session_op_lock.lock().await;
     let (ip, sport, core_snap) = state
         .meta
         .lock()
@@ -10438,31 +10440,22 @@ async fn set_remote_display_scale(
             .lock()
             .map(|s| s.clone())
             .map_err(|e| e.to_string())?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut slot) = core_sess.pending_display.lock() {
-            *slot = Some(tx);
-        }
-        core_sess
-            .client
-            .send_control(fastdesk_core_proto::control::ControlMessage::SetDisplay {
-                width: spec.width,
-                height: spec.height,
-                fps: spec.fps,
-                virtual_display: spec.display_mode.uses_virtual_display(),
-                dpi_percent: Some(percent),
-                display_mode: Some(spec.display_mode),
-                target_display_id: None,
-            })
-            .await?;
-        let applied = match tokio::time::timeout(Duration::from_secs(4), rx).await {
-            Ok(Ok((_, _, _, _, adpi, _, _))) => adpi.unwrap_or(percent),
-            _ => {
-                if let Ok(mut slot) = core_sess.pending_display.lock() {
-                    *slot = None;
-                }
-                percent
-            }
-        };
+        let applied = core_sess
+            .request_display_update(
+                fastdesk_core_proto::control::ControlMessage::SetDisplay {
+                    width: spec.width,
+                    height: spec.height,
+                    fps: spec.fps,
+                    virtual_display: spec.display_mode.uses_virtual_display(),
+                    dpi_percent: Some(percent),
+                    display_mode: Some(spec.display_mode),
+                    target_display_id: None,
+                },
+                Duration::from_secs(4),
+            )
+            .await?
+            .and_then(|(_, _, _, _, adpi, _, _)| adpi)
+            .unwrap_or(percent);
         if let Ok(mut sg) = core_sess.spec.lock() {
             sg.dpi_percent = Some(applied);
         }
@@ -10480,6 +10473,8 @@ async fn set_remote_display_scale(
             "supported_percents": [100, 125, 150, 175, 200],
         }));
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    drop(_op_guard);
     sidecar_client::set_display_scale(&ip, sport, percent).await
 }
 
@@ -11087,8 +11082,15 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[derive(Serialize)]
+struct DesktopStreamTelemetry {
+    #[serde(flatten)]
+    stream: StreamTelemetry,
+    decode_queue_frames: Option<usize>,
+}
+
 #[tauri::command]
-fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
+fn get_stream_telemetry(state: State<'_, AppState>) -> DesktopStreamTelemetry {
     let (auto_switch, ws_pref_codec, ws_chroma_profile, ws_full_range, ws_fec, ws_vfr) = state
         .workspace_cfg
         .lock()
@@ -11130,6 +11132,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         active_vfr,
         nack_recovered,
         idr_count,
+        decode_queue_frames,
     ) = state
         .meta
         .lock()
@@ -11137,6 +11140,10 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         .and_then(|g| {
             g.as_ref().map(|m| {
                 let is_win = m.current_config.host_os == OsKind::Windows;
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let queue_frames = m.core.as_ref().and_then(|c| c.decode_queue_frames());
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let queue_frames: Option<usize> = None;
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) =
                     if let Some(ref c) = m.core {
@@ -11208,6 +11215,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                     spec_vfr,
                     nack_rec,
                     idr_cnt,
+                    queue_frames,
                 )
             })
         })
@@ -11227,6 +11235,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
             ws_vfr,
             0,
             0,
+            None,
         ));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let open_aux_display_ids: Vec<String> = state
@@ -11266,11 +11275,14 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                 if !eng_name.is_empty() {
                     tel.stream_engine = eng_name;
                 }
-                return tel;
+                return DesktopStreamTelemetry {
+                    stream: tel,
+                    decode_queue_frames,
+                };
             }
         }
     }
-    StreamTelemetry {
+    let stream = StreamTelemetry {
         active: false,
         host_name: String::new(),
         chroma: "HEVC 10-bit 4:4:4".into(),
@@ -11287,6 +11299,10 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         fec_group_size: ws_fec,
         vfr_enabled: ws_vfr,
         ..Default::default()
+    };
+    DesktopStreamTelemetry {
+        stream,
+        decode_queue_frames: None,
     }
 }
 

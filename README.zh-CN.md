@@ -177,14 +177,16 @@ FastDesk 优先直连。默认工作区通过 `rv.alex-liang.com` 发现设备�
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10
 ```
 
-也可不克隆仓库，直接在 VPS 上运行下载好的独立二进制：
+也可不克隆仓库，直接在 VPS 上运行下载好的独立二进制（运行本身仅占约 15–30 MB 内存；若用部署脚本在低内存机器部署且 GitHub 下载受限，可传 `--bin ./fastdesk-server-linux-x64`）：
 
 ```bash
 chmod +x fastdesk-server-linux-x64
+./fastdesk-server-linux-x64 --print-example-config > /etc/fastdesk/server.toml
+# 修改 /etc/fastdesk/server.toml 中的 public_relay_url 与 invite_codes 后启动：
 ./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
 ```
 
-在**工作区 → 自建中继服务器**导入脚本生成的 `fastdesk://relay?data=...` 链接。导入会开启中继转发并保留已有节点。要使用自建服务，请在每台桌面设备上手动选中私有节点、停用公共节点，并核对**信令发现地址**。该地址留空时仍使用公共信令服务。
+配置好 `public_relay_url` 后，服务启动时（或执行 `./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml --print-uri`）会直接打印 `fastdesk://relay?data=...` 导入链接。在**工作区 → 自建中继服务器**粘贴导入即可。导入会开启中继转发并保留已有节点。要使用自建服务，请在每台桌面设备上手动选中私有节点、停用公共节点，并核对**信令发现地址**。该地址留空时仍使用公共信令服务。
 
 ## 从源码构建
 
