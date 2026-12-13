@@ -42,14 +42,23 @@ pub struct RelayServerSettings {
     /// Enable authenticated relay payload metering and UTC-month checkpoints.
     /// Omit to retain the stock relay and in-memory rendezvous estimates.
     pub usage_ledger_path: Option<std::path::PathBuf>,
+    /// Max concurrent metered relay connections per invite code
+    #[serde(default = "default_max_conns_per_invite")]
+    pub max_conns_per_invite: usize,
     /// Max stored peer records per room namespace
     pub max_peers_per_room: usize,
     /// Max number of rooms held in memory
     pub max_rooms: usize,
 }
 
+pub const DEFAULT_MAX_CONNS_PER_INVITE: usize = 64;
+
 fn default_quic_bind() -> String {
     "0.0.0.0:7842".into()
+}
+
+fn default_max_conns_per_invite() -> usize {
+    DEFAULT_MAX_CONNS_PER_INVITE
 }
 
 impl Default for RelayServerSettings {
@@ -65,6 +74,7 @@ impl Default for RelayServerSettings {
             relay_client_max_mbps: 25,
             monthly_quota_gb: 50,
             usage_ledger_path: None,
+            max_conns_per_invite: DEFAULT_MAX_CONNS_PER_INVITE,
             max_peers_per_room: 32,
             max_rooms: 4096,
         }
@@ -160,15 +170,25 @@ impl ServerState {
             .unwrap_or(0)
     }
 
-    fn track_connection(
+    fn try_reserve_connection(
         &self,
         code: &str,
-        metrics: Arc<iroh_relay::server::Metrics>,
-    ) -> usage::ConnectionGuard {
+    ) -> Result<usage::ConnReservation, usage::ReserveError> {
         self.usage
             .as_ref()
             .expect("metered relay requires a ledger")
-            .track(code.trim(), metrics)
+            .try_reserve_conn(code.trim())
+    }
+
+    fn try_track_connection(
+        &self,
+        code: &str,
+        metrics: Arc<iroh_relay::server::Metrics>,
+    ) -> Option<usage::ConnectionGuard> {
+        self.usage
+            .as_ref()
+            .expect("metered relay requires a ledger")
+            .try_track(code.trim(), metrics)
     }
 
     pub fn record_bytes(&self, code: &str, bytes: u64) {
@@ -488,27 +508,60 @@ pub async fn start_fastdesk_server(
         .rendezvous_bind
         .parse()
         .map_err(|e| format!("invalid rendezvous_bind: {e}"))?;
+    let qad_addr_opt: Option<SocketAddr> = if settings.quic_bind.trim().is_empty() {
+        None
+    } else if settings.relay_bind.trim().ends_with(":0")
+        && settings.quic_bind.trim() == "0.0.0.0:7842"
+    {
+        Some(SocketAddr::from(([127, 0, 0, 1], 0)))
+    } else {
+        Some(
+            settings
+                .quic_bind
+                .trim()
+                .parse()
+                .map_err(|e| format!("invalid quic_bind: {e}"))?,
+        )
+    };
 
     let mut state = ServerState::new(settings.clone());
-    let writer = if let Some(path) = settings.usage_ledger_path.clone() {
-        let invites = state.invites.clone();
-        let limit = state.quota_limit_bytes();
-        let writer =
-            tokio::task::spawn_blocking(move || usage::Writer::open(&path, &invites, limit))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("open relay usage ledger: {e}"))?;
-        state.usage = Some(writer.usage());
-        Some(writer)
-    } else {
-        None
-    };
+
+    // Validate configuration and ledger path before binding or creating any `.lock` file.
+    if let Some(path) = settings.usage_ledger_path.as_deref() {
+        usage::validate_ledger_path(path).map_err(|e| format!("open relay usage ledger: {e}"))?;
+        if let Some(raw_url) = settings.public_relay_url.as_deref() {
+            let parsed: RelayUrl = raw_url
+                .parse()
+                .map_err(|e| format!("invalid relay URL {raw_url}: {e}"))?;
+            metered_transport::validate_metered_config(
+                relay_bind.ip(),
+                &parsed,
+                true,
+                state.invites.is_empty(),
+                settings.max_conns_per_invite,
+            )?;
+        } else {
+            let probe_url: RelayUrl = format!("http://{relay_bind}")
+                .parse()
+                .map_err(|e| format!("invalid relay URL http://{relay_bind}: {e}"))?;
+            metered_transport::validate_metered_config(
+                relay_bind.ip(),
+                &probe_url,
+                false,
+                state.invites.is_empty(),
+                settings.max_conns_per_invite,
+            )?;
+        }
+    } else if let Some(raw_url) = settings.public_relay_url.as_deref() {
+        let _: RelayUrl = raw_url
+            .parse()
+            .map_err(|e| format!("invalid relay URL {raw_url}: {e}"))?;
+    }
 
     let rv_listener = tokio::net::TcpListener::bind(rv_bind)
         .await
         .map_err(|e| format!("bind rendezvous {rv_bind}: {e}"))?;
     let rendezvous_addr = rv_listener.local_addr().map_err(|e| e.to_string())?;
-    let rv_router = build_rendezvous_router(state.clone());
 
     let std_relay_listener = std::net::TcpListener::bind(relay_bind)
         .map_err(|e| format!("bind relay {relay_bind}: {e}"))?;
@@ -521,11 +574,41 @@ pub async fn start_fastdesk_server(
         .parse()
         .map_err(|e| format!("invalid relay URL {relay_url_str}: {e}"))?;
 
+    let metered_paths = if settings.usage_ledger_path.is_some() {
+        Some(metered_transport::validate_metered_config(
+            relay_addr.ip(),
+            &relay_url,
+            settings.public_relay_url.is_some(),
+            state.invites.is_empty(),
+            settings.max_conns_per_invite,
+        )?)
+    } else {
+        None
+    };
+
+    let writer = if let Some(path) = settings.usage_ledger_path.clone() {
+        let invites = state.invites.clone();
+        let limit = state.quota_limit_bytes();
+        let max_conns = settings.max_conns_per_invite;
+        let writer = tokio::task::spawn_blocking(move || {
+            usage::Writer::open(&path, &invites, limit, max_conns)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("open relay usage ledger: {e}"))?;
+        state.usage = Some(writer.usage());
+        Some(writer)
+    } else {
+        None
+    };
+
+    let rv_router = build_rendezvous_router(state.clone());
+
     let mut server_cfg = IrohServerConfig::default();
-    let metered = if writer.is_some() {
+    let metered = if let Some(paths) = metered_paths {
         Some(MeteredRelay::start(
             std_relay_listener,
-            relay_url.clone(),
+            paths,
             state.clone(),
         )?)
     } else {
@@ -546,22 +629,6 @@ pub async fn start_fastdesk_server(
 
         server_cfg.relay = Some(relay_cfg);
         None
-    };
-
-    let qad_addr_opt: Option<SocketAddr> = if settings.quic_bind.trim().is_empty() {
-        None
-    } else if settings.relay_bind.trim().ends_with(":0")
-        && settings.quic_bind.trim() == "0.0.0.0:7842"
-    {
-        Some(SocketAddr::from(([127, 0, 0, 1], 0)))
-    } else {
-        Some(
-            settings
-                .quic_bind
-                .trim()
-                .parse()
-                .map_err(|e| format!("invalid quic_bind: {e}"))?,
-        )
     };
     if let Some(qad_addr) = qad_addr_opt {
         let can_bind = if qad_addr.port() == 0 {

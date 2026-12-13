@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use fastdesk_relay_server::{
     start_fastdesk_server, InviteRelayAccess, RelayServerSettings, ServerState,
@@ -18,7 +21,12 @@ use iroh_relay::{
 };
 use n0_future::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+    time::timeout,
+};
 
 const ALPHA: &str = "LOOPBACK-ALPHA";
 const BETA: &str = "LOOPBACK-BETA";
@@ -441,6 +449,49 @@ async fn exhausted_invite_stops_sending_and_cannot_reconnect() {
     .expect("over-quota sender remains connected");
     check_relay_ready(&mut peer).await;
     assert_eq!(server.state.used_bytes_for(ALPHA), limit);
+
+    // /v1/invite/verify must still report current usage alongside HTTP 403 when exhausted.
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .unwrap();
+    let verify_header = http
+        .post(format!("{}/v1/invite/verify", server.rendezvous_url))
+        .header("X-Invite-Code", ALPHA)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_header.status(), reqwest::StatusCode::FORBIDDEN);
+    let body_header: Value = verify_header.json().await.unwrap();
+    assert_eq!(body_header["valid"], false);
+    assert_eq!(body_header["quota_limit_gb"], 1);
+    assert_eq!(body_header["limit_bytes"], limit);
+    assert_eq!(body_header["used_bytes"], limit);
+
+    let verify_json = http
+        .post(format!("{}/v1/invite/verify", server.rendezvous_url))
+        .json(&json!({ "invite_code": ALPHA }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_json.status(), reqwest::StatusCode::FORBIDDEN);
+    let body_json: Value = verify_json.json().await.unwrap();
+    assert_eq!(body_json["valid"], false);
+    assert_eq!(body_json["used_bytes"], limit);
+    assert_eq!(body_json["limit_bytes"], limit);
+
+    let verify_beta = http
+        .post(format!("{}/v1/invite/verify", server.rendezvous_url))
+        .header("X-Invite-Code", BETA)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_beta.status(), reqwest::StatusCode::OK);
+    let body_beta: Value = verify_beta.json().await.unwrap();
+    assert_eq!(body_beta["valid"], true);
+    assert_eq!(body_beta["used_bytes"], 0);
+
     server.shutdown().await;
     let next = start_fastdesk_server(cfg).await.unwrap();
     assert!(!next.state.is_invite_allowed(Some(ALPHA)));
@@ -451,38 +502,248 @@ async fn exhausted_invite_stops_sending_and_cannot_reconnect() {
 #[tokio::test]
 async fn metering_requires_invites_and_a_reachable_url_and_preserves_http_probes() {
     let dir = tempfile::tempdir().unwrap();
+    let ledger_path = dir.path().join("usage.json");
+    let lock_path = ledger_path.with_added_extension("lock");
     let mut cfg = settings();
-    cfg.usage_ledger_path = Some(dir.path().join("usage.json"));
+    cfg.usage_ledger_path = Some(ledger_path.clone());
+
+    // Invalid configs must fail BEFORE creating a ledger or `.lock` file.
     let mut anonymous = cfg.clone();
     anonymous.invite_codes.clear();
     assert!(start_fastdesk_server(anonymous).await.is_err());
-    cfg.public_relay_url = Some("http://0.0.0.0:3340/".into());
-    assert!(start_fastdesk_server(cfg.clone()).await.is_err());
-    cfg.public_relay_url = Some("https://relay.example.org/desk/".into());
-    let server = start_fastdesk_server(cfg).await.unwrap();
+    assert!(!ledger_path.exists() && !lock_path.exists());
+
+    let mut wildcard = cfg.clone();
+    wildcard.public_relay_url = Some("http://0.0.0.0:3340/".into());
+    assert!(start_fastdesk_server(wildcard).await.is_err());
+    assert!(!ledger_path.exists() && !lock_path.exists());
+
+    let mut zero_conns = cfg.clone();
+    zero_conns.max_conns_per_invite = 0;
+    assert!(start_fastdesk_server(zero_conns).await.is_err());
+    assert!(!ledger_path.exists() && !lock_path.exists());
+
+    let dir_target = dir.path().join("existing-dir");
+    std::fs::create_dir(&dir_target).unwrap();
+    let mut dir_cfg = cfg.clone();
+    dir_cfg.usage_ledger_path = Some(dir_target.clone());
+    assert!(start_fastdesk_server(dir_cfg).await.is_err());
+    assert!(!dir_target.with_added_extension("lock").exists());
+
+    // Both trailing-slash and no-trailing-slash path prefixes must expose `/{prefix}/generate_204`.
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(WAIT)
         .build()
         .unwrap();
-    let base = format!("http://{}", server.relay_addr);
-    for prefix in ["", "/desk"] {
-        let url = format!(
-            "{base}{prefix}/{}",
-            iroh_relay::http::RELAY_PROBE_RELATIVE_PATH
-        );
-        let response = http.get(url).send().await.unwrap();
-        assert!(response.status().is_success());
-        assert_eq!(response.headers()["access-control-allow-origin"], "*");
+    for public_url in [
+        "https://relay.example.org/desk/",
+        "https://relay.example.org/desk",
+    ] {
+        let mut prefix_cfg = cfg.clone();
+        prefix_cfg.public_relay_url = Some(public_url.into());
+        let server = start_fastdesk_server(prefix_cfg).await.unwrap();
+        let base = format!("http://{}", server.relay_addr);
+        for probe_prefix in ["", "/desk"] {
+            if public_url.ends_with('/') || probe_prefix.is_empty() {
+                let url = format!(
+                    "{base}{probe_prefix}/{}",
+                    iroh_relay::http::RELAY_PROBE_RELATIVE_PATH
+                );
+                let response = http.get(url).send().await.unwrap();
+                assert!(response.status().is_success());
+                assert_eq!(response.headers()["access-control-allow-origin"], "*");
+            }
+            let reply = http
+                .get(format!("{base}{probe_prefix}/generate_204"))
+                .header("x-iroh-challenge", "ping.1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                reply.status(),
+                204,
+                "expected 204 for {public_url} -> {probe_prefix}/generate_204"
+            );
+            assert_eq!(reply.headers()["x-iroh-response"], "response ping.1");
+        }
+        assert_eq!(server.state.used_bytes_for(ALPHA), 0);
+        timeout(WAIT, server.shutdown()).await.unwrap();
     }
-    let reply = http
-        .get(format!("{base}/generate_204"))
-        .header("x-iroh-challenge", "ping.1")
-        .send()
+}
+
+#[tokio::test]
+async fn metered_relay_enforces_client_max_mbps_rate_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings();
+    cfg.usage_ledger_path = Some(dir.path().join("rate.json"));
+    // 1 Mbps = 125,000 bytes/sec, initial burst = 12,500 bytes, 100ms refill intervals.
+    cfg.relay_client_max_mbps = 1;
+    let server = start_fastdesk_server(cfg).await.unwrap();
+
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    let mut sender = connect(&server.relay_url, &a, Some(ALPHA)).await.unwrap();
+    let mut receiver = connect(&server.relay_url, &b, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut sender).await;
+    check_relay_ready(&mut receiver).await;
+
+    let chunk = vec![0x5Au8; 10_000];
+    let started = Instant::now();
+    for _ in 0..8 {
+        check_forwarding(&mut sender, a.public(), &mut receiver, b.public(), &chunk).await;
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(350),
+        "expected 1 Mbps cap to throttle 80 KB transfer, elapsed={elapsed:?}"
+    );
+    assert_eq!(server.state.used_bytes_for(ALPHA), 80_000);
+    timeout(WAIT, server.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn metered_relay_enforces_max_conns_per_invite_with_http_429() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings();
+    cfg.usage_ledger_path = Some(dir.path().join("conns.json"));
+    cfg.max_conns_per_invite = 2;
+    let server = start_fastdesk_server(cfg).await.unwrap();
+
+    let k1 = SecretKey::generate();
+    let k2 = SecretKey::generate();
+    let k3 = SecretKey::generate();
+    let kb = SecretKey::generate();
+    let mut c1 = connect(&server.relay_url, &k1, Some(ALPHA)).await.unwrap();
+    let mut c2 = connect(&server.relay_url, &k2, Some(ALPHA)).await.unwrap();
+    check_relay_ready(&mut c1).await;
+    check_relay_ready(&mut c2).await;
+
+    // A 3rd WebSocket upgrade request for ALPHA must be rejected with HTTP 429 before upgrading.
+    let mut raw = TcpStream::connect(server.relay_addr).await.unwrap();
+    let req = format!(
+        "GET /{} HTTP/1.1\r\n\
+         Host: {}\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Protocol: {}\r\n\
+         Authorization: Bearer {}\r\n\r\n",
+        iroh_relay::http::RELAY_RELATIVE_PATH,
+        server.relay_addr,
+        iroh_relay::http::ProtocolVersion::V3.to_str(),
+        ALPHA,
+    );
+    raw.write_all(req.as_bytes()).await.unwrap();
+    let mut resp_buf = [0u8; 256];
+    let n = timeout(WAIT, raw.read(&mut resp_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let status_line = std::str::from_utf8(&resp_buf[..n]).unwrap();
+    assert!(
+        status_line.starts_with("HTTP/1.1 429"),
+        "expected HTTP 429 Too Many Requests, got: {status_line:?}"
+    );
+    drop(raw);
+
+    // iroh client connection also fails cleanly while ALPHA is at capacity.
+    assert!(connect(&server.relay_url, &k3, Some(ALPHA)).await.is_err());
+
+    // Another invite code has an independent connection allowance.
+    let mut beta_conn = connect(&server.relay_url, &kb, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut beta_conn).await;
+
+    // Closing one ALPHA connection releases its slot so a new connection succeeds.
+    drop(c1);
+    let mut c3 = None;
+    for _ in 0..40 {
+        if let Ok(client) = connect(&server.relay_url, &k3, Some(ALPHA)).await {
+            c3 = Some(client);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut c3 = c3.expect("new ALPHA connection should succeed after a previous one closes");
+    check_relay_ready(&mut c3).await;
+    check_forwarding(
+        &mut c3,
+        k3.public(),
+        &mut beta_conn,
+        kb.public(),
+        &[0x42; 64],
+    )
+    .await;
+    assert_eq!(server.state.used_bytes_for(ALPHA), 64);
+
+    timeout(WAIT, server.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn slow_unauthenticated_http_connection_does_not_stall_shutdown_or_drop_final_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger_path = dir.path().join("slow-shutdown.json");
+    let mut cfg = settings();
+    cfg.usage_ledger_path = Some(ledger_path.clone());
+    let server = start_fastdesk_server(cfg.clone()).await.unwrap();
+
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    let mut sender = connect(&server.relay_url, &a, Some(ALPHA)).await.unwrap();
+    let mut peer = connect(&server.relay_url, &b, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut sender).await;
+    check_relay_ready(&mut peer).await;
+    check_forwarding(&mut sender, a.public(), &mut peer, b.public(), &[0x33; 257]).await;
+
+    // Hold three stalled/unauthenticated sockets open across shutdown:
+    // 1. Silent TCP connection that never sends bytes.
+    let _silent = TcpStream::connect(server.relay_addr).await.unwrap();
+    // 2. Partial HTTP request that never sends the terminating CRLFCRLF.
+    let mut partial = TcpStream::connect(server.relay_addr).await.unwrap();
+    partial
+        .write_all(b"GET /relay HTTP/1.1\r\nHost: localhost\r\n")
         .await
         .unwrap();
-    assert_eq!(reply.status(), 204);
-    assert_eq!(reply.headers()["x-iroh-response"], "response ping.1");
-    assert_eq!(server.state.used_bytes_for(ALPHA), 0);
-    timeout(WAIT, server.shutdown()).await.unwrap();
+    // 3. Complete WebSocket upgrade request that never sends the iroh relay handshake.
+    let mut stalled_ws = TcpStream::connect(server.relay_addr).await.unwrap();
+    let upgrade_req = format!(
+        "GET /{} HTTP/1.1\r\n\
+         Host: {}\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Protocol: {}\r\n\r\n",
+        iroh_relay::http::RELAY_RELATIVE_PATH,
+        server.relay_addr,
+        iroh_relay::http::ProtocolVersion::V3.to_str(),
+    );
+    stalled_ws.write_all(upgrade_req.as_bytes()).await.unwrap();
+    // Let the server accept the raw sockets before initiating shutdown.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Shutdown must complete well before the 30s HTTP handshake timeout and persist the ledger.
+    let started = Instant::now();
+    timeout(Duration::from_secs(6), server.try_shutdown())
+        .await
+        .expect("shutdown stalled on slow unauthenticated HTTP connection")
+        .expect("final usage checkpoint must succeed");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown took too long: {:?}",
+        started.elapsed()
+    );
+
+    // Keep the slow sockets alive past try_shutdown to prove shutdown did not wait for client close.
+    drop(partial);
+    drop(stalled_ws);
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();
+    let alpha_hash = blake3::hash(ALPHA.as_bytes()).to_hex().to_string();
+    assert_eq!(saved["ingress_bytes"][&alpha_hash], 257);
+
+    let restarted = start_fastdesk_server(cfg).await.unwrap();
+    assert_eq!(restarted.state.used_bytes_for(ALPHA), 257);
+    restarted.shutdown().await;
 }

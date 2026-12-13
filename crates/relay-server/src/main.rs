@@ -23,8 +23,14 @@ invite_codes = ["FD-CHANGE-ME-TOKEN"]
 # Per-client relay bandwidth cap in Mbps (0 = uncapped; direct P2P is always uncapped)
 relay_client_max_mbps = 25
 
-# Monthly relay quota per invite code in GB (0 = unlimited)
+# Monthly relay quota per invite code in GiB (0 = unlimited). By default only
+# the existing, in-memory rendezvous estimate is tracked.
 monthly_quota_gb = 50
+# Opt in to real relay ingress metering with a private, writable directory
+# and nonempty, high-entropy invite_codes. See crates/relay-server/README.md.
+# usage_ledger_path = "/var/lib/fastdesk/relay-usage.json"
+# Max concurrent metered relay connections per invite code (default: 64)
+# max_conns_per_invite = 64
 max_peers_per_room = 32
 max_rooms = 4096
 "#;
@@ -128,10 +134,15 @@ fn build_relay_import_uri(
         "region_label": settings.region_label.trim(),
     });
     let raw = serde_json::to_vec(&payload).ok()?;
-    Some(format!("fastdesk://relay?data={}", URL_SAFE_NO_PAD.encode(raw)))
+    Some(format!(
+        "fastdesk://relay?data={}",
+        URL_SAFE_NO_PAD.encode(raw)
+    ))
 }
 
-fn load_settings(config_path: &PathBuf) -> Result<(RelayServerSettings, bool), Box<dyn std::error::Error>> {
+fn load_settings(
+    config_path: &PathBuf,
+) -> Result<(RelayServerSettings, bool), Box<dyn std::error::Error>> {
     if config_path.exists() {
         let raw = fs::read_to_string(config_path)?;
         Ok((toml::from_str::<RelayServerSettings>(&raw)?, true))
@@ -196,8 +207,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         srv.rendezvous_addr,
         srv.relay_url
     );
-    match build_relay_import_uri(&settings, Some(srv.rendezvous_addr.port()), args.token.as_deref())
-    {
+    match build_relay_import_uri(
+        &settings,
+        Some(srv.rendezvous_addr.port()),
+        args.token.as_deref(),
+    ) {
         Some(uri) => {
             tracing::info!("Client import URI (Workspace -> Self-Hosted Relay): {uri}");
         }
@@ -237,9 +251,23 @@ mod tests {
             .expect("EXAMPLE_SERVER_TOML must deserialize cleanly");
         assert_eq!(cfg.relay_bind, "0.0.0.0:3340");
         assert_eq!(cfg.rendezvous_bind, "0.0.0.0:3341");
-        assert_eq!(cfg.public_relay_url.as_deref(), Some("http://203.0.113.10:3340"));
+        assert_eq!(
+            cfg.public_relay_url.as_deref(),
+            Some("http://203.0.113.10:3340")
+        );
         assert!(cfg.require_invite);
         assert_eq!(cfg.invite_codes, vec!["FD-CHANGE-ME-TOKEN"]);
+
+        let repo_example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../installers/server/fastdesk-server.toml.example");
+        let file_contents =
+            fs::read_to_string(&repo_example).expect("read installers example config");
+        assert_eq!(
+            file_contents, EXAMPLE_SERVER_TOML,
+            "installers/server/fastdesk-server.toml.example must stay consistent with --print-example-config"
+        );
+        toml::from_str::<RelayServerSettings>(&file_contents)
+            .expect("installers example config must deserialize cleanly");
     }
 
     #[test]
@@ -266,7 +294,8 @@ mod tests {
             region_label: "hk".into(),
             ..Default::default()
         };
-        let uri2 = build_relay_import_uri(&domain_cfg, Some(3341), Some("TOK-2")).expect("domain uri");
+        let uri2 =
+            build_relay_import_uri(&domain_cfg, Some(3341), Some("TOK-2")).expect("domain uri");
         let b64_2 = uri2.strip_prefix("fastdesk://relay?data=").expect("prefix");
         let val2: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(b64_2).unwrap()).unwrap();
