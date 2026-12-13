@@ -37,7 +37,12 @@ fn main() {
         .include(nanors_dir.join("deps"))
         .include(nanors_dir.join("deps/obl"));
 
-    if !is_windows {
+    if is_windows && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Moonlight's audio and input streams use <stdatomic.h> on Windows too.
+        build
+            .flag_if_supported("/std:c11")
+            .flag_if_supported("/experimental:c11atomics");
+    } else if !is_windows {
         build
             .flag_if_supported("-std=gnu11")
             .flag_if_supported("-fvisibility=hidden")

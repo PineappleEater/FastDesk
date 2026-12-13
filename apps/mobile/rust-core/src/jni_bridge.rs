@@ -19,8 +19,8 @@ use crate::sidecar::{
     terminal_poll_output, terminal_resize, terminal_send_input, upload_remote_file,
 };
 use crate::stream_engine::{
-    poll_next_frame, request_idr_frame, send_input_events, start_stream, stop_stream,
-    stream_status, StreamStartRequest,
+    core_audio_generation, poll_core_audio_packet, poll_next_frame, request_idr_frame,
+    send_input_events, start_stream, stop_stream, stream_status, StreamStartRequest,
 };
 use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
@@ -772,6 +772,34 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamNextFrame(
         }
         None => std::ptr::null_mut(),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamAudioGeneration(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jlong {
+    core_audio_generation() as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamNextAudioPacket(
+    env: JNIEnv,
+    _cls: JClass,
+    generation: jlong,
+    timeout_ms: jlong,
+) -> jni::sys::jbyteArray {
+    let timeout = std::time::Duration::from_millis(timeout_ms.clamp(0, 5000) as u64);
+    let Some(packet) = poll_core_audio_packet(generation as u64, timeout) else {
+        return std::ptr::null_mut();
+    };
+    // Audio sample rate in little-endian, followed by a complete Opus packet.
+    let mut wire = Vec::with_capacity(4 + packet.opus_payload.len());
+    wire.extend_from_slice(&packet.sample_rate.to_le_bytes());
+    wire.extend_from_slice(&packet.opus_payload);
+    env.byte_array_from_slice(&wire)
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /* =========================================================================

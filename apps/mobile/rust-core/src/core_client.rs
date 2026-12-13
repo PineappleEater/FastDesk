@@ -2095,27 +2095,6 @@ async fn establish_core_session(
         },
         last_unlock_message: None,
     };
-    {
-        let mut ds = manager()
-            .display_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *ds = display_snap;
-    }
-
-    stream_engine::set_core_connected(
-        my_gen,
-        is_hevc,
-        &codec_label,
-        hello.negotiated.width,
-        hello.negotiated.height,
-        hello.negotiated.fps,
-        &link_mode,
-        rtt_ms,
-        hello.negotiated.display_mode.as_str(),
-        &hello.active_display_id,
-    );
-
     let session_arc = Arc::new(session);
     let (input_tx, mut input_rx) = mpsc::channel::<Vec<CoreInputEvent>>(256);
 
@@ -2128,10 +2107,36 @@ async fn establish_core_session(
         closed: AtomicBool::new(false),
     });
 
-    // Replace any previous active Core handle cleanly
+    // Publish under the same lock used by stop. A late ServerHello must never
+    // displace a newer session or restore the previous display after cancellation.
     let prev = {
         let mut g = manager().active.lock().unwrap_or_else(|e| e.into_inner());
-        g.replace(Arc::clone(&handle))
+        if stream_engine::current_session_gen() == my_gen {
+            *manager().display_state.lock().unwrap_or_else(|e| e.into_inner()) = display_snap;
+            stream_engine::set_core_connected(
+                my_gen,
+                is_hevc,
+                &codec_label,
+                hello.negotiated.width,
+                hello.negotiated.height,
+                hello.negotiated.fps,
+                &link_mode,
+                rtt_ms,
+                hello.negotiated.display_mode.as_str(),
+                &hello.active_display_id,
+            );
+            Some(g.replace(Arc::clone(&handle)))
+        } else {
+            None
+        }
+    };
+    let Some(prev) = prev else {
+        session_arc.close(false).await;
+        endpoint.close().await;
+        return Err(CoreConnectError {
+            message: "session superseded".into(),
+            fallback_recommended: false,
+        });
     };
     if let Some(old) = prev {
         old.abort_pumps();
@@ -2197,13 +2202,16 @@ async fn establish_core_session(
         }
     });
 
-    // Task 2: Audio drain (keeps audio_rx non-blocking until mobile Opus playback is wired)
+    // Task 2: Forward Opus to the bounded mobile playback queue.
     let h_aud = Arc::clone(&handle);
     let t_audio = tokio::spawn(async move {
-        while audio_rx.recv().await.is_some() {
-            if h_aud.closed.load(Ordering::Relaxed) {
+        while let Some(packet) = audio_rx.recv().await {
+            if h_aud.closed.load(Ordering::Relaxed)
+                || stream_engine::current_session_gen() != my_gen
+            {
                 break;
             }
+            stream_engine::push_core_audio_packet(my_gen, packet);
         }
     });
 
@@ -2328,7 +2336,7 @@ async fn establish_core_session(
     let h_in = Arc::clone(&handle);
     let t_input = tokio::spawn(async move {
         while let Some(batch) = input_rx.recv().await {
-            if h_in.closed.load(Ordering::Relaxed) {
+            if h_in.closed.load(Ordering::Relaxed) || stream_engine::current_session_gen() != my_gen {
                 break;
             }
             if sess_in.send_input_batch(&batch).await.is_err() {
@@ -2367,11 +2375,15 @@ async fn establish_core_session(
     });
 
     if let Ok(mut g) = handle.pump_tasks.lock() {
-        g.push(t_video);
-        g.push(t_audio);
-        g.push(t_control);
-        g.push(t_input);
-        g.push(t_ping);
+        let tasks = [t_video, t_audio, t_control, t_input, t_ping];
+        if handle.closed.load(Ordering::SeqCst) {
+            // stop may have drained this list while the tasks were being spawned.
+            for task in tasks {
+                task.abort();
+            }
+        } else {
+            g.extend(tasks);
+        }
     }
 
     Ok(CoreConnectResult {
@@ -2401,7 +2413,6 @@ async fn establish_core_session(
 /// If `req.fallback_moonlight` is provided and the remote peer rejects `fastdesk-core/1`,
 /// seamlessly falls back to Apollo/Moonlight under the same `session_gen`.
 pub fn start_core_stream(req: CoreStreamStartRequest) -> u64 {
-    stop_core_session_internal(false);
     let spec = req.to_stream_spec();
     let codec_label = spec.codec_label();
     let is_hevc = spec.codec == VideoCodec::Hevc;
@@ -2438,7 +2449,6 @@ pub fn start_core_stream(req: CoreStreamStartRequest) -> u64 {
 /// Connect to a remote peer over `fastdesk-core/1` and wait for `ServerHello` before returning.
 /// On failure, returns `CoreConnectError` indicating whether Apollo/Moonlight fallback is recommended.
 pub async fn connect_core(req: CoreStreamStartRequest) -> Result<CoreConnectResult, CoreConnectError> {
-    stop_core_session_internal(false);
     let spec = req.to_stream_spec();
     let codec_label = spec.codec_label();
     let is_hevc = spec.codec == VideoCodec::Hevc;

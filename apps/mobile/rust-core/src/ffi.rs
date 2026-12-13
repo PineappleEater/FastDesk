@@ -18,8 +18,9 @@ use crate::sidecar::{
     upload_remote_file,
 };
 use crate::stream_engine::{
-    poll_next_frame, register_video_callback, request_idr_frame, send_input_events, start_stream,
-    stop_stream, stream_status, FdVideoFrameCallback, StreamStartRequest,
+    core_audio_generation, poll_core_audio_packet, poll_next_frame, register_video_callback,
+    request_idr_frame, send_input_events, start_stream, stop_stream, stream_status,
+    FdVideoFrameCallback, StreamStartRequest,
 };
 use crate::touch::{
     shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
@@ -1033,6 +1034,35 @@ pub extern "C" fn fastdesk_mobile_stream_poll_frame(timeout_ms: u64) -> FdByteBu
 /* =========================================================================
  * v0.3.0: Native FastDesk Core (`fastdesk-core/1`) Streaming & Live Controls
  * ========================================================================= */
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_audio_generation() -> u64 {
+    core_audio_generation()
+}
+
+/// # Safety
+/// `dst` must point to `capacity` writable bytes owned by the caller for this call.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_core_audio_poll(
+    generation: u64,
+    timeout_ms: u64,
+    dst: *mut u8,
+    capacity: usize,
+) -> usize {
+    if generation == 0 || dst.is_null() || capacity == 0 {
+        return 0;
+    }
+    let timeout = std::time::Duration::from_millis(timeout_ms.min(100));
+    let Some(packet) = poll_core_audio_packet(generation, timeout) else {
+        return 0;
+    };
+    if packet.sample_rate != 48_000 || packet.opus_payload.len() > capacity {
+        return 0;
+    }
+    let payload = packet.opus_payload;
+    unsafe { std::ptr::copy_nonoverlapping(payload.as_ptr(), dst, payload.len()) };
+    payload.len()
+}
 
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_core_start_stream(request_json: *const c_char) -> *mut c_char {

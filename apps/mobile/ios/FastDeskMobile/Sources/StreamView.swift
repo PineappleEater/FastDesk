@@ -937,7 +937,7 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
 
     // MARK: Hardware Keyboard Interception Inside Active IME TextField
 
-    private func releaseInterceptedKeys() {
+    func releaseInterceptedKeys() {
         guard !interceptedKeys.isEmpty else { return }
         var events: [DecodedInputEvent] = []
         let nonMods = interceptedKeys.values.filter { $0.modifierBit == 0 }
@@ -1173,6 +1173,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     var swapCmdCtrlOnWindows: Bool
     var allowHardwareFocus: Bool
     var focusTriggerToken: Int
+    var onViewCreated: (RemoteKeyboardHostView) -> Void
 
     var onCommittedText: (String) -> Void
     var onSoftKey: (_ vk: Int16, _ extended: Bool) -> Void
@@ -1181,6 +1182,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     func makeUIView(context: Context) -> RemoteKeyboardHostView {
         let host = RemoteKeyboardHostView(isMacHost: isMacHost)
         wireCallbacks(host)
+        onViewCreated(host)
         return host
     }
 
@@ -1216,8 +1218,9 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
         host.textField.onSoftReturn = {
             onSoftKey(0x0D, false)
         }
-        host.textField.onDidResign = {
+        host.textField.onDidResign = { [weak host] in
             DispatchQueue.main.async {
+                guard let host, host.window != nil else { return }
                 if isSystemKeyboardActive {
                     isSystemKeyboardActive = false
                 }
@@ -1229,9 +1232,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
             onSoftKey(vk, extended)
         }
         host.accessoryBar.onStickyStatesChanged = { next in
-            DispatchQueue.main.async {
-                stickyModifiers = next
-            }
+            stickyModifiers = next
         }
         host.accessoryBar.onDismissKeyboard = {
             DispatchQueue.main.async {
@@ -1241,8 +1242,101 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     }
 }
 
+// MARK: - Stream window keyboard and input lifecycle
+
+private struct DockedKeyboardInsetReader: UIViewRepresentable {
+    var onInsetChanged: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> KeyboardInsetView {
+        KeyboardInsetView(frame: .zero)
+    }
+
+    func updateUIView(_ uiView: KeyboardInsetView, context: Context) {
+        uiView.onInsetChanged = onInsetChanged
+    }
+
+    final class KeyboardInsetView: UIView {
+        var onInsetChanged: ((CGFloat) -> Void)?
+        private var lastInset: CGFloat = -1
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            keyboardLayoutGuide.followsUndockedKeyboard = false
+            let available = LayoutObserver()
+            available.translatesAutoresizingMaskIntoConstraints = false
+            available.onLayout = { [weak self] in self?.publishInset() }
+            addSubview(available)
+            NSLayoutConstraint.activate([
+                available.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+                available.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+                available.leadingAnchor.constraint(equalTo: leadingAnchor),
+                available.trailingAnchor.constraint(equalTo: trailingAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            publishInset()
+        }
+
+        private func publishInset() {
+            guard window != nil else { return }
+            let safeFrame = safeAreaLayoutGuide.layoutFrame
+            let keyboardFrame = keyboardLayoutGuide.layoutFrame
+            guard keyboardFrame.width > 0 else { return }
+            let inset = min(safeFrame.height, max(0, safeFrame.maxY - keyboardFrame.minY))
+            guard inset != lastInset else { return }
+            lastInset = inset
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.lastInset == inset else { return }
+                self.onInsetChanged?(inset)
+            }
+        }
+    }
+
+    private final class LayoutObserver: UIView {
+        var onLayout: (() -> Void)?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?()
+        }
+    }
+}
+
+@MainActor
+private final class StreamInputSession {
+    weak var keyboard: RemoteKeyboardHostView?
+    weak var canvas: VideoCanvasUIView?
+    var acceptsInput = false
+
+    private let queue = DispatchQueue(label: "com.fastdesk.mobile.stream-input", qos: .userInteractive)
+
+    func send(_ events: [DecodedInputEvent]) {
+        guard acceptsInput else { return }
+        let encoded = events.compactMap(RustCoreBridge.encodeCEvent)
+        guard !encoded.isEmpty else { return }
+        queue.async {
+            encoded.withUnsafeBufferPointer { events in
+                _ = fastdesk_mobile_stream_send_input(events.baseAddress, events.count)
+            }
+        }
+    }
+
+    func suspend() {
+        acceptsInput = false
+        // Deliver any queued releases to the old backend before stopping it.
+        queue.sync {}
+    }
+}
+
 // MARK: - Main Remote Desktop StreamView
 
+@MainActor
 struct StreamView: View {
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
@@ -1255,8 +1349,9 @@ struct StreamView: View {
     @State private var currentZoom: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
     @State private var systemKeyboardActive: Bool = false
-    @State private var keyboardHeight: CGFloat = 0
+    @State private var dockedKeyboardInset: CGFloat = 0
     @State private var focusTriggerToken: Int = 0
+    @State private var inputSession = StreamInputSession()
 
     @State private var stickyModifiers = StickyModifierStates()
     @State private var heldMouseStickyMask: UInt8 = 0
@@ -1274,15 +1369,32 @@ struct StreamView: View {
     @State private var showTerminal: Bool = false
     @State private var showFiles: Bool = false
     @State private var showClipboard: Bool = false
+    @State private var showGestureGuide: Bool = false
     @State private var toastMessage: String?
 
     @State private var streamStatus: StreamStatusModel?
     @State private var streamRetryToken: Int = 0
+    @State private var streamRequested = true
+    @State private var ownsStream = false
+    @State private var audioGeneration: UInt64?
+    @State private var isLeaving = false
+    @State private var reconnectAttempt: Int?
+    @State private var streamStartError: String?
+
+    private static let reconnectDelays: [UInt64] = [1, 2, 4]
 
     private let orbSize: CGFloat = 44
 
     private var anyModalSheetPresented: Bool {
-        showControlCenter || showTerminal || showFiles || showClipboard
+        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide
+    }
+
+    private var streamHasVideo: Bool {
+        streamStatus?.connected == true && (streamStatus?.frames_received ?? 0) > 0
+    }
+
+    private var streamEnded: Bool {
+        streamStartError != nil || streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
     }
 
     private var activeLinkMode: String {
@@ -1315,8 +1427,6 @@ struct StreamView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
             RemoteNativeKeyboardBridge(
                 isSystemKeyboardActive: $systemKeyboardActive,
@@ -1324,8 +1434,9 @@ struct StreamView: View {
                 isMacHost: peer.isMacOS,
                 capsLockAsEsc: options.capsLockAsEsc,
                 swapCmdCtrlOnWindows: options.swapCmdCtrlOnWindows,
-                allowHardwareFocus: !anyModalSheetPresented,
+                allowHardwareFocus: streamHasVideo && !anyModalSheetPresented,
                 focusTriggerToken: focusTriggerToken,
+                onViewCreated: { inputSession.keyboard = $0 },
                 onCommittedText: { text in
                     handleCommittedNativeText(text)
                 },
@@ -1333,13 +1444,12 @@ struct StreamView: View {
                     sendSoftKey(vk: vk, extended: extended)
                 },
                 onHardwareEvents: { events in
-                    RustCoreBridge.sendStreamInput(events)
+                    inputSession.send(events)
                 }
             )
             .frame(width: 1, height: 1)
             .opacity(0.01)
 
-            // Full-bleed video stream + indirect pointer + direct/trackpad touch + 3-finger tap
             MetalVideoCanvas(
                 touchMode: options.touchMode,
                 streamSize: CGSize(
@@ -1348,7 +1458,6 @@ struct StreamView: View {
                 ),
                 dragLock: options.dragLock,
                 resetZoomToken: resetZoomToken,
-                keyboardHeight: systemKeyboardActive ? keyboardHeight : 0,
                 onInputEvents: { events in
                     handleCanvasInputEvents(events)
                 },
@@ -1360,11 +1469,12 @@ struct StreamView: View {
                 },
                 dismissOverlayMenuIfOpen: {
                     collapseFloatingMenuIfOpen()
-                }
+                },
+                onViewCreated: { inputSession.canvas = $0 }
             )
-            .ignoresSafeArea()
+            .allowsHitTesting(streamHasVideo)
 
-            if (streamStatus?.frames_received ?? 0) == 0 {
+            if !streamHasVideo || reconnectAttempt != nil || streamEnded {
                 streamLoadingOverlay
             }
 
@@ -1433,26 +1543,35 @@ struct StreamView: View {
             // UU-style draggable edge-snapping floating orb + expandable frosted quick bar
             floatingOrbOverlay
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, dockedKeyboardInset)
+        .background {
+            DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
+                .allowsHitTesting(false)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .ignoresSafeArea(.keyboard)
         .statusBarHidden(!options.showTopHUD)
         .onAppear {
             scheduleOrbIdleDim()
         }
         .task(id: streamRetryToken) {
-            startLiveStream()
-        }
-        .task {
-            while !Task.isCancelled {
-                streamStatus = RustCoreBridge.streamStatus()
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
+            await runStream(retryToken: streamRetryToken)
         }
         .onDisappear {
             orbIdleTask?.cancel()
             orbIdleTask = nil
-            RustCoreBridge.stopStream()
+            streamRequested = false
+            stopLiveStream()
+            if !isLeaving {
+                streamStatus = nil
+                reconnectAttempt = nil
+                streamStartError = streamStartError ?? "视频流已停止"
+            }
         }
         .onChange(of: anyModalSheetPresented) { presented in
             if presented {
+                releaseInputState()
                 systemKeyboardActive = false
                 collapseFloatingMenuIfOpen()
             } else {
@@ -1460,15 +1579,19 @@ struct StreamView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
+            updateStreamAudioMute()
             if phase == .active {
                 focusTriggerToken &+= 1
+            } else {
+                releaseInputState()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notif in
-            updateKeyboardHeight(from: notif)
+        .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
+        .onChange(of: systemKeyboardActive) { active in
+            if !active { releaseInputState() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardHeight = 0
+        .onChange(of: options.touchMode) { _ in
+            releaseInputState()
         }
         .sheet(isPresented: $showControlCenter) {
             ControlCenterSheet(
@@ -1480,13 +1603,11 @@ struct StreamView: View {
                 sidecarBaseURL: tunnel.sidecarBaseURL,
                 trustToken: config.trustToken,
                 options: $options,
-                onDisconnect: onDisconnect,
+                onDisconnect: disconnect,
                 onSendShortcut: { name in
                     sendShortcut(name, label: name.uppercased())
                 },
-                onRequestStreamRestart: {
-                    streamRetryToken += 1
-                }
+                onRequestStreamRestart: retryManually
             )
         }
         .sheet(isPresented: $showTerminal) {
@@ -1511,27 +1632,28 @@ struct StreamView: View {
                 trustToken: config.trustToken
             )
         }
+        .sheet(isPresented: $showGestureGuide) {
+            gestureGuide
+        }
     }
 
     // MARK: - UU-Style Edge-Snapping Floating Ball & Quick Bar
 
     private var floatingOrbOverlay: some View {
         GeometryReader { geo in
-            let safeTop = max(geo.safeAreaInsets.top, 10) + 28
-            let activeKb = systemKeyboardActive ? keyboardHeight : 0
-            let safeBottom = max(safeTop + 40, geo.size.height - max(geo.safeAreaInsets.bottom, 12) - activeKb - 28)
-            let edgeInset: CGFloat = 10
-            let leftSafe = max(geo.safeAreaInsets.leading, 0) + edgeInset
-            let rightSafe = geo.size.width - max(geo.safeAreaInsets.trailing, 0) - edgeInset
-            let minX = leftSafe + orbSize * 0.5
-            let maxX = rightSafe - orbSize * 0.5
+            let safeTop = min(28, geo.size.height * 0.5)
+            let safeBottom = geo.size.height - safeTop
+            let leftSafe = min(10, geo.size.width * 0.5)
+            let rightSafe = geo.size.width - leftSafe
+            let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
+            let maxX = geo.size.width - minX
 
             let baseX = orbEdgeRight ? maxX : minX
             let baseY = min(max(safeTop + (safeBottom - safeTop) * orbYRatio, safeTop), safeBottom)
             let liveX = min(max(baseX + orbDragOffset.width, minX), maxX)
             let liveY = min(max(baseY + orbDragOffset.height, safeTop), safeBottom)
-            let maxMenuWidth = max(180, rightSafe - leftSafe - orbSize - 10)
-            let barWidth = min(maxMenuWidth, estimatedQuickBarWidth)
+            let maxMenuWidth = max(1, rightSafe - leftSafe - orbSize - 10)
+            let barWidth = min(maxMenuWidth, 208)
             let rawMenuX = orbEdgeRight
                 ? (liveX - orbSize * 0.5 - 8 - barWidth * 0.5)
                 : (liveX + orbSize * 0.5 + 8 + barWidth * 0.5)
@@ -1584,13 +1706,6 @@ struct StreamView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private var estimatedQuickBarWidth: CGFloat {
-        var count: CGFloat = 8 // 键盘, 触控/指针, 终端, 文件, 剪贴板, 控制, 顶栏, 断开
-        if options.touchMode == .trackpadRelative { count += 1 }
-        if peer.isWindows { count += 1 }
-        return count * 42 + max(0, count - 1) * 4 + 16
     }
 
     private var floatingOrbButton: some View {
@@ -1672,60 +1787,10 @@ struct StreamView: View {
                     }
                 }
 
-                if options.touchMode == .trackpadRelative {
-                    quickBarItem(
-                        icon: options.dragLock ? "hand.tap.fill" : "hand.tap",
-                        label: "拖拽",
-                        highlighted: options.dragLock
-                    ) {
-                        options.dragLock.toggle()
-                        flash(options.dragLock ? "拖拽锁定已开启" : "拖拽锁定已关闭")
-                    }
-                }
+                quickBarMore
 
-                quickBarItem(
-                    icon: "terminal",
-                    label: "终端",
-                    tint: Color.green.opacity(0.32)
-                ) {
-                    collapseFloatingMenuIfOpen()
-                    showTerminal = true
-                }
-
-                if peer.isWindows {
-                    quickBarItem(
-                        icon: options.privacyScreen ? "eye.slash.fill" : "eye.slash",
-                        label: "防窥",
-                        highlighted: options.privacyScreen
-                    ) {
-                        togglePrivacyFromQuickBar()
-                    }
-                }
-
-                quickBarItem(icon: "folder", label: "文件") {
-                    collapseFloatingMenuIfOpen()
-                    showFiles = true
-                }
-
-                quickBarItem(icon: "doc.on.clipboard", label: "剪贴板") {
-                    collapseFloatingMenuIfOpen()
-                    showClipboard = true
-                }
-
-                quickBarItem(icon: "slider.horizontal.3", label: "控制") {
-                    collapseFloatingMenuIfOpen()
-                    showControlCenter = true
-                }
-
-                quickBarItem(
-                    icon: "rectangle.topthird.inset.filled",
-                    label: "顶栏",
-                    highlighted: options.showTopHUD
-                ) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        options.showTopHUD.toggle()
-                    }
-                }
+                Divider()
+                    .frame(height: 26)
 
                 quickBarItem(
                     icon: "power",
@@ -1733,8 +1798,7 @@ struct StreamView: View {
                     tint: Color.red.opacity(0.32),
                     foreground: Color(red: 1.0, green: 0.45, blue: 0.42)
                 ) {
-                    collapseFloatingMenuIfOpen()
-                    onDisconnect()
+                    disconnect()
                 }
             }
             .padding(.horizontal, 8)
@@ -1757,6 +1821,63 @@ struct StreamView: View {
         .shadow(color: .black.opacity(0.38), radius: 18, y: 6)
     }
 
+    private var quickBarMore: some View {
+        Menu {
+            Section {
+                if options.touchMode == .trackpadRelative {
+                    Toggle(isOn: $options.dragLock) {
+                        Label("拖拽锁定", systemImage: "hand.tap")
+                    }
+                    .disabled(!streamHasVideo)
+                }
+                if peer.isWindows {
+                    Button(action: togglePrivacyFromQuickBar) {
+                        Label(options.privacyScreen ? "关闭防窥屏" : "开启防窥屏", systemImage: "eye.slash")
+                    }
+                }
+                Toggle(isOn: $options.showTopHUD) {
+                    Label("显示顶栏", systemImage: "rectangle.topthird.inset.filled")
+                }
+            }
+
+            Section {
+                Button { showTerminal = true } label: { Label("终端", systemImage: "terminal") }
+                Button { showFiles = true } label: { Label("文件", systemImage: "folder") }
+                Button { showClipboard = true } label: { Label("剪贴板", systemImage: "doc.on.clipboard") }
+                Button { showControlCenter = true } label: { Label("控制中心", systemImage: "slider.horizontal.3") }
+                Button { showGestureGuide = true } label: { Label("手势指南", systemImage: "hand.draw") }
+            }
+        } label: {
+            quickBarLabel(icon: "ellipsis", label: "更多")
+                .foregroundColor(.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var gestureGuide: some View {
+        NavigationStack {
+            List {
+                Section("直接触控") {
+                    Text("轻点直接点击远端对应位置，单指滑动拖拽。")
+                }
+                Section("指针模式") {
+                    Text("单指滑动移动指针，轻点执行左键，双击后按住滑动可拖拽。")
+                }
+                Section("通用手势") {
+                    Text("长按或双指轻点执行右键。")
+                    Text("双指滑动滚动，捏合缩放。")
+                    Text("三指轻点显示或隐藏键盘。")
+                }
+            }
+            .navigationTitle("手势指南")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showGestureGuide = false }
+                }
+            }
+        }
+    }
+
     private func quickBarItem(
         icon: String,
         label: String,
@@ -1769,23 +1890,27 @@ struct StreamView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .foregroundColor(foreground)
-            .frame(width: 42, height: 40)
-            .background(
-                highlighted
-                    ? Color.accentColor.opacity(0.88)
-                    : (tint ?? Color.white.opacity(0.10)),
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-            )
+            quickBarLabel(icon: icon, label: label)
+                .foregroundColor(foreground)
+                .background(
+                    highlighted
+                        ? Color.accentColor.opacity(0.88)
+                        : (tint ?? Color.white.opacity(0.10)),
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                )
         }
         .buttonStyle(.plain)
+    }
+
+    private func quickBarLabel(icon: String, label: String) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .frame(width: 42, height: 40)
     }
 
     private func wakeOrb() {
@@ -1822,7 +1947,7 @@ struct StreamView: View {
     private var topOverlayBar: some View {
         HStack(spacing: 8) {
             Button {
-                onDisconnect()
+                disconnect()
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
@@ -1952,18 +2077,29 @@ struct StreamView: View {
 
     private var streamLoadingOverlay: some View {
         VStack(spacing: 12) {
-            if streamStatus?.stage == "error" {
+            if let reconnectAttempt {
+                ProgressView().tint(.white)
+                Text("正在重新连接（\(reconnectAttempt)/\(Self.reconnectDelays.count)）")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white)
+                HStack(spacing: 12) {
+                    Button("立即重试", action: retryManually)
+                        .buttonStyle(.borderedProminent)
+                    Button("取消重连", action: cancelReconnect)
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                }
+                .controlSize(.small)
+            } else if streamEnded {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.title2)
                     .foregroundColor(.orange)
-                Text(streamStatus?.status_text ?? "视频流连接失败")
+                Text(streamStartError ?? streamStatus?.status_text ?? "视频流连接失败")
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
-                    Button("重试连接") {
-                        streamRetryToken += 1
-                    }
+                    Button("重试连接", action: retryManually)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
@@ -1974,9 +2110,7 @@ struct StreamView: View {
                     .tint(.green)
                     .controlSize(.small)
 
-                    Button("返回") {
-                        onDisconnect()
-                    }
+                    Button("返回", action: disconnect)
                     .buttonStyle(.bordered)
                     .tint(.white)
                     .controlSize(.small)
@@ -2005,30 +2139,25 @@ struct StreamView: View {
     // MARK: - Native Keyboard Input Routing & Sticky Modifier Handling
 
     private func toggleNativeKeyboard() {
+        guard streamHasVideo else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             systemKeyboardActive.toggle()
         }
-        if !systemKeyboardActive {
-            stickyModifiers.clearAll()
-        }
     }
 
-    private func updateKeyboardHeight(from notification: Notification) {
-        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
-            return
-        }
-        let screenBounds = UIScreen.main.bounds
-        // Ignore iPad floating/undocked mini keyboards that don't span the bottom edge
-        if endFrame.width < screenBounds.width * 0.75 && endFrame.maxY < screenBounds.height - 20 {
-            keyboardHeight = 0
-            return
-        }
-        let overlap = max(0, screenBounds.height - endFrame.minY)
-        keyboardHeight = overlap
+    private func releaseInputState() {
+        inputSession.canvas?.releaseInput()
+        inputSession.keyboard?.hardwareCatcher.releaseAllHeldKeys()
+        inputSession.keyboard?.textField.releaseInterceptedKeys()
+        inputSession.send(HardwareKeyMapper.modifierUpEvents(for: heldMouseStickyMask))
+        heldMouseStickyMask = 0
+        stickyModifiers.clearAll()
+        inputSession.keyboard?.accessoryBar.syncStickyStates(stickyModifiers)
+        options.dragLock = false
     }
 
     private func handleCommittedNativeText(_ text: String) {
-        guard !text.isEmpty else { return }
+        guard inputSession.acceptsInput, !text.isEmpty else { return }
         let stickyMask = stickyModifiers.activeMask
         let hasNonASCII = text.unicodeScalars.contains { !$0.isASCII }
 
@@ -2055,7 +2184,7 @@ struct StreamView: View {
             events.append(contentsOf: HardwareKeyMapper.wrapKeyPress(vk: vk, extended: false, modifiers: combined))
         }
         if !events.isEmpty {
-            RustCoreBridge.sendStreamInput(events)
+            inputSession.send(events)
         }
         if stickyMask != 0 {
             _ = stickyModifiers.consumeOneShots()
@@ -2063,9 +2192,10 @@ struct StreamView: View {
     }
 
     private func sendSoftKey(vk: Int16, extended: Bool) {
+        guard inputSession.acceptsInput else { return }
         let stickyMask = stickyModifiers.activeMask
         let events = HardwareKeyMapper.wrapKeyPress(vk: vk, extended: extended, modifiers: stickyMask)
-        RustCoreBridge.sendStreamInput(events)
+        inputSession.send(events)
         if stickyMask != 0 {
             _ = stickyModifiers.consumeOneShots()
         }
@@ -2084,9 +2214,10 @@ struct StreamView: View {
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
+        guard inputSession.acceptsInput else { return }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
-            RustCoreBridge.sendStreamInput(events)
+            inputSession.send(events)
             return
         }
 
@@ -2118,16 +2249,147 @@ struct StreamView: View {
             }
         }
 
-        RustCoreBridge.sendStreamInput(output)
+        inputSession.send(output)
         if consumedClick {
             _ = stickyModifiers.consumeOneShots()
         }
     }
 
-    // MARK: - Native FastDesk Core Stream Launch (with automatic Apollo fallback)
+    // MARK: - Stream launch and recovery
 
-    private func startLiveStream() {
-        let fallbackMoonlight = StreamStartRequestModel(
+    private func retryManually() {
+        guard !isLeaving else { return }
+        stopLiveStream()
+        streamStatus = nil
+        reconnectAttempt = nil
+        streamStartError = nil
+        streamRequested = true
+        streamRetryToken &+= 1
+    }
+
+    private func cancelReconnect() {
+        streamRequested = false
+        streamRetryToken &+= 1
+        stopLiveStream()
+        reconnectAttempt = nil
+        streamStartError = "已取消自动重连"
+    }
+
+    private func disconnect() {
+        guard !isLeaving else { return }
+        isLeaving = true
+        streamRequested = false
+        streamRetryToken &+= 1
+        stopLiveStream()
+        collapseFloatingMenuIfOpen()
+        onDisconnect()
+    }
+
+    private func stopLiveStream() {
+        syncStreamAudio(active: false)
+        releaseInputState()
+        inputSession.suspend()
+        systemKeyboardActive = false
+        if ownsStream {
+            RustCoreBridge.stopStream()
+            ownsStream = false
+        }
+    }
+
+    private var streamAudioMuted: Bool {
+        options.localAudioMuted || scenePhase == .background
+    }
+
+    private func updateStreamAudioMute() {
+        if let generation = audioGeneration {
+            StreamAudioPlayer.shared.setMuted(streamAudioMuted, generation: generation)
+        }
+    }
+
+    private func syncStreamAudio(active: Bool) {
+        let next = active ? RustCoreBridge.coreAudioGeneration() : 0
+        guard next != (audioGeneration ?? 0) else { return }
+        if let previous = audioGeneration {
+            StreamAudioPlayer.shared.stop(generation: previous)
+        }
+        audioGeneration = next == 0 ? nil : next
+        if next != 0 {
+            StreamAudioPlayer.shared.start(generation: next, muted: streamAudioMuted)
+        }
+    }
+
+    private func runStream(retryToken: Int) async {
+        func canContinue() -> Bool {
+            !Task.isCancelled && streamRequested && !isLeaving && streamRetryToken == retryToken
+        }
+
+        guard canContinue() else { return }
+        let clock = ContinuousClock()
+        var healthySince: ContinuousClock.Instant?
+        var sawCoreVideo = false
+        var attempts = 0
+        var launchFailed = !startLiveStream(automatic: false)
+
+        while canContinue() {
+            let status = launchFailed ? nil : RustCoreBridge.streamStatus()
+            if let status { streamStatus = status }
+            let terminal = launchFailed || status?.stage == "error" || status?.stage == "stopped"
+            let hasFrames = (status?.frames_received ?? 0) > 0
+            let isCore = status?.isCoreEngine == true
+            let healthy = !terminal && status?.connected == true && hasFrames
+            syncStreamAudio(active: healthy)
+            // Core resets its frame count at launch and retains it on disconnect.
+            // This also detects a connection that delivered frames between two polls.
+            if isCore && hasFrames { sawCoreVideo = true }
+            if healthy {
+                if !inputSession.acceptsInput {
+                    releaseInputState()
+                    inputSession.acceptsInput = true
+                }
+                reconnectAttempt = nil
+            }
+            if healthy && isCore {
+                if let since = healthySince {
+                    if since.duration(to: clock.now) >= .seconds(5) { attempts = 0 }
+                } else {
+                    healthySince = clock.now
+                }
+            } else {
+                healthySince = nil
+            }
+
+            if terminal {
+                stopLiveStream()
+                guard sawCoreVideo, launchFailed || isCore,
+                      attempts < Self.reconnectDelays.count else {
+                    reconnectAttempt = nil
+                    return
+                }
+
+                let delay = Self.reconnectDelays[attempts]
+                attempts += 1
+                reconnectAttempt = attempts
+                do {
+                    try await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                } catch {
+                    return
+                }
+                guard canContinue() else { return }
+                streamStartError = nil
+                streamStatus = nil
+                launchFailed = !startLiveStream(automatic: true)
+            } else {
+                do {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private func startLiveStream(automatic: Bool) -> Bool {
+        let fallbackMoonlight = automatic ? nil : StreamStartRequestModel(
             host_ip: "127.0.0.1",
             media_http_port: tunnel.local_media_http_port,
             media_https_port: tunnel.local_media_https_port,
@@ -2153,7 +2415,7 @@ struct StreamView: View {
         }()
 
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedUnlockPw = peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
+        let savedUnlockPw = !automatic && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
         let coreReq = CoreStreamStartRequestModel(
             passphrase: config.passphrase,
@@ -2186,11 +2448,20 @@ struct StreamView: View {
 
         do {
             _ = try RustCoreBridge.coreStartStream(coreReq)
+            ownsStream = true
+            return true
         } catch {
+            guard let fallbackMoonlight else {
+                streamStartError = "重新连接失败: \(error.localizedDescription)"
+                return false
+            }
             do {
                 _ = try RustCoreBridge.startStream(fallbackMoonlight)
+                ownsStream = true
+                return true
             } catch {
-                flash("启动串流失败: \(error.localizedDescription)")
+                streamStartError = "启动串流失败: \(error.localizedDescription)"
+                return false
             }
         }
     }
@@ -2249,7 +2520,7 @@ struct StreamView: View {
 
     private func sendShortcut(_ name: String, label: String) {
         let evs = RustCoreBridge.shortcutEvents(name: name)
-        RustCoreBridge.sendStreamInput(evs)
+        inputSession.send(evs)
         flash("已发送 \(label)")
     }
 

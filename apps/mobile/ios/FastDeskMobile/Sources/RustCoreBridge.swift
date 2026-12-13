@@ -567,6 +567,14 @@ enum RustCoreBridge {
 
     // MARK: - v0.3.0 Native FastDesk Core (fastdesk-core/1) Streaming & Controls
 
+    static func coreAudioGeneration() -> UInt64 {
+        fastdesk_mobile_core_audio_generation()
+    }
+
+    static func pollCoreAudio(generation: UInt64, into buffer: UnsafeMutableBufferPointer<UInt8>) -> Int {
+        fastdesk_mobile_core_audio_poll(generation, 0, buffer.baseAddress, buffer.count)
+    }
+
     @discardableResult
     static func coreStartStream(_ request: CoreStreamStartRequestModel) throws -> UInt64 {
         let data = try JSONEncoder().encode(request)

@@ -344,6 +344,19 @@ FdByteBuffer fastdesk_mobile_stream_poll_frame(uint64_t timeout_ms);
  * Returns JSON: {"ok":true,"session_gen":N}. */
 char *fastdesk_mobile_core_start_stream(const char *request_json);
 
+/* Returns the generation of the native audio queue, or zero if inactive. */
+uint64_t fastdesk_mobile_core_audio_generation(void);
+
+/* Copies one complete 48 kHz stereo Opus packet into a caller-owned buffer.
+ * Returns its byte count, or zero if unavailable, stale, or too large for dst.
+ * timeout_ms is capped at 100. Pass zero to poll without waiting. */
+size_t fastdesk_mobile_core_audio_poll(
+    uint64_t generation,
+    uint64_t timeout_ms,
+    uint8_t *dst,
+    size_t capacity
+);
+
 /* Connects over fastdesk-core/1 and awaits ServerHello before returning.
  * On success: {"ok":true,"session_gen":N,"session_id":...,"host_name":...,"codec":...,
  *              "width":...,"height":...,"fps":...,"link_mode":...,"rtt_ms":...,

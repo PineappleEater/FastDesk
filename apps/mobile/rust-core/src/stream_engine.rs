@@ -5,6 +5,10 @@
 //! - iOS (`AVSampleBufferDisplayLayer`): `WIRE_HVCC_AVCC = 0` via push C callback (or poll)
 //! - Android (`MediaCodec`): `WIRE_ANNEX_B = 1` via bounded binary condvar frame queue
 
+use crate::audio_stream::{
+    is_moonlight_stereo_opus, AudioQueue, AudioState, MAX_MOONLIGHT_OPUS_BYTES,
+};
+use crate::core_client::AudioPacket;
 use crate::ml_client::{
     ensure_paired_via_sidecar, launch_desktop_session, rewrite_rtsp_url_for_loopback,
     MobileClientIdentity,
@@ -74,6 +78,7 @@ struct FdMobMlParams {
     chroma444: u8,
     rikey: [u8; 16],
     rikey_id: u32,
+    session_gen: u64,
 }
 
 extern "C" {
@@ -303,6 +308,7 @@ struct StreamEngine {
     callback: RwLock<Option<RegisteredCallback>>,
     queue_lock: Mutex<FrameQueueState>,
     queue_cv: Condvar,
+    audio: AudioQueue,
 }
 
 impl StreamEngine {
@@ -322,6 +328,7 @@ impl StreamEngine {
                 closed: false,
             }),
             queue_cv: Condvar::new(),
+            audio: AudioQueue::default(),
         }
     }
 
@@ -797,6 +804,55 @@ pub unsafe extern "C" fn fd_mob_rust_on_conn_event(
     }
 }
 
+#[no_mangle]
+pub extern "C" fn fd_mob_rust_on_moonlight_audio_start(generation: u64) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) == generation
+        && eng.active_backend.load(Ordering::SeqCst) == BACKEND_MOONLIGHT
+    {
+        eng.audio.start_moonlight(generation);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fd_mob_rust_on_moonlight_audio_stop(generation: u64) {
+    engine().audio.stop(generation, AudioState::Moonlight);
+}
+
+/// The C audio callback owns the Opus buffer for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn fd_mob_rust_on_moonlight_audio_packet(
+    generation: u64,
+    sequence: u16,
+    samples_per_packet: c_int,
+    data: *const u8,
+    len: usize,
+) {
+    let eng = engine();
+    if data.is_null()
+        || len == 0
+        || len > MAX_MOONLIGHT_OPUS_BYTES
+        || eng.session_gen.load(Ordering::SeqCst) != generation
+        || eng.active_backend.load(Ordering::SeqCst) != BACKEND_MOONLIGHT
+        || !eng.connected.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let payload = std::slice::from_raw_parts(data, len);
+    if is_moonlight_stereo_opus(payload, samples_per_packet as usize) {
+        eng.audio.push(
+            generation,
+            AudioState::Moonlight,
+            AudioPacket {
+                seq: sequence,
+                sample_rate: 48_000,
+                capture_ts_us: 0,
+                opus_payload: bytes::Bytes::copy_from_slice(payload),
+            },
+        );
+    }
+}
+
 /* =========================================================================
  * Public Mobile Streaming Control API (used by FFI & JNI)
  * ========================================================================= */
@@ -948,6 +1004,20 @@ pub(crate) fn current_session_gen() -> u64 {
     engine().session_gen.load(Ordering::SeqCst)
 }
 
+/// The active audio playback generation, or zero while audio is unavailable.
+pub fn core_audio_generation() -> u64 {
+    engine().audio.generation()
+}
+
+/// Consume an Opus packet from the given playback generation. Polling with zero waits for audio to start.
+pub fn poll_core_audio_packet(generation: u64, timeout: Duration) -> Option<AudioPacket> {
+    engine().audio.poll(generation, timeout)
+}
+
+pub(crate) fn push_core_audio_packet(generation: u64, packet: AudioPacket) {
+    engine().audio.push(generation, AudioState::Core, packet);
+}
+
 pub(crate) fn begin_core_session(
     wire_format: u8,
     width: u32,
@@ -958,6 +1028,9 @@ pub(crate) fn begin_core_session(
 ) -> u64 {
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::Core);
+    // Invalidate pending handshakes before detaching the old active handle.
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_CORE, Ordering::SeqCst);
     eng.wire_format.store(wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
@@ -1135,6 +1208,7 @@ pub(crate) fn set_core_error(my_gen: u64, msg: String, fallback_recommended: boo
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.stop(my_gen, AudioState::Core);
     eng.connected.store(false, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
     let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -1149,6 +1223,7 @@ pub(crate) fn set_core_stopped(my_gen: u64, reason: &str) {
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.stop(my_gen, AudioState::Core);
     eng.connected.store(false, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
     eng.clear_queue(true);
@@ -1242,6 +1317,7 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.fallback_to_moonlight(my_gen);
     eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
     eng.wire_format.store(req.wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
@@ -1264,9 +1340,10 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
 /// Starts (or hot-restarts) a live Moonlight stream asynchronously on the shared Tokio runtime.
 /// Returns the monotonically increasing `session_gen` immediately so mobile UI threads never block.
 pub fn start_stream(req: StreamStartRequest) -> u64 {
-    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::StartingMoonlight);
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
     eng.wire_format.store(req.wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
@@ -1451,6 +1528,7 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
                 chroma444: if chroma444 { 1 } else { 0 },
                 rikey: launch.rikey,
                 rikey_id: launch.rikey_id,
+                session_gen: my_gen,
             };
 
             let rc = unsafe { fd_mob_ml_start(&params) };
@@ -1465,6 +1543,7 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
                 }
             } else {
                 *active = false;
+                eng.audio.stop(my_gen, AudioState::Moonlight);
                 eng.connected.store(false, Ordering::SeqCst);
                 eng.running.store(false, Ordering::SeqCst);
                 let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -1482,9 +1561,10 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
 
 /// Stops any active or in-progress streaming session (FastDesk Core or Moonlight) cleanly without blocking the UI thread.
 pub fn stop_stream() {
-    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
-    eng.session_gen.fetch_add(1, Ordering::SeqCst);
+    let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::Inactive);
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_NONE, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);

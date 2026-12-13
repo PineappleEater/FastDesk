@@ -222,24 +222,13 @@ final class VideoCanvasUIView: UIView {
     var touchMode: TouchControlMode = .directTouch {
         didSet {
             if oldValue != touchMode {
-                let releaseEvs = translator.setMode(touchMode)
-                if !releaseEvs.isEmpty {
-                    dispatchEvents(releaseEvs)
-                }
+                releaseInput()
             }
         }
     }
     var streamSize: CGSize = CGSize(width: 2560, height: 1600) {
         didSet {
             if oldValue != streamSize {
-                updateViewportIfNeeded()
-            }
-        }
-    }
-    var keyboardHeight: CGFloat = 0 {
-        didSet {
-            if abs(oldValue - keyboardHeight) > 0.5 {
-                layoutDisplayLayer(animated: true)
                 updateViewportIfNeeded()
             }
         }
@@ -330,21 +319,13 @@ final class VideoCanvasUIView: UIView {
     }
 
     private var effectiveCanvasSize: CGSize {
-        let w = max(bounds.width, 1)
-        let clampedKb = min(max(keyboardHeight, 0), max(0, bounds.height - 140))
-        let h = max(bounds.height - clampedKb, 1)
-        return CGSize(width: w, height: h)
+        CGSize(width: max(bounds.width, 1), height: max(bounds.height, 1))
     }
 
-    private func layoutDisplayLayer(animated: Bool) {
+    private func layoutDisplayLayer() {
         let eff = effectiveCanvasSize
         CATransaction.begin()
-        if animated {
-            CATransaction.setAnimationDuration(0.24)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-        } else {
-            CATransaction.setDisableActions(true)
-        }
+        CATransaction.setDisableActions(true)
         displayLayer.bounds = CGRect(origin: .zero, size: eff)
         displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
         applyViewportTransform()
@@ -357,15 +338,30 @@ final class VideoCanvasUIView: UIView {
         lastViewportViewSize = eff
         lastViewportStreamSize = streamSize
         translator.setViewport(viewSize: eff, streamSize: streamSize)
+        // The Rust translator clamps pan when the viewport changes. Use the
+        // same limits for the layer and the indirect pointer's inverse transform.
+        let fit = fittedVideoSize(in: eff)
+        let maxPanX = max(0, (fit.width * currentZoom - eff.width) * 0.5)
+        let maxPanY = max(0, (fit.height * currentZoom - eff.height) * 0.5)
+        currentPan.x = min(max(currentPan.x, -maxPanX), maxPanX)
+        currentPan.y = min(max(currentPan.y, -maxPanY), maxPanY)
+        layoutDisplayLayer()
+    }
+
+    private func fittedVideoSize(in viewport: CGSize) -> CGSize {
+        let w = max(streamSize.width, 1)
+        let h = max(streamSize.height, 1)
+        let scale = min(viewport.width / w, viewport.height / h)
+        return CGSize(width: max(w * scale, 1), height: max(h * scale, 1))
     }
 
     private func viewToStreamCoords(_ point: CGPoint) -> (x: Int16, y: Int16, refW: Int16, refH: Int16) {
         let eff = effectiveCanvasSize
         let sw = max(streamSize.width, 1)
         let sh = max(streamSize.height, 1)
-        let scale = min(eff.width / sw, eff.height / sh)
-        let fitW = max(sw * scale, 1)
-        let fitH = max(sh * scale, 1)
+        let fit = fittedVideoSize(in: eff)
+        let fitW = fit.width
+        let fitH = fit.height
         let fitX = (eff.width - fitW) * 0.5
         let fitY = (eff.height - fitH) * 0.5
 
@@ -482,8 +478,23 @@ final class VideoCanvasUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layoutDisplayLayer(animated: false)
         updateViewportIfNeeded()
+    }
+
+    func releaseInput() {
+        if !touchIds.isEmpty { suppressThreeFingerTap = true }
+        swallowedTouches.formUnion(touchIds.keys)
+        swallowedTouches.formUnion(indirectButtonMap.keys)
+        touchIds.removeAll()
+        stopLongPressTimer()
+        var releases = translator.setMode(touchMode)
+        releases += translator.setDragLock(false)
+        releases += Set(indirectButtonMap.values).map { .mouseButton(pressed: false, button: $0) }
+        indirectButtonMap.removeAll()
+        indirectScrollAccumV = 0
+        indirectScrollAccumH = 0
+        swallowingIndirectScroll = true
+        dispatchEvents(releases)
     }
 
     func setDragLock(_ enabled: Bool) {
@@ -577,20 +588,20 @@ final class VideoCanvasUIView: UIView {
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
-        var indirect: [UITouch] = []
-        var direct: [UITouch] = []
+        var indirectTouches: [UITouch] = []
+        var directTouches: [UITouch] = []
         for t in touches {
             if t.type == .indirectPointer {
-                indirect.append(t)
+                indirectTouches.append(t)
             } else {
-                direct.append(t)
+                directTouches.append(t)
             }
         }
-        if !indirect.isEmpty {
-            handleIndirectPointerTouches(indirect, phase: phase, event: event)
+        if !indirectTouches.isEmpty {
+            handleIndirectPointerTouches(indirectTouches, phase: phase, event: event)
         }
-        if !direct.isEmpty {
-            handleDirectTouches(direct, phase: phase)
+        if !directTouches.isEmpty {
+            handleDirectTouches(directTouches, phase: phase)
         }
     }
 
@@ -670,11 +681,11 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var streamSize: CGSize
     var dragLock: Bool
     var resetZoomToken: Int
-    var keyboardHeight: CGFloat = 0
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
+    var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
 
     final class Coordinator {
         var lastResetToken: Int = 0
@@ -689,18 +700,17 @@ struct MetalVideoCanvas: UIViewRepresentable {
         let v = VideoCanvasUIView(frame: .zero)
         v.touchMode = touchMode
         v.streamSize = streamSize
-        v.keyboardHeight = keyboardHeight
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
+        onViewCreated?(v)
         return v
     }
 
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
-        uiView.keyboardHeight = keyboardHeight
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
