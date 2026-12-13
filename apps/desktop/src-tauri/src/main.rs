@@ -3,6 +3,8 @@
 mod routing;
 mod sidecar_client;
 mod updater;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod video_queue;
 
 use base64::Engine;
 use fastdesk_moonlight_client::{
@@ -475,10 +477,21 @@ struct ActiveCoreSession {
     active_display_id: Mutex<String>,
     stop: Arc<AtomicBool>,
     reconnecting: AtomicBool,
+    video_queue_depth: video_queue::VideoQueueDepth<fastdesk_core_proto::wire::VideoFrame>,
     unlock_password: Mutex<Option<String>>,
     pending_unlock: Mutex<Option<tokio::sync::oneshot::Sender<(bool, String)>>>,
     pending_display: Mutex<Option<tokio::sync::oneshot::Sender<PendingDisplayReply>>>,
     clipboard: Option<Arc<CoreClipboardSync>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ActiveCoreSession {
+    fn decode_queue_frames(&self) -> Option<usize> {
+        if self.stop.load(Ordering::Relaxed) || self.reconnecting.load(Ordering::Acquire) {
+            return None;
+        }
+        self.video_queue_depth.sample()
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -7442,6 +7455,8 @@ async fn open_stream_window(
                                     } else {
                                         None
                                     };
+                                    let (mut video_queue, video_queue_depth) =
+                                        video_queue::VideoQueue::new(streams.video_rx);
                                     let active_core = Arc::new(ActiveCoreSession {
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
@@ -7452,6 +7467,7 @@ async fn open_stream_window(
                                         active_display_id: Mutex::new(init_active_display_id),
                                         stop: Arc::clone(&core_stop),
                                         reconnecting: AtomicBool::new(false),
+                                        video_queue_depth,
                                         unlock_password: Mutex::new(auto_unlock_pw.clone()),
                                         pending_unlock: Mutex::new(None),
                                         pending_display: Mutex::new(None),
@@ -7654,12 +7670,12 @@ async fn open_stream_window(
                                         );
                                     }
 
-                                    // Pump 1: Lock-free video frames -> native hardware decoder (ZERO state.stream lock!)
+                                    // Pump 1: Queued video frames -> native hardware decoder without the state.stream lock.
                                     let feeder_v = core_feeder.clone();
                                     let stop_v = Arc::clone(&core_stop);
                                     let cli_v = Arc::clone(&client_arc);
                                     tauri::async_runtime::spawn(async move {
-                                        while let Some(vf) = streams.video_rx.recv().await {
+                                        while let Some(vf) = video_queue.recv().await {
                                             if stop_v.load(Ordering::Relaxed) {
                                                 break;
                                             }
@@ -11087,8 +11103,15 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[derive(Serialize)]
+struct DesktopStreamTelemetry {
+    #[serde(flatten)]
+    stream: StreamTelemetry,
+    decode_queue_frames: Option<usize>,
+}
+
 #[tauri::command]
-fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
+fn get_stream_telemetry(state: State<'_, AppState>) -> DesktopStreamTelemetry {
     let (auto_switch, ws_pref_codec, ws_chroma_profile, ws_full_range, ws_fec, ws_vfr) = state
         .workspace_cfg
         .lock()
@@ -11130,6 +11153,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         active_vfr,
         nack_recovered,
         idr_count,
+        decode_queue_frames,
     ) = state
         .meta
         .lock()
@@ -11137,6 +11161,10 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         .and_then(|g| {
             g.as_ref().map(|m| {
                 let is_win = m.current_config.host_os == OsKind::Windows;
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let queue_frames = m.core.as_ref().and_then(|c| c.decode_queue_frames());
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let queue_frames: Option<usize> = None;
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) =
                     if let Some(ref c) = m.core {
@@ -11208,6 +11236,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                     spec_vfr,
                     nack_rec,
                     idr_cnt,
+                    queue_frames,
                 )
             })
         })
@@ -11227,6 +11256,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
             ws_vfr,
             0,
             0,
+            None,
         ));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let open_aux_display_ids: Vec<String> = state
@@ -11266,11 +11296,14 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
                 if !eng_name.is_empty() {
                     tel.stream_engine = eng_name;
                 }
-                return tel;
+                return DesktopStreamTelemetry {
+                    stream: tel,
+                    decode_queue_frames,
+                };
             }
         }
     }
-    StreamTelemetry {
+    let stream = StreamTelemetry {
         active: false,
         host_name: String::new(),
         chroma: "HEVC 10-bit 4:4:4".into(),
@@ -11287,6 +11320,10 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> StreamTelemetry {
         fec_group_size: ws_fec,
         vfr_enabled: ws_vfr,
         ..Default::default()
+    };
+    DesktopStreamTelemetry {
+        stream,
+        decode_queue_frames: None,
     }
 }
 
