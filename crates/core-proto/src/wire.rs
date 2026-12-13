@@ -586,6 +586,8 @@ pub struct VideoReassembler {
     nack_retry_interval: Duration,
     nack_recovered_total: u64,
     idr_requested_total: u64,
+    #[cfg(test)]
+    test_time: Option<Instant>,
 }
 
 impl Default for VideoReassembler {
@@ -611,7 +613,23 @@ impl VideoReassembler {
             nack_retry_interval: Duration::from_millis(8),
             nack_recovered_total: 0,
             idr_requested_total: 0,
+            #[cfg(test)]
+            test_time: None,
         }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(t) = self.test_time {
+            return t;
+        }
+        Instant::now()
+    }
+
+    // Freeze only the reassembler under test, never the live QUIC loopback.
+    #[cfg(test)]
+    fn advance_ms(&mut self, ms: u64) {
+        self.test_time = Some(self.now() + Duration::from_millis(ms));
     }
 
     pub fn smoothness_stats(&self) -> (u64, u64) {
@@ -620,7 +638,7 @@ impl VideoReassembler {
 
     fn collect_pending_nacks(&mut self, ev: &mut ReassembleEvent) {
         const MAX_PER_NACK: usize = 16;
-        let now = Instant::now();
+        let now = self.now();
         let max_seen_id = self
             .in_flight
             .keys()
@@ -752,7 +770,7 @@ impl VideoReassembler {
         if self.ready.is_empty() || self.awaiting_keyframe {
             return;
         }
-        let now = Instant::now();
+        let now = self.now();
         let oldest_age = self
             .ready
             .values()
@@ -840,7 +858,8 @@ impl VideoReassembler {
         } else {
             // Frame completed slightly ahead of an in-flight datagram or uni-stream frame:
             // hold it briefly in the reorder buffer instead of murdering the healthy older frame!
-            self.ready.entry(completed_id).or_insert((frame, Instant::now()));
+            let now = self.now();
+            self.ready.entry(completed_id).or_insert((frame, now));
             self.check_reorder_timeout(ev);
         }
     }
@@ -864,7 +883,7 @@ impl VideoReassembler {
             return ev;
         }
 
-        let now = Instant::now();
+        let now = self.now();
         let entry = self.in_flight.entry(header.frame_id).or_insert_with(|| {
             InFlightFrame {
                 meta: VideoFrameMeta {
@@ -947,7 +966,7 @@ impl VideoReassembler {
     }
 
     fn gc_expired(&mut self, ev: &mut ReassembleEvent) {
-        let now = Instant::now();
+        let now = self.now();
         let expired: Vec<u32> = self
             .in_flight
             .iter()
@@ -1337,6 +1356,7 @@ mod tests {
         assert_eq!(dgrams.len(), 12);
 
         let mut reasm = VideoReassembler::default();
+        reasm.advance_ms(0);
         for (idx, pkt) in dgrams.iter().enumerate() {
             if idx == 3 || idx == 7 {
                 continue;
@@ -1350,8 +1370,10 @@ mod tests {
             }
         }
 
-        // After nack_delay (3ms), poll_nacks emits targeted NACK for [3, 7] without IDR!
-        std::thread::sleep(Duration::from_millis(5));
+        // A hole inside the received range is eligible exactly at nack_delay.
+        reasm.advance_ms(1);
+        assert!(reasm.poll_nacks().nacks.is_empty());
+        reasm.advance_ms(1);
         let poll_ev = reasm.poll_nacks();
         assert!(!poll_ev.request_idr);
         assert_eq!(poll_ev.nacks.len(), 1);
@@ -1387,6 +1409,7 @@ mod tests {
         let original: Vec<_> = (0..45 * 1024).map(|i| (i % 251) as u8).collect();
         let packets = packetize_video_frame(meta, &original, 1120, 4);
         let mut rx = VideoReassembler::default();
+        rx.advance_ms(0);
         let deliver = |rx: &mut VideoReassembler, index: usize| {
             let Some(ParsedMediaDatagram::VideoShard { header, payload }) =
                 parse_media_datagram(packets[index].clone())
@@ -1396,34 +1419,25 @@ mod tests {
             rx.push_shard(header, payload)
         };
         // Reproduce an observed 42-data / 11-parity train with only two of each delivered.
-        // Age the test timestamps explicitly to avoid depending on thread sleep precision.
-        let poll = |rx: &mut VideoReassembler, progress: bool| {
-            let f = rx.in_flight.get_mut(&meta.frame_id).unwrap();
-            let now = Instant::now();
-            f.last_seen = now - Duration::from_millis(if progress { 5 } else { 12 });
-            if f.last_nack_sent.is_some() {
-                f.last_nack_sent = Some(now - Duration::from_millis(10));
-            }
-            rx.poll_nacks().nacks
-        };
         for i in [0, 1] {
             assert!(deliver(&mut rx, i).nacks.is_empty());
         }
-        assert!(
-            poll(&mut rx, true).is_empty(),
-            "tail may still be in flight"
-        );
+        rx.advance_ms(5);
+        assert!(rx.poll_nacks().nacks.is_empty(), "tail may still be in flight");
         for i in [42, 43] {
             assert!(deliver(&mut rx, i).nacks.is_empty());
         }
         let mut requested = HashSet::new();
         for round in 0..3 {
-            let nacks = poll(&mut rx, true);
+            rx.advance_ms(if round == 0 { 4 } else { 8 });
+            let nacks = rx.poll_nacks().nacks;
             assert_eq!(nacks.len(), 1, "round {round}");
             assert!(nacks[0].missing_shards.len() <= 16);
             if round == 0 {
-                assert!(poll(&mut rx, false).is_empty(), "no progress since NACK");
+                rx.advance_ms(8);
+                assert!(rx.poll_nacks().nacks.is_empty(), "no progress since NACK");
             }
+            rx.advance_ms(1);
             for &idx in &nacks[0].missing_shards {
                 assert!(requested.insert(idx));
                 let ev = deliver(&mut rx, idx as usize);
@@ -1452,11 +1466,11 @@ mod tests {
         assert_eq!(dgrams.len(), 12);
 
         let mut reasm = VideoReassembler::default();
-        // Deliver shards 0..10 steadily across >3ms (simulating a multi-ms datagram train
-        // without actual packet loss): tail shards 10..11 must NOT trigger premature NACKs!
+        reasm.advance_ms(0);
+        // The train spans longer than nack_delay, but the last shard is fresh.
         for (idx, pkt) in dgrams.iter().take(10).enumerate() {
             if idx == 5 {
-                std::thread::sleep(Duration::from_millis(3));
+                reasm.advance_ms(3);
             }
             if let Some(ParsedMediaDatagram::VideoShard { header, payload: p }) =
                 parse_media_datagram(pkt.clone())
@@ -1470,7 +1484,9 @@ mod tests {
             }
         }
         // Only once the tail actually stalls for >= 2*nack_delay (4ms+) should tail shards be NACKed.
-        std::thread::sleep(Duration::from_millis(6));
+        reasm.advance_ms(3);
+        assert!(reasm.poll_nacks().nacks.is_empty());
+        reasm.advance_ms(1);
         let poll_ev = reasm.poll_nacks();
         assert_eq!(poll_ev.nacks.len(), 1);
         assert_eq!(poll_ev.nacks[0].missing_shards, vec![10, 11]);
