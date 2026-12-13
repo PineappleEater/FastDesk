@@ -268,11 +268,15 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard !handled,
-              let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
-              let str = obj.stringValue
-        else { return }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !handled else { return }
+        let codes = metadataObjects.compactMap {
+            ($0 as? AVMetadataMachineReadableCodeObject)?
+                .stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        guard let trimmed = codes.first(where: {
+            URLComponents(string: $0)?.scheme?.caseInsensitiveCompare("fastdesk") == .orderedSame
+        }) ?? codes.first else { return }
         handled = true
         let gen = UINotificationFeedbackGenerator()
         gen.notificationOccurred(onDetect?(trimmed) == true ? .success : .warning)

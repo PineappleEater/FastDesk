@@ -302,47 +302,51 @@ fun OnboardingScreen(
             onDismiss = { showScanner = false },
             onDetectedUri = { uri ->
                 val trimmed = uri.trim()
-                if (trimmed.startsWith("fastdesk://relay?data=")) {
-                    val parsed = runCatching {
-                        val raw = NativeCore.parseRelayUri(trimmed)
-                        NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
-                    }.getOrNull()
-                    if (parsed?.ok != true) {
-                        return@QrScannerDialog "无法导入中继配置，请让桌面端重新生成链接。"
+                when (classifyFastDeskUri(trimmed)) {
+                    FastDeskUriKind.RELAY -> {
+                        val parsed = runCatching {
+                            val raw = NativeCore.parseRelayUri(trimmed)
+                            NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
+                        }.getOrNull()
+                        if (parsed?.ok != true) {
+                            "无法导入中继配置，请让桌面端重新生成链接。"
+                        } else {
+                            onConfigChange(
+                                config.copy(
+                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
+                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
+                                    inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
+                                )
+                            )
+                            errorMsg = null
+                            importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
+                            null
+                        }
                     }
-                    onConfigChange(
-                        config.copy(
-                            relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                            inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
-                        )
-                    )
-                    errorMsg = null
-                    importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
-                    return@QrScannerDialog null
+                    FastDeskUriKind.JOIN -> {
+                        val parsed = runCatching {
+                            val raw = NativeCore.parseQrUri(trimmed)
+                            NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
+                        }.getOrNull()
+                        if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
+                            "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
+                        } else {
+                            onConfigChange(
+                                config.copy(
+                                    passphrase = parsed.passphrase,
+                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
+                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
+                                    inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
+                                )
+                            )
+                            PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
+                            errorMsg = null
+                            importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
+                            null
+                        }
+                    }
+                    null -> "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
                 }
-                if (!trimmed.startsWith("fastdesk://join?data=")) {
-                    return@QrScannerDialog "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
-                }
-                val parsed = runCatching {
-                    val raw = NativeCore.parseQrUri(trimmed)
-                    NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
-                }.getOrNull()
-                if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
-                    return@QrScannerDialog "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
-                }
-                onConfigChange(
-                    config.copy(
-                        passphrase = parsed.passphrase,
-                        rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                        relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                        inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
-                    )
-                )
-                PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
-                errorMsg = null
-                importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
-                null
             }
         )
     }
@@ -368,27 +372,54 @@ private fun QrScannerDialog(
     var pasteText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var settingsError by remember { mutableStateOf<String?>(null) }
+    var isScanPaused by remember { mutableStateOf(false) }
     val scanPaused = remember { AtomicBoolean(false) }
     val latestImport by rememberUpdatedState(onDetectedUri)
     val latestDismiss by rememberUpdatedState(onDismiss)
 
+    fun setScanPaused(paused: Boolean) {
+        if (paused) {
+            scanPaused.set(true)
+            isScanPaused = true
+        } else {
+            isScanPaused = false
+            scanPaused.set(false)
+        }
+    }
+
+    fun dismissDialog() {
+        setScanPaused(true)
+        latestDismiss()
+    }
+
     fun importLink(value: String) {
         importError = latestImport(value)
         if (importError == null) {
-            scanPaused.set(true)
-            latestDismiss()
+            dismissDialog()
         }
     }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!hasCameraPerm && granted) {
+            cameraError = null
+            settingsError = null
+            setScanPaused(false)
+        }
         hasCameraPerm = granted
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
+                if (!hasCameraPerm && granted) {
+                    cameraError = null
+                    settingsError = null
+                    setScanPaused(false)
+                }
+                hasCameraPerm = granted
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -402,7 +433,7 @@ private fun QrScannerDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissDialog,
         title = { Text("扫描 FastDesk 二维码") },
         text = {
             Column(
@@ -417,15 +448,21 @@ private fun QrScannerDialog(
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                         )
                         TextButton(onClick = {
-                            scanPaused.set(false)
+                            setScanPaused(false)
                             cameraError = null
                             importError = null
                         }) { Text("重试相机") }
                     } else {
                         QrCameraPreview(
                             scanPaused = scanPaused,
-                            onCode = ::importLink,
-                            onFailure = { cameraError = it }
+                            onCode = { code ->
+                                setScanPaused(true)
+                                importLink(code)
+                            },
+                            onFailure = {
+                                setScanPaused(true)
+                                cameraError = it
+                            }
                         )
                     }
                 } else {
@@ -434,12 +471,25 @@ private fun QrScannerDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                     TextButton(onClick = {
+                        settingsError = null
                         val settings = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", context.packageName, null)
                         )
-                        context.startActivity(settings)
+                        runCatching {
+                            context.startActivity(settings)
+                        }.onFailure {
+                            settingsError = "无法打开应用设置，请手动前往系统设置开启相机权限，或直接粘贴配对链接。"
+                        }
                     }) { Text("打开应用设置") }
+                    settingsError?.let { msg ->
+                        Text(
+                            msg,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                    }
                 }
 
                 OutlinedTextField(
@@ -456,10 +506,10 @@ private fun QrScannerDialog(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
-                    if (hasCameraPerm && cameraError == null && scanPaused.get()) {
+                    if (hasCameraPerm && cameraError == null && isScanPaused) {
                         TextButton(onClick = {
                             importError = null
-                            scanPaused.set(false)
+                            setScanPaused(false)
                         }) { Text("重新扫码") }
                     }
                 }
@@ -474,7 +524,7 @@ private fun QrScannerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = ::dismissDialog) { Text("取消") }
         }
     )
 }
@@ -542,7 +592,7 @@ private fun QrCameraPreview(
                             barcodeScanner.process(image)
                                 .addOnSuccessListener(mainExecutor) { barcodes ->
                                     val codes = barcodes.mapNotNull { it.rawValue }
-                                    val code = codes.firstOrNull { it.trim().startsWith("fastdesk://") }
+                                    val code = codes.firstOrNull { isFastDeskUri(it) }
                                         ?: codes.firstOrNull()
                                     if (active.get() && code != null && scanPaused.compareAndSet(false, true)) {
                                         latestCode(code)
@@ -639,6 +689,26 @@ fun QrGeneratorDialog(
             TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
+}
+
+private enum class FastDeskUriKind { JOIN, RELAY }
+
+private fun isFastDeskUri(uri: String): Boolean =
+    runCatching { Uri.parse(uri.trim()).scheme }.getOrNull()
+        .equals("fastdesk", ignoreCase = true)
+
+private fun classifyFastDeskUri(uri: String): FastDeskUriKind? {
+    val parsed = runCatching { Uri.parse(uri.trim()) }.getOrNull() ?: return null
+    if (!parsed.scheme.equals("fastdesk", ignoreCase = true)) return null
+    val host = parsed.host.orEmpty()
+    val path = parsed.path.orEmpty()
+    return when {
+        host.equals("relay", ignoreCase = true) -> FastDeskUriKind.RELAY
+        host.equals("join", ignoreCase = true) -> FastDeskUriKind.JOIN
+        path.equals("/relay", ignoreCase = true) -> FastDeskUriKind.RELAY
+        path.equals("/join", ignoreCase = true) -> FastDeskUriKind.JOIN
+        else -> null
+    }
 }
 
 private fun generateQrBitmap(text: String, size: Int): Bitmap? = runCatching {

@@ -183,10 +183,43 @@ struct WorkspaceOnboardingView: View {
         }
     }
 
+    private enum FastDeskURIKind {
+        case join
+        case relay
+    }
+
+    private func classifyFastDeskURI(_ uri: String) -> FastDeskURIKind? {
+        guard let components = URLComponents(string: uri),
+              let scheme = components.scheme,
+              scheme.caseInsensitiveCompare("fastdesk") == .orderedSame
+        else {
+            return nil
+        }
+        let host = components.host ?? ""
+        let path = components.path
+        if host.caseInsensitiveCompare("relay") == .orderedSame {
+            return .relay
+        }
+        if host.caseInsensitiveCompare("join") == .orderedSame {
+            return .join
+        }
+        if path.caseInsensitiveCompare("/relay") == .orderedSame {
+            return .relay
+        }
+        if path.caseInsensitiveCompare("/join") == .orderedSame {
+            return .join
+        }
+        return nil
+    }
+
     private func importScannedURI(_ uri: String) -> String? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let uriKind = classifyFastDeskURI(trimmed) else {
+            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
+        }
         do {
-            if trimmed.hasPrefix("fastdesk://relay?data=") {
+            switch uriKind {
+            case .relay:
                 let relay = try RustCoreBridge.parseRelayURI(trimmed)
                 if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
                 if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
@@ -194,32 +227,30 @@ struct WorkspaceOnboardingView: View {
                 errorMessage = nil
                 importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
                 return nil
+            case .join:
+                let parsed = try RustCoreBridge.parseQrURI(trimmed)
+                guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return "配对链接缺少工作区密语，请让桌面端重新生成。"
+                }
+                config.passphrase = parsed.passphrase
+                if !parsed.rendezvous_url.isEmpty {
+                    config.rendezvousURL = parsed.rendezvous_url
+                }
+                if !parsed.relay_url.isEmpty {
+                    config.relayURL = parsed.relay_url
+                }
+                if !parsed.invite_code.isEmpty {
+                    config.inviteCode = parsed.invite_code
+                }
+                if let directPeer = PeerDevice.fromQrPayload(parsed) {
+                    onAddKnownPeer(directPeer)
+                }
+                errorMessage = nil
+                importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
+                return nil
             }
-            guard trimmed.hasPrefix("fastdesk://join?data=") else {
-                return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
-            }
-            let parsed = try RustCoreBridge.parseQrURI(trimmed)
-            guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return "配对链接缺少工作区密语，请让桌面端重新生成。"
-            }
-            config.passphrase = parsed.passphrase
-            if !parsed.rendezvous_url.isEmpty {
-                config.rendezvousURL = parsed.rendezvous_url
-            }
-            if !parsed.relay_url.isEmpty {
-                config.relayURL = parsed.relay_url
-            }
-            if !parsed.invite_code.isEmpty {
-                config.inviteCode = parsed.invite_code
-            }
-            if let directPeer = PeerDevice.fromQrPayload(parsed) {
-                onAddKnownPeer(directPeer)
-            }
-            errorMessage = nil
-            importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
-            return nil
         } catch {
-            return trimmed.hasPrefix("fastdesk://relay?data=")
+            return uriKind == .relay
                 ? "无法导入中继配置，请让桌面端重新生成链接。"
                 : "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
         }

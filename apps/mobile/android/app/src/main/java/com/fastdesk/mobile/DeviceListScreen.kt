@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -79,12 +80,12 @@ fun DeviceListScreen(
     var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val refreshing = discoveryScope.refreshing
     var connectingId by remember { mutableStateOf<String?>(null) }
-    var wakingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var lanFoundCount by remember(discoveryScope) { mutableIntStateOf(0) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var discoveryError by remember(discoveryScope) { mutableStateOf<String?>(null) }
-    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
 
     var utilityPeer by remember { mutableStateOf<PeerDevice?>(null) }
@@ -130,6 +131,7 @@ fun DeviceListScreen(
                     }
                     lanDeferred.await() to rvDeferred.await()
                 }
+                if (discoveryScope.disposed) return@async
 
                 val lanOk = lanResp?.ok == true
                 val rvOk = rvResp?.ok == true
@@ -169,6 +171,50 @@ fun DeviceListScreen(
         return task
     }
 
+    fun scheduleWakeCheck() {
+        if (discoveryScope.disposed || discoveryScope.pendingWakeChecks.isEmpty()) return
+        discoveryScope.wakeCheckJob?.cancel()
+        val checkJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(3500)
+                if (discoveryScope.disposed) return@launch
+                refreshPeers().await()
+                if (discoveryScope.disposed) return@launch
+                val checks = discoveryScope.pendingWakeChecks.toMap()
+                discoveryScope.pendingWakeChecks.clear()
+                if (checks.isEmpty()) return@launch
+                val onlineIds = if (discoveryError == null) {
+                    peers.filter { it.online }.mapTo(hashSetOf(), PeerDevice::discoveryId)
+                } else {
+                    emptySet()
+                }
+                val onlineHostnames = mutableListOf<String>()
+                var nextWakeMessages = wakeMessages
+                for ((key, check) in checks) {
+                    if (key in onlineIds) {
+                        onlineHostnames += check.hostname
+                        nextWakeMessages = nextWakeMessages - key
+                    } else {
+                        nextWakeMessages = nextWakeMessages + (
+                            key to "${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                        )
+                    }
+                }
+                wakeMessages = nextWakeMessages
+                wakingIds = wakingIds - checks.keys
+                if (onlineHostnames.isNotEmpty()) {
+                    infoMsg = "${onlineHostnames.joinToString("、")} 已上线。"
+                }
+            } finally {
+                if (discoveryScope.wakeCheckJob === coroutineContext[Job]) {
+                    discoveryScope.wakeCheckJob = null
+                }
+            }
+        }
+        discoveryScope.wakeCheckJob = checkJob
+        checkJob.start()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             val tun = utilityTunnel
@@ -183,7 +229,7 @@ fun DeviceListScreen(
     }
 
     DisposableEffect(discoveryScope) {
-        onDispose { discoveryScope.task?.cancel() }
+        onDispose { discoveryScope.cancelAll() }
     }
 
     LaunchedEffect(discoveryScope) {
@@ -466,7 +512,13 @@ fun DeviceListScreen(
                         if (peerKey in wakingIds) return@PeerCard
                         wakingIds = wakingIds + peerKey
                         wakeMessages = wakeMessages - peerKey
-                        scope.launch {
+                        discoveryScope.pendingWakeChecks.remove(peerKey)
+                        discoveryScope.wakeCheckJob?.cancel()
+                        discoveryScope.wakeCheckJob = null
+                        discoveryScope.wakeSendJobs.remove(peerKey)?.cancel()
+                        val activeConfig = config
+                        val sendJob = scope.launch(start = CoroutineStart.LAZY) {
+                            var scheduledFollowUp = false
                             try {
                                 val macs = peer.macAddrs.filter { it.isNotBlank() }
                                 var localOkCount = 0
@@ -479,6 +531,7 @@ fun DeviceListScreen(
                                         if (ok) localOkCount++
                                     }
                                 }
+                                if (discoveryScope.disposed) return@launch
 
                                 // Also relay WoL through an online peer in the workspace (works even over cellular!)
                                 val onlineRelays = peers
@@ -494,16 +547,16 @@ fun DeviceListScreen(
                                     val helperOk = withContext(Dispatchers.IO) {
                                         val envJson = NativeCore.json.encodeToString(
                                             ConnectPeerEnvelopeDto.serializer(),
-                                            ConnectPeerEnvelopeDto.from(helper, config)
+                                            ConnectPeerEnvelopeDto.from(helper, activeConfig)
                                         )
-                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                                        val connRaw = NativeCore.connectPeer(activeConfig.passphrase, envJson)
                                         val tun = runCatching {
                                             NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                         }.getOrNull()?.takeIf { it.ok } ?: return@withContext false
                                         try {
                                             val wolRaw = NativeCore.sidecarWol(
                                                 tun.sidecarBaseUrl(),
-                                                config.trustToken,
+                                                activeConfig.trustToken,
                                                 macsJson
                                             )
                                             runCatching {
@@ -517,6 +570,7 @@ fun DeviceListScreen(
                                         relayedBy = helper.hostname
                                     }
                                 }
+                                if (discoveryScope.disposed) return@launch
 
                                 if (localOkCount > 0 || relayedBy != null) {
                                     val parts = buildList {
@@ -525,16 +579,12 @@ fun DeviceListScreen(
                                     }
                                     val sent = "已发送唤醒请求（${parts.joinToString(" + ")}）"
                                     wakeMessages = wakeMessages + (peerKey to "$sent，正在检查主机是否上线…")
-                                    delay(3500)
-                                    refreshPeers().await()
-                                    if (discoveryError == null && peers.any { it.discoveryId == peerKey && it.online }) {
-                                        infoMsg = "${peer.hostname} 已上线。"
-                                        wakeMessages = wakeMessages - peerKey
-                                    } else {
-                                        wakeMessages = wakeMessages + (
-                                            peerKey to "$sent。主机可能需要 10–30 秒启动，稍后下拉刷新。"
-                                        )
-                                    }
+                                    discoveryScope.pendingWakeChecks[peerKey] = PendingWakeCheck(
+                                        hostname = peer.hostname,
+                                        sentSummary = sent
+                                    )
+                                    scheduledFollowUp = true
+                                    scheduleWakeCheck()
                                 } else {
                                     wakeMessages = wakeMessages + (
                                         peerKey to "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
@@ -543,11 +593,25 @@ fun DeviceListScreen(
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                wakeMessages = wakeMessages + (peerKey to "唤醒请求发送失败，请重试。")
+                                if (!discoveryScope.disposed) {
+                                    wakeMessages = wakeMessages + (peerKey to "唤醒请求发送失败，请重试。")
+                                }
                             } finally {
-                                wakingIds = wakingIds - peerKey
+                                if (discoveryScope.wakeSendJobs[peerKey] === coroutineContext[Job]) {
+                                    discoveryScope.wakeSendJobs.remove(peerKey)
+                                }
+                                if (!discoveryScope.disposed) {
+                                    if (!scheduledFollowUp) {
+                                        wakingIds = wakingIds - peerKey
+                                    }
+                                    if (discoveryScope.pendingWakeChecks.isNotEmpty() && discoveryScope.wakeCheckJob == null) {
+                                        scheduleWakeCheck()
+                                    }
+                                }
                             }
                         }
+                        discoveryScope.wakeSendJobs[peerKey] = sendJob
+                        sendJob.start()
                     },
                     onRefreshPreview = {
                         if (peer.device_id in previewingIds) return@PeerCard
@@ -694,9 +758,29 @@ fun DeviceListScreen(
     }
 }
 
+private data class PendingWakeCheck(
+    val hostname: String,
+    val sentSummary: String
+)
+
 private class DiscoveryRefreshState {
+    var disposed: Boolean = false
     var task: Deferred<Unit>? = null
     var refreshing by mutableStateOf(false)
+    val wakeSendJobs: MutableMap<String, Job> = mutableMapOf()
+    val pendingWakeChecks: LinkedHashMap<String, PendingWakeCheck> = linkedMapOf()
+    var wakeCheckJob: Job? = null
+
+    fun cancelAll() {
+        disposed = true
+        task?.cancel()
+        task = null
+        wakeCheckJob?.cancel()
+        wakeCheckJob = null
+        wakeSendJobs.values.forEach { it.cancel() }
+        wakeSendJobs.clear()
+        pendingWakeChecks.clear()
+    }
 }
 
 private val PeerDevice.discoveryId: String

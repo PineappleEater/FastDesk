@@ -11,6 +11,18 @@ struct DeviceListView: View {
     let onMergeKnownPeers: ([PeerDevice]) -> Void
     let onConnectPeer: (PeerDevice, TunnelConnectionInfo) -> Void
 
+    private struct WorkspaceScope: Equatable {
+        let namespaceId: String
+        let passphrase: String
+        let rendezvousURL: String
+        let inviteCode: String
+    }
+
+    private struct PendingWakeCheck {
+        let hostname: String
+        let sentSummary: String
+    }
+
     @State private var peers: [PeerDevice] = []
     @State private var previews: [String: UIImage] = [:]
     @State private var previewingIds: Set<String> = []
@@ -20,8 +32,14 @@ struct DeviceListView: View {
     @State private var discoveryID: UUID?
     @State private var discoveryError: String?
     @State private var isVisible = false
+    @State private var activeWorkspaceScope: WorkspaceScope?
     @State private var connectingId: String?
-    @State private var wakingId: String?
+    @State private var wakingIds: Set<String> = []
+    @State private var wakeSendTasks: [String: Task<Void, Never>] = [:]
+    @State private var wakeSendIDs: [String: UUID] = [:]
+    @State private var wakeCheckTask: Task<Void, Never>?
+    @State private var wakeCheckID: UUID?
+    @State private var pendingWakeChecks: [String: PendingWakeCheck] = [:]
     @State private var wakeMessages: [String: String] = [:]
     @State private var unlockingId: String?
     @State private var errorBanner: String?
@@ -39,6 +57,15 @@ struct DeviceListView: View {
     @State private var unlockSaveToKeychain: Bool = true
 
     private let deviceId = UIDevice.current.identifierForVendor?.uuidString ?? "ios-mobile"
+
+    private var workspaceScope: WorkspaceScope {
+        WorkspaceScope(
+            namespaceId: namespaceId,
+            passphrase: config.passphrase,
+            rendezvousURL: config.rendezvousURL,
+            inviteCode: config.inviteCode
+        )
+    }
 
     private var onlinePeers: [PeerDevice] {
         peers.filter { $0.online }
@@ -147,6 +174,12 @@ struct DeviceListView: View {
             .task(id: config) {
                 await refreshPeers()
             }
+            .onChange(of: workspaceScope) { nextScope in
+                activeWorkspaceScope = nextScope
+                cancelWakeWork(clearMessages: true)
+                infoBanner = nil
+                errorBanner = nil
+            }
             .sheet(isPresented: $showQRShare) {
                 QRGeneratorSheet(config: config)
             }
@@ -181,13 +214,17 @@ struct DeviceListView: View {
             .sheet(item: $unlockPromptPeer) { targetPeer in
                 unlockPasswordSheet(for: targetPeer)
             }
-            .onAppear { isVisible = true }
+            .onAppear {
+                isVisible = true
+                activeWorkspaceScope = workspaceScope
+            }
             .onDisappear {
                 isVisible = false
                 discoveryTask?.cancel()
                 discoveryTask = nil
                 discoveryID = nil
                 isRefreshing = false
+                cancelWakeWork(clearMessages: true)
                 if let tun = utilityTunnel {
                     RustCoreBridge.disconnectPeer(sessionId: tun.session_id)
                     utilityTunnel = nil
@@ -490,16 +527,17 @@ struct DeviceListView: View {
             }
 
             if !macs.isEmpty {
+                let isWaking = wakingIds.contains(peer.id)
                 Button {
-                    Task { await wakeOfflinePeer(peer) }
+                    startWakeOfflinePeer(peer)
                 } label: {
                     HStack {
-                        if wakingId == peer.id {
+                        if isWaking {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "bolt.fill")
                         }
-                        Text(wakingId == peer.id ? "正在唤醒…" : "唤醒桌面")
+                        Text(isWaking ? "正在唤醒…" : "唤醒桌面")
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -507,7 +545,7 @@ struct DeviceListView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
                 .controlSize(.regular)
-                .disabled(wakingId != nil)
+                .disabled(isWaking || connectingId != nil)
                 if let message = wakeMessages[peer.id] {
                     Text(message)
                         .font(.footnote)
@@ -597,9 +635,12 @@ struct DeviceListView: View {
             return
         }
         discoveryTask?.cancel()
+        activeWorkspaceScope = workspaceScope
         if let discoveryConfig, discoveryConfig.passphrase != config.passphrase {
             peers = []
-            wakeMessages = [:]
+            cancelWakeWork(clearMessages: true)
+            infoBanner = nil
+            errorBanner = nil
         }
         let requestID = UUID()
         discoveryID = requestID
@@ -846,51 +887,132 @@ struct DeviceListView: View {
         }
     }
 
-    private func wakeOfflinePeer(_ peer: PeerDevice) async {
-        guard wakingId == nil else { return }
+    @MainActor
+    private func cancelWakeWork(clearMessages: Bool) {
+        for task in wakeSendTasks.values {
+            task.cancel()
+        }
+        wakeSendTasks.removeAll()
+        wakeSendIDs.removeAll()
+        wakeCheckTask?.cancel()
+        wakeCheckTask = nil
+        wakeCheckID = nil
+        pendingWakeChecks.removeAll()
+        wakingIds.removeAll()
+        if clearMessages {
+            wakeMessages.removeAll()
+        }
+    }
+
+    @MainActor
+    private func startWakeOfflinePeer(_ peer: PeerDevice) {
+        guard !wakingIds.contains(peer.id) else { return }
         let macs = peer.effectiveMacAddrs
         guard !macs.isEmpty else {
             errorBanner = "\(peer.hostname) 暂无可用网卡 MAC 地址"
             return
         }
-        wakingId = peer.id
+        let targetWorkspace = workspaceScope
+        activeWorkspaceScope = targetWorkspace
+        let activeConfig = config
+        let helper = onlinePeers.first(where: { $0.id != peer.id })
+        let sendID = UUID()
+
+        wakingIds.insert(peer.id)
         wakeMessages.removeValue(forKey: peer.id)
-        defer { wakingId = nil }
+        pendingWakeChecks.removeValue(forKey: peer.id)
+        wakeCheckTask?.cancel()
+        wakeCheckTask = nil
+        wakeCheckID = nil
+        wakeSendTasks[peer.id]?.cancel()
+        wakeSendIDs[peer.id] = sendID
+
+        wakeSendTasks[peer.id] = Task { @MainActor in
+            await sendWakeOfflinePeer(
+                peer,
+                macs: macs,
+                helper: helper,
+                activeConfig: activeConfig,
+                sendID: sendID,
+                targetWorkspace: targetWorkspace
+            )
+        }
+    }
+
+    @MainActor
+    private func isActiveWakeSend(_ sendID: UUID, peerId: String, workspace: WorkspaceScope) -> Bool {
+        !Task.isCancelled && isVisible && wakeSendIDs[peerId] == sendID && activeWorkspaceScope == workspace
+    }
+
+    @MainActor
+    private func isActiveWakeCheck(_ checkID: UUID, workspace: WorkspaceScope) -> Bool {
+        !Task.isCancelled && isVisible && wakeCheckID == checkID && activeWorkspaceScope == workspace
+    }
+
+    @MainActor
+    private func sendWakeOfflinePeer(
+        _ peer: PeerDevice,
+        macs: [String],
+        helper: PeerDevice?,
+        activeConfig: WorkspaceConfig,
+        sendID: UUID,
+        targetWorkspace: WorkspaceScope
+    ) async {
+        var scheduledFollowUp = false
+        defer {
+            if wakeSendIDs[peer.id] == sendID {
+                wakeSendIDs.removeValue(forKey: peer.id)
+                wakeSendTasks.removeValue(forKey: peer.id)
+                if activeWorkspaceScope == targetWorkspace {
+                    if !scheduledFollowUp {
+                        wakingIds.remove(peer.id)
+                    }
+                    if isVisible && !pendingWakeChecks.isEmpty && wakeCheckTask == nil {
+                        scheduleWakeCheck(for: targetWorkspace)
+                    }
+                }
+            }
+        }
 
         var localSent = 0
         for mac in macs {
+            guard isActiveWakeSend(sendID, peerId: peer.id, workspace: targetWorkspace) else { return }
             if (try? await RustCoreBridge.sendWol(macAddr: mac, broadcastAddr: nil)) != nil {
                 localSent += 1
             }
         }
+        guard isActiveWakeSend(sendID, peerId: peer.id, workspace: targetWorkspace) else { return }
 
         var relayedVia: String? = nil
-        if let helper = onlinePeers.first(where: { $0.id != peer.id }) {
+        if let helper {
             let reused = (utilityPeer?.id == helper.id) ? utilityTunnel : nil
             if let existing = reused {
                 if (try? await RustCoreBridge.sidecarWol(
                     baseURL: existing.sidecarBaseURL,
-                    trustToken: config.trustToken,
+                    trustToken: activeConfig.trustToken,
                     macAddrs: macs
                 )) != nil {
                     relayedVia = helper.hostname
                 }
             } else if let helperTun = try? await RustCoreBridge.connectPeer(
-                passphrase: config.passphrase,
+                passphrase: activeConfig.passphrase,
                 peer: helper,
-                inviteCode: config.inviteCode,
-                workspaceRelayURL: config.relayURL
+                inviteCode: activeConfig.inviteCode,
+                workspaceRelayURL: activeConfig.relayURL
             ) {
                 defer { RustCoreBridge.disconnectPeer(sessionId: helperTun.session_id) }
-                if (try? await RustCoreBridge.sidecarWol(
-                    baseURL: helperTun.sidecarBaseURL,
-                    trustToken: config.trustToken,
-                    macAddrs: macs
-                )) != nil {
+                if !Task.isCancelled,
+                   (try? await RustCoreBridge.sidecarWol(
+                       baseURL: helperTun.sidecarBaseURL,
+                       trustToken: activeConfig.trustToken,
+                       macAddrs: macs
+                   )) != nil
+                {
                     relayedVia = helper.hostname
                 }
             }
         }
+        guard isActiveWakeSend(sendID, peerId: peer.id, workspace: targetWorkspace) else { return }
 
         if localSent > 0 || relayedVia != nil {
             var delivery: [String] = []
@@ -900,18 +1022,54 @@ struct DeviceListView: View {
             }
             let sent = "已发送唤醒请求（\(delivery.joined(separator: " + "))）"
             wakeMessages[peer.id] = "\(sent)，正在检查主机是否上线…"
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            guard !Task.isCancelled, isVisible else { return }
-            await refreshPeers()
-            guard isVisible else { return }
-            if discoveryError == nil && onlinePeers.contains(where: { $0.id == peer.id }) {
-                infoBanner = "\(peer.hostname) 已上线。"
-                wakeMessages.removeValue(forKey: peer.id)
-            } else {
-                wakeMessages[peer.id] = "\(sent)。主机可能需要 10–30 秒启动，稍后下拉刷新。"
-            }
+            pendingWakeChecks[peer.id] = PendingWakeCheck(hostname: peer.hostname, sentSummary: sent)
+            scheduledFollowUp = true
+            scheduleWakeCheck(for: targetWorkspace)
         } else {
             wakeMessages[peer.id] = "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
+        }
+    }
+
+    @MainActor
+    private func scheduleWakeCheck(for targetWorkspace: WorkspaceScope) {
+        guard isVisible, activeWorkspaceScope == targetWorkspace, !pendingWakeChecks.isEmpty else { return }
+        wakeCheckTask?.cancel()
+        let checkID = UUID()
+        wakeCheckID = checkID
+        wakeCheckTask = Task { @MainActor in
+            defer {
+                if wakeCheckID == checkID {
+                    wakeCheckTask = nil
+                    wakeCheckID = nil
+                }
+            }
+            do {
+                try await Task.sleep(nanoseconds: 3_500_000_000)
+            } catch {
+                return
+            }
+            guard isActiveWakeCheck(checkID, workspace: targetWorkspace) else { return }
+            await refreshPeers()
+            guard isActiveWakeCheck(checkID, workspace: targetWorkspace) else { return }
+
+            let checks = pendingWakeChecks
+            pendingWakeChecks.removeAll()
+            guard !checks.isEmpty else { return }
+
+            let onlineIds = discoveryError == nil ? Set(onlinePeers.map(\.id)) : []
+            var onlineHostnames: [String] = []
+            for (peerId, check) in checks {
+                wakingIds.remove(peerId)
+                if onlineIds.contains(peerId) {
+                    onlineHostnames.append(check.hostname)
+                    wakeMessages.removeValue(forKey: peerId)
+                } else {
+                    wakeMessages[peerId] = "\(check.sentSummary)。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                }
+            }
+            if !onlineHostnames.isEmpty {
+                infoBanner = "\(onlineHostnames.sorted().joined(separator: "、")) 已上线。"
+            }
         }
     }
 
