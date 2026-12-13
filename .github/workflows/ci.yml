@@ -45,6 +45,9 @@ jobs:
         run: npm ci && npm run build
       - name: Run Rust workspace tests (macOS)
         env:
+          # The loopback test needs two Tokio workers. Avoid running other
+          # memory-hard key derivations on the same small runner concurrently.
+          RUST_TEST_THREADS: "1"
           OPENSSL_DIR: /opt/homebrew/opt/openssl@3
           OPUS_ROOT_DIR: /opt/homebrew/opt/opus
         run: cargo test --workspace --exclude fastdesk-render-win
