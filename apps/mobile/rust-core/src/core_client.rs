@@ -2112,7 +2112,10 @@ async fn establish_core_session(
     let prev = {
         let mut g = manager().active.lock().unwrap_or_else(|e| e.into_inner());
         if stream_engine::current_session_gen() == my_gen {
-            *manager().display_state.lock().unwrap_or_else(|e| e.into_inner()) = display_snap;
+            *manager()
+                .display_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = display_snap;
             stream_engine::set_core_connected(
                 my_gen,
                 is_hevc,
@@ -2336,7 +2339,8 @@ async fn establish_core_session(
     let h_in = Arc::clone(&handle);
     let t_input = tokio::spawn(async move {
         while let Some(batch) = input_rx.recv().await {
-            if h_in.closed.load(Ordering::Relaxed) || stream_engine::current_session_gen() != my_gen {
+            if h_in.closed.load(Ordering::Relaxed) || stream_engine::current_session_gen() != my_gen
+            {
                 break;
             }
             if sess_in.send_input_batch(&batch).await.is_err() {

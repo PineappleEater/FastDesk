@@ -715,11 +715,16 @@ mod gesture_tests {
                         &[point(1, 10., 21., Moved), point(2, 75., 21., Moved)],
                         16,
                     );
-                    assert!(matches!(events.as_slice(), [MoonlightInputEvent::HighResScroll { .. }]));
+                    assert!(matches!(
+                        events.as_slice(),
+                        [MoonlightInputEvent::HighResScroll { .. }]
+                    ));
                 }
                 let release = if cancel { Cancelled } else { Ended };
                 tr.process_touches(&[point(1, 10., 21., release)], 32);
-                assert!(tr.process_touches(&[point(2, 75., 21., Ended)], 45).is_empty());
+                assert!(tr
+                    .process_touches(&[point(2, 75., 21., Ended)], 45)
+                    .is_empty());
             }
         }
     }
@@ -733,7 +738,10 @@ mod gesture_tests {
         tr.set_mode_releasing(mode);
         tr.process_touches(&[point(2, 50., 50., Began)], 100);
         let events = tr.process_touches(&[point(2, 75., 50., Moved)], 134);
-        assert!(matches!(events.as_slice(), [MoonlightInputEvent::MouseMoveRel { .. }]));
+        assert!(matches!(
+            events.as_slice(),
+            [MoonlightInputEvent::MouseMoveRel { .. }]
+        ));
     }
 
     #[test]

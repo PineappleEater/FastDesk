@@ -1514,7 +1514,8 @@ mod tests {
                                 capture_ts_us: 48_333,
                                 opus_payload: bytes::Bytes::from_static(AUDIO_FRAME),
                             },
-                        )).unwrap();
+                        ))
+                        .unwrap();
 
                         // Pump control messages
                         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
