@@ -29,6 +29,7 @@ fn main() {
         }
     };
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 
     println!(
         "cargo:rerun-if-changed={}",
@@ -42,6 +43,12 @@ fn main() {
     let mut cfg = cmake::Config::new(&src_dir);
     cfg.define("BUILD_SHARED_LIBS", "OFF")
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5");
+    if target_env == "msvc" && std::env::var("PROFILE").as_deref() != Ok("release") {
+        // Rust on MSVC always links the Release CRT (msvcrt/libcmt + ucrt), never the Debug CRT.
+        // Building moonlight-common-c with CMake's Debug config emits /MDd + _DEBUG references
+        // (_CrtDbgReportW, _CrtDbgReport, _invalid_parameter) that fail to link under rust-lld.
+        cfg.profile("RelWithDebInfo");
+    }
 
     let openssl_root = std::env::var("OPENSSL_ROOT_DIR")
         .ok()
@@ -75,7 +82,7 @@ fn main() {
         "cargo:rustc-link-search=native={}",
         build_dir.join("enet").display()
     );
-    for sub in ["Release", "Debug", "RelWithDebInfo"] {
+    for sub in ["Release", "RelWithDebInfo", "Debug"] {
         let sub_dir = build_dir.join(sub);
         if sub_dir.exists() {
             println!("cargo:rustc-link-search=native={}", sub_dir.display());
