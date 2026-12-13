@@ -4,7 +4,10 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "fastdesk-server", about = "FastDesk Blinded Rendezvous & iroh Relay")]
+#[command(
+    name = "fastdesk-server",
+    about = "FastDesk Blinded Rendezvous & iroh Relay"
+)]
 struct Args {
     #[arg(long, short, default_value = "/etc/fastdesk/server.toml")]
     config: PathBuf,
@@ -39,8 +42,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         srv.relay_url
     );
 
+    #[cfg(unix)]
+    {
+        // Service managers normally send SIGTERM. Drain the relay and save
+        // the last sample exactly as for an interactive Ctrl-C shutdown.
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     tracing::info!("Shutting down fastdesk-server");
-    srv.shutdown().await;
+    srv.try_shutdown().await?;
     Ok(())
 }

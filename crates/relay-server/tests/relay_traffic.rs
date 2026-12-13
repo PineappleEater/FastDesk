@@ -139,7 +139,7 @@ async fn authenticated_relay_payload_and_rendezvous_use_separate_paths() {
     check_relay_ready(&mut alpha).await;
     check_relay_ready(&mut beta).await;
 
-    let metrics = &server.relay_server.metrics().server;
+    let metrics = &server.relay_server.as_ref().unwrap().metrics().server;
     let relay_payload = || (metrics.bytes_recv.get(), metrics.bytes_sent.get());
     let baseline = relay_payload();
     let alpha_payload = [0xA7; 193];
@@ -295,4 +295,194 @@ async fn connections_using_the_same_endpoint_keep_distinct_invite_attribution() 
     );
 
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn payload_meter_tracks_invites_across_reconnect_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("usage.json");
+    let mut cfg = settings();
+    cfg.usage_ledger_path = Some(file.clone());
+    // Also exercise the independently supervised QAD listener.
+    cfg.quic_bind = "127.0.0.1:0".into();
+    let server = start_fastdesk_server(cfg.clone()).await.unwrap();
+    assert!(server.quic_addr.is_some());
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    for token in [None, Some("unknown")] {
+        assert!(connect(&server.relay_url, &a, token).await.is_err());
+    }
+    let mut sender = connect(&server.relay_url, &a, Some(ALPHA)).await.unwrap();
+    let mut other = connect(&server.relay_url, &b, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut sender).await;
+    check_relay_ready(&mut other).await;
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .unwrap();
+    let room = format!("{}/v1/rooms/abcd", server.rendezvous_url);
+    http.post(format!("{room}/announce"))
+        .header("X-Invite-Code", ALPHA)
+        .json(&json!({"device_id": "1234", "ciphertext_b64": "ZmFrZQ=="}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    http.get(format!("{room}/peers"))
+        .header("X-Invite-Code", ALPHA)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // Direct payload takes no relay socket. Probe/control traffic and the
+    // room operations above must not mint any relay usage either.
+    let left = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let right = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    left.send_to(&[1; 519], right.local_addr().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(WAIT, right.recv(&mut [0; 1024]))
+            .await
+            .unwrap()
+            .unwrap(),
+        519
+    );
+    assert_eq!(server.state.used_bytes_for(ALPHA), 0);
+    assert_eq!(server.state.used_bytes_for(BETA), 0);
+
+    check_forwarding(&mut sender, a.public(), &mut other, b.public(), &[7; 193]).await;
+    check_forwarding(&mut other, b.public(), &mut sender, a.public(), &[8; 311]).await;
+    assert_eq!(server.state.used_bytes_for(ALPHA), 193);
+    assert_eq!(server.state.used_bytes_for(BETA), 311);
+
+    // The sender spent ingress even when the recipient was offline.
+    sender
+        .send(ClientToRelayMsg::Datagrams {
+            dst_endpoint_id: SecretKey::generate().public(),
+            datagrams: Datagrams::from(vec![0x23; 17]),
+        })
+        .await
+        .unwrap();
+    check_relay_ready(&mut sender).await;
+    let quota: Value = http
+        .get(format!("{}/v1/quota", server.rendezvous_url))
+        .header("X-Invite-Code", ALPHA)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(quota["used_bytes"], 210);
+
+    // Same endpoint, different invite, overlapping old and new connections.
+    let mut replacement = connect(&server.relay_url, &a, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut replacement).await;
+    check_forwarding(
+        &mut replacement,
+        a.public(),
+        &mut other,
+        b.public(),
+        &[0x11; 83],
+    )
+    .await;
+    assert_eq!(server.state.used_bytes_for(ALPHA), 210);
+    // Leave the last 83 bytes unread by /quota and both sockets open at shutdown.
+    timeout(WAIT, server.shutdown()).await.unwrap();
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains(ALPHA) && !raw.contains(BETA));
+    let next = start_fastdesk_server(cfg).await.unwrap();
+    assert_eq!(next.state.used_bytes_for(ALPHA), 210);
+    assert_eq!(next.state.used_bytes_for(BETA), 394);
+    next.shutdown().await;
+}
+
+#[tokio::test]
+async fn exhausted_invite_stops_sending_and_cannot_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cap.json");
+    let mut cfg = settings();
+    cfg.monthly_quota_gb = 1;
+    cfg.usage_ledger_path = Some(path.clone());
+    let initial = start_fastdesk_server(cfg.clone()).await.unwrap();
+    initial.shutdown().await;
+    let mut ledger: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let limit = 1u64 << 30;
+    ledger["ingress_bytes"][blake3::hash(ALPHA.as_bytes()).to_hex().as_str()] = json!(limit - 193);
+    std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+    let server = start_fastdesk_server(cfg.clone()).await.unwrap();
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    let mut sender = connect(&server.relay_url, &a, Some(ALPHA)).await.unwrap();
+    let mut peer = connect(&server.relay_url, &b, Some(BETA)).await.unwrap();
+    check_relay_ready(&mut sender).await;
+    check_relay_ready(&mut peer).await;
+    check_forwarding(&mut sender, a.public(), &mut peer, b.public(), &[0x97; 193]).await;
+    assert_eq!(server.state.used_bytes_for(ALPHA), limit);
+    assert!(!server.state.is_invite_allowed(Some(ALPHA)));
+    assert!(connect(&server.relay_url, &a, Some(ALPHA)).await.is_err());
+    let _ = sender
+        .send(ClientToRelayMsg::Datagrams {
+            dst_endpoint_id: b.public(),
+            datagrams: Datagrams::from(vec![1; 11]),
+        })
+        .await;
+    timeout(WAIT, async {
+        while let Some(Ok(_)) = sender.next().await {}
+    })
+    .await
+    .expect("over-quota sender remains connected");
+    check_relay_ready(&mut peer).await;
+    assert_eq!(server.state.used_bytes_for(ALPHA), limit);
+    server.shutdown().await;
+    let next = start_fastdesk_server(cfg).await.unwrap();
+    assert!(!next.state.is_invite_allowed(Some(ALPHA)));
+    assert!(next.state.is_invite_allowed(Some(BETA)));
+    next.shutdown().await;
+}
+
+#[tokio::test]
+async fn metering_requires_invites_and_a_reachable_url_and_preserves_http_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings();
+    cfg.usage_ledger_path = Some(dir.path().join("usage.json"));
+    let mut anonymous = cfg.clone();
+    anonymous.invite_codes.clear();
+    assert!(start_fastdesk_server(anonymous).await.is_err());
+    cfg.public_relay_url = Some("http://0.0.0.0:3340/".into());
+    assert!(start_fastdesk_server(cfg.clone()).await.is_err());
+    cfg.public_relay_url = Some("https://relay.example.org/desk/".into());
+    let server = start_fastdesk_server(cfg).await.unwrap();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .unwrap();
+    let base = format!("http://{}", server.relay_addr);
+    for prefix in ["", "/desk"] {
+        let url = format!(
+            "{base}{prefix}/{}",
+            iroh_relay::http::RELAY_PROBE_RELATIVE_PATH
+        );
+        let response = http.get(url).send().await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(response.headers()["access-control-allow-origin"], "*");
+    }
+    let reply = http
+        .get(format!("{base}/generate_204"))
+        .header("x-iroh-challenge", "ping.1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 204);
+    assert_eq!(reply.headers()["x-iroh-response"], "response ping.1");
+    assert_eq!(server.state.used_bytes_for(ALPHA), 0);
+    timeout(WAIT, server.shutdown()).await.unwrap();
 }
