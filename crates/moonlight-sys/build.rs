@@ -38,15 +38,15 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENSSL_STATIC");
     println!("cargo:rerun-if-env-changed=OPENSSL_DIR");
     println!("cargo:rerun-if-env-changed=OPENSSL_ROOT_DIR");
+    println!("cargo:rerun-if-env-changed=OPENSSL_LIB_DIR");
     println!("cargo:rerun-if-env-changed=OPUS_ROOT_DIR");
 
     let mut cfg = cmake::Config::new(&src_dir);
     cfg.define("BUILD_SHARED_LIBS", "OFF")
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5");
-    if target_env == "msvc" && std::env::var("PROFILE").as_deref() != Ok("release") {
-        // Rust on MSVC always links the Release CRT (msvcrt/libcmt + ucrt), never the Debug CRT.
-        // Building moonlight-common-c with CMake's Debug config emits /MDd + _DEBUG references
-        // (_CrtDbgReportW, _CrtDbgReport, _invalid_parameter) that fail to link under rust-lld.
+    // CMake Debug selects the debug CRT (/MDd), which Rust's MSVC builds
+    // don't link. Keep cmake-rs's choice for all other configurations.
+    if target_env == "msvc" && cfg.get_profile() == "Debug" {
         cfg.profile("RelWithDebInfo");
     }
 
@@ -77,20 +77,12 @@ fn main() {
     let build_dir = dst.join("build");
 
     println!("cargo:include={}", src_dir.join("src").display());
-    println!("cargo:rustc-link-search=native={}", build_dir.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        build_dir.join("enet").display()
-    );
-    for sub in ["Release", "RelWithDebInfo", "Debug"] {
-        let sub_dir = build_dir.join(sub);
-        if sub_dir.exists() {
-            println!("cargo:rustc-link-search=native={}", sub_dir.display());
-            println!(
-                "cargo:rustc-link-search=native={}",
-                build_dir.join("enet").join(sub).display()
-            );
-        }
+    // Multi-config generators put each archive under the active profile.
+    // Single-config generators such as Ninja use the target directory itself.
+    for dir in [build_dir.clone(), build_dir.join("enet")] {
+        let configured = dir.join(cfg.get_profile());
+        let lib_dir = if configured.is_dir() { configured } else { dir };
+        println!("cargo:rustc-link-search=native={}", lib_dir.display());
     }
 
     println!("cargo:rustc-link-lib=static=moonlight-common-c");

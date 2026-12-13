@@ -96,6 +96,11 @@ jobs:
         working-directory: apps/desktop
         shell: pwsh
         run: npm ci && npm run build
+      - name: Link Moonlight without the MSVC debug runtime
+        env:
+          # An installed debug CRT can otherwise hide a native /MDd or /MTd build.
+          RUSTFLAGS: "-C link-arg=/NODEFAULTLIB:msvcrtd -C link-arg=/NODEFAULTLIB:libcmtd"
+        run: cargo test --profile dev -p fastdesk-moonlight-sys --lib
       - name: Run Rust workspace tests (Windows)
         shell: pwsh
         run: cargo test --workspace --exclude fastdesk-render-mac

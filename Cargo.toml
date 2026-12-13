@@ -53,8 +53,3 @@ opt-level = 2
 
 [profile.test.package.iroh]
 opt-level = 2
-
-# cmake-rs selects Debug (/MDd) at opt-level 0. Use RelWithDebInfo for the
-# native test dependency so MSVC's CRT matches the Rust and vcpkg /MD inputs.
-[profile.test.package.fastdesk-moonlight-sys]
-opt-level = 1
