@@ -13,7 +13,7 @@ This file defines repository conventions for automated coding agents (Codex, Ant
 ## Fresh Worktree Setup
 
 1. Run `bash scripts/setup-deps.sh` in a fresh checkout. If the worktree links to a shared `third_party/`, run only `bash scripts/setup-deps.sh --check` there. This checks the pinned Moonlight commit and its submodules without updating them. Use a separate dependency checkout if the pins differ.
-2. Keep Cargo build outputs separate. The default `target/` directories already belong to each worktree. If you override `CARGO_TARGET_DIR`, give each concurrent build its own path. The iOS project expects the archives under `apps/mobile/rust-core/target/`.
+2. Keep Cargo build outputs separate. The default `target/` directories already belong to each worktree. If you override `CARGO_TARGET_DIR`, use a distinct path for each checkout and workspace, even for sequential builds. Reusing an output directory can link stale native objects from another branch. The iOS project expects the archives under `apps/mobile/rust-core/target/`.
 3. **Verify Git identity**: Ensure `user.name` and `user.email` are configured before committing.
 
 ## Verification Checklist Before Opening a PR
