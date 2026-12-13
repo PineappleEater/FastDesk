@@ -16,6 +16,13 @@ dist/
 **/.wrangler/
 apps/desktop/src-tauri/gen/
 
+# Android / Gradle
+apps/mobile/android/.gradle/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/local.properties
+apps/mobile/android/.idea/
+
 # Probes / build outputs
 probes/**/build/
 probes/**/out/
