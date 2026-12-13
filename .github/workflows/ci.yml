@@ -175,3 +175,33 @@ jobs:
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
           cd ../android
           gradle assembleDebug
+
+  web-site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/site/package-lock.json
+      - name: Type-check & build website
+        working-directory: web/site
+        run: |
+          npm ci
+          npm run build
+
+  mobile-companion-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/mobile/companion-web/package-lock.json
+      - name: Type-check & build mobile companion simulator
+        working-directory: apps/mobile/companion-web
+        run: |
+          npm ci
+          npm run build
