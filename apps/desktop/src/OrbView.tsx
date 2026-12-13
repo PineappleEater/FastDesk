@@ -898,6 +898,13 @@ export default function OrbView() {
     }
   }, [isFsInstant, tel?.is_fullscreen]);
 
+  useEffect(() => {
+    const listener = listen<string>("fastdesk-display-switch-error", ({ payload }) => {
+      flashNotice(tr(`切换显示器失败: ${payload}`, `Display switch failed: ${payload}`));
+    });
+    return () => { listener.then((off) => off()).catch(() => {}); };
+  }, [isEn]);
+
   // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -908,8 +915,8 @@ export default function OrbView() {
       }
       const modOk = isMacClient
         ? e.ctrlKey && e.metaKey && !e.altKey
-        : e.ctrlKey && e.altKey && !e.metaKey;
-      // Option can change event.key on macOS. Match the physical number row too.
+        : e.ctrlKey && e.altKey && !e.metaKey && !e.getModifierState("AltGraph");
+      // The physical number row is stable across keyboard layouts.
       const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? e.key;
       if (modOk && !e.shiftKey && !e.isComposing && !e.defaultPrevented && /^[1-9]$/.test(digit)) {
         const list = (tel?.displays ?? []).filter((d) => d.enabled !== false);

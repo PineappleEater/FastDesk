@@ -1761,7 +1761,11 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 }
 
 - (BOOL)handleKeyEvent:(NSEvent *)event isDown:(BOOL)isDown {
-    if (atomic_load(&_readOnly)) {
+    const bool readOnly = atomic_load(&_readOnly);
+    uint16_t vk = mac_keycode_to_vk(event.keyCode);
+    // Switching the viewed monitor is local. A read-only session may use
+    // the number row for this, but must never send those keys to the host.
+    if (readOnly && (!_keyCb || vk < 0x31 || vk > 0x39)) {
         if (event.keyCode == 53 && isDown && _controller && _controller->_isFullScreen) {
             return NO;
         }
@@ -1774,7 +1778,6 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     bool opt   = (f & NSEventModifierFlagOption) != 0;
     bool cmd   = (f & NSEventModifierFlagCommand) != 0;
 
-    uint16_t vk = mac_keycode_to_vk(event.keyCode);
     NSString *chars = event.charactersIgnoringModifiers;
     if (event.keyCode == 48) chars = @"TAB";
     else if (event.keyCode == 53) chars = @"ESC";
@@ -1783,7 +1786,9 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     else if (event.keyCode == 51) chars = @"BACKSPACE";
     if (!chars || chars.length == 0) chars = @"KEY";
 
-    FastDeskMappedKey mapped = _keyCb(_cbCtx, chars.UTF8String, vk, isDown, shift, ctrl, opt, cmd);
+    FastDeskMappedKey mapped = _keyCb(_cbCtx, chars.UTF8String, vk, isDown,
+                                      isDown && event.isARepeat, shift, ctrl, opt, cmd);
+    if (readOnly || atomic_load(&_readOnly)) return YES;
     if (!mapped.forward) {
         // Return NO on Cmd+Tab so macOS handles it natively, YES on guarded Cmd+Q/H to swallow accidental quit
         return (event.keyCode == 48) ? NO : YES;

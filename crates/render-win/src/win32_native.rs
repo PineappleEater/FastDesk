@@ -2071,6 +2071,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut mapped_mods = 0u8;
             let mut remapped_to_meta = false;
             if let Ok(mut g) = ctx.shared.lock() {
+                if (0x31..=0x39).contains(&vk) {
+                    // Right Alt can be AltGr, reported as Ctrl+Alt on international layouts.
+                    let chord = fastdesk_input_map::display::DisplayShortcuts::matches(
+                        OsKind::Windows,
+                        g.keymap_mode,
+                        mods,
+                    ) && (GetKeyState(0xA5) as u16 & 0x8000) == 0;
+                    let repeat = (lparam.0 >> 30) & 1 != 0;
+                    if g.display_shortcuts.handle(vk, is_down, repeat, chord) {
+                        return LRESULT(0);
+                    }
+                }
                 if !g.read_only {
                     let (mapped, note) = map_win_key(vk, g.host_os, g.keymap_mode, mods);
                     if let Some(n) = note {

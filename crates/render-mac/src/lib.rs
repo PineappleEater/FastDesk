@@ -110,7 +110,7 @@ extern "C" {
         height: f64,
         orb_ns_window: *mut c_void,
         ml_params: *const FastDeskMoonlightParams,
-        key_cb: extern "C" fn(*mut c_void, *const c_char, u16, bool, bool, bool, bool, bool) -> FastDeskMappedKey,
+        key_cb: extern "C" fn(*mut c_void, *const c_char, u16, bool, bool, bool, bool, bool, bool) -> FastDeskMappedKey,
         closed_cb: extern "C" fn(*mut c_void),
         cb_ctx: *mut c_void,
     ) -> *mut c_void;
@@ -310,6 +310,7 @@ struct SharedCallbackState {
     hide_local_cursor: bool,
     on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     orb_state_hook: Option<Arc<dyn Fn(bool, bool) + Send + Sync>>,
+    display_shortcuts: fastdesk_input_map::display::DisplayShortcuts,
 }
 
 fn safe_cstring(s: &str) -> CString {
@@ -401,6 +402,7 @@ extern "C" fn on_native_key(
     key: *const c_char,
     default_vk: u16,
     is_down: bool,
+    is_repeat: bool,
     shift: bool,
     ctrl: bool,
     opt: bool,
@@ -409,7 +411,27 @@ extern "C" fn on_native_key(
     if ctx.is_null() || key.is_null() {
         return FastDeskMappedKey::default();
     }
-    // Zero-lock fast path for plain unmodified keystrokes (e.g. rapid 0-9 / letters typing)
+    let holder = unsafe { &*(ctx as *const CallbackContext) };
+    let keymap_mode = decode_keymap_mode(holder.keymap_mode.load(Ordering::Relaxed));
+    let mods = Modifiers {
+        shift,
+        ctrl,
+        alt_or_opt: opt,
+        meta_or_cmd: cmd,
+    };
+    if (0x31..=0x39).contains(&default_vk) {
+        let chord = fastdesk_input_map::display::DisplayShortcuts::matches(
+            OsKind::MacOS,
+            keymap_mode,
+            mods,
+        );
+        if let Ok(mut guard) = holder.state.lock() {
+            if guard.display_shortcuts.handle(default_vk, is_down, is_repeat, chord) {
+                return FastDeskMappedKey::default();
+            }
+        }
+    }
+    // Unmodified keys other than digits need no shared state lock.
     if !shift && !ctrl && !opt && !cmd {
         return FastDeskMappedKey {
             forward: true,
@@ -418,17 +440,9 @@ extern "C" fn on_native_key(
         };
     }
 
-    let holder = unsafe { &*(ctx as *const CallbackContext) };
     let key_str = unsafe { CStr::from_ptr(key) }.to_string_lossy();
     let host_os = decode_os_kind(holder.host_os.load(Ordering::Relaxed));
-    let keymap_mode = decode_keymap_mode(holder.keymap_mode.load(Ordering::Relaxed));
     let mapper = ShortcutMapper::new(OsKind::MacOS, host_os, keymap_mode);
-    let mods = Modifiers {
-        shift,
-        ctrl,
-        alt_or_opt: opt,
-        meta_or_cmd: cmd,
-    };
     match mapper.map_key(&key_str, mods) {
         KeyAction::LocalGuard { reason } => {
             if is_down {
@@ -624,6 +638,7 @@ impl MacStreamHandle {
                 hide_local_cursor: true,
                 on_closed_hook: None,
                 orb_state_hook: None,
+                display_shortcuts: Default::default(),
             }),
             host_os: AtomicU8::new(encode_os_kind(host_os)),
             keymap_mode: AtomicU8::new(encode_keymap_mode(keymap_mode)),
@@ -1041,6 +1056,12 @@ impl MacStreamHandle {
     pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.on_closed_hook = Some(hook);
+        }
+    }
+
+    pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+        if let Ok(mut state) = self.cb_holder.state.lock() {
+            state.display_shortcuts.install(hook);
         }
     }
 

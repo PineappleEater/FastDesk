@@ -143,6 +143,7 @@ impl WinStreamHandle {
             closed: false,
             on_closed_hook: None,
             orb_state_hook: None,
+            display_shortcuts: Default::default(),
             hide_local_cursor: true,
             core_full_range: true,
             is_aux_window: false,
@@ -403,6 +404,12 @@ impl WinStreamHandle {
     pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.state.lock() {
             g.on_closed_hook = Some(hook);
+        }
+    }
+
+    pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.display_shortcuts.install(hook);
         }
     }
 

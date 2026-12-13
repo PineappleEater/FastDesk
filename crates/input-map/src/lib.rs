@@ -1,3 +1,5 @@
+pub mod display;
+
 use fastdesk_proto::{KeymapMode, MouseMode, OsKind};
 use serde::{Deserialize, Serialize};
 

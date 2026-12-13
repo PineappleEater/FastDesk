@@ -20,6 +20,7 @@ typedef FastDeskMappedKey (*FastDeskKeyCallback)(
     const char *key,
     uint16_t default_vk,
     bool is_down,
+    bool is_repeat,
     bool shift,
     bool ctrl,
     bool opt,
