@@ -2,6 +2,27 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.13] - 2026-12-14
+
+### Added
+- **Zero-Latency GPU Display Filters & Appearance Polish (`crates/render-mac`, `crates/render-win`, `apps/desktop`)**:
+  - Added 5 client-side zero-latency GPU display filters (Metal + D3D11) exposed in Home, Settings, and the in-session Control Center via Apple-style `LiquidTabs`, alongside crisp `6px` default corner radius and a 3-stop discrete corner-radius selector.
+- **Desktop Multi-Monitor Topbar & Native Keyboard Monitor Switching (`crates/input-map`, `crates/render-mac`, `crates/render-win`, `apps/desktop`)**:
+  - Exposed all enabled monitors (including 5+ displays) with host-confirmed switches and focus-aware native Windows/macOS monitor shortcuts, hardened with read-only mode protection, clean remote modifier release, unlocked callback dispatch, topbar busy/switching state sync, and numpad exclusion.
+- **Mobile Core Opus Audio, Auto-Reconnect, Pairing & Input Polish (`apps/mobile`)**:
+  - Added mobile Core Opus audio playback on iOS and Android (dynamic RFC 6716 TOC frame sizing up to 5760 samples / 1400 B, mono-coded TOC support in stereo streams, `.playback` iOS audio session, and Android mute/background pause), automatic reconnect with `session_gen` frame-polling isolation, quick-bar dismiss gesture isolation, Compose-synced Android QR scanner pause state, case-insensitive `fastdesk://` URI parsing, workspace-scoped WOL status timers, and dedicated serial Unicode text queues.
+- **Self-Hosted Relay Diagnostics & Opt-In Monthly Quota Metering (`crates/relay-server`, `skills/fastdesk-relay-setup`)**:
+  - Fixed default `fastdesk-server` startup logs (`fastdesk_server=info`), added `--print-example-config`, `--print-uri` (`--token`), and automatic startup `fastdesk://relay?data=...` URI printing (Fixes #2), and clarified low-RAM (~15–30 MB runtime) deployment in `setup-relay.sh`.
+  - Added opt-in per-invite authenticated relay ingress metering with atomic UTC monthly ledger persistence, `O(1)` per-frame admission, configurable `max_conns_per_invite` limits, `/{prefix}/generate_204` support, and bounded graceful HTTP shutdown.
+
+### Fixed
+- **Core QUIC Transport, Decoder Queue Telemetry & ABR (`crates/core-proto`, `crates/render-mac`, `crates/render-win`, `apps/desktop`)**:
+  - Prevented premature NACK storms and stalled shard bursts, exposed Core video decoder queue depth in desktop telemetry, and backed off ABR smoothly on sustained decoder backlog without inflating FEC.
+- **Windows 11 Passwordless Unlock & Low-Latency Pipeline (`crates/sidecar`, `crates/host-win`, `crates/render-mac`)**:
+  - Added self-healing Win11 LogonUI PIN/OK prompt handling, extended cold-wake XAML focus settle, and zero-queue NVENC/Metal latency cuts.
+- **Build, CI & Docs Hygiene**:
+  - Aligned Moonlight Release CRT linkage on MSVC, isolated build outputs across git worktrees, added PR CI checks for `web/site` and `apps/mobile/companion-web`, and refreshed bilingual build and self-hosted relay documentation.
+
 ## [0.3.12] - 2026-12-10
 
 ### Fixed
