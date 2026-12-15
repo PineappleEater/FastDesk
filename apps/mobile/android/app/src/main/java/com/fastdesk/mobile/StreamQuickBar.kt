@@ -44,6 +44,7 @@ internal fun quickBarLabelWidths(vararg labels: String): List<Int> {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StreamQuickBar(
     labelWidths: List<Int>,
@@ -51,7 +52,7 @@ internal fun StreamQuickBar(
     ballSize: Int,
     ballOnRight: Boolean,
     route: String,
-    content: @Composable RowScope.(weights: List<Float>) -> Unit
+    content: @Composable () -> Unit
 ) {
     Layout(
         modifier = Modifier.fillMaxSize(),
@@ -70,23 +71,14 @@ internal fun StreamQuickBar(
                         color = Color.White.copy(alpha = 0.9f),
                         textAlign = TextAlign.Center
                     )
-                    BoxWithConstraints {
-                        val weights = with(LocalDensity.current) {
-                            val minimum = shortcutTarget.roundToPx()
-                            val spare = (maxWidth.roundToPx() - itemGap.roundToPx() * (labelWidths.size - 1) -
-                                minimum * labelWidths.size).coerceAtLeast(0)
-                            val wanted = labelWidths.sum() - minimum * labelWidths.size
-                            labelWidths.map { width ->
-                                minimum.toFloat() + if (wanted > 0) spare.toFloat() * (width - minimum) / wanted else 0f
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(itemGap),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            content(weights)
-                        }
+                    // Wrap whole controls instead of breaking the last letter of a
+                    // translated label onto a second line at large font scales.
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(itemGap, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(itemGap)
+                    ) {
+                        content()
                     }
                 }
             }

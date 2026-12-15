@@ -2568,15 +2568,13 @@ fun StreamScreen(
                     ballSize = ballSizePx.roundToInt(),
                     ballOnRight = ballSnappedRight,
                     route = liveLinkBadge
-                ) { weights ->
+                ) {
                     QuickBarActionItem(
-                        modifier = Modifier.weight(weights[0]),
                         icon = Icons.Outlined.Keyboard,
                         label = keyboardLabel,
                         onClick = { latestToggleSystemKeyboard() }
                     )
                     QuickBarActionItem(
-                        modifier = Modifier.weight(weights[1]),
                         icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
                         label = modeLabel,
                         active = isPointerMode,
@@ -2596,9 +2594,8 @@ fun StreamScreen(
                         }
                     )
                     var moreOpen by remember { mutableStateOf(false) }
-                    Box(Modifier.weight(weights[2])) {
+                    Box {
                         QuickBarActionItem(
-                            modifier = Modifier.fillMaxWidth(),
                             icon = Icons.Outlined.MoreHoriz,
                             label = moreLabel,
                             onClick = { moreOpen = true }
