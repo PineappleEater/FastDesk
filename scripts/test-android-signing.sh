@@ -9,7 +9,7 @@ fi
 out=$1
 shift
 scratch=$(mktemp -d)
-trap 'rm -f "$scratch/test.p12" "$scratch/rejected.apk"; rmdir "$scratch"' EXIT
+trap 'rm -f "$scratch/test.p12" "$scratch/test.der" "$scratch/rejected.apk"; rmdir "$scratch"' EXIT
 export ANDROID_KEY_ALIAS=upgrade-test
 ANDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
 export ANDROID_KEYSTORE_PASSWORD
@@ -18,8 +18,9 @@ keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -valid
   -keystore "$scratch/test.p12" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD \
   -dname 'CN=FastDesk disposable upgrade check'
 ANDROID_KEYSTORE_BASE64=$(base64 < "$scratch/test.p12" | tr -d '\r\n')
-ANDROID_RELEASE_CERT_SHA256=$(keytool -exportcert -alias "$ANDROID_KEY_ALIAS" \
-  -keystore "$scratch/test.p12" -storepass:env ANDROID_KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)
+keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -file "$scratch/test.der" \
+  -keystore "$scratch/test.p12" -storepass:env ANDROID_KEYSTORE_PASSWORD
+ANDROID_RELEASE_CERT_SHA256=$(sha256sum "$scratch/test.der" | cut -d' ' -f1)
 export ANDROID_KEYSTORE_BASE64 ANDROID_RELEASE_CERT_SHA256
 script="$(dirname "$0")/sign-android-apk.sh"
 index=0

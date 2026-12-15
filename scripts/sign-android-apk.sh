@@ -24,8 +24,19 @@ java -jar "$signer" sign --ks "$scratch/keystore" --ks-key-alias "$ANDROID_KEY_A
   --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
   --v4-signing-enabled false --out "$scratch/signed.apk" "$1"
 unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD
-report=$(java -jar "$signer" verify --verbose --print-certs "$scratch/signed.apk")
-actual=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$report" | tr -d '\r')
+report=$(java -jar "$signer" verify --print-certs-pem "$scratch/signed.apk")
+# Build Tools can qualify signer labels with SDK ranges. Hash the certificate
+# bytes and require a single identity even if several schemes report it.
+certificate=$(awk '
+  /-----BEGIN CERTIFICATE-----/ { collecting=1; encoded=""; next }
+  /-----END CERTIFICATE-----/ { if (collecting) print encoded; collecting=0; next }
+  collecting { gsub(/[[:space:]]/, ""); encoded=encoded $0 }
+' <<< "$report" | sort -u)
+if [[ -z "$certificate" || "$certificate" == *$'\n'* ]]; then
+  echo 'Expected exactly one distinct APK signing certificate' >&2
+  exit 1
+fi
+actual=$(printf '%s' "$certificate" | base64 --decode | sha256sum | cut -d' ' -f1)
 if [[ "$actual" != "$expected" ]]; then
   echo 'APK signer does not match ANDROID_RELEASE_CERT_SHA256' >&2
   exit 1
