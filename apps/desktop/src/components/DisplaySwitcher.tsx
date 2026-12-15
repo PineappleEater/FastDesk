@@ -13,12 +13,13 @@ interface Props {
   isMac: boolean;
   shortcutsEnabled: boolean;
   onSelect: (id: string) => void;
+  onPickerInteraction?: (active: boolean) => void;
 }
 
 // The native select can open outside the 38px WebView without expanding
 // the overlay over the remote desktop or creating a second control center.
 export default function DisplaySwitcher({
-  displays, activeId, switchingId, disabled, isMac, shortcutsEnabled, onSelect,
+  displays, activeId, switchingId, disabled, isMac, shortcutsEnabled, onSelect, onPickerInteraction,
 }: Props) {
   const { tr, loc } = useI18n();
   const activeIndex = displays.findIndex((d) => d.id === activeId);
@@ -81,7 +82,24 @@ export default function DisplaySwitcher({
           aria-disabled={disabled || busy}
           disabled={disabled}
           value={current?.id ?? ""}
+          onFocus={() => onPickerInteraction?.(true)}
+          onBlur={() => onPickerInteraction?.(false)}
+          onPointerDown={(event) => {
+            if (event.button === 0) onPickerInteraction?.(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              onPickerInteraction?.(false);
+            } else if ([" ", "Enter", "ArrowUp", "ArrowDown"].includes(event.key)) {
+              onPickerInteraction?.(true);
+            }
+          }}
+          onKeyUp={(event) => {
+            // A native picker may consume Escape's keydown when it closes.
+            if (event.key === "Escape") onPickerInteraction?.(false);
+          }}
           onChange={(event) => {
+            onPickerInteraction?.(false);
             if (!busy) onSelect(event.currentTarget.value);
           }}
         >
