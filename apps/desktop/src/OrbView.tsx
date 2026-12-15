@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -279,6 +279,27 @@ export default function OrbView() {
     return (pendingMutationsRef.current[group] ?? 0) > Date.now();
   }
 
+  const syncFsTopbarHover = useCallback((activate = false) => {
+    const hovered = fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
+    if (hovered) {
+      if (activate) {
+        invoke("set_topbar_hover", { hovered: true }).catch(() => {});
+      }
+      return;
+    }
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+  }, []);
+
+  const setDisplayPickerActive = useCallback(
+    (active: boolean) => {
+      if (fsDisplayPickerActiveRef.current === active) return;
+      fsDisplayPickerActiveRef.current = active;
+      setFsDisplayPickerActive(active);
+      syncFsTopbarHover(active);
+    },
+    [syncFsTopbarHover]
+  );
+
   useEffect(() => {
     if (displayMode === "virtual_extended") {
       setMoreModesOpen(true);
@@ -409,7 +430,7 @@ export default function OrbView() {
     setSwitchingRoute(routeId || kind);
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
-    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    syncFsTopbarHover();
     if (!menuOpenRef.current) {
       await syncOverlayBounds(false, false);
     }
@@ -479,7 +500,7 @@ export default function OrbView() {
     }
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
-    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    syncFsTopbarHover();
     await syncOverlayBounds(menuOpenRef.current, false);
   }
 
@@ -707,6 +728,9 @@ export default function OrbView() {
             setVfrEnabled(false);
             setIsFsInstant(null);
             setFsBarVisible(true);
+            fsCapsuleHoveredRef.current = false;
+            fsDisplayPickerActiveRef.current = false;
+            setFsDisplayPickerActive(false);
             setBetterRouteOffer(null);
             setSwitchingRoute(null);
             localDisplaySwitchRef.current = null;
@@ -730,7 +754,7 @@ export default function OrbView() {
               max_attempts: 20,
               message: "",
             });
-            invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+            syncFsTopbarHover();
             syncOverlayBounds(false, false);
           }
         }
@@ -759,9 +783,7 @@ export default function OrbView() {
       if (!info) return;
       betterOfferRef.current = null;
       setBetterRouteOffer(null);
-      if (!fsDisplayPickerActiveRef.current) {
-        invoke("set_topbar_hover", { hovered: false }).catch(() => {});
-      }
+      syncFsTopbarHover();
       setActiveRouteKind(info.route_kind);
       setActiveRelayUrl(
         info.route_kind === "p2p_relay" ? normalizeRelayUrl(info.relay_url) : ""
@@ -1561,9 +1583,9 @@ export default function OrbView() {
     localDisplaySwitchRef.current = request;
     setLocalSwitchingDisplayId(request.displayId);
     try {
-      const res = await invoke<{ active_display_id: string }>("switch_remote_display", { displayId });
+      const res = await invoke<{ active_display_id?: string }>("switch_remote_display", { displayId });
       if (localDisplaySwitchRef.current === request) {
-        confirmActiveDisplay(res.active_display_id);
+        confirmActiveDisplay(res?.active_display_id || displayId);
       }
     } catch (e) {
       if (localDisplaySwitchRef.current === request) {
@@ -1717,11 +1739,33 @@ export default function OrbView() {
   const activeDisplayId = tel?.active_display_id || "";
   const openAuxSet = new Set(tel?.open_aux_display_ids ?? []);
   const showMultiMonitorTabs = isCoreEngine && remoteDisplays.length > 1;
+  const displaySwitcherDisabled = reconfiguring || Boolean(togglingDisplayId);
   useEffect(() => {
-    if (isFs && tel?.active && showMultiMonitorTabs) return;
+    if (isFs && tel?.active && showMultiMonitorTabs && !displaySwitcherDisabled) return;
     if (!isFs || !tel?.active) fsCapsuleHoveredRef.current = false;
     setDisplayPickerActive(false);
-  }, [isFs, tel?.active, showMultiMonitorTabs]);
+  }, [isFs, tel?.active, showMultiMonitorTabs, displaySwitcherDisabled, setDisplayPickerActive]);
+
+  useEffect(() => {
+    if (!isFs) return;
+    const handleWindowBlur = () => {
+      const wasPickerActive = fsDisplayPickerActiveRef.current;
+      fsCapsuleHoveredRef.current = false;
+      if (
+        document.activeElement instanceof HTMLSelectElement &&
+        topbarRef.current?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+      if (wasPickerActive || fsDisplayPickerActiveRef.current) {
+        setDisplayPickerActive(false);
+      } else {
+        syncFsTopbarHover();
+      }
+    };
+    window.addEventListener("blur", handleWindowBlur);
+    return () => window.removeEventListener("blur", handleWindowBlur);
+  }, [isFs, setDisplayPickerActive, syncFsTopbarHover]);
   const showDisplayManager =
     isCoreEngine &&
     (remoteDisplays.length > 1 ||
@@ -1816,13 +1860,6 @@ export default function OrbView() {
 
   const fsCapsuleVisible = fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
-  function setDisplayPickerActive(active: boolean) {
-    if (fsDisplayPickerActiveRef.current === active) return;
-    fsDisplayPickerActiveRef.current = active;
-    setFsDisplayPickerActive(active);
-    invoke("set_topbar_hover", { hovered: active || fsCapsuleHoveredRef.current }).catch(() => {});
-  }
-
   const topbarElement = (
     <div
       ref={topbarRef}
@@ -1914,7 +1951,7 @@ export default function OrbView() {
                   displays={remoteDisplays}
                   activeId={activeDisplayId}
                   switchingId={switchingDisplayId}
-                  disabled={reconfiguring || Boolean(togglingDisplayId)}
+                  disabled={displaySwitcherDisabled}
                   isMac={isMacClient}
                   shortcutsEnabled={keymapMode === "office_smart"}
                   onSelect={handleSwitchDisplay}
@@ -2245,14 +2282,12 @@ export default function OrbView() {
           }`}
           onMouseEnter={() => {
             fsCapsuleHoveredRef.current = true;
-            invoke("set_topbar_hover", { hovered: true }).catch(() => {});
+            syncFsTopbarHover(true);
           }}
           onMouseLeave={() => {
             fsCapsuleHoveredRef.current = false;
             // The native select popup can extend beyond the WebView.
-            if (!fsDisplayPickerActiveRef.current) {
-              invoke("set_topbar_hover", { hovered: false }).catch(() => {});
-            }
+            syncFsTopbarHover();
           }}
         >
           {topbarElement}
@@ -2285,9 +2320,7 @@ export default function OrbView() {
           onMouseEnter={() =>
             invoke("set_topbar_hover", { hovered: true }).catch(() => {})
           }
-          onMouseLeave={() =>
-            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
-          }
+          onMouseLeave={() => syncFsTopbarHover()}
         >
           <div className="route-upgrade-banner">
             <div className="route-upgrade-info">

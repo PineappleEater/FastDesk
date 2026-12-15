@@ -58,6 +58,11 @@ export default function DisplaySwitcher({
   const hint = pending
     ? tr(`切换至${pending.textLabel}…`, `Switching to ${pending.textLabel}…`)
     : label;
+  const finishPickerInteraction = (target: HTMLSelectElement | null) => {
+    if (!onPickerInteraction) return;
+    onPickerInteraction(false);
+    target?.blur();
+  };
   return (
     <>
       <LiquidTabs
@@ -87,20 +92,31 @@ export default function DisplaySwitcher({
           onPointerDown={(event) => {
             if (event.button === 0) onPickerInteraction?.(true);
           }}
+          onClick={(event) => {
+            // If clicking an option bubbles without changing the selected value,
+            // release focus so fullscreen keyboard input is not trapped.
+            if (event.target !== event.currentTarget) {
+              finishPickerInteraction(event.currentTarget);
+            }
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
-              onPickerInteraction?.(false);
-            } else if ([" ", "Enter", "ArrowUp", "ArrowDown"].includes(event.key)) {
+              finishPickerInteraction(event.currentTarget);
+            } else if ([" ", "ArrowUp", "ArrowDown"].includes(event.key)) {
               onPickerInteraction?.(true);
             }
           }}
           onKeyUp={(event) => {
-            // A native picker may consume Escape's keydown when it closes.
-            if (event.key === "Escape") onPickerInteraction?.(false);
+            // A native picker may consume Escape/Enter's keydown when it closes
+            // without firing onChange or onBlur (e.g. confirming the current option).
+            if (event.key === "Escape" || event.key === "Enter") {
+              finishPickerInteraction(event.currentTarget);
+            }
           }}
           onChange={(event) => {
-            onPickerInteraction?.(false);
-            if (!busy) onSelect(event.currentTarget.value);
+            const nextId = event.currentTarget.value;
+            finishPickerInteraction(event.currentTarget);
+            if (!busy) onSelect(nextId);
           }}
         >
           {!current && <option disabled value="">{tr("等待主机确认", "Waiting for host")}</option>}
