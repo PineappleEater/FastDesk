@@ -23,6 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+mod network_stats;
+use network_stats::NetworkStats;
+
 pub const WIRE_HVCC_AVCC: u8 = 0;
 pub const WIRE_ANNEX_B: u8 = 1;
 
@@ -165,6 +168,12 @@ pub struct StreamStatusSnapshot {
     pub live_fps: f32,
     pub bitrate_mbps: f32,
     pub rtt_ms: u32,
+    #[serde(default)]
+    pub rtt_source: String,
+    #[serde(default)]
+    pub path_rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub ping_rtt_ms: Option<u32>,
     pub frames_received: u64,
     pub idr_frames: u64,
     #[serde(default)]
@@ -260,11 +269,10 @@ struct StatusState {
     target_fps: u32,
     live_fps: f32,
     bitrate_mbps: f32,
-    core_rtt_ms: u32,
+    network: NetworkStats,
     frames_received: u64,
     idr_frames: u64,
     engine: String,
-    link_mode: String,
     display_mode: String,
     active_display_id: String,
     desktop_state: String,
@@ -284,11 +292,10 @@ impl Default for StatusState {
             target_fps: 60,
             live_fps: 0.0,
             bitrate_mbps: 0.0,
-            core_rtt_ms: 0,
+            network: NetworkStats::default(),
             frames_received: 0,
             idr_frames: 0,
             engine: String::new(),
-            link_mode: String::new(),
             display_mode: String::new(),
             active_display_id: String::new(),
             desktop_state: "normal".into(),
@@ -948,9 +955,16 @@ pub fn stream_status() -> StreamStatusSnapshot {
         }
     }
     let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
-    if backend == BACKEND_CORE {
-        rtt_ms = st.core_rtt_ms;
-    }
+    let core = if connected && backend == BACKEND_CORE {
+        st.network.readings(Instant::now())
+    } else {
+        Default::default()
+    };
+    let (rtt_ms, source) = if rtt_ms > 0 {
+        (rtt_ms, "enet")
+    } else {
+        core.primary()
+    };
     StreamStatusSnapshot {
         running,
         connected,
@@ -965,10 +979,13 @@ pub fn stream_status() -> StreamStatusSnapshot {
         live_fps: st.live_fps,
         bitrate_mbps: st.bitrate_mbps,
         rtt_ms,
+        rtt_source: source.into(),
+        path_rtt_ms: core.path_ms,
+        ping_rtt_ms: core.ping_ms,
         frames_received: st.frames_received,
         idr_frames: st.idr_frames,
         engine: st.engine.clone(),
-        link_mode: st.link_mode.clone(),
+        link_mode: core.mode.into(),
         display_mode: st.display_mode.clone(),
         active_display_id: st.active_display_id.clone(),
         desktop_state: st.desktop_state.clone(),
@@ -1100,11 +1117,10 @@ pub(crate) fn begin_core_session(
         st.target_fps = fps;
         st.live_fps = 0.0;
         st.bitrate_mbps = 0.0;
-        st.core_rtt_ms = 0;
+        st.network = NetworkStats::default();
         st.frames_received = 0;
         st.idr_frames = 0;
         st.engine = "core".into();
-        st.link_mode.clear();
         st.display_mode.clear();
         st.active_display_id.clear();
         st.desktop_state = "normal".into();
@@ -1169,9 +1185,8 @@ pub(crate) fn set_core_connected(
         st.width = width;
         st.height = height;
         st.target_fps = fps;
-        st.core_rtt_ms = rtt_ms;
+        st.network.observe(link_mode.into(), rtt_ms, Instant::now());
         st.engine = "core".into();
-        st.link_mode = link_mode.to_string();
         st.display_mode = display_mode.to_string();
         st.active_display_id = active_display_id.to_string();
         st.core_fallback_recommended = false;
@@ -1217,25 +1232,25 @@ pub(crate) fn update_core_display(
     }
 }
 
-pub(crate) fn update_core_metrics(
-    my_gen: u64,
-    link_mode: Option<&str>,
-    rtt_ms: Option<u32>,
-    desktop_state: Option<&str>,
-) {
+pub(crate) enum CoreMetric<'a> {
+    Probe(u64, String, u32),
+    Pong(u64),
+    DesktopState(&'a str),
+}
+
+pub(crate) fn update_core_metrics(my_gen: u64, metric: CoreMetric<'_>) {
     let eng = engine();
-    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen
+        || eng.active_backend.load(Ordering::SeqCst) != BACKEND_CORE
+        || !eng.connected.load(Ordering::SeqCst)
+    {
         return;
     }
-    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(lm) = link_mode {
-        st.link_mode = lm.to_string();
-    }
-    if let Some(rtt) = rtt_ms {
-        st.core_rtt_ms = rtt;
-    }
-    if let Some(ds) = desktop_state {
-        st.desktop_state = ds.to_string();
+    match metric {
+        CoreMetric::Probe(seq, mode, ms) => st.network.probe(seq, mode, ms, Instant::now()),
+        CoreMetric::Pong(seq) => st.network.pong(seq, Instant::now()),
+        CoreMetric::DesktopState(ds) => st.desktop_state = ds.to_string(),
     }
 }
 
@@ -1397,7 +1412,7 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
         st.target_fps = req.fps;
         st.live_fps = 0.0;
         st.bitrate_mbps = 0.0;
-        st.core_rtt_ms = 0;
+        st.network = NetworkStats::default();
         st.frames_received = 0;
         st.idr_frames = 0;
         st.engine = "moonlight".into();
