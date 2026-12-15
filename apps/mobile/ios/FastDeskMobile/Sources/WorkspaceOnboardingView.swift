@@ -183,38 +183,9 @@ struct WorkspaceOnboardingView: View {
         }
     }
 
-    private enum FastDeskURIKind {
-        case join
-        case relay
-    }
-
-    private func classifyFastDeskURI(_ uri: String) -> FastDeskURIKind? {
-        guard let components = URLComponents(string: uri),
-              let scheme = components.scheme,
-              scheme.caseInsensitiveCompare("fastdesk") == .orderedSame
-        else {
-            return nil
-        }
-        let host = components.host ?? ""
-        let path = components.path
-        if host.caseInsensitiveCompare("relay") == .orderedSame {
-            return .relay
-        }
-        if host.caseInsensitiveCompare("join") == .orderedSame {
-            return .join
-        }
-        if path.caseInsensitiveCompare("/relay") == .orderedSame {
-            return .relay
-        }
-        if path.caseInsensitiveCompare("/join") == .orderedSame {
-            return .join
-        }
-        return nil
-    }
-
     private func importScannedURI(_ uri: String) -> String? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let uriKind = classifyFastDeskURI(trimmed) else {
+        guard let uriKind = FastDeskURIKind.classify(trimmed) else {
             return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
         }
         do {

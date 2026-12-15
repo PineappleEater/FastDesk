@@ -691,25 +691,9 @@ fun QrGeneratorDialog(
     )
 }
 
-private enum class FastDeskUriKind { JOIN, RELAY }
-
 private fun isFastDeskUri(uri: String): Boolean =
     runCatching { Uri.parse(uri.trim()).scheme }.getOrNull()
         .equals("fastdesk", ignoreCase = true)
-
-private fun classifyFastDeskUri(uri: String): FastDeskUriKind? {
-    val parsed = runCatching { Uri.parse(uri.trim()) }.getOrNull() ?: return null
-    if (!parsed.scheme.equals("fastdesk", ignoreCase = true)) return null
-    val host = parsed.host.orEmpty()
-    val path = parsed.path.orEmpty()
-    return when {
-        host.equals("relay", ignoreCase = true) -> FastDeskUriKind.RELAY
-        host.equals("join", ignoreCase = true) -> FastDeskUriKind.JOIN
-        path.equals("/relay", ignoreCase = true) -> FastDeskUriKind.RELAY
-        path.equals("/join", ignoreCase = true) -> FastDeskUriKind.JOIN
-        else -> null
-    }
-}
 
 private fun generateQrBitmap(text: String, size: Int): Bitmap? = runCatching {
     val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
