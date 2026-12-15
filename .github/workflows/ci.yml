@@ -184,7 +184,11 @@ jobs:
           cd apps/mobile/rust-core
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
           cd ../android
-          gradle assembleDebug
+          gradle testDebugUnitTest assembleDebug assembleRelease
+      - name: Test release signing with a disposable key
+        run: |
+          bash scripts/test-android-signing.sh "$RUNNER_TEMP" \
+            apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Verify packaged Rust libraries
         working-directory: apps/mobile/android
         run: |
