@@ -262,17 +262,8 @@ struct PeerDevice: Codable, Identifiable, Equatable {
     }
 
     var linkBadgeText: String {
-        if !online { return "离线" }
-        switch link_mode {
-        case "lan":
-            return rtt_ms.map { "局域网直连 \($0)ms" } ?? "局域网直连"
-        case "campus":
-            return rtt_ms.map { "校园网直连 \($0)ms" } ?? "校园网直连"
-        case "relay":
-            return rtt_ms.map { "加密中继 \($0)ms" } ?? "加密中继"
-        default:
-            return rtt_ms.map { "P2P 直连 \($0)ms" } ?? "P2P 直连"
-        }
+        if !online { return mobileActionLabel("离线", "Offline") }
+        return mobileRouteLabel(mode: link_mode, rttMs: rtt_ms)
     }
 
     var linkBadgeColor: Color {

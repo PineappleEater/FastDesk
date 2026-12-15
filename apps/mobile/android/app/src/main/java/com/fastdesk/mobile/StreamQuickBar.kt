@@ -91,7 +91,7 @@ internal fun StreamQuickBar(
         val fullWidth = (width - 2 * margin).coerceAtLeast(0)
         val sideWidth = (fullWidth - ballSize - gap).coerceAtLeast(0)
         val preferredWidth = labelWidths.sum() + 2 * barInset.roundToPx() +
-            (labelWidths.size - 1) * itemGap.roundToPx()
+            (labelWidths.size - 1).coerceAtLeast(0) * itemGap.roundToPx()
         val fitsBeside = preferredWidth <= sideWidth
         val availableWidth = if (fitsBeside) sideWidth else fullWidth
         val barWidth = preferredWidth.coerceAtMost(availableWidth)

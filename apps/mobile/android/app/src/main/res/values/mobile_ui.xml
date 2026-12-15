@@ -30,6 +30,8 @@
     <string name="mobile_shortcuts_more">More</string>
     <string name="mobile_shortcuts_drag_enable">Enable drag lock</string>
     <string name="mobile_shortcuts_drag_disable">Disable drag lock</string>
+    <string name="mobile_shortcuts_drag_enabled">Drag lock on</string>
+    <string name="mobile_shortcuts_drag_disabled">Drag lock off</string>
     <string name="mobile_shortcuts_privacy_enable">Enable privacy screen</string>
     <string name="mobile_shortcuts_privacy_disable">Disable privacy screen</string>
     <string name="mobile_shortcuts_hud_show">Show status bar</string>

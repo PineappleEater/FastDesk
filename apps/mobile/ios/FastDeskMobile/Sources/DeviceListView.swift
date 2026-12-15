@@ -129,7 +129,7 @@ struct DeviceListView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(.secondary)
                                 Spacer()
-                                Text("\(offlinePeers.count) 台")
+                                Text(mobileActionLabel("\(offlinePeers.count) 台", "\(offlinePeers.count)"))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -309,7 +309,7 @@ struct DeviceListView: View {
     private func onlineDeviceCard(for peer: PeerDevice) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             // Live desktop preview thumbnail area
-            ZStack(alignment: .topLeading) {
+            ZStack(alignment: .bottomTrailing) {
                 if let img = previews[peer.id] {
                     Color.clear
                         .frame(maxWidth: .infinity)
@@ -335,62 +335,47 @@ struct DeviceListView: View {
                                 .foregroundColor(.white.opacity(0.55))
                                 .lineLimit(2)
                         }
+                        .padding(.horizontal, 12)
                     }
                 }
 
-                VStack {
-                    HStack {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 7, height: 7)
-                            Text(peer.device_id.hasPrefix("qr-")
-                                 ? mobileActionLabel("已配对", "Paired")
-                                 : mobileActionLabel("在线", "Online"))
-                                .font(.caption2.weight(.semibold))
+                Button {
+                    Task { await refreshPreview(for: peer) }
+                } label: {
+                    Group {
+                        if previewingIds.contains(peer.id) {
+                            ProgressView().controlSize(.mini).tint(.white)
+                        } else {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-
-                        Spacer()
-
-                        Text(peer.linkBadgeText)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(peer.linkBadgeColor.opacity(0.9), in: Capsule())
                     }
-
-                    Spacer()
-
-                    HStack {
-                        Spacer()
-                        Button {
-                            Task { await refreshPreview(for: peer) }
-                        } label: {
-                            Group {
-                                if previewingIds.contains(peer.id) {
-                                    ProgressView().controlSize(.mini).tint(.white)
-                                } else {
-                                    Image(systemName: "camera.viewfinder")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.white)
-                                }
-                            }
-                            .frame(width: 44, height: 44)
-                            .background(.black.opacity(0.45), in: Circle())
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
-                        .disabled(connectingId != nil || previewingIds.contains(peer.id))
-                    }
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.45), in: Circle())
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
+                .disabled(connectingId != nil || previewingIds.contains(peer.id))
                 .padding(10)
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    deviceStatusBadges(for: peer, allowWrap: true)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        deviceStatusBadges(for: peer, allowWrap: false)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        deviceStatusBadges(for: peer, allowWrap: true)
+                    }
+                }
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(peer.hostname)
@@ -401,7 +386,10 @@ struct DeviceListView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(2)
                 if peer.media_ready == false {
-                    Text("远端未启用桌面画面（仍可使用终端、文件与剪贴板）")
+                    Text(mobileActionLabel(
+                        "远端未启用桌面画面（仍可使用终端、文件与剪贴板）",
+                        "Desktop video unavailable. Terminal, files, and clipboard are available."
+                    ))
                         .font(.caption2)
                         .foregroundColor(.orange)
                 }
@@ -448,6 +436,34 @@ struct DeviceListView: View {
                 )
         )
         .shadow(color: .black.opacity(0.07), radius: 14, y: 6)
+    }
+
+    @ViewBuilder
+    private func deviceStatusBadges(for peer: PeerDevice, allowWrap: Bool) -> some View {
+        let presenceText = peer.device_id.hasPrefix("qr-")
+            ? mobileActionLabel("已配对", "Paired")
+            : mobileActionLabel("在线", "Online")
+        deviceStatusBadge(text: presenceText, dotColor: .green, allowWrap: allowWrap)
+        deviceStatusBadge(text: peer.linkBadgeText, dotColor: peer.linkBadgeColor, allowWrap: allowWrap)
+    }
+
+    private func deviceStatusBadge(text: String, dotColor: Color, allowWrap: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.primary)
+                .fixedSize(horizontal: !allowWrap, vertical: true)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(
+            Color(.secondarySystemFill),
+            in: RoundedRectangle(cornerRadius: allowWrap ? 12 : 999, style: .continuous)
+        )
     }
 
     @ViewBuilder
@@ -512,7 +528,10 @@ struct DeviceListView: View {
                 if KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) {
                     Button(role: .destructive) {
                         KeychainPasswordStore.delete(for: peer.endpoint_id)
-                        infoBanner = "已清除 \(peer.hostname) 的已保存解锁密码"
+                        infoBanner = mobileActionLabel(
+                            "已清除 \(peer.hostname) 的已保存解锁密码",
+                            "Cleared saved unlock password for \(peer.hostname)"
+                        )
                     } label: {
                         Label(mobileActionLabel("清除已保存密码", "Clear Saved Password"), systemImage: "trash")
                     }
@@ -538,11 +557,16 @@ struct DeviceListView: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                 if let firstMac = macs.first {
-                    Text(macs.count > 1 ? "\(firstMac) 等 \(macs.count) 个网卡" : firstMac)
+                    Text(macs.count > 1
+                         ? mobileActionLabel("\(firstMac) 等 \(macs.count) 个网卡", "\(firstMac) +\(macs.count - 1) more")
+                         : firstMac)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundColor(.secondary)
                 } else {
-                    Text("\(peer.os) · 尚未记录网卡 MAC（上线一次后自动记录）")
+                    Text(mobileActionLabel(
+                        "\(peer.os) · 尚未记录网卡 MAC（上线一次后自动记录）",
+                        "\(peer.os) · No MAC address recorded yet (saved automatically once online)"
+                    ))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -597,9 +621,12 @@ struct DeviceListView: View {
                             .font(.title2)
                             .foregroundColor(.orange)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("一键解锁 \(peer.hostname)")
+                            Text(mobileActionLabel("一键解锁 \(peer.hostname)", "Unlock \(peer.hostname)"))
                                 .font(.headline)
-                            Text("经端到端加密通道提交 Windows 登录密码，约 0.7 秒完成免密唤醒桌面。")
+                            Text(mobileActionLabel(
+                                "经端到端加密通道提交 Windows 登录密码，约 0.7 秒完成免密唤醒桌面。",
+                                "Sends your Windows sign-in password over the end-to-end encrypted tunnel to unlock the desktop."
+                            ))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }

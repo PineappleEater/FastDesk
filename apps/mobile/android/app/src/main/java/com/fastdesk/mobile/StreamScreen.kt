@@ -490,7 +490,7 @@ fun StreamScreen(
     var quickUnlocking by remember { mutableStateOf(false) }
     var showAddMacroDialog by remember { mutableStateOf(false) }
     val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
-        showQuickUnlock || showAddMacroDialog || showGestureHelp
+        showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
@@ -1001,6 +1001,10 @@ fun StreamScreen(
         if (showInputModal) {
             releaseKeyboard()
             systemKeyboardActive = false
+            kbdFieldValue = TextFieldValue(" ", TextRange(1))
+            showFnRow = false
+            showMacroRow = false
+            softwareKeyboard?.hide()
             return@LaunchedEffect
         }
         if (systemKeyboardActive) {
@@ -2626,6 +2630,8 @@ fun StreamScreen(
                                 showQuickMenu = false
                             }
                             if (isPointerMode) {
+                                val dragEnabledToast = stringResource(R.string.mobile_shortcuts_drag_enabled)
+                                val dragDisabledToast = stringResource(R.string.mobile_shortcuts_drag_disabled)
                                 DropdownMenuItem(
                                     text = {
                                         Text(stringResource(
@@ -2634,7 +2640,7 @@ fun StreamScreen(
                                         ))
                                     },
                                     onClick = {
-                                        moreOpen = false
+                                        dismiss()
                                         val next = !options.dragLock
                                         options = options.copy(dragLock = next)
                                         val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
@@ -2642,6 +2648,7 @@ fun StreamScreen(
                                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
                                         }.getOrDefault(emptyList())
                                         inputDispatcher.sendEvents(evs)
+                                        toastMsg = if (next) dragEnabledToast else dragDisabledToast
                                         ballInteractionNonce++
                                     }
                                 )

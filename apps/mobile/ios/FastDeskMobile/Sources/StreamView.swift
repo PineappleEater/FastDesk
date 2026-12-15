@@ -1441,6 +1441,7 @@ struct StreamView: View {
     let onDisconnect: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     @State private var options = StreamSessionOptions()
     @State private var currentZoom: CGFloat = 1.0
@@ -1468,6 +1469,7 @@ struct StreamView: View {
     @State private var showClipboard: Bool = false
     @State private var showGestureGuide: Bool = false
     @State private var showDisconnectConfirmation: Bool = false
+    @State private var pendingDisconnectConfirmation: Bool = false
     @State private var toastMessage: String?
 
     @State private var streamStatus: StreamStatusModel?
@@ -1484,7 +1486,7 @@ struct StreamView: View {
     private let orbSize: CGFloat = 44
 
     private var anyModalSheetPresented: Bool {
-        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation
+        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
     }
 
     private var streamHasVideo: Bool {
@@ -1509,7 +1511,9 @@ struct StreamView: View {
         let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
         switch activeLinkMode.lowercased() {
         case "lan": return rtt > 0 ? "LAN \(rtt)ms" : "LAN"
-        case "campus": return rtt > 0 ? "校园直连 \(rtt)ms" : "校园直连"
+        case "campus":
+            let campus = mobileActionLabel("校园直连", "Campus")
+            return rtt > 0 ? "\(campus) \(rtt)ms" : campus
         case "relay": return rtt > 0 ? "Relay \(rtt)ms" : "Relay"
         default: return rtt > 0 ? "P2P \(rtt)ms" : "P2P"
         }
@@ -1580,7 +1584,7 @@ struct StreamView: View {
             VStack(spacing: 6) {
                 if options.showTopHUD {
                     topOverlayBar
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(accessibilityReduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 } else if currentZoom > 1.02 {
                     HStack {
                         Spacer()
@@ -1691,7 +1695,12 @@ struct StreamView: View {
         .onChange(of: options.touchMode) { _ in
             releaseInputState()
         }
-        .sheet(isPresented: $showControlCenter) {
+        .sheet(isPresented: $showControlCenter, onDismiss: {
+            if pendingDisconnectConfirmation {
+                pendingDisconnectConfirmation = false
+                showDisconnectConfirmation = true
+            }
+        }) {
             ControlCenterSheet(
                 hostName: peer.hostname,
                 hostOS: peer.os,
@@ -1701,7 +1710,7 @@ struct StreamView: View {
                 sidecarBaseURL: tunnel.sidecarBaseURL,
                 trustToken: config.trustToken,
                 options: $options,
-                onDisconnect: disconnect,
+                onDisconnect: { pendingDisconnectConfirmation = true },
                 onSendShortcut: { name in
                     sendShortcut(name, label: name.uppercased())
                 },
@@ -1767,8 +1776,12 @@ struct StreamView: View {
 
                     QuickBarPlacement(width: barWidth, edge: CGPoint(x: menuEdgeX, y: liveY), alignTrailing: orbEdgeRight) {
                         floatingQuickBar
-                            .transition(.scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity))
                     }
+                    .transition(
+                        accessibilityReduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity)
+                    )
                 }
 
                 floatingOrbButton
@@ -1780,7 +1793,7 @@ struct StreamView: View {
                                     isDraggingOrb = true
                                     wakeOrb()
                                     if isFloatingMenuOpen {
-                                        withAnimation(.easeOut(duration: 0.16)) {
+                                        withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.16)) {
                                             isFloatingMenuOpen = false
                                         }
                                     }
@@ -1794,7 +1807,7 @@ struct StreamView: View {
                                 let span = max(safeBottom - safeTop, 1)
                                 let nextRatio = min(max((finalY - safeTop) / span, 0), 1)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
                                     orbEdgeRight = nextRight
                                     orbYRatio = nextRatio
                                     orbDragOffset = .zero
@@ -1812,7 +1825,11 @@ struct StreamView: View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             wakeOrb()
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            withAnimation(
+                accessibilityReduceMotion
+                    ? .easeInOut(duration: 0.15)
+                    : .spring(response: 0.30, dampingFraction: 0.82)
+            ) {
                 isFloatingMenuOpen.toggle()
             }
             if !isFloatingMenuOpen {
@@ -1856,9 +1873,12 @@ struct StreamView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb) ? 0.48 : 1.0)
-        .animation(.easeInOut(duration: 0.3), value: isOrbIdleDimmed)
-        .accessibilityLabel(Text(mobileActionLabel("快捷菜单", "Stream Shortcuts")))
+        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb) ? 0.76 : 1.0)
+        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.3), value: isOrbIdleDimmed)
+        .accessibilityLabel(Text(isFloatingMenuOpen
+            ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
+            : mobileActionLabel("打开快捷菜单", "Open Shortcuts")))
+        .accessibilityValue(Text(liveLinkBadgeText))
     }
 
     private var floatingQuickBar: some View {
@@ -2057,7 +2077,11 @@ struct StreamView: View {
     @discardableResult
     private func collapseFloatingMenuIfOpen() -> Bool {
         guard isFloatingMenuOpen else { return false }
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+        withAnimation(
+            accessibilityReduceMotion
+                ? .easeInOut(duration: 0.12)
+                : .spring(response: 0.25, dampingFraction: 0.85)
+        ) {
             isFloatingMenuOpen = false
         }
         scheduleOrbIdleDim()
@@ -2159,7 +2183,7 @@ struct StreamView: View {
             }
 
             Button {
-                withAnimation(.easeOut(duration: 0.2)) { options.showTopHUD = false }
+                withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.2)) { options.showTopHUD = false }
             } label: {
                 Image(systemName: "chevron.up")
                     .font(.caption2.weight(.bold))
@@ -2263,7 +2287,7 @@ struct StreamView: View {
 
     private func toggleNativeKeyboard() {
         guard streamHasVideo else { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
             systemKeyboardActive.toggle()
         }
     }
@@ -2658,10 +2682,10 @@ struct StreamView: View {
     }
 
     private func flash(_ text: String) {
-        withAnimation { toastMessage = text }
+        withAnimation(accessibilityReduceMotion ? nil : .default) { toastMessage = text }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
             if toastMessage == text {
-                withAnimation { toastMessage = nil }
+                withAnimation(accessibilityReduceMotion ? nil : .default) { toastMessage = nil }
             }
         }
     }
