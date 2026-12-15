@@ -378,14 +378,15 @@ struct GpuNv12Converter {
     }
 
     bool copy_to_memory(ID3D11Device *dev, ID3D11DeviceContext *dctx, uint8_t *nv12_out) {
-        if (!nv12_gpu || !dev || !dctx) return false;
+        if (!nv12_gpu || !dev || !dctx || !nv12_out) return false;
         if (!nv12_stage) {
             D3D11_TEXTURE2D_DESC sd = {};
             nv12_gpu->GetDesc(&sd);
             sd.Usage = D3D11_USAGE_STAGING;
             sd.BindFlags = 0;
             sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &nv12_stage))) {
+            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &nv12_stage)) || !nv12_stage) {
+                safe_release(nv12_stage);
                 failed = true;
                 return false;
             }
@@ -531,6 +532,7 @@ struct MfEncoder {
     bool is_async = false;
     bool is_hevc = false;
     bool output_provides_samples = false;
+    bool uses_vbr_max_bitrate = false;
     int pending_need_input = 0;
     int64_t mf_input_seq = 0;
     int64_t mf_output_seq = 0;
@@ -539,6 +541,7 @@ struct MfEncoder {
     int height = 1080;
     int fps = 60;
     int bitrate_kbps = 40000;
+    uint64_t configured_max_bps = 0;
     Microsoft::WRL::ComPtr<IMFActivate> surface_activation;
     Microsoft::WRL::ComPtr<IMFVideoSampleAllocatorEx> surface_allocator;
     uint64_t surface_progress_us = 0;
@@ -563,6 +566,8 @@ struct MfEncoder {
         surface_progress_us = 0;
         surface_keyframe_pending = false;
         is_async = false;
+        uses_vbr_max_bitrate = false;
+        configured_max_bps = 0;
         pending_need_input = 0;
         mf_input_seq = 0;
         mf_output_seq = 0;
@@ -623,6 +628,7 @@ struct MfEncoder {
             ComPtr<IMFTransform> candidate;
             if (FAILED(candidates[i]->ActivateObject(IID_PPV_ARGS(&candidate)))) continue;
             if (!configure_mft(candidate.Get(), want_hevc, manager.Get())) {
+                candidate.Reset();
                 candidates[i]->ShutdownObject();
                 continue;
             }
@@ -761,6 +767,8 @@ struct MfEncoder {
 
         // Configure low-latency encoding properties via ICodecAPI before setting media types
         ICodecAPI *capi = nullptr;
+        bool vbr_max_bitrate = false;
+        uint64_t init_max_bps = 0;
         if (SUCCEEDED(cand->QueryInterface(IID_PPV_ARGS(&capi))) && capi) {
             VARIANT v;
             VariantInit(&v);
@@ -774,12 +782,14 @@ struct MfEncoder {
             // reject >100 Mbps in SetOutputType (returning MF_E_INVALIDMEDIATYPE -> black screen).
             if (max_bps > 80000000ULL) max_bps = 80000000ULL;
             uint64_t mean_bps = (max_bps * 2ULL) / 3ULL;
+            init_max_bps = max_bps;
 
             // Peak-constrained VBR keeps idle desktops frugal (~1-5 Mbps) while bursting full sharpness on motion
             VariantInit(&v);
             v.vt = VT_UI4;
             v.ulVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
-            if (FAILED(capi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v))) {
+            HRESULT hr_rc = capi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            if (FAILED(hr_rc)) {
                 v.ulVal = eAVEncCommonRateControlMode_CBR;
                 capi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
             }
@@ -792,7 +802,8 @@ struct MfEncoder {
             VariantInit(&v);
             v.vt = VT_UI4;
             v.ulVal = (ULONG)max_bps;
-            capi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+            HRESULT hr_max = capi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+            vbr_max_bitrate = (hr_rc == S_OK) && (hr_max == S_OK);
 
             VariantInit(&v);
             v.vt = VT_UI4;
@@ -879,6 +890,8 @@ struct MfEncoder {
         ev_gen = eg;
         is_async = async_mft;
         is_hevc = want_hevc;
+        uses_vbr_max_bitrate = vbr_max_bitrate;
+        configured_max_bps = init_max_bps;
         return true;
     }
 
@@ -898,19 +911,34 @@ struct MfEncoder {
         uint64_t max_bps = (uint64_t)new_bitrate_kbps * 1000ULL;
         uint64_t mean_bps = (max_bps * 2ULL) / 3ULL;
 
-        VARIANT v;
-        VariantInit(&v);
-        v.vt = VT_UI4;
-        v.ulVal = (ULONG)mean_bps;
-        HRESULT hr_mean = codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+        auto set_u32 = [&](const GUID *prop, ULONG val) -> HRESULT {
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_UI4;
+            v.ulVal = val;
+            return codec_api->SetValue(prop, &v);
+        };
 
-        VariantInit(&v);
-        v.vt = VT_UI4;
-        v.ulVal = (ULONG)max_bps;
-        HRESULT hr_max = codec_api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+        const uint64_t prev_max_bps = configured_max_bps > 0
+            ? configured_max_bps
+            : (bitrate_kbps > 0 ? (uint64_t)bitrate_kbps * 1000ULL : 0ULL);
+        HRESULT hr_mean = E_FAIL;
+        HRESULT hr_max = S_OK;
+        if (max_bps > prev_max_bps) {
+            // Raise max before mean so VBR drivers never transiently see mean > max.
+            hr_max = set_u32(&CODECAPI_AVEncCommonMaxBitRate, (ULONG)max_bps);
+            hr_mean = set_u32(&CODECAPI_AVEncCommonMeanBitRate, (ULONG)mean_bps);
+        } else {
+            // Lower mean before max so VBR drivers never transiently see mean > max.
+            hr_mean = set_u32(&CODECAPI_AVEncCommonMeanBitRate, (ULONG)mean_bps);
+            hr_max = set_u32(&CODECAPI_AVEncCommonMaxBitRate, (ULONG)max_bps);
+        }
 
-        if (SUCCEEDED(hr_mean) && (!uses_d3d11() || SUCCEEDED(hr_max))) {
+        const bool max_ok = !uses_vbr_max_bitrate || SUCCEEDED(hr_max) || hr_max == E_NOTIMPL ||
+            hr_max == MF_E_INVALIDREQUEST || hr_max == MF_E_UNSUPPORTED_STATE_TRANSITION;
+        if (SUCCEEDED(hr_mean) && (!uses_d3d11() || max_ok)) {
             bitrate_kbps = new_bitrate_kbps;
+            configured_max_bps = max_bps;
             fprintf(stderr, "[FastDesk MF] Live bitrate reconfigured -> %d kbps (mean=%llu bps)\n",
                     new_bitrate_kbps, (unsigned long long)mean_bps);
             return true;
@@ -927,9 +955,10 @@ struct MfEncoder {
     HRESULT submit_surface(ID3D11Texture2D *source, ID3D11DeviceContext *dctx, int64_t sample_time_100ns,
                            int64_t duration_100ns) {
         using Microsoft::WRL::ComPtr;
+        if (!source || !dctx) return E_INVALIDARG;
         D3D11_TEXTURE2D_DESC desc = {};
         source->GetDesc(&desc);
-        if (!dctx || desc.Format != DXGI_FORMAT_NV12 || desc.Width != static_cast<UINT>(width) ||
+        if (desc.Format != DXGI_FORMAT_NV12 || desc.Width != static_cast<UINT>(width) ||
             desc.Height != static_cast<UINT>(height)) return E_INVALIDARG;
 
         // The allocator recycles each surface only after the asynchronous MFT releases its sample.
@@ -953,6 +982,7 @@ struct MfEncoder {
             if (FAILED(hr)) return hr;
         }
         dctx->CopySubresourceRegion(surface.Get(), subresource, 0, 0, 0, source, 0, nullptr);
+        dctx->Flush();
         return mft->ProcessInput(0, sample.Get(), 0);
     }
 
@@ -964,15 +994,26 @@ struct MfEncoder {
         surface_keyframe_pending |= force_idr;
         if (surface_progress_us == 0) surface_progress_us = now_us();
         // Pump events without delaying desktop acquisition. Leave unsubmitted input queued with the caller.
+        bool allocator_empty = false;
         for (int event_count = 0; event_count < 16; ++event_count) {
-            if (source && !result.submitted && pending_need_input > 0 && mf_input_seq - mf_output_seq < 6) {
-                result.status = submit_surface(source, dctx, time_100ns, duration_100ns);
-                if (FAILED(result.status)) return result;
-                if (mf_input_seq == mf_output_seq) surface_progress_us = now_us();
-                --pending_need_input;
-                ++mf_input_seq;
-                surface_keyframe_pending = false;
-                result.submitted = true;
+            if (source && !result.submitted && !allocator_empty &&
+                pending_need_input > 0 && mf_input_seq - mf_output_seq < 6) {
+                const HRESULT submit_hr = submit_surface(source, dctx, time_100ns, duration_100ns);
+                if (submit_hr == MF_E_SAMPLEALLOCATOR_EMPTY) {
+                    // Transient backpressure while the async MFT still holds prior surfaces; keep pumping
+                    // events and let the progress watchdog below catch any genuine stall or leak.
+                    allocator_empty = true;
+                } else {
+                    if (FAILED(submit_hr)) {
+                        result.status = submit_hr;
+                        return result;
+                    }
+                    if (mf_input_seq == mf_output_seq) surface_progress_us = now_us();
+                    --pending_need_input;
+                    ++mf_input_seq;
+                    surface_keyframe_pending = false;
+                    result.submitted = true;
+                }
             }
             Microsoft::WRL::ComPtr<IMFMediaEvent> event;
             HRESULT hr = ev_gen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
@@ -997,7 +1038,9 @@ struct MfEncoder {
             }
         }
         const uint64_t now = now_us();
-        if ((surface_output_pending() || (source && !result.submitted)) && now - surface_progress_us > 500000) {
+        const uint64_t stall_limit_us = (mf_output_seq == 0) ? 1000000ULL : 500000ULL;
+        if ((surface_output_pending() || (source && !result.submitted)) &&
+            now > surface_progress_us && now - surface_progress_us > stall_limit_us) {
             result.status = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
         } else if (!surface_output_pending() && !source) {
             surface_progress_us = 0;

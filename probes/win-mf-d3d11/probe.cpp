@@ -341,7 +341,12 @@ static void pull_output(IMFTransform* encoder, DWORD stream, const GUID& subtype
 
 struct Encoder {
     explicit Encoder(IMFActivate* activation) : activation(activation) {}
-    ~Encoder() { if (transform) activation->ShutdownObject(); }
+    ~Encoder() {
+        const bool activated = transform != nullptr;
+        events.Reset();
+        transform.Reset();
+        if (activated && activation) activation->ShutdownObject();
+    }
 
     IMFActivate* activation;
     ComPtr<IMFTransform> transform;
