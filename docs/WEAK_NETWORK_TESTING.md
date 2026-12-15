@@ -29,3 +29,24 @@ These are the impaired phase results with the initial ABR policy. Counts attribu
 In the direct burst profile, fixed groups 3, 4, and 6 delivered 1,918, 1,904, and 1,904 frames respectively. Their P95s were 16.3, 41.4, and 42.6 ms, with parity shares of 25.7%, 20.5%, and 14.3%.
 
 Use the profiles to compare policies under a known set of impairments. Separate live QUIC tests are required to validate actual route selection and migration, UDP or relay congestion control, device queues, and encoder or decoder latency. The synthetic encoder has no intra-frame size spikes. The link model omits QUIC flow-control and stream-write deadlines, underlying IP and QUIC byte overhead, and loss or extra jitter on the reverse control path.
+
+## Adaptive bitrate and FEC comparison
+
+The command above reproduces the baseline on commit 1225392 and the optimized policy on this branch. The simulator now passes the same per-sample NACK recovery count as the desktop controller. FEC adds parity when a direct path recovers several NACKed frames with little RTT inflation. It steps back down after the burst subsides. ABR cuts sooner when RTT rises above the path baseline, cuts more when severe frame loss confirms congestion, and uses bounded bitrate probes after a cut. The cooldown remains six samples.
+
+| Metric | Baseline | Optimized |
+| --- | ---: | ---: |
+| Clean direct frames delivered during the middle phase | 1,920/1,920 | 1,920/1,920 |
+| Clean direct P95, parity share, and average target | 3.1 ms, 14.8%, 49.17 Mbps | 3.1 ms, 14.8%, 49.17 Mbps |
+| Direct burst frames delivered | 1,904/1,920 | 1,917/1,920 |
+| Direct burst P95 | 41.4 ms | 16.4 ms |
+| Direct burst frames with NACK recovery, parity share | 114, 20.5% | 11, 25.5% |
+| Congested direct frames delivered, IDR requests | 822/1,920, 129 | 1,342/1,920, 66 |
+| Congested direct P95 among delivered frames | 16.4 ms | 17.1 ms |
+| Direct average target in the 12-second recovery after congestion | 19.77 Mbps | 14.25 Mbps |
+| Relay P95 during impairment | 884.9 ms | 461.4 ms |
+| Relay average target during recovery | 12.23 Mbps | 13.67 Mbps |
+
+The optimized policy trades extra parity for lower burst latency. Its recovery probes temper the return to peak video quality after direct congestion. Both policies delivered all 1,440 direct frames in recovery. The relay model delivered all 1,920 frames during impairment, including frames delayed by head-of-line blocking.
+
+The persistent direct test holds the 16 Mbps bottleneck for all 28 seconds after warmup. The baseline delivered 1,646 of 3,360 with 200 IDR requests and a 16.2 ms P95 among delivered frames. The optimized policy delivered 2,426 with 108 IDR requests and a 20.0 ms P95. It held FEC at group 4 while probing. The baseline can be replayed on commit 1225392 by setting TROUBLE to 28 and FINISH to 48 in the model.

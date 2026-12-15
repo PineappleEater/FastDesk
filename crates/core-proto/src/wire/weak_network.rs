@@ -43,6 +43,7 @@ struct Scenario {
     name: &'static str,
     relay: bool,
     normal: Link,
+    recovery: Option<Link>,
     impaired: Link,
 }
 
@@ -51,12 +52,14 @@ const SCENARIOS: [Scenario; 4] = [
         name: "direct-clean",
         relay: false,
         normal: LAN,
+        recovery: None,
         impaired: LAN,
     },
     Scenario {
         name: "direct-burst",
         relay: false,
         normal: WAN,
+        recovery: None,
         impaired: Link {
             loss_ppm: 2_000,
             burst_every_frames: 15,
@@ -67,6 +70,7 @@ const SCENARIOS: [Scenario; 4] = [
         name: "direct-congested",
         relay: false,
         normal: WAN,
+        recovery: None,
         impaired: Link {
             capacity_kbps: 16_000,
             loss_ppm: 1_000,
@@ -77,6 +81,7 @@ const SCENARIOS: [Scenario; 4] = [
         name: "relay",
         relay: true,
         normal: RELAY,
+        recovery: None,
         impaired: Link {
             capacity_kbps: 13_000,
             loss_ppm: 4_000,
@@ -113,10 +118,10 @@ fn phase(time_us: u64) -> usize {
 }
 
 fn scenario_link(scenario: Scenario, time_us: u64) -> Link {
-    if phase(time_us) == 1 {
-        scenario.impaired
-    } else {
-        scenario.normal
+    match phase(time_us) {
+        1 => scenario.impaired,
+        2 => scenario.recovery.unwrap_or(scenario.normal),
+        _ => scenario.normal,
     }
 }
 
@@ -384,14 +389,18 @@ fn run(scenario: Scenario, fixed_group: Option<u8>) -> [Phase; 3] {
                 .push(fixed_group.unwrap_or_else(|| abr.current_fec_group_size()));
             stats.rtt_ms.push(rtt_ms);
             let (nack_recovered, _) = sim.reassembler.smoothness_stats();
-            stats.nack_recovered += nack_recovered - last_nack_recovered;
+            let interval_nack_recovered = nack_recovered - last_nack_recovered;
+            stats.nack_recovered += interval_nack_recovered;
             last_nack_recovered = nack_recovered;
-            abr.on_sample(NetworkSample {
-                rtt_ms,
-                loss_ppm: sim.reassembler.take_loss_ppm(),
-                is_relay: scenario.relay,
-                client_queue_frames: None,
-            });
+            abr.on_sample_with_nack_recoveries(
+                NetworkSample {
+                    rtt_ms,
+                    loss_ppm: sim.reassembler.take_loss_ppm(),
+                    is_relay: scenario.relay,
+                    client_queue_frames: None,
+                },
+                interval_nack_recovered,
+            );
             queue_total_us = 0;
             queue_samples = 0;
             next_sample_us = if now_us < FINISH * SECOND {
@@ -430,9 +439,9 @@ fn summarize(name: &str, phase: &str, stats: &mut Phase) -> u64 {
     let rate_kbps = stats.target_kbps.iter().sum::<u32>() / stats.target_kbps.len() as u32;
     let parity_pct = 100.0 * stats.parity_bytes as f64 / stats.sent_bytes as f64;
     println!(
-        "{name} {phase}: delivered={}/{} capture_to_reassembly_p95_ms={p95_ms:.1} loss_events={} fec_recovered={} nack_recovered={} idr_requests={} parity_pct={parity_pct:.1} avg_target_kbps={rate_kbps} rtt_ms={:?} fec_groups={:?}",
+        "{name} {phase}: delivered={}/{} capture_to_reassembly_p95_ms={p95_ms:.1} loss_events={} fec_recovered={} nack_recovered={} idr_requests={} parity_pct={parity_pct:.1} avg_target_kbps={rate_kbps} rtt_ms={:?} target_kbps={:?} fec_groups={:?}",
         stats.received, stats.sent, stats.loss_events, stats.fec_recovered, stats.nack_recovered, stats.idr_requests,
-        stats.rtt_ms, stats.fec_groups,
+        stats.rtt_ms, stats.target_kbps, stats.fec_groups,
     );
     p95
 }
@@ -449,17 +458,43 @@ fn weak_network_profiles() {
         }
         assert!(stats.iter().all(|s| s.received <= s.sent));
         assert!(stats.iter().all(|s| s.sent > 0 && s.received > 0));
-        if scenario.relay {
-            assert!(stats
-                .iter()
-                .all(|s| s.parity_bytes == 0 && s.received == s.sent));
-            assert!(stats[1].loss_events > 0);
-        } else if scenario.name == "direct-clean" {
-            assert!(stats
-                .iter()
-                .all(|s| s.received == s.sent && s.loss_events == 0));
-        } else {
-            assert!(stats[1].loss_events > 0 && stats[1].fec_recovered > 0);
+        let [warmup, impaired, recovery] = &mut stats;
+        match scenario.name {
+            "direct-clean" => {
+                for stats in [warmup, impaired, recovery] {
+                    assert_eq!(stats.received, stats.sent);
+                    assert_eq!(stats.loss_events, 0);
+                    assert!(p95_us(&mut stats.latency_us) < 4_000);
+                }
+            }
+            "direct-burst" => {
+                assert!(impaired.loss_events > 0);
+                assert!(impaired.received >= 1_910);
+                assert!(p95_us(&mut impaired.latency_us) < 20_000);
+                assert!(impaired.fec_groups.contains(&3));
+                assert!(!warmup.fec_groups.contains(&3));
+                assert_eq!(recovery.fec_groups.last(), Some(&4));
+            }
+            "direct-congested" => {
+                assert!(impaired.loss_events > 0);
+                assert!(impaired.received >= 1_200);
+                assert!(impaired.idr_requests < 100);
+                assert!(!impaired.fec_groups.contains(&3));
+                assert_eq!(recovery.received, recovery.sent);
+                assert!(
+                    recovery.target_kbps.iter().sum::<u32>()
+                        >= 13_000 * (FINISH - WARMUP - TROUBLE) as u32
+                );
+            }
+            "relay" => {
+                assert!(impaired.loss_events > 0);
+                assert!(p95_us(&mut impaired.latency_us) < 500_000);
+                for stats in [warmup, impaired, recovery] {
+                    assert_eq!(stats.received, stats.sent);
+                    assert_eq!(stats.parity_bytes, 0);
+                }
+            }
+            _ => unreachable!("unknown weak-network profile"),
         }
     }
 }
@@ -480,4 +515,28 @@ fn weak_network_fixed_fec_comparison() {
     assert!(strong_received > default_received);
     assert!(strong_p95 < default_p95);
     assert!(strong_parity > default_parity);
+}
+
+#[test]
+fn weak_network_persistent_direct_bottleneck() {
+    let ordinary = SCENARIOS[2];
+    let link_stays_congested = Scenario {
+        recovery: Some(ordinary.impaired),
+        ..ordinary
+    };
+    let [_, mut impaired, recovery] = run(link_stays_congested, None);
+    impaired.sent += recovery.sent;
+    impaired.received += recovery.received;
+    impaired.idr_requests += recovery.idr_requests;
+    impaired.latency_us.extend(recovery.latency_us);
+    impaired.fec_groups.extend(recovery.fec_groups);
+    let p95 = p95_us(&mut impaired.latency_us);
+    println!(
+        "direct-congested persistent: delivered={}/{} capture_to_reassembly_p95_us={p95} idr_requests={}",
+        impaired.received, impaired.sent, impaired.idr_requests,
+    );
+    assert!(impaired.received >= 2_350);
+    assert!(p95 < 25_000);
+    assert!(impaired.idr_requests < 130);
+    assert!(!impaired.fec_groups.contains(&3));
 }

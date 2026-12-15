@@ -177,7 +177,10 @@ impl AdaptiveBitrateController {
 
         if severe_loss || queue_backoff {
             self.clean_ticks = 0;
-            self.current_kbps = ((self.current_kbps as u64 * 75) / 100)
+            // Severe frame loss together with an inflated RTT indicates that the
+            // current bitrate is feeding a congested network queue.
+            let retained_pct = if severe_loss && rtt_bloat { 60 } else { 75 };
+            self.current_kbps = ((self.current_kbps as u64 * retained_pct) / 100)
                 .clamp(self.min_kbps as u64, cap as u64) as u32;
             if severe_loss {
                 self.after_network_backoff = true;
@@ -219,7 +222,12 @@ impl AdaptiveBitrateController {
             {
                 let candidate = if self.after_network_backoff {
                     // Limit the next probe to a fraction of the cap after a network cut.
-                    let step = (self.current_kbps / 4).clamp(cap / 16, cap / 8);
+                    let step = if !sample.is_relay && self.clean_ticks >= 12 {
+                        // A sustained clean direct path can test more headroom on the same cadence.
+                        (self.current_kbps / 2).clamp(cap / 10, cap / 6)
+                    } else {
+                        (self.current_kbps / 4).clamp(cap / 16, cap / 8)
+                    };
                     (self.current_kbps + step).min(cap)
                 } else if cap.saturating_sub(self.current_kbps) <= (cap / 6) {
                     cap
@@ -230,6 +238,7 @@ impl AdaptiveBitrateController {
                     / (self.current_kbps.max(1) as u64);
                 if self.after_network_backoff || candidate == cap || delta_pct >= 15 {
                     self.current_kbps = candidate;
+                    self.after_network_backoff &= candidate < cap;
                     self.ticks_since_bitrate_change = 0;
                 }
             }
@@ -243,8 +252,13 @@ impl AdaptiveBitrateController {
         }
 
         // NACK recoveries expose bursts that frame-loss feedback can hide. Add parity
-        // on a stable direct path and avoid increasing wire load during queueing.
-        if sample.is_relay || severe_loss || rtt_growth_ms > rtt_headroom_ms || queue_backed_up {
+        // on a stable direct path. Keep parity stable while probing after a network cut.
+        if sample.is_relay
+            || self.after_network_backoff
+            || severe_loss
+            || rtt_growth_ms > rtt_headroom_ms
+            || queue_backed_up
+        {
             self.burst_fec_ticks = 0;
         } else if nack_recovered_frames >= 3
             || (nack_recovered_frames > 0 && self.burst_fec_ticks > 0)
