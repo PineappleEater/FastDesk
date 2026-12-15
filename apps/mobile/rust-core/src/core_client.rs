@@ -1856,6 +1856,8 @@ struct ActiveCoreHandle {
     session_gen: u64,
     endpoint: Endpoint,
     session: Arc<CoreClientSession>,
+    #[cfg(target_os = "android")]
+    route_watch: crate::route_watch::RouteWatch,
     input_tx: mpsc::Sender<Vec<CoreInputEvent>>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
@@ -1864,6 +1866,8 @@ struct ActiveCoreHandle {
 impl ActiveCoreHandle {
     fn abort_pumps(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "android")]
+        self.route_watch.abort();
         if let Ok(mut g) = self.pump_tasks.lock() {
             for t in g.drain(..) {
                 t.abort();
@@ -2102,6 +2106,8 @@ async fn establish_core_session(
         session_gen: my_gen,
         endpoint: endpoint.clone(),
         session: Arc::clone(&session_arc),
+        #[cfg(target_os = "android")]
+        route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, session_arc.connection()),
         input_tx,
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),

@@ -17,6 +17,7 @@ object NativeCore {
     external fun parseQrUri(uri: String): String
     external fun parseRelayUri(uri: String): String
     external fun buildQrUri(payloadJson: String): String
+    external fun notifyNetworkChange()
 
     external fun rendezvousAnnounce(
         rendezvousUrl: String,
