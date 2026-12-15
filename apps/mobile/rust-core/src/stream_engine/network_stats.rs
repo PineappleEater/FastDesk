@@ -68,7 +68,7 @@ impl NetworkStats {
             Some((mode, ms, at)) if now.duration_since(*at) < TTL => {
                 (mode.as_str(), (*ms > 0).then_some(*ms))
             }
-            _ => ("unknown", None),
+            _ => ("", None),
         };
         let ping_ms = self
             .ping
@@ -112,17 +112,17 @@ mod tests {
     fn ping_works_without_a_path_and_cannot_leak_across_modes() {
         let t = Instant::now();
         let mut s = NetworkStats::default();
-        s.probe(1, "unknown".into(), 0, t);
+        s.probe(1, String::new(), 0, t);
         s.pong(99, t);
         assert_eq!(s.readings(t).primary(), (0, "none"));
         s.pong(1, t + Duration::from_millis(50));
         let next = t + Duration::from_secs(2);
         assert_eq!(s.readings(next).primary(), (50, "ping"));
-        s.probe(2, "unknown".into(), 0, next);
+        s.probe(2, String::new(), 0, next);
         s.observe("direct".into(), 0, next);
         s.pong(2, next);
         assert_eq!(s.readings(next).primary(), (0, "none"));
-        assert_eq!(s.readings(next + TTL).mode, "unknown");
+        assert!(s.readings(next + TTL).mode.is_empty());
     }
 
     #[test]

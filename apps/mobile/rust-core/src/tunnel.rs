@@ -182,10 +182,11 @@ pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
     classify_selected(selected)
 }
 
-// Zero is the legacy ABI's missing measurement. Preserve real sub-millisecond samples.
+// Both mobile clients fall back to existing route information on an empty mode.
+// Any unrecognized nonempty label would be rendered as P2P. Zero means no RTT.
 fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String, u32) {
     let Some((relay, ip, rtt)) = path else {
-        return ("unknown".into(), 0);
+        return (String::new(), 0);
     };
     let ms = if rtt.is_zero() {
         0
@@ -202,7 +203,7 @@ fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String,
         }
         Some(IpAddr::V6(v6)) if v6.is_loopback() => "lan",
         Some(_) => "direct",
-        None => "unknown",
+        None => "",
     };
     (mode.into(), ms)
 }
@@ -211,7 +212,7 @@ fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String,
 #[test]
 fn selected_path_does_not_invent_a_measurement() {
     let lan = Some("192.168.1.2".parse().unwrap());
-    assert_eq!(classify_selected(None), ("unknown".into(), 0));
+    assert_eq!(classify_selected(None), (String::new(), 0));
     let sample = |relay, ip, rtt| classify_selected(Some((relay, ip, rtt)));
     assert_eq!(sample(true, None, Duration::ZERO), ("relay".into(), 0));
     assert_eq!(sample(false, lan, Duration::ZERO), ("direct".into(), 0));
