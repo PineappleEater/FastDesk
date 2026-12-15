@@ -117,12 +117,13 @@ else
   if curl -fsSL --max-time 25 "$DL_URL" -o "$TMP_BIN" 2>/dev/null; then
     echo "Downloaded release binary successfully."
   else
-    echo "Prebuilt binary unavailable."
+    echo "Prebuilt binary download from GitHub Releases failed ($DL_URL)."
     if [[ "${REMOTE_RAM:-0}" -lt 2000 ]]; then
-      echo "ERROR: Target VPS has only ${REMOTE_RAM:-unknown} MB RAM (< 2000 MB). Refusing remote Cargo compile to protect existing services. Pass --bin /path/to/prebuilt/fastdesk-server."
+      echo "ERROR: Could not download prebuilt binary, and target VPS has ${REMOTE_RAM:-unknown} MB RAM (< 2000 MB), so remote Rust compilation is disabled to avoid OOM."
+      echo "Note: running fastdesk-server itself only requires ~15-30 MB RAM (MemoryMax=128M). Download fastdesk-server-linux-x64 / arm64 locally and pass --bin /path/to/fastdesk-server-linux-x64."
       exit 1
     fi
-    echo "Pass --bin /path/to/fastdesk-server compiled for ${REMOTE_ARCH:-x86_64}."
+    echo "Download the prebuilt release binary and pass --bin /path/to/fastdesk-server for ${REMOTE_ARCH:-x86_64}."
     exit 1
   fi
 fi

@@ -1,11 +1,14 @@
-use crate::keymap::map_win_key;
+use crate::keymap::{map_win_key, pressed_modifier_release_plan, ALL_MODIFIER_RELEASE_VKS};
 use crate::mf_d3d11::{
     probe_hevc_444_decoder_available, probe_hevc_decoder_available, D3d11MfDecoder,
 };
 use crate::state::{compute_video_rect, WinSharedState};
 use crate::wasapi_audio::WasapiOut;
 use fastdesk_core_proto::control::CoreInputEvent;
-use fastdesk_input_map::Modifiers;
+use fastdesk_input_map::{
+    display::{DisplayShortcutStep, DisplayShortcuts},
+    Modifiers,
+};
 use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::OsKind;
 use std::collections::{HashSet, VecDeque};
@@ -1409,8 +1412,26 @@ unsafe fn release_all_modifiers(ctx: &WindowCtx) {
     if !is_session_input_ready(ctx) {
         return;
     }
-    for vk in [0xA0i16, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C] {
-        send_key(vk, false, 0);
+    for vk in ALL_MODIFIER_RELEASE_VKS {
+        send_key(vk as c_short, false, 0);
+    }
+}
+
+unsafe fn release_pressed_modifiers(ctx: &WindowCtx, mods: Modifiers) {
+    if !is_session_input_ready(ctx) {
+        return;
+    }
+    let plan = pressed_modifier_release_plan(mods);
+    if plan.is_empty() {
+        return;
+    }
+    for &(vk, remaining_mods) in &plan {
+        send_key(vk as c_short, false, remaining_mods);
+    }
+    if let Ok(mut rv) = ctx.remapped_vks.lock() {
+        for &(vk, _) in &plan {
+            rv.insert(vk);
+        }
     }
 }
 
@@ -2049,10 +2070,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let vk = (wparam.0 & 0xFFFF) as u16;
+            let repeat = (lparam.0 >> 30) & 1 != 0;
             let mods = read_modifiers();
             // Local fullscreen toggle hotkey: Ctrl+Alt+F (parity with macOS Cmd+Ctrl+F / Ctrl+Opt+F)
             if vk == 0x46 && mods.ctrl && mods.alt_or_opt && !mods.shift && !mods.meta_or_cmd {
-                if is_down && ((lparam.0 >> 30) & 1) == 0 {
+                if is_down && !repeat {
                     if let Ok(mut g) = ctx.shared.lock() {
                         g.is_fullscreen = !g.is_fullscreen;
                         g.last_shortcut = if g.is_fullscreen {
@@ -2065,6 +2087,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = PostMessageW(Some(hwnd), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
+            }
+            if (0x31..=0x39).contains(&vk) {
+                // Right Alt can be AltGr, reported as Ctrl+Alt on international layouts.
+                let right_alt_down = (GetKeyState(0xA5) as u16 & 0x8000) != 0;
+                let (step, mut read_only) = if let Ok(mut g) = ctx.shared.lock() {
+                    let chord = DisplayShortcuts::matches(OsKind::Windows, g.keymap_mode, mods)
+                        && !right_alt_down;
+                    (
+                        g.display_shortcuts.prepare(vk, is_down, repeat, chord),
+                        g.read_only,
+                    )
+                } else {
+                    (DisplayShortcutStep::PassThrough, false)
+                };
+                match step {
+                    DisplayShortcutStep::Consumed => {
+                        return LRESULT(0);
+                    }
+                    DisplayShortcutStep::Invoke { index, hook } => {
+                        // Mutex is dropped before invoking external display_shortcut_hook.
+                        if hook(index) {
+                            if let Ok(mut g) = ctx.shared.lock() {
+                                g.display_shortcuts.confirm_trigger(vk);
+                                read_only = read_only || g.read_only;
+                            }
+                            if !read_only {
+                                release_pressed_modifiers(ctx, mods);
+                            }
+                            return LRESULT(0);
+                        }
+                    }
+                    DisplayShortcutStep::PassThrough => {}
+                }
             }
             let mut forward = false;
             let mut mapped_vk = vk;
@@ -2115,7 +2170,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         send_key(mapped_vk as c_short, false, mapped_mods);
                     }
                 } else {
-                    send_key(mapped_vk as c_short, true, mapped_mods);
+                    let suppressed_repeat = ctx
+                        .remapped_vks
+                        .lock()
+                        .map(|mut rv| {
+                            if repeat {
+                                rv.contains(&mapped_vk)
+                            } else {
+                                rv.remove(&mapped_vk);
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !suppressed_repeat {
+                        send_key(mapped_vk as c_short, true, mapped_mods);
+                    }
                 }
             }
             LRESULT(0)

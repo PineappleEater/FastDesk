@@ -3,113 +3,132 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct QRScannerSheet: View {
-    let onScannedURI: (String) -> Void
+    let onScannedURI: (String) -> String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var pasteInput: String = ""
     @State private var torchOn: Bool = false
     @State private var cameraError: String?
+    @State private var importError: String?
     @State private var showManualEntry: Bool = false
+    @State private var scanAttempt = 0
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-
-                if let cameraError {
-                    VStack(spacing: 14) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 36))
-                            .foregroundColor(.white.opacity(0.75))
-                        Text(cameraError)
-                            .font(.subheadline)
-                            .foregroundColor(.white.opacity(0.85))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
-                        Button("手动粘贴配对链接") {
-                            showManualEntry = true
+            Group {
+                if showManualEntry {
+                    Form {
+                        Section("桌面生成的配对或中继链接") {
+                            TextField("fastdesk://…", text: $pasteInput)
+                                .keyboardType(.URL)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                            Button("导入链接") {
+                                _ = importLink(pasteInput)
+                            }
+                            .disabled(pasteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if let importError {
+                                Text(importError)
+                                    .foregroundColor(.red)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
+                        Button("返回扫码") {
+                            importError = nil
+                            showManualEntry = false
+                        }
+                    }
+                } else if let cameraError {
+                    Form {
+                        Section {
+                            Text(cameraError)
+                            Button("粘贴配对链接", action: enterLinkManually)
+                            Button("打开应用设置") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    openURL(url)
+                                }
+                            }
+                            Button("重试相机") {
+                                self.cameraError = nil
+                                torchOn = false
+                            }
+                        }
                     }
                 } else {
-                    CameraQRPreviewView(
-                        torchOn: torchOn,
-                        onDetect: { code in
-                            if code.trimmingCharacters(in: .whitespacesAndNewlines)
-                                .hasPrefix("fastdesk://")
-                            {
-                                onScannedURI(code)
-                                dismiss()
-                            }
-                        },
-                        onError: { err in
-                            cameraError = err
-                        }
-                    )
-                    .ignoresSafeArea()
-
-                    // Restrained Apple-style viewfinder overlay
-                    VStack {
-                        Spacer()
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(.white.opacity(0.85), lineWidth: 2)
-                            .frame(width: 244, height: 244)
-                            .background(Color.black.opacity(0.001))
-                        Text("将桌面对端生成的 FastDesk 工作区二维码置于框内")
-                            .font(.footnote.weight(.medium))
-                            .foregroundColor(.white.opacity(0.9))
-                            .padding(.top, 16)
-                        Spacer()
-                        HStack(spacing: 16) {
-                            Button {
-                                torchOn.toggle()
-                            } label: {
-                                Label(torchOn ? "关闭照明" : "照明", systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .background(.ultraThinMaterial, in: Capsule())
-                            }
-                            Button {
-                                showManualEntry = true
-                            } label: {
-                                Label("粘贴 URI", systemImage: "doc.on.clipboard")
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .background(.ultraThinMaterial, in: Capsule())
-                            }
-                        }
-                        .foregroundColor(.white)
-                        .padding(.bottom, 28)
-                    }
+                    cameraScanner
                 }
             }
-            .navigationTitle("扫描工作区二维码")
+            .navigationTitle(showManualEntry ? "粘贴配对链接" : "扫描工作区二维码")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
-                        .foregroundColor(.white)
                 }
-            }
-            .alert("粘贴 fastdesk://join 或 relay 链接", isPresented: $showManualEntry) {
-                TextField("fastdesk://join?data=... 或 fastdesk://relay?data=...", text: $pasteInput)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                Button("导入") {
-                    onScannedURI(pasteInput)
-                    dismiss()
-                }
-                Button("取消", role: .cancel) {}
             }
         }
+    }
+
+    private var cameraScanner: some View {
+        ZStack {
+            Color.black
+            CameraQRPreviewView(
+                torchOn: torchOn,
+                scanAttempt: scanAttempt,
+                onDetect: importLink,
+                onError: { cameraError = $0 }
+            )
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.85), lineWidth: 2)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 244)
+                .padding(16)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                Text(importError ?? "将 FastDesk 桌面端生成的配对二维码放入取景框。")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                if importError != nil {
+                    Button("重新扫码") {
+                        importError = nil
+                        scanAttempt += 1
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button {
+                        torchOn.toggle()
+                    } label: {
+                        Label(torchOn ? "关闭照明" : "打开照明", systemImage: "flashlight.on.fill")
+                    }
+                }
+                Button("粘贴配对链接", action: enterLinkManually)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(12)
+            .background(.regularMaterial)
+        }
+    }
+
+    private func enterLinkManually() {
+        importError = nil
+        torchOn = false
+        showManualEntry = true
+    }
+
+    private func importLink(_ code: String) -> Bool {
+        importError = onScannedURI(code)
+        guard importError == nil else { return false }
+        dismiss()
+        return true
     }
 }
 
 private struct CameraQRPreviewView: UIViewControllerRepresentable {
     var torchOn: Bool
-    var onDetect: (String) -> Void
+    var scanAttempt: Int
+    var onDetect: (String) -> Bool
     var onError: (String) -> Void
 
     func makeUIViewController(context: Context) -> ScannerViewController {
@@ -120,18 +139,22 @@ private struct CameraQRPreviewView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: ScannerViewController, context: Context) {
+        uiViewController.onDetect = onDetect
+        uiViewController.onError = onError
+        uiViewController.updateScanAttempt(scanAttempt)
         uiViewController.setTorch(torchOn)
     }
 }
 
 private final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-    var onDetect: ((String) -> Void)?
+    var onDetect: ((String) -> Bool)?
     var onError: ((String) -> Void)?
 
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.fastdesk.mobile.qr.session")
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var handled = false
+    private var scanAttempt = 0
     private var lastTorchOn: Bool = false
 
     override func viewDidLoad() {
@@ -152,7 +175,9 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                 }
             }
         default:
-            onError?("未获得相机权限，请在系统设置中开启或手动粘贴 URI。")
+            DispatchQueue.main.async { [weak self] in
+                self?.onError?("请在系统设置中允许使用相机，或粘贴配对链接。")
+            }
         }
     }
 
@@ -168,15 +193,25 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
             do {
                 self.session.beginConfiguration()
                 let input = try AVCaptureDeviceInput(device: device)
-                if self.session.canAddInput(input) {
-                    self.session.addInput(input)
-                }
                 let output = AVCaptureMetadataOutput()
-                if self.session.canAddOutput(output) {
-                    self.session.addOutput(output)
-                    output.setMetadataObjectsDelegate(self, queue: .main)
-                    output.metadataObjectTypes = [.qr]
+                guard self.session.canAddInput(input), self.session.canAddOutput(output) else {
+                    self.session.commitConfiguration()
+                    DispatchQueue.main.async {
+                        self.onError?("相机不可用。请重试或粘贴配对链接。")
+                    }
+                    return
                 }
+                self.session.addInput(input)
+                self.session.addOutput(output)
+                guard output.availableMetadataObjectTypes.contains(.qr) else {
+                    self.session.commitConfiguration()
+                    DispatchQueue.main.async {
+                        self.onError?("相机无法读取二维码。请粘贴配对链接。")
+                    }
+                    return
+                }
+                output.setMetadataObjectsDelegate(self, queue: .main)
+                output.metadataObjectTypes = [.qr]
                 self.session.commitConfiguration()
                 DispatchQueue.main.async {
                     let layer = AVCaptureVideoPreviewLayer(session: self.session)
@@ -202,6 +237,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        setTorch(false)
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.session.isRunning {
@@ -215,10 +251,16 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
         lastTorchOn = on
         sessionQueue.async {
             guard let dev = AVCaptureDevice.default(for: .video), dev.hasTorch else { return }
-            try? dev.lockForConfiguration()
+            guard (try? dev.lockForConfiguration()) != nil else { return }
             dev.torchMode = on ? .on : .off
             dev.unlockForConfiguration()
         }
+    }
+
+    func updateScanAttempt(_ attempt: Int) {
+        guard attempt != scanAttempt else { return }
+        scanAttempt = attempt
+        handled = false
     }
 
     func metadataOutput(
@@ -226,16 +268,18 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard !handled,
-              let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
-              let str = obj.stringValue
-        else { return }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("fastdesk://") else { return }
+        guard !handled else { return }
+        let codes = metadataObjects.compactMap {
+            ($0 as? AVMetadataMachineReadableCodeObject)?
+                .stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        guard let trimmed = codes.first(where: {
+            URLComponents(string: $0)?.scheme?.caseInsensitiveCompare("fastdesk") == .orderedSame
+        }) ?? codes.first else { return }
         handled = true
         let gen = UINotificationFeedbackGenerator()
-        gen.notificationOccurred(.success)
-        onDetect?(trimmed)
+        gen.notificationOccurred(onDetect?(trimmed) == true ? .success : .warning)
     }
 }
 

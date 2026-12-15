@@ -112,6 +112,7 @@ pub struct WinSharedState {
     pub closed: bool,
     pub on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     pub orb_state_hook: Option<Arc<dyn Fn(bool, bool) + Send + Sync>>,
+    pub display_shortcuts: fastdesk_input_map::display::DisplayShortcuts,
     pub hide_local_cursor: bool,
     pub core_full_range: bool,
     pub is_aux_window: bool,

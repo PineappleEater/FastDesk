@@ -268,6 +268,13 @@ data class GenericOkResp(
 )
 
 @Serializable
+data class StreamStartResp(
+    val ok: Boolean = false,
+    val session_gen: Long = 0L,
+    val error: String? = null
+)
+
+@Serializable
 data class UnlockDesktopResp(
     val ok: Boolean = false,
     val message: String? = null,

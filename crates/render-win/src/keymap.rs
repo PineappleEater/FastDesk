@@ -25,6 +25,50 @@ pub fn modifiers_to_moonlight_mask(m: Modifiers) -> u8 {
     out
 }
 
+/// All modifier virtual-key codes that may have been forwarded to the remote host,
+/// including generic Win32 VKs (`VK_SHIFT`/`VK_CONTROL`/`VK_MENU`) alongside left/right VKs.
+/// Alt/Menu is ordered before Ctrl so releasing Alt on a Windows host never looks like a
+/// standalone Alt tap that focuses the foreground application's menu bar.
+pub const ALL_MODIFIER_RELEASE_VKS: [u16; 11] = [
+    0x12, 0xA4, 0xA5, // VK_MENU, VK_LMENU, VK_RMENU
+    0x10, 0xA0, 0xA1, // VK_SHIFT, VK_LSHIFT, VK_RSHIFT
+    0x11, 0xA2, 0xA3, // VK_CONTROL, VK_LCONTROL, VK_RCONTROL
+    0x5B, 0x5C, // VK_LWIN, VK_RWIN
+];
+
+/// Plan `(vk, remaining_moonlight_mods)` key-up events to proactively release any modifiers
+/// currently pressed when a local shortcut (such as display switching) intercepts a chord.
+/// Alt is released before Ctrl while Ctrl is still logically held.
+pub fn pressed_modifier_release_plan(mods: Modifiers) -> Vec<(u16, u8)> {
+    let mut out = Vec::with_capacity(ALL_MODIFIER_RELEASE_VKS.len());
+    let mut remaining = modifiers_to_moonlight_mask(mods);
+    if mods.alt_or_opt {
+        remaining &= !0x04;
+        for vk in [0x12u16, 0xA4, 0xA5] {
+            out.push((vk, remaining));
+        }
+    }
+    if mods.shift {
+        remaining &= !0x01;
+        for vk in [0x10u16, 0xA0, 0xA1] {
+            out.push((vk, remaining));
+        }
+    }
+    if mods.ctrl {
+        remaining &= !0x02;
+        for vk in [0x11u16, 0xA2, 0xA3] {
+            out.push((vk, remaining));
+        }
+    }
+    if mods.meta_or_cmd {
+        remaining &= !0x08;
+        for vk in [0x5Bu16, 0x5C] {
+            out.push((vk, remaining));
+        }
+    }
+    out
+}
+
 pub fn vk_to_key_name(vk: u16) -> String {
     match vk {
         0x08 => "Backspace".into(),
@@ -146,5 +190,52 @@ mod tests {
                 "unexpected label for {expected_sym}: {lbl}"
             );
         }
+    }
+
+    #[test]
+    fn all_modifier_release_vks_cover_generic_and_sided_keys_alt_before_ctrl() {
+        for vk in [
+            0x10u16, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C,
+        ] {
+            assert!(
+                ALL_MODIFIER_RELEASE_VKS.contains(&vk),
+                "missing modifier VK 0x{vk:02X}"
+            );
+        }
+        let last_alt = [0x12u16, 0xA4, 0xA5]
+            .into_iter()
+            .map(|vk| ALL_MODIFIER_RELEASE_VKS.iter().position(|&v| v == vk).unwrap())
+            .max()
+            .unwrap();
+        let first_ctrl = [0x11u16, 0xA2, 0xA3]
+            .into_iter()
+            .map(|vk| ALL_MODIFIER_RELEASE_VKS.iter().position(|&v| v == vk).unwrap())
+            .min()
+            .unwrap();
+        assert!(
+            last_alt < first_ctrl,
+            "Alt VKs must be released before Ctrl VKs to avoid lone Alt menu activation"
+        );
+    }
+
+    #[test]
+    fn pressed_modifier_release_plan_releases_alt_before_ctrl_for_display_chord() {
+        let plan = pressed_modifier_release_plan(Modifiers {
+            ctrl: true,
+            alt_or_opt: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            plan,
+            vec![
+                (0x12, 0x02),
+                (0xA4, 0x02),
+                (0xA5, 0x02),
+                (0x11, 0x00),
+                (0xA2, 0x00),
+                (0xA3, 0x00),
+            ]
+        );
+        assert!(pressed_modifier_release_plan(Modifiers::default()).is_empty());
     }
 }

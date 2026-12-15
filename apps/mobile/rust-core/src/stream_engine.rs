@@ -5,6 +5,10 @@
 //! - iOS (`AVSampleBufferDisplayLayer`): `WIRE_HVCC_AVCC = 0` via push C callback (or poll)
 //! - Android (`MediaCodec`): `WIRE_ANNEX_B = 1` via bounded binary condvar frame queue
 
+use crate::audio_stream::{
+    is_moonlight_stereo_opus, AudioQueue, AudioState, MAX_MOONLIGHT_OPUS_BYTES,
+};
+use crate::core_client::AudioPacket;
 use crate::ml_client::{
     ensure_paired_via_sidecar, launch_desktop_session, rewrite_rtsp_url_for_loopback,
     MobileClientIdentity,
@@ -74,6 +78,7 @@ struct FdMobMlParams {
     chroma444: u8,
     rikey: [u8; 16],
     rikey_id: u32,
+    session_gen: u64,
 }
 
 extern "C" {
@@ -205,6 +210,7 @@ struct RegisteredCallback {
 }
 
 struct FrameQueueState {
+    session_gen: u64,
     frames: VecDeque<EncodedVideoFrame>,
     closed: bool,
 }
@@ -303,6 +309,7 @@ struct StreamEngine {
     callback: RwLock<Option<RegisteredCallback>>,
     queue_lock: Mutex<FrameQueueState>,
     queue_cv: Condvar,
+    audio: AudioQueue,
 }
 
 impl StreamEngine {
@@ -318,10 +325,12 @@ impl StreamEngine {
             parser: Mutex::new(VideoParserState::default()),
             callback: RwLock::new(None),
             queue_lock: Mutex::new(FrameQueueState {
+                session_gen: 0,
                 frames: VecDeque::with_capacity(MAX_QUEUED_FRAMES),
                 closed: false,
             }),
             queue_cv: Condvar::new(),
+            audio: AudioQueue::default(),
         }
     }
 
@@ -336,17 +345,27 @@ impl StreamEngine {
         }
     }
 
-    fn clear_queue(&self, mark_closed: bool) {
+    fn reset_queue(&self, session_gen: u64, mark_closed: bool) {
         let mut q = self.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if session_gen < q.session_gen {
+            return;
+        }
+        q.session_gen = session_gen;
         q.frames.clear();
         q.closed = mark_closed;
         self.queue_cv.notify_all();
     }
 
-    fn deliver_frame(&self, frame: EncodedVideoFrame) {
+    fn deliver_frame(&self, expected_gen: u64, frame: EncodedVideoFrame) {
+        if self.session_gen.load(Ordering::SeqCst) != expected_gen {
+            return;
+        }
         {
             let guard = self.callback.read().unwrap_or_else(|e| e.into_inner());
             if let Some(reg) = guard.as_ref() {
+                if self.session_gen.load(Ordering::SeqCst) != expected_gen {
+                    return;
+                }
                 (reg.cb)(
                     reg.user_data as *mut c_void,
                     frame.payload.as_ptr(),
@@ -361,7 +380,7 @@ impl StreamEngine {
         }
 
         let mut q = self.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed {
+        if q.closed || q.session_gen != expected_gen {
             return;
         }
         if q.frames.len() >= MAX_QUEUED_FRAMES {
@@ -384,6 +403,34 @@ impl StreamEngine {
         }
         q.frames.push_back(frame);
         self.queue_cv.notify_one();
+    }
+
+    fn poll_frame_for_session(
+        &self,
+        expected_gen: u64,
+        timeout_ms: u64,
+    ) -> Option<EncodedVideoFrame> {
+        let mut guard = self.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = |s: &FrameQueueState| expected_gen == 0 || s.session_gen == expected_gen;
+        if !matches(&guard) || guard.closed {
+            return None;
+        }
+        if let Some(f) = guard.frames.pop_front() {
+            return Some(f);
+        }
+        if timeout_ms == 0 {
+            return None;
+        }
+        let (mut g, _) = self
+            .queue_cv
+            .wait_timeout_while(guard, Duration::from_millis(timeout_ms), |s| {
+                matches(s) && s.frames.is_empty() && !s.closed
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        if !matches(&g) || g.closed {
+            return None;
+        }
+        g.frames.pop_front()
     }
 }
 
@@ -696,9 +743,14 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
     _rtp_ts: u32,
 ) -> c_int {
     let eng = engine();
-    if data.is_null() || len == 0 || !eng.running.load(Ordering::Relaxed) {
+    if data.is_null()
+        || len == 0
+        || !eng.running.load(Ordering::SeqCst)
+        || eng.active_backend.load(Ordering::SeqCst) != BACKEND_MOONLIGHT
+    {
         return DR_OK;
     }
+    let my_gen = eng.session_gen.load(Ordering::SeqCst);
     let slice = std::slice::from_raw_parts(data, len);
     let is_idr = frame_type == FRAME_TYPE_IDR;
     let wire_format = eng.wire_format.load(Ordering::Relaxed);
@@ -743,10 +795,10 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
     }
 
     if let Some(cfg) = cfg_opt {
-        eng.deliver_frame(cfg);
+        eng.deliver_frame(my_gen, cfg);
     }
     if let Some(frm) = frame_opt {
-        eng.deliver_frame(frm);
+        eng.deliver_frame(my_gen, frm);
     }
 
     DR_OK
@@ -797,6 +849,55 @@ pub unsafe extern "C" fn fd_mob_rust_on_conn_event(
     }
 }
 
+#[no_mangle]
+pub extern "C" fn fd_mob_rust_on_moonlight_audio_start(generation: u64) {
+    let eng = engine();
+    if eng.session_gen.load(Ordering::SeqCst) == generation
+        && eng.active_backend.load(Ordering::SeqCst) == BACKEND_MOONLIGHT
+    {
+        eng.audio.start_moonlight(generation);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fd_mob_rust_on_moonlight_audio_stop(generation: u64) {
+    engine().audio.stop(generation, AudioState::Moonlight);
+}
+
+/// The C audio callback owns the Opus buffer for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn fd_mob_rust_on_moonlight_audio_packet(
+    generation: u64,
+    sequence: u16,
+    samples_per_packet: c_int,
+    data: *const u8,
+    len: usize,
+) {
+    let eng = engine();
+    if data.is_null()
+        || len == 0
+        || len > MAX_MOONLIGHT_OPUS_BYTES
+        || eng.session_gen.load(Ordering::SeqCst) != generation
+        || eng.active_backend.load(Ordering::SeqCst) != BACKEND_MOONLIGHT
+        || !eng.connected.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let payload = std::slice::from_raw_parts(data, len);
+    if is_moonlight_stereo_opus(payload, samples_per_packet as usize) {
+        eng.audio.push(
+            generation,
+            AudioState::Moonlight,
+            AudioPacket {
+                seq: sequence,
+                sample_rate: 48_000,
+                capture_ts_us: 0,
+                opus_payload: bytes::Bytes::copy_from_slice(payload),
+            },
+        );
+    }
+}
+
 /* =========================================================================
  * Public Mobile Streaming Control API (used by FFI & JNI)
  * ========================================================================= */
@@ -810,24 +911,15 @@ pub fn register_video_callback(cb: Option<FdVideoFrameCallback>, user_data: *mut
     });
 }
 
+pub fn poll_next_frame_for_session(
+    expected_gen: u64,
+    timeout_ms: u64,
+) -> Option<EncodedVideoFrame> {
+    engine().poll_frame_for_session(expected_gen, timeout_ms)
+}
+
 pub fn poll_next_frame(timeout_ms: u64) -> Option<EncodedVideoFrame> {
-    let eng = engine();
-    let guard = eng.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = guard.frames.front() {
-        let _ = f;
-        let mut g = guard;
-        return g.frames.pop_front();
-    }
-    if guard.closed || timeout_ms == 0 {
-        return None;
-    }
-    let (mut g, _) = eng
-        .queue_cv
-        .wait_timeout_while(guard, Duration::from_millis(timeout_ms), |s| {
-            s.frames.is_empty() && !s.closed
-        })
-        .unwrap_or_else(|e| e.into_inner());
-    g.frames.pop_front()
+    poll_next_frame_for_session(0, timeout_ms)
 }
 
 pub fn request_idr_frame() {
@@ -948,6 +1040,20 @@ pub(crate) fn current_session_gen() -> u64 {
     engine().session_gen.load(Ordering::SeqCst)
 }
 
+/// The active audio playback generation, or zero while audio is unavailable.
+pub fn core_audio_generation() -> u64 {
+    engine().audio.generation()
+}
+
+/// Consume an Opus packet from the given playback generation. Polling with zero waits for audio to start.
+pub fn poll_core_audio_packet(generation: u64, timeout: Duration) -> Option<AudioPacket> {
+    engine().audio.poll(generation, timeout)
+}
+
+pub(crate) fn push_core_audio_packet(generation: u64, packet: AudioPacket) {
+    engine().audio.push(generation, AudioState::Core, packet);
+}
+
 pub(crate) fn begin_core_session(
     wire_format: u8,
     width: u32,
@@ -958,11 +1064,14 @@ pub(crate) fn begin_core_session(
 ) -> u64 {
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::Core);
+    // Invalidate pending handshakes before detaching the old active handle.
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_CORE, Ordering::SeqCst);
     eng.wire_format.store(wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
-    eng.clear_queue(false);
+    eng.reset_queue(my_gen, false);
 
     {
         let mut p = eng.parser.lock().unwrap_or_else(|e| e.into_inner());
@@ -1135,8 +1244,10 @@ pub(crate) fn set_core_error(my_gen: u64, msg: String, fallback_recommended: boo
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.stop(my_gen, AudioState::Core);
     eng.connected.store(false, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
+    eng.reset_queue(my_gen, true);
     let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
     st.stage = "error".into();
     st.status_text = msg.clone();
@@ -1149,9 +1260,10 @@ pub(crate) fn set_core_stopped(my_gen: u64, reason: &str) {
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.stop(my_gen, AudioState::Core);
     eng.connected.store(false, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
-    eng.clear_queue(true);
+    eng.reset_queue(my_gen, true);
     eng.set_stage("stopped", reason, None);
 }
 
@@ -1228,10 +1340,10 @@ pub(crate) fn push_core_annexb_frame(
     }
 
     if let Some(cfg) = cfg_opt {
-        eng.deliver_frame(cfg);
+        eng.deliver_frame(my_gen, cfg);
     }
     if let Some(frm) = frame_opt {
-        eng.deliver_frame(frm);
+        eng.deliver_frame(my_gen, frm);
     }
 
     true
@@ -1242,11 +1354,12 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
+    eng.audio.fallback_to_moonlight(my_gen);
     eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
     eng.wire_format.store(req.wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
-    eng.clear_queue(false);
+    eng.reset_queue(my_gen, false);
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.engine = "moonlight".into();
@@ -1264,14 +1377,15 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
 /// Starts (or hot-restarts) a live Moonlight stream asynchronously on the shared Tokio runtime.
 /// Returns the monotonically increasing `session_gen` immediately so mobile UI threads never block.
 pub fn start_stream(req: StreamStartRequest) -> u64 {
-    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::StartingMoonlight);
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_MOONLIGHT, Ordering::SeqCst);
     eng.wire_format.store(req.wire_format, Ordering::SeqCst);
     eng.running.store(true, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
-    eng.clear_queue(false);
+    eng.reset_queue(my_gen, false);
 
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -1451,6 +1565,7 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
                 chroma444: if chroma444 { 1 } else { 0 },
                 rikey: launch.rikey,
                 rikey_id: launch.rikey_id,
+                session_gen: my_gen,
             };
 
             let rc = unsafe { fd_mob_ml_start(&params) };
@@ -1465,6 +1580,7 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
                 }
             } else {
                 *active = false;
+                eng.audio.stop(my_gen, AudioState::Moonlight);
                 eng.connected.store(false, Ordering::SeqCst);
                 eng.running.store(false, Ordering::SeqCst);
                 let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -1482,13 +1598,14 @@ fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
 
 /// Stops any active or in-progress streaming session (FastDesk Core or Moonlight) cleanly without blocking the UI thread.
 pub fn stop_stream() {
-    crate::core_client::stop_core_session_internal(false);
     let eng = engine();
-    eng.session_gen.fetch_add(1, Ordering::SeqCst);
+    let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::Inactive);
+    crate::core_client::stop_core_session_internal(false);
     eng.active_backend.store(BACKEND_NONE, Ordering::SeqCst);
     eng.running.store(false, Ordering::SeqCst);
     eng.connected.store(false, Ordering::SeqCst);
-    eng.clear_queue(true);
+    eng.reset_queue(my_gen, true);
     eng.set_stage("stopped", "已断开", None);
     unsafe { fd_mob_ml_interrupt() };
 
@@ -1597,5 +1714,65 @@ mod tests {
         assert!(cfg.is_some());
         assert_eq!(cfg.unwrap().flags, FRAME_FLAG_CONFIG | FRAME_FLAG_IDR);
         assert_eq!(slice.unwrap().flags, FRAME_FLAG_IDR);
+    }
+
+    #[test]
+    fn test_session_gen_isolates_frame_polling_across_restart() {
+        use std::sync::{Arc, Barrier};
+
+        let eng = Arc::new(StreamEngine::new());
+        let old_gen = 1u64;
+        let new_gen = 2u64;
+        eng.session_gen.store(old_gen, Ordering::SeqCst);
+        eng.reset_queue(old_gen, false);
+
+        // Start a blocked poller for old_gen, then restart to new_gen and push CONFIG + IDR.
+        let eng_bg = Arc::clone(&eng);
+        let ready = Arc::new(Barrier::new(2));
+        let ready_bg = Arc::clone(&ready);
+        let old_poller = std::thread::spawn(move || {
+            ready_bg.wait();
+            eng_bg.poll_frame_for_session(old_gen, 2000)
+        });
+
+        ready.wait();
+        std::thread::sleep(Duration::from_millis(20));
+
+        eng.session_gen.store(new_gen, Ordering::SeqCst);
+        eng.reset_queue(new_gen, false);
+        let cfg = EncodedVideoFrame {
+            flags: FRAME_FLAG_CONFIG | FRAME_FLAG_IDR | FRAME_FLAG_HEVC,
+            width: 1920,
+            height: 1080,
+            pts_us: 1,
+            payload: vec![0, 0, 0, 1, 0x40],
+        };
+        let idr = EncodedVideoFrame {
+            flags: FRAME_FLAG_IDR | FRAME_FLAG_HEVC,
+            width: 1920,
+            height: 1080,
+            pts_us: 2,
+            payload: vec![0, 0, 0, 1, 0x26],
+        };
+        // Stale frame from old_gen must be ignored.
+        eng.deliver_frame(
+            old_gen,
+            EncodedVideoFrame {
+                flags: FRAME_FLAG_HEVC,
+                width: 1920,
+                height: 1080,
+                pts_us: 99,
+                payload: vec![0, 0, 0, 1, 0x02],
+            },
+        );
+        eng.deliver_frame(new_gen, cfg.clone());
+        eng.deliver_frame(new_gen, idr.clone());
+
+        // Old poller must wake up and return None without stealing new_gen's CONFIG/IDR frames.
+        assert_eq!(old_poller.join().unwrap(), None);
+        assert_eq!(eng.poll_frame_for_session(old_gen, 0), None);
+        assert_eq!(eng.poll_frame_for_session(new_gen, 0), Some(cfg));
+        assert_eq!(eng.poll_frame_for_session(new_gen, 0), Some(idr));
+        assert_eq!(eng.poll_frame_for_session(new_gen, 0), None);
     }
 }

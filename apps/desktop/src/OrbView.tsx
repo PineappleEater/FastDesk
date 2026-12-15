@@ -42,6 +42,7 @@ import type {
   WorkspaceConfig,
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
+import DisplaySwitcher from "./components/DisplaySwitcher";
 import { normalizeRelayUrl, useI18n } from "./i18n";
 import {
   DISPLAY_FILTERS,
@@ -145,7 +146,6 @@ export default function OrbView() {
   const [notice, setNotice] = useState("");
   const [reconfiguring, setReconfiguring] = useState(false);
   const [switchingDisplayId, setSwitchingDisplayId] = useState<string | null>(null);
-  const [optimisticDisplayId, setOptimisticDisplayId] = useState<string | null>(null);
   const [wsAliases, setWsAliases] = useState<Record<string, string>>({});
   const [wsKnownPeers, setWsKnownPeers] = useState<
     Array<{ endpoint_id: string; name: string }>
@@ -691,9 +691,9 @@ export default function OrbView() {
             setVfrEnabled(false);
             setIsFsInstant(null);
             setFsBarVisible(true);
-            setOptimisticDisplayId(null);
             setBetterRouteOffer(null);
             setSwitchingRoute(null);
+            setSwitchingDisplayId(null);
             setReconfiguring(false);
             setProbingRoutes(false);
             setResKey("2560x1600");
@@ -899,6 +899,45 @@ export default function OrbView() {
     }
   }, [isFsInstant, tel?.is_fullscreen]);
 
+  useEffect(() => {
+    type DisplaySwitchStateEvent = {
+      status: "switching" | "done" | "busy" | "error";
+      display_id: string;
+      error?: string;
+    };
+    let active = true;
+    const listener = listen<DisplaySwitchStateEvent>(
+      "fastdesk-display-switch-state",
+      ({ payload }) => {
+        if (!active || !payload) return;
+        if (payload.status === "switching") {
+          setSwitchingDisplayId(payload.display_id);
+        } else if (payload.status === "done") {
+          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+        } else if (payload.status === "busy") {
+          flashNotice(
+            tr(
+              "已有切换或重协商操作进行中，请稍候…",
+              "Another display or stream operation is in progress…"
+            )
+          );
+        } else if (payload.status === "error") {
+          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+          flashNotice(
+            tr(
+              `切换显示器失败: ${payload.error ?? ""}`,
+              `Display switch failed: ${payload.error ?? ""}`
+            )
+          );
+        }
+      }
+    );
+    return () => {
+      active = false;
+      listener.then((off) => off()).catch(() => {});
+    };
+  }, [isEn]);
+
   // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -907,24 +946,37 @@ export default function OrbView() {
         setControlCenter(false);
         return;
       }
+      if (keymapMode === "passthrough") return;
       const modOk = isMacClient
         ? e.ctrlKey && e.metaKey && !e.altKey
-        : e.ctrlKey && e.altKey && !e.metaKey;
-      if (modOk && e.key >= "1" && e.key <= "9") {
+        : e.ctrlKey && e.altKey && !e.metaKey && !e.getModifierState("AltGraph");
+      // Match only physical top-row Digit1..Digit9 (excluding Numpad1..Numpad9),
+      // consistent with the native layer excluding VK_NUMPAD1..9.
+      const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+      if (modOk && !e.shiftKey && !e.isComposing && !e.defaultPrevented && digit) {
         const list = (tel?.displays ?? []).filter((d) => d.enabled !== false);
-        const idx = Number(e.key) - 1;
+        const idx = Number(digit) - 1;
         if (tel?.stream_engine === "core" && list.length > 1 && idx < list.length) {
           e.preventDefault();
-          const target = list[idx];
-          if (target && target.id !== tel.active_display_id) {
-            handleSwitchDisplay(target.id, target.name || tr(`屏 ${idx + 1}`, `Display ${idx + 1}`));
+          if (!e.repeat) {
+            if (switchingDisplayId || togglingDisplayId || reconfiguring) {
+              flashNotice(
+                tr(
+                  "已有切换或重协商操作进行中，请稍候…",
+                  "Another display or stream operation is in progress…"
+                )
+              );
+            } else {
+              handleSwitchDisplay(list[idx].id);
+            }
           }
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, isMacClient, tel?.displays, tel?.active_display_id, tel?.stream_engine]);
+  }, [menuOpen, isMacClient, keymapMode, isEn, tel?.displays, tel?.active_display_id, tel?.stream_engine,
+      switchingDisplayId, togglingDisplayId, reconfiguring]);
 
   function cancelHoverIntent() {
     if (hoverTimerRef.current) {
@@ -1466,16 +1518,12 @@ export default function OrbView() {
     }
   }
 
-  async function handleSwitchDisplay(displayId: string, _label?: string) {
-    if (switchingDisplayId || reconfiguring) return;
-    markPending("activeDisplay", 1200);
-    setOptimisticDisplayId(displayId);
+  async function handleSwitchDisplay(displayId: string) {
+    if (switchingDisplayId || togglingDisplayId || reconfiguring || displayId === tel?.active_display_id) return;
     setSwitchingDisplayId(displayId);
     try {
       await invoke("switch_remote_display", { displayId });
     } catch (e) {
-      clearPending("activeDisplay");
-      setOptimisticDisplayId(null);
       flashNotice(tr(`切换显示器失败: ${String(e)}`, `Display switch failed: ${String(e)}`));
     } finally {
       setSwitchingDisplayId(null);
@@ -1618,10 +1666,8 @@ export default function OrbView() {
   const allRemoteDisplays = tel?.displays ?? [];
   const remoteDisplays = allRemoteDisplays.filter((d) => d.enabled !== false);
   const inactiveDisplays = allRemoteDisplays.filter((d) => d.enabled === false);
-  const activeDisplayId =
-    isPending("activeDisplay") && optimisticDisplayId
-      ? optimisticDisplayId
-      : tel?.active_display_id || "";
+  // Only the host's reported display can be marked active, even during a switch.
+  const activeDisplayId = tel?.active_display_id || "";
   const openAuxSet = new Set(tel?.open_aux_display_ids ?? []);
   const showMultiMonitorTabs = isCoreEngine && remoteDisplays.length > 1;
   const showDisplayManager =
@@ -1791,7 +1837,6 @@ export default function OrbView() {
           </button>
 
           {showMultiMonitorTabs && (() => {
-            const shownDisplays = remoteDisplays.slice(0, 4);
             const openAuxDisplay =
               remoteDisplays.find((d) => openAuxSet.has(d.id)) ?? null;
             const otherDisplay =
@@ -1806,38 +1851,14 @@ export default function OrbView() {
               : tr("另一屏幕", "Other Display");
             return (
               <div className="topbar-mon-strip">
-                <LiquidTabs
-                  size="xs"
-                  className="topbar-mon-lg-tabs"
-                  ariaLabel={tr("远端显示器切换", "Switch Remote Display")}
+                <DisplaySwitcher
+                  displays={remoteDisplays}
                   activeId={activeDisplayId}
-                  items={shownDisplays.map((disp, idx) => {
-                    const shortLbl = disp.is_virtual
-                      ? tr("虚拟", "Virt")
-                      : tr(`屏${idx + 1}`, `D${idx + 1}`);
-                    const fullLbl = loc(disp.name) || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`);
-                    const shortcutHint = isMacClient
-                      ? `⌃⌘${idx + 1}`
-                      : `Ctrl+Alt+${idx + 1}`;
-                    return {
-                      id: disp.id,
-                      label: shortLbl,
-                      title: tr(
-                        `${fullLbl} (${disp.width}×${disp.height}) · 切换快捷键 ${shortcutHint}`,
-                        `${fullLbl} (${disp.width}×${disp.height}) · Shortcut ${shortcutHint}`
-                      ),
-                      disabled: Boolean(switchingDisplayId) || reconfiguring,
-                    };
-                  })}
-                  onSelect={(id) => {
-                    if (id === activeDisplayId) return;
-                    const idx = shownDisplays.findIndex((d) => d.id === id);
-                    const disp = shownDisplays[idx];
-                    handleSwitchDisplay(
-                      id,
-                      (disp?.name ? loc(disp.name) : "") || tr(`显示器 ${idx + 1}`, `Display ${idx + 1}`)
-                    );
-                  }}
+                  switchingId={switchingDisplayId}
+                  disabled={reconfiguring || Boolean(togglingDisplayId)}
+                  isMac={isMacClient}
+                  shortcutsEnabled={keymapMode === "office_smart"}
+                  onSelect={handleSwitchDisplay}
                 />
                 {popTarget && (
                   <button
@@ -1911,13 +1932,17 @@ export default function OrbView() {
                 {tr("重连", "Reconnect")}
               </button>
             </span>
-          ) : notice || reconfiguring || switchingRoute || tel?.last_shortcut ? (
+          ) : notice || reconfiguring || switchingRoute || switchingDisplayId || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {switchingRoute
                 ? tr("正在后台预热并切换链路...", "Prewarming & switching route...")
                 : reconfiguring
                 ? tr("正在重协商画面...", "Reconfiguring stream...")
-                : notice || tel?.last_shortcut}
+                : notice
+                ? notice
+                : switchingDisplayId
+                ? tr("正在切换远端显示器...", "Switching remote display...")
+                : tel?.last_shortcut}
             </span>
           ) : (
             <button
@@ -2445,6 +2470,7 @@ export default function OrbView() {
                         >
                           <button
                             className="cc-disp-main"
+                            aria-current={isAct ? "true" : undefined}
                             disabled={
                               Boolean(switchingDisplayId) ||
                               Boolean(togglingDisplayId) ||
@@ -2452,14 +2478,15 @@ export default function OrbView() {
                             }
                             onClick={() => {
                               if (!isAct) {
-                                handleSwitchDisplay(disp.id, dispTitle);
+                                handleSwitchDisplay(disp.id);
                                 setControlCenter(false);
                               }
                             }}
                           >
                             <div className="cc-route-copy">
                               <span className="cc-route-name">
-                                {disp.is_virtual ? tr("虚拟", "Virt") : tr(`屏 ${idx + 1}`, `D${idx + 1}`)} ·{" "}
+                                {tr(`屏 ${idx + 1}`, `D${idx + 1}`)}
+                                {disp.is_virtual && tr(" (虚拟)", " (Virtual)")} ·{" "}
                                 {dispTitle}
                                 {disp.is_primary ? tr(" (主)", " (Main)") : ""}
                               </span>

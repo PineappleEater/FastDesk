@@ -21,6 +21,7 @@ apps/mobile/
 │       ├── ml_crypto.rs       # Pure-Rust PlatformCrypto.h shim (AES-GCM 12B/16B IV + CBC + replay)
 │       ├── ml_client.rs       # Pure-Rust Apollo/Sunshine Gen7 pairing, rustls mTLS & /launch
 │       ├── stream_engine.rs   # Annex-B splitter, HVCC/AVCC + Annex-B output, live ENet input
+│       ├── audio_stream.rs    # Session-scoped Opus queue for Core and compatible Moonlight stereo
 │       ├── rendezvous.rs      # Blinded Rendezvous HTTP API (/v1/rooms/{ns}/announce|peers)
 │       ├── tunnel.rs          # iroh 1.6.0 ALPN + Stream #0 auth + TCP/UDP loopback proxies
 │       ├── sidecar.rs         # Sidecar :27995 REST client (preview, clipboard, files, DPI, actions)
@@ -152,3 +153,22 @@ field on the remote host. Record the starting counts and focus before opening th
 
 Record OS, orientation, mode, commit and remote observations. A local input callback
 trace can check event routing but does not establish remote focus or drawing behavior.
+
+## Keyboard, reconnect and audio regression checks
+
+Run `cargo test --manifest-path apps/mobile/rust-core/Cargo.toml --lib` from the
+repository root after setting up Moonlight. This includes the touch translator,
+session changes, packet validation and a local Core peer. Test playback and
+system keyboards on a device as well.
+
+| Scenario | What to check |
+| --- | --- |
+| Pairing and discovery | Try an invalid QR code, paste a valid code, then refresh twice during discovery. Verify that one scan is in flight and each peer appears once. At 200% font size check a long host name, an offline peer with a wake address and a paused host with terminal, files and clipboard access. |
+| Chinese input | Show a remote four-corner target with a central text field. Rotate to landscape, zoom to 1.5× and toggle the keyboard with three fingers. Check the center and four visible corners while composing. Commit one candidate, then press Enter. The remote field receives the candidate once, followed by Enter. |
+| Insets and mode changes | Close the keyboard with system Back or the accessory button. Check that the full canvas returns and that touch still agrees with the image. On iPad, compare a floating keyboard with a docked keyboard. Switch input modes during a drag and after holding a modifier. No button or modifier remains down. |
+| Recovery | After Core displays video, switch networks or restart the host. Watch for retries after 1, 2 and 4 seconds. Verify that a fresh frame restores control, or that manual retry is available after the third failure. Cancel during backoff, then leave the screen and verify that no further connections start. Initial failures still require manual retry. |
+| Audio | Play a short stereo sample over Core, toggle local mute twice, reconnect and exit. Listen for stale audio on resume and confirm that playback stops on exit. Repeat with an Apollo host using standard 48 kHz stereo Opus. Record the negotiated format and host version. |
+
+For recovery tests record the last displayed frame before disconnect, time to
+the first new frame and any repeated input. Use a test workspace and omit
+passphrases, tokens and clipboard contents from logs.

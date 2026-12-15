@@ -1,3 +1,4 @@
+mod audio_stream;
 pub mod core_client;
 pub mod crypto;
 pub mod ffi;
@@ -1016,6 +1017,10 @@ mod tests {
         assert!(empty.ptr.is_null());
         assert_eq!(empty.len, 0);
         ffi::fastdesk_mobile_free_bytes(empty);
+        let stale = ffi::fastdesk_mobile_stream_poll_frame_for_session(999, 0);
+        assert!(stale.ptr.is_null());
+        assert_eq!(stale.len, 0);
+        ffi::fastdesk_mobile_free_bytes(stale);
 
         // 4. Send input when disconnected safely returns 0 without crashing
         let ev = ffi::FdInputEvent {
@@ -1320,6 +1325,11 @@ mod tests {
 
         shared_runtime().block_on(async {
             let pass = "mobile-core-e2e-passphrase-2026";
+            // One stereo 5 ms Opus silence frame. Request it only once the
+            // consumer is waiting, so the playback age limit remains meaningful.
+            const AUDIO_FRAME: &[u8] = &[0xec, 0xff, 0xfe];
+            let audio_ready = Arc::new(tokio::sync::Notify::new());
+            let audio_host = Arc::clone(&audio_ready);
             let keys = crate::crypto::derive_workspace_keys(pass).unwrap();
 
             // Mock native FastDesk Core host on loopback iroh endpoint
@@ -1353,6 +1363,7 @@ mod tests {
                     let Ok(conn) = inc.await else { continue; };
                     let rc = Arc::clone(&rc_host);
                     let ri = Arc::clone(&ri_host);
+                    let audio = Arc::clone(&audio_host);
                     let host_bytes = *host_ep_bg.id().as_bytes();
                     tokio::spawn(async move {
                         let Ok((mut ctrl_send, mut ctrl_recv)) = conn.accept_bi().await else {
@@ -1499,6 +1510,17 @@ mod tests {
                             let _ = uni_send.finish();
                         }
 
+                        audio.notified().await;
+                        conn.send_datagram(crate::core_client::encode_audio_datagram(
+                            &crate::core_client::AudioPacket {
+                                seq: 1,
+                                sample_rate: 48_000,
+                                capture_ts_us: 48_333,
+                                opus_payload: bytes::Bytes::from_static(AUDIO_FRAME),
+                            },
+                        ))
+                        .unwrap();
+
                         // Pump control messages
                         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
                             let is_set_disp = matches!(msg, ControlMessage::SetDisplay { .. });
@@ -1579,6 +1601,23 @@ mod tests {
             assert!(st.frames_received >= 3);
             assert!(st.idr_frames >= 2);
 
+            // Verify the QUIC datagram reader, session pump and native consumer ABI together.
+            let generation = ffi::fastdesk_mobile_core_audio_generation();
+            assert_ne!(generation, 0);
+            let mut buf = [0u8; 64];
+            audio_ready.notify_one();
+            let poll_audio = |dst: &mut [u8]| unsafe {
+                ffi::fastdesk_mobile_core_audio_poll(generation, 100, dst.as_mut_ptr(), dst.len())
+            };
+            let mut len = 0;
+            for _ in 0..20 {
+                len = poll_audio(&mut buf);
+                if len != 0 {
+                    break;
+                }
+            }
+            assert_eq!(&buf[..len], AUDIO_FRAME);
+
             // 3. Send touch/mouse/keyboard input via unified send_input_events -> Stream 1
             let sent = send_input_events(&[
                 MoonlightInputEvent::MouseMoveRel { dx: 12, dy: -8 },
@@ -1625,6 +1664,8 @@ mod tests {
                 .any(|c| matches!(c, ControlMessage::ForceIdr { .. })));
 
             stop_stream();
+            assert_eq!(ffi::fastdesk_mobile_core_audio_generation(), 0);
+            assert_eq!(poll_audio(&mut buf), 0);
             tokio::time::sleep(Duration::from_millis(50)).await;
 
             // 5. Verify peer without `fastdesk-core/1` ALPN recommends fallback cleanly
