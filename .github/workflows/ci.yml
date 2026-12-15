@@ -29,6 +29,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Compile the macOS display probe without changing the display layout
+        run: bash probes/probe2-mac-displays/run.sh --build-only
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
