@@ -25,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -1002,6 +1004,7 @@ private suspend fun ensureUtilityTunnel(
     }.getOrNull()?.takeIf { it.ok }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeerCard(
     peer: PeerDevice,
@@ -1051,71 +1054,33 @@ private fun PeerCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Computer,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.5f),
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Text(
-                            if (peer.online) peer.codec_summary.ifBlank { "FastDesk Core · HEVC 10-bit 4:4:4" } else "主机离线",
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 11.sp
-                        )
-                    }
+                    Icon(
+                        Icons.Outlined.Computer,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.align(Alignment.Center).size(30.dp)
+                    )
                 }
+            }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (peer.online) Color(0xFF22C55E) else Color.Gray)
-                            )
-                            Text(
-                                when {
-                                    !peer.online -> "离线"
-                                    peer.device_id.startsWith("qr-") -> "已配对"
-                                    else -> "在线"
-                                },
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.9f),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            peer.linkBadgeText(),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val presence = when {
+                    !peer.online -> R.string.mobile_device_offline
+                    peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
+                    else -> R.string.mobile_device_online
+                }
+                PeerStatusBadge(
+                    label = stringResource(presence),
+                    dotColor = if (peer.online) Color(0xFF22C55E) else badgeColor
+                )
+                if (peer.online) {
+                    PeerStatusBadge(
+                        label = mobileRouteLabel(peer.link_mode, peer.rtt_ms),
+                        dotColor = badgeColor
+                    )
                 }
             }
 
@@ -1134,33 +1099,37 @@ private fun PeerCard(
                 )
                 if (!peer.online && peer.macAddrs.isNotEmpty()) {
                     Text(
-                        "支持网络唤醒 · ${peer.macAddrs.first()}",
+                        stringResource(R.string.mobile_device_wake_supported, peer.macAddrs.first()),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else if (peer.online && peer.media_engine.equals("paused", ignoreCase = true)) {
                     Text(
-                        "桌面画面已暂停（可使用终端、文件与剪贴板）",
+                        stringResource(R.string.mobile_device_video_paused),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFD97706)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
             if (peer.online) {
-                Button(onClick = onConnect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onConnect,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
                     if (connecting) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (connecting) "正在连接…" else "进入桌面")
+                    Text(stringResource(if (connecting) R.string.mobile_device_connecting else R.string.mobile_device_connect))
                 }
             } else if (peer.macAddrs.isNotEmpty()) {
                 FilledTonalButton(
                     onClick = onWakeWol,
                     enabled = !waking && !busy,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     if (waking) {
                         CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
@@ -1168,7 +1137,7 @@ private fun PeerCard(
                         Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text(if (waking) "正在唤醒…" else "唤醒桌面")
+                    Text(stringResource(if (waking) R.string.mobile_device_waking else R.string.mobile_device_wake))
                 }
                 if (wakeMessage != null) {
                     Text(
@@ -1181,71 +1150,87 @@ private fun PeerCard(
             }
 
             if (peer.online) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    maxItemsInEachRow = 3
                 ) {
-                    FilledTonalButton(
+                    PeerCardAction(
+                        label = stringResource(R.string.mobile_action_terminal),
+                        icon = Icons.Outlined.Terminal,
+                        enabled = !busy,
                         onClick = onOpenTerminal,
+                        emphasized = true
+                    )
+                    PeerCardAction(
+                        label = stringResource(R.string.mobile_action_files),
+                        icon = Icons.Outlined.Folder,
                         enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("终端", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenFiles,
+                        onClick = onOpenFiles
+                    )
+                    PeerCardAction(
+                        label = stringResource(R.string.mobile_action_clipboard),
+                        icon = Icons.Outlined.ContentPaste,
                         enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("文件", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenClipboard,
+                        onClick = onOpenClipboard
+                    )
+                    PeerCardAction(
+                        label = stringResource(R.string.mobile_device_unlock),
+                        icon = Icons.Outlined.LockOpen,
                         enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("剪贴板", fontSize = 12.sp)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenUnlock,
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("解锁桌面", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onRefreshPreview,
+                        onClick = onOpenUnlock
+                    )
+                    PeerCardAction(
+                        label = stringResource(if (previewing) R.string.mobile_device_previewing else R.string.mobile_device_preview),
+                        icon = Icons.Outlined.Photo,
                         enabled = !busy && !previewing,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        if (previewing) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Outlined.Photo, contentDescription = "刷新预览", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("预览", fontSize = 12.sp)
-                        }
-                    }
+                        onClick = onRefreshPreview,
+                        inProgress = previewing
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PeerStatusBadge(label: String, dotColor: Color) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(999.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+            Text(label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun PeerCardAction(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    emphasized: Boolean = false,
+    inProgress: Boolean = false
+) {
+    val target = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    val padding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+    val content: @Composable RowScope.() -> Unit = {
+        if (inProgress) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+    if (emphasized) {
+        FilledTonalButton(onClick, target, enabled, contentPadding = padding, content = content)
+    } else {
+        OutlinedButton(onClick, target, enabled, contentPadding = padding, content = content)
     }
 }
