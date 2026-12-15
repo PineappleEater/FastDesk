@@ -4307,7 +4307,10 @@ struct WinCaptureSession {
                 uint64_t sg_min_us = pending_has_pix ? min_pix_emit_interval_us : min_emit_interval_us;
                 uint64_t sg_dl_us = pending_has_pix ? next_pix_deadline_us : next_emit_deadline_us;
                 bool sg_due_now = pending_dirty && phase_is_due(loop_now, sg_dl_us, sg_ref_us, sg_min_us);
-                UINT acq_wait = (sg_due_now || (!async_nvenc && use_nvenc && sg_q_count > 0)) ? 0u : frame_wait_ms;
+                // The asynchronous MF event pump runs once per capture iteration. Keep a bounded
+                // DXGI wait on static desktops while the MFT has no input or output event ready.
+                UINT acq_wait = !enc.uses_d3d11() && (sg_due_now || (!async_nvenc && use_nvenc && sg_q_count > 0))
+                    ? 0u : frame_wait_ms;
                 uint64_t t_acq0 = now_us();
                 HRESULT hr = dupl->AcquireNextFrame(acq_wait, &finfo, &res);
                 uint64_t acq_dt = now_us() - t_acq0;
@@ -4656,8 +4659,9 @@ struct WinCaptureSession {
             ));
             // Allow the encoder to prime with a static desktop before the first output arrives.
             const bool surface_priming = surface_due && enc.mf_output_seq == 0;
+            const bool surface_warmup_idr = warmup_idr && enc.mf_output_seq > 0 && !enc.surface_output_pending();
             const bool submit_frame = has_frame && (paced_ready || want_idr || stale ||
-                (use_surface ? surface_priming || (warmup_idr && !enc.surface_output_pending()) : warmup_idr));
+                (use_surface ? surface_priming || surface_warmup_idr : warmup_idr));
 
             if (submit_frame || enc.surface_output_pending()) {
                 bool was_pix = pending_has_pix;
@@ -4701,7 +4705,8 @@ struct WinCaptureSession {
                     bool encoded_ok = false;
                     if (use_surface) {
                         const auto result = enc.encode_surface(submit_frame ? gpu_conv.nv12_gpu : nullptr,
-                            dctx, frame_seq * dur_100ns, dur_100ns, want_idr || enc.mf_input_seq == 0,
+                            dctx, frame_seq * dur_100ns, dur_100ns,
+                            want_idr || surface_warmup_idr || enc.mf_input_seq == 0,
                             annexb, is_idr);
                         if (FAILED(result.status)) {
                             if (!fallback_mf_surface("D3D11 encode", result.status, true)) break;
