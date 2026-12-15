@@ -37,7 +37,9 @@ private val FastDeskDarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
-    private var incomingDeepLinkUri by mutableStateOf<String?>(null)
+    private data class DeepLink(val uri: String, val kind: FastDeskUriKind)
+
+    private var incomingDeepLink by mutableStateOf<DeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
             // Offload initial 100k PBKDF2 key derivation off the main UI thread
             LaunchedEffect(Unit) {
-                if (incomingDeepLinkUri == null && config.passphrase.isNotBlank() && namespaceId == null) {
+                if (incomingDeepLink == null && config.passphrase.isNotBlank() && namespaceId == null) {
                     val pass = config.passphrase
                     val derived = withContext(Dispatchers.IO) {
                         runCatching {
@@ -129,15 +131,15 @@ class MainActivity : ComponentActivity() {
                             ).namespace_id
                         }.getOrNull()
                     }
-                    if (config.passphrase == pass && incomingDeepLinkUri == null) {
+                    if (config.passphrase == pass && incomingDeepLink == null) {
                         namespaceId = derived
                     }
                 }
             }
 
-            LaunchedEffect(incomingDeepLinkUri) {
-                val uri = incomingDeepLinkUri ?: return@LaunchedEffect
-                if (uri.startsWith("fastdesk://relay")) {
+            LaunchedEffect(incomingDeepLink) {
+                val (uri, kind) = incomingDeepLink ?: return@LaunchedEffect
+                if (kind == FastDeskUriKind.RELAY) {
                     val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(uri) }
                     val parsed = runCatching {
                         NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
                         config = next
                         saveConfig(prefs, next)
                     }
-                    incomingDeepLinkUri = null
+                    incomingDeepLink = null
                     return@LaunchedEffect
                 }
                 val raw = withContext(Dispatchers.IO) { NativeCore.parseQrUri(uri) }
@@ -177,7 +179,7 @@ class MainActivity : ComponentActivity() {
                         }.getOrNull()
                     }
                 }
-                incomingDeepLinkUri = null
+                incomingDeepLink = null
             }
 
             val darkTheme = when (themePref) {
@@ -265,10 +267,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val data = intent?.dataString
-        if (!data.isNullOrBlank() && data.startsWith("fastdesk://")) {
-            incomingDeepLinkUri = data
-        }
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.dataString ?: return
+        val kind = classifyFastDeskUri(uri) ?: return
+        incomingDeepLink = DeepLink(uri, kind)
     }
 
     private fun saveConfig(prefs: android.content.SharedPreferences, cfg: WorkspaceConfig) {
