@@ -243,6 +243,8 @@ export interface StreamTelemetry {
   active: boolean;
   host_name: string;
   measured_fps: number;
+  /** Complete frames waiting for decoder submission, null when the queue cannot be sampled. */
+  decode_queue_frames?: number | null;
   frame_time_ms: number;
   bitrate_mbps: number;
   width: number;

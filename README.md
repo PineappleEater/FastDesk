@@ -177,14 +177,16 @@ To run a private relay and discovery service on a Linux VPS, use the setup scrip
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10
 ```
 
-Or run the standalone release binary directly on your VPS without cloning the repository:
+Or run the standalone release binary directly on your VPS (runtime uses ~15–30 MB RAM) without cloning the repository:
 
 ```bash
 chmod +x fastdesk-server-linux-x64
+./fastdesk-server-linux-x64 --print-example-config > /etc/fastdesk/server.toml
+# Edit public_relay_url and invite_codes in /etc/fastdesk/server.toml, then start:
 ./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
 ```
 
-Import the `fastdesk://relay?data=...` link under **Workspace → Self-Hosted Relay**. Importing enables relaying and keeps existing nodes. To use your own infrastructure, select your private node in manual mode, disable public nodes and check the **Rendezvous Discovery URL** on each desktop. A blank URL uses the public discovery service.
+On startup (or anytime via `./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml --print-uri`), the server prints a `fastdesk://relay?data=...` import URI. Import it under **Workspace → Self-Hosted Relay**. Importing enables relaying and keeps existing nodes. To use your own infrastructure, select your private node in manual mode, disable public nodes and check the **Rendezvous Discovery URL** on each desktop. A blank URL uses the public discovery service.
 
 ## Build from Source
 

@@ -3014,7 +3014,17 @@ export default function ConsoleView({
                   );
                 })()}
                 {telemetry?.active && telemetry.host_name === currentDevice.name && (
-                  <span className="fd-link-badge">
+                  <span
+                    className="fd-link-badge"
+                    title={
+                      telemetry.decode_queue_frames == null
+                        ? tr("暂无解码队列数据", "Decode queue unavailable")
+                        : tr(
+                            `等待解码 · ${telemetry.decode_queue_frames} 帧`,
+                            `Frames awaiting decode · ${telemetry.decode_queue_frames}`
+                          )
+                    }
+                  >
                     {tr(
                       `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`,
                       `Streaming · ${telemetry.measured_fps.toFixed(0)} fps`
@@ -6664,7 +6674,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.12"}
+                                FastDesk v{appVer?.version || "0.3.13"}
                               </span>
                             </div>
                             <button
@@ -7258,7 +7268,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.12"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.13"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -7360,8 +7370,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.12"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.12"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.13"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.13"})`
                           )}
                         </span>
                       </div>

@@ -272,6 +272,7 @@ impl TouchInputTranslator {
 
     fn reset_gesture_state(&mut self) {
         self.fingers.clear();
+        self.last_tap_up_ms = None;
         self.max_fingers_in_gesture = 0;
         self.two_finger_moved = false;
         self.last_two_finger_dist = None;
@@ -417,6 +418,7 @@ impl TouchInputTranslator {
                     self.max_fingers_in_gesture =
                         self.max_fingers_in_gesture.max(self.fingers.len());
                     if self.fingers.len() == 2 {
+                        self.last_tap_up_ms = None;
                         let vals: Vec<&TrackedFinger> = self.fingers.values().collect();
                         let dx = vals[0].last_x - vals[1].last_x;
                         let dy = vals[0].last_y - vals[1].last_y;
@@ -529,6 +531,9 @@ impl TouchInputTranslator {
                             self.last_two_finger_dist = None;
                             self.last_two_finger_mid = None;
                         } else if pt.phase == TouchPhase::Cancelled {
+                            // A surviving finger must not complete the cancelled pair as a tap.
+                            self.two_finger_moved = true;
+                            self.last_tap_up_ms = None;
                             if self.direct_dragging && !self.drag_lock_active {
                                 out.push(MoonlightInputEvent::MouseButton {
                                     action: BUTTON_ACTION_RELEASE,
@@ -635,8 +640,12 @@ impl TouchInputTranslator {
 
                 let is_pinch = (scale_ratio - 1.0).abs() > 0.035;
                 if is_pinch {
+                    self.two_finger_moved = true;
                     out.push(self.apply_pinch_pan(scale_ratio, pan_dx, pan_dy));
                 } else if pan_dx.hypot(pan_dy) > 0.25 {
+                    // Even sub-2px deltas can produce scroll events. Once a pan or
+                    // scroll starts, lifting both fingers must not also right-click.
+                    self.two_finger_moved = true;
                     match self.mode {
                         TouchMode::TrackpadRelative => {
                             self.accum_scroll_v += pan_dy * self.scroll_sensitivity;
@@ -684,4 +693,68 @@ impl TouchInputTranslator {
 #[inline]
 fn pan_y_adjust(v: f32) -> f32 {
     v
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+    use TouchPhase::*;
+
+    fn point(id: u32, x: f32, y: f32, phase: TouchPhase) -> TouchPoint {
+        TouchPoint { id, x, y, phase }
+    }
+
+    #[test]
+    fn slow_scroll_or_partial_cancel_cannot_finish_as_a_right_click() {
+        for mode in [TouchMode::DirectTouch, TouchMode::TrackpadRelative] {
+            for cancel in [false, true] {
+                let mut tr = TouchInputTranslator::new(mode, 500., 400., 1920, 1080);
+                tr.process_touches(&[point(1, 10., 20., Began), point(2, 75., 20., Began)], 0);
+                if !cancel {
+                    let events = tr.process_touches(
+                        &[point(1, 10., 21., Moved), point(2, 75., 21., Moved)],
+                        16,
+                    );
+                    assert!(matches!(
+                        events.as_slice(),
+                        [MoonlightInputEvent::HighResScroll { .. }]
+                    ));
+                }
+                let release = if cancel { Cancelled } else { Ended };
+                tr.process_touches(&[point(1, 10., 21., release)], 32);
+                assert!(tr
+                    .process_touches(&[point(2, 75., 21., Ended)], 45)
+                    .is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn previous_session_tap_cannot_begin_a_drag() {
+        let mode = TouchMode::TrackpadRelative;
+        let mut tr = TouchInputTranslator::new(mode, 500., 400., 1920, 1080);
+        tr.process_touches(&[point(1, 50., 50., Began)], 0);
+        tr.process_touches(&[point(1, 50., 50., Ended)], 40);
+        tr.set_mode_releasing(mode);
+        tr.process_touches(&[point(2, 50., 50., Began)], 100);
+        let events = tr.process_touches(&[point(2, 75., 50., Moved)], 134);
+        assert!(matches!(
+            events.as_slice(),
+            [MoonlightInputEvent::MouseMoveRel { .. }]
+        ));
+    }
+
+    #[test]
+    fn resized_zoomed_viewport_preserves_center_and_visible_edges() {
+        let mut tr = TouchInputTranslator::new(TouchMode::DirectTouch, 2377., 1060., 1920, 1080);
+        tr.apply_pinch_pan(1.5, 150., 0.);
+        tr.set_viewport(1426., 307., 1920, 1080);
+        // The narrower scaled image has no horizontal pan remaining.
+        assert_eq!(tr.view_to_stream_coords(713., 153.5), (960, 540));
+        let edge = 307. * 1.5 * 1920. / 1080. / 2.;
+        assert_eq!(tr.view_to_stream_coords(713. - edge, 0.), (0, 180));
+        assert_eq!(tr.view_to_stream_coords(713. + edge, 307.), (1920, 900));
+        tr.set_viewport(1200., 2377., 1920, 1080);
+        assert_eq!(tr.view_to_stream_coords(600., 1188.5), (960, 540));
+    }
 }
