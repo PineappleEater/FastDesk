@@ -12,12 +12,18 @@ object NativeCore {
         encodeDefaults = true
     }
 
+    init {
+        // The application may receive route callbacks before a user opens a session.
+        NetworkChangeNotifications.notifyNativeCore = ::notifyNetworkChange
+    }
+
+    private external fun notifyNetworkChange()
+
     external fun deriveWorkspaceJson(passphrase: String): String
     external fun generatePassphrase(): String
     external fun parseQrUri(uri: String): String
     external fun parseRelayUri(uri: String): String
     external fun buildQrUri(payloadJson: String): String
-    external fun notifyNetworkChange()
 
     external fun rendezvousAnnounce(
         rendezvousUrl: String,

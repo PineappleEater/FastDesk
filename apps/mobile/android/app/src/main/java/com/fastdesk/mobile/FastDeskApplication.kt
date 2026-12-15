@@ -11,8 +11,26 @@ class FastDeskApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         // One registration for the process, including activity recreation.
-        getSystemService(ConnectivityManager::class.java)
-            ?.registerDefaultNetworkCallback(DefaultRouteCallback())
+        try {
+            getSystemService(ConnectivityManager::class.java)
+                ?.registerDefaultNetworkCallback(DefaultRouteCallback())
+        } catch (_: RuntimeException) {
+            // Android may reject registration, for example when the callback quota is full.
+        }
+    }
+}
+
+internal object NetworkChangeNotifications {
+    @Volatile
+    var notifyNativeCore: (() -> Unit)? = null
+
+    fun signal() {
+        try {
+            notifyNativeCore?.invoke()
+        } catch (_: UnsatisfiedLinkError) {
+            // Optional hint when a locally installed native library predates this JNI method.
+            notifyNativeCore = null
+        }
     }
 }
 
@@ -37,7 +55,7 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
         )
         if (link != updated) {
             link = updated
-            NativeCore.notifyNetworkChange()
+            NetworkChangeNotifications.signal()
         }
     }
 
@@ -45,7 +63,7 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
         if (defaultNetwork == network) {
             defaultNetwork = null
             link = null
-            NativeCore.notifyNetworkChange()
+            NetworkChangeNotifications.signal()
         }
     }
 
