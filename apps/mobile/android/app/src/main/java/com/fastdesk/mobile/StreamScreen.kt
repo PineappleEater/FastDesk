@@ -489,6 +489,7 @@ fun StreamScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
+    var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
     // Edge-snapping Floating Ball state
@@ -739,6 +740,8 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            streamGeneration = 0L
+            showClipboard = false
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
             val touchReleases = buildList {
@@ -865,6 +868,7 @@ fun StreamScreen(
                 )
                 break
             }
+            streamGeneration = sessionGen
             val decoder = launch(Dispatchers.IO) {
                 while (isActive) {
                     val packet = NativeCore.streamNextFrame(sessionGen, 50L)
@@ -2800,6 +2804,8 @@ fun StreamScreen(
             hostName = peer.hostname,
             baseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
+            coreGeneration = if (isCoreEngine) streamGeneration else null,
+            sessionReady = streamGeneration > 0L && streamStatus?.connected == true,
             onDismiss = { showClipboard = false }
         )
     }

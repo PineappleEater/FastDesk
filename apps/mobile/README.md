@@ -174,3 +174,23 @@ system keyboards on a device as well.
 For recovery tests record the last displayed frame before disconnect, time to
 the first new frame and any repeated input. Use a test workspace and omit
 passphrases, tokens and clipboard contents from logs.
+
+## Manual clipboard checks
+
+During an active Core session, **Send** writes text to the desktop clipboard.
+The app waits for a matching SHA-256 acknowledgement from that session before
+reporting success. Sending does not simulate a paste keystroke. The device
+list, Moonlight sessions, and older hosts without `supports_clipboard` use
+the authenticated Sidecar. **Pull** also uses Sidecar to read the current
+desktop clipboard, including content copied before the session began.
+
+| Scenario | Expected result |
+| --- | --- |
+| Send synthetic text with Chinese characters and an emoji | The desktop receives the full text. An unrelated acknowledgement cannot complete the request. |
+| Change the local clipboard, then pull the same remote text again | The app copies the current remote value again. An HTTP or decoding error is shown as an error. |
+| Suppress the host acknowledgement | The app preserves the draft. It does not repeat the write over Sidecar. Check the desktop before trying again. |
+| Reconnect while a send is pending | A stale generation cannot write into the new session or report success on its behalf. |
+| Use a host without Core clipboard support | Each explicit send issues one authenticated Sidecar write. |
+
+Use `gradle testDebugUnitTest` from `apps/mobile/android` to exercise Android
+stream ownership when a screen closes during startup or after replacement.
