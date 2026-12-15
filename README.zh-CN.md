@@ -131,7 +131,7 @@ FastDesk 将**实时 GPU 媒体数据面**与**控制台界面控制面**解耦�
 | **macOS**（Apple Silicon） | [FastDesk-macOS-arm64.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | macOS 13+，静态链接 OpenSSL/Opus（无外部依赖）。尚未经 Apple 公证，首次打开请在「系统设置 → 隐私与安全性」允许一次（或执行 `xattr -cr /Applications/FastDesk.app`）。 |
 | **Windows**（x64） | [FastDesk-Setup-x64.exe](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) / [绿色压缩包](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | Windows 10/11。`Setup.exe` 自动引导 Apollo、SudoVDA 虚拟屏与无窗口 `Sidecar` 服务；绿色压缩包作被控端时需手动运行 `bootstrap_host.ps1` 或已有 Apollo/Sunshine。 |
 | **iOS / iPadOS** | [FastDesk-iOS.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | iOS 16+ 未签名 `.ipa`，可使用个人免费 Apple ID 通过 Sideloadly、AltStore 或 SideStore 签名安装，或使用 Xcode 编译直装。 |
-| **Android** | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Android 8.0+（`minSdk 26`，`arm64-v8a` 与 `x86_64`），内置 Rust P2P 内核与 `MediaCodec` 硬解。当前 CI 发布调试签名包，后续切换正式签名需覆盖重装。 |
+| **Android** | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Android 8.0+（`minSdk 26`，`arm64-v8a` 与 `x86_64`），内置 Rust P2P 内核与 `MediaCodec` 硬解。签名证书变化时无法覆盖安装。请先妥善保存工作区信息，再卸载旧版、安装新版并重新配对。详见[安卓升级说明](apps/mobile/ANDROID_RELEASE.md)。 |
 | **Linux 盲中继**（可选） | [fastdesk-server-linux-x64](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | 可选部署的自建盲信令（`:3341`）与 `iroh` 中继服务（`:3340`），用于严格对称 NAT 环境。Linux 桌面端暂未支持。 |
 
 ### 快速上手
