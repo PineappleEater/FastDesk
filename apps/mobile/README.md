@@ -2,6 +2,8 @@
 
 Zero-knowledge encrypted, peer-to-peer QUIC (`iroh 1.6.0`) mobile clients and companion UI simulator for FastDesk, built to match FastDesk Desktop & Server byte-for-byte while staying decoupled from the root Cargo workspace.
 
+See the [native mobile UI guidelines](MOBILE_UI.md) for device cards, stream shortcuts, and visual regression checks.
+
 ## Directory Structure
 
 ```text
