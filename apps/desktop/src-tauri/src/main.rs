@@ -7883,11 +7883,10 @@ async fn open_stream_window(
                                                     let path = fastdesk_p2p::tunnel::inspect_connection_path(
                                                         &cli_c.current_connection(),
                                                     );
-                                                    let rtt = path.rtt_ms.unwrap_or(20);
                                                     let real_loss_ppm = cli_c.take_loss_ppm();
                                                     let st = app_c.state::<AppState>();
                                                     if let Ok(slot) = st.stream.lock() {
-                                                        if let Some(h) = slot.as_ref() {
+                                                        if let (Some(h), Some(rtt)) = (slot.as_ref(), path.rtt_ms) {
                                                             h.update_core_rtt(rtt);
                                                         }
                                                     }
@@ -8041,7 +8040,9 @@ async fn open_stream_window(
                                                             last_reported_rtt = path.rtt_ms;
                                                         }
                                                     }
-                                                    if auto_br {
+                                                    // A fabricated RTT during path selection can permanently lower
+                                                    // the controller's baseline and trigger repeated bitrate cuts.
+                                                    if let (true, Some(rtt)) = (auto_br, path.rtt_ms) {
                                                         let nack_recovered = cli_c.smoothness_stats().0;
                                                         let interval_nack_recovered = last_abr_nack_recovered
                                                             .replace(nack_recovered)
@@ -8081,6 +8082,8 @@ async fn open_stream_window(
                                                                     .await;
                                                             }
                                                         }
+                                                    } else {
+                                                        last_abr_nack_recovered = None;
                                                     }
                                                 }
                                                 msg_opt = streams.control_rx.recv() => {
