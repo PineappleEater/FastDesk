@@ -366,17 +366,24 @@ struct ClipboardSyncSheet: View {
     let hostName: String
     let baseURL: String
     let trustToken: String
+    var coreGeneration: UInt64? = nil
+    var sessionReady = true
 
     @Environment(\.dismiss) private var dismiss
     @State private var composeText: String = ""
     @State private var history: [ClipHistoryRecord] = []
     @State private var statusText: String?
-    @State private var lastSha: String = ""
+    @State private var busy = false
 
     var body: some View {
         NavigationStack {
             List {
                 Section("即时双向同步") {
+                    if !sessionReady {
+                        Text("等待串流连接…").font(.caption)
+                    } else if busy {
+                        ProgressView("正在同步…")
+                    }
                     HStack(spacing: 10) {
                         Button {
                             Task { await pushFromPasteboard() }
@@ -404,12 +411,12 @@ struct ClipboardSyncSheet: View {
                         TextField("直接输入文本推送到远端...", text: $composeText)
                         Button("推送") {
                             let txt = composeText
-                            composeText = ""
-                            Task { await pushText(txt) }
+                            Task { await pushText(txt, clearEditor: true) }
                         }
                         .disabled(composeText.isEmpty)
                     }
                 }
+                .disabled(!sessionReady || busy)
 
                 if let statusText {
                     Section {
@@ -456,11 +463,14 @@ struct ClipboardSyncSheet: View {
     }
 
     private func pushFromPasteboard() async {
+        guard sessionReady, !busy else { return }
         if let txt = UIPasteboard.general.string, !txt.isEmpty {
             await pushText(txt)
             return
         }
         if let img = UIPasteboard.general.image, let png = img.pngData() {
+            busy = true
+            defer { busy = false }
             do {
                 try await RustCoreBridge.pushClipboardPNG(baseURL: baseURL, trustToken: trustToken, data: png)
                 record(dir: "手机 → 桌面", kind: "image", preview: "[图片 · \(png.count / 1024) KB]")
@@ -473,9 +483,15 @@ struct ClipboardSyncSheet: View {
         statusText = "本机剪贴板为空"
     }
 
-    private func pushText(_ txt: String) async {
+    private func pushText(_ txt: String, clearEditor: Bool = false) async {
+        guard sessionReady, !busy else { return }
+        busy = true
+        defer { busy = false }
         do {
-            try await RustCoreBridge.pushClipboardText(baseURL: baseURL, trustToken: trustToken, text: txt)
+            try await RustCoreBridge.pushClipboardText(
+                baseURL: baseURL, trustToken: trustToken, text: txt, coreGeneration: coreGeneration
+            )
+            if clearEditor, composeText == txt { composeText = "" }
             record(dir: "手机 → 桌面", kind: "text", preview: txt)
             statusText = "已推送文本到桌面剪贴板"
         } catch {
@@ -484,17 +500,19 @@ struct ClipboardSyncSheet: View {
     }
 
     private func pullFromHost() async {
+        guard sessionReady, !busy else { return }
+        busy = true
+        defer { busy = false }
         do {
             let res = try await RustCoreBridge.getClipboard(
                 baseURL: baseURL,
                 trustToken: trustToken,
-                sinceSha: lastSha
+                sinceSha: ""
             )
             guard res.changed == true, let payload = res.payload else {
                 statusText = "远端剪贴板无更新"
                 return
             }
-            lastSha = payload.sha256
             if payload.kind == "text", let txt = payload.text {
                 UIPasteboard.general.string = txt
                 record(dir: "桌面 → 手机", kind: "text", preview: txt)

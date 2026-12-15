@@ -1183,6 +1183,7 @@ mod tests {
                 supports_privacy_screen: true,
                 supports_dynamic_bitrate: true,
                 supports_vfr: true,
+                supports_clipboard: false,
             },
             negotiated: StreamSpec::default(),
             displays: vec![RemoteDisplayInfo {
@@ -1308,12 +1309,12 @@ mod tests {
     fn test_core_client_e2e_loopback_streaming_controls_and_fallback() {
         let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::core_client::{
-            connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
-            core_set_privacy, encode_gop_stream_frame, encode_uni_video_frame,
-            packetize_video_frame, read_json_frame, write_json_frame, ClientHello, ControlMessage,
-            CoreInputEvent, CoreStreamStartRequest, DisplayMode, HostCapabilities, OsKind,
-            RemoteDisplayInfo, ServerHello, VideoCodec, VideoFrameMeta, CORE_ALPN,
-            CORE_PROTOCOL_VERSION, MAGIC_GOP_VIDEO_STREAM, VIDEO_FLAG_KEYFRAME,
+            connect_core, core_force_idr, core_get_displays, core_push_clipboard_text,
+            core_set_bitrate, core_set_display, core_set_privacy, encode_gop_stream_frame,
+            encode_uni_video_frame, packetize_video_frame, read_json_frame, write_json_frame,
+            ClientHello, ControlMessage, CoreInputEvent, CoreStreamStartRequest, DisplayMode,
+            HostCapabilities, OsKind, RemoteDisplayInfo, ServerHello, VideoCodec, VideoFrameMeta,
+            CORE_ALPN, CORE_PROTOCOL_VERSION, MAGIC_GOP_VIDEO_STREAM, VIDEO_FLAG_KEYFRAME,
         };
         use crate::stream_engine::{
             poll_next_frame, send_input_events, stop_stream, stream_status, FRAME_FLAG_CONFIG,
@@ -1322,6 +1323,7 @@ mod tests {
         use iroh::endpoint::presets;
         use iroh::Endpoint;
         use std::time::Duration;
+        use tokio::io::AsyncReadExt;
 
         shared_runtime().block_on(async {
             let pass = "mobile-core-e2e-passphrase-2026";
@@ -1330,6 +1332,11 @@ mod tests {
             const AUDIO_FRAME: &[u8] = &[0xec, 0xff, 0xfe];
             let audio_ready = Arc::new(tokio::sync::Notify::new());
             let audio_host = Arc::clone(&audio_ready);
+            let clipboard_received = Arc::new(tokio::sync::Notify::new());
+            let clipboard_ack_ready = Arc::new(tokio::sync::Notify::new());
+            let clipboard_host_received = Arc::clone(&clipboard_received);
+            let clipboard_host_ack_ready = Arc::clone(&clipboard_ack_ready);
+            const CLIPBOARD_TEXT: &str = "Clipboard \u{4f60}\u{597d} \u{1f680}\nsecond line";
             let keys = crate::crypto::derive_workspace_keys(pass).unwrap();
 
             // Mock native FastDesk Core host on loopback iroh endpoint
@@ -1364,6 +1371,8 @@ mod tests {
                     let rc = Arc::clone(&rc_host);
                     let ri = Arc::clone(&ri_host);
                     let audio = Arc::clone(&audio_host);
+                    let clip_received = Arc::clone(&clipboard_host_received);
+                    let clip_ack_ready = Arc::clone(&clipboard_host_ack_ready);
                     let host_bytes = *host_ep_bg.id().as_bytes();
                     tokio::spawn(async move {
                         let Ok((mut ctrl_send, mut ctrl_recv)) = conn.accept_bi().await else {
@@ -1399,6 +1408,7 @@ mod tests {
                                 supports_privacy_screen: true,
                                 supports_dynamic_bitrate: true,
                                 supports_vfr: true,
+                                supports_clipboard: hello.client_name != "Test legacy Core",
                             },
                             negotiated: hello.requested.clone(),
                             displays: vec![
@@ -1437,14 +1447,52 @@ mod tests {
                             return;
                         }
 
-                        // Accept Stream 1 binary input uni-stream
+                        let ctrl_send = Arc::new(tokio::sync::Mutex::new(ctrl_send));
+                        let ctrl_uni = Arc::clone(&ctrl_send);
                         let conn_in = conn.clone();
                         let ri_in = Arc::clone(&ri);
                         tokio::spawn(async move {
                             while let Ok(mut u) = conn_in.accept_uni().await {
+                                let ctrl = Arc::clone(&ctrl_uni);
+                                let received = Arc::clone(&clip_received);
+                                let ack_ready = Arc::clone(&clip_ack_ready);
                                 let ri_u = Arc::clone(&ri_in);
                                 tokio::spawn(async move {
-                                    while let Ok(ev) = CoreInputEvent::read_from(&mut u).await {
+                                    let mut first = [0];
+                                    if u.read_exact(&mut first).await.is_err() {
+                                        return;
+                                    }
+                                    if first[0] == 0xfc {
+                                        let mut header = [0; 47];
+                                        u.read_exact(&mut header).await.unwrap();
+                                        assert_eq!(&header[..3], &[1, 0, 0]);
+                                        assert_eq!(&header[3..11], &1u64.to_be_bytes());
+                                        assert_eq!(
+                                            &header[43..47],
+                                            &(CLIPBOARD_TEXT.len() as u32).to_be_bytes()
+                                        );
+                                        let mut body = vec![0; CLIPBOARD_TEXT.len()];
+                                        u.read_exact(&mut body).await.unwrap();
+                                        let sha256 = hex::encode(&header[11..43]);
+                                        assert_eq!(body, CLIPBOARD_TEXT.as_bytes());
+                                        assert_eq!(sha256, crate::sidecar::sha256_hex(&body));
+
+                                        let wrong = ControlMessage::ClipboardAck {
+                                            sha256: "00".repeat(32),
+                                        };
+                                        write_json_frame(&mut *ctrl.lock().await, &wrong)
+                                            .await
+                                            .unwrap();
+                                        received.notify_one();
+                                        ack_ready.notified().await;
+                                        let ack = ControlMessage::ClipboardAck { sha256 };
+                                        write_json_frame(&mut *ctrl.lock().await, &ack)
+                                            .await
+                                            .unwrap();
+                                        return;
+                                    }
+                                    let mut input = std::io::Cursor::new(first).chain(u);
+                                    while let Ok(ev) = CoreInputEvent::read_from(&mut input).await {
                                         ri_u.lock().unwrap().push(ev);
                                     }
                                 });
@@ -1527,7 +1575,7 @@ mod tests {
                             rc.lock().unwrap().push(msg);
                             if is_set_disp {
                                 let _ = write_json_frame(
-                                    &mut ctrl_send,
+                                    &mut *ctrl_send.lock().await,
                                     &ControlMessage::DisplayChanged {
                                         width: 2560,
                                         height: 1600,
@@ -1576,7 +1624,7 @@ mod tests {
                 fallback_moonlight: None,
             };
 
-            let res = connect_core(req).await.expect("connect_core should succeed");
+            let res = connect_core(req.clone()).await.expect("connect_core should succeed");
             assert!(res.ok);
             assert_eq!(res.session_id, 777);
             assert_eq!(res.host_name, "Win11-CoreHost");
@@ -1628,6 +1676,22 @@ mod tests {
             ]);
             assert_eq!(sent, 2);
 
+            let session_gen = res.session_gen;
+            assert!(core_push_clipboard_text(0, CLIPBOARD_TEXT).await.is_err());
+            assert!(core_push_clipboard_text(session_gen + 1, CLIPBOARD_TEXT).await.is_err());
+            assert!(core_push_clipboard_text(session_gen, "").await.is_err());
+            let clipboard_send = core_push_clipboard_text(session_gen, CLIPBOARD_TEXT);
+            tokio::pin!(clipboard_send);
+            tokio::select! {
+                _ = clipboard_received.notified() => {}
+                result = &mut clipboard_send => panic!("clipboard returned before host ACK: {result:?}"),
+            }
+            let busy = core_push_clipboard_text(session_gen, "concurrent send").await.unwrap_err();
+            assert!(busy.contains("already in progress"));
+            assert!(tokio::time::timeout(Duration::from_millis(40), &mut clipboard_send).await.is_err());
+            clipboard_ack_ready.notify_one();
+            assert_eq!(clipboard_send.await, Ok(true));
+
             // 4. Live controls over Stream 0
             core_set_bitrate(45_000).await.unwrap();
             core_set_privacy(false).await.unwrap();
@@ -1662,11 +1726,24 @@ mod tests {
             assert!(ctrls
                 .iter()
                 .any(|c| matches!(c, ControlMessage::ForceIdr { .. })));
+            drop(ctrls);
 
             stop_stream();
             assert_eq!(ffi::fastdesk_mobile_core_audio_generation(), 0);
             assert_eq!(poll_audio(&mut buf), 0);
             tokio::time::sleep(Duration::from_millis(50)).await;
+
+            let legacy_core_req = CoreStreamStartRequest {
+                client_name: "Test legacy Core".into(),
+                ..req
+            };
+            let legacy_core = connect_core(legacy_core_req).await.unwrap();
+            assert_eq!(
+                core_push_clipboard_text(legacy_core.session_gen, CLIPBOARD_TEXT).await,
+                Ok(false)
+            );
+            assert!(core_push_clipboard_text(session_gen, CLIPBOARD_TEXT).await.is_err());
+            stop_stream();
 
             // 5. Verify peer without `fastdesk-core/1` ALPN recommends fallback cleanly
             let legacy_ep = Endpoint::builder(presets::Minimal)

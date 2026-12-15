@@ -34,9 +34,9 @@ use jni::JNIEnv;
 use serde_json::{json, Value};
 
 fn get_str(env: &mut JNIEnv, s: &JString) -> String {
-    env.get_string(s)
-        .map(|js| js.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    // JNI stores supplementary characters as modified UTF-8 surrogate pairs.
+    // JavaStr's conversion decodes these before hashing or transmitting text.
+    env.get_string(s).map(String::from).unwrap_or_default()
 }
 
 fn ret_str(env: &mut JNIEnv, val: String) -> jstring {
@@ -337,6 +337,29 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarGetClipboard(
     let since_opt = if since.is_empty() { None } else { Some(since.as_str()) };
     match shared_runtime().block_on(get_clipboard(&base, &tok, since_opt)) {
         Ok(res) => json_ok(&mut env, json!({ "ok": true, "changed": res.changed, "payload": res.payload })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamPushClipboardText(
+    mut env: JNIEnv,
+    _cls: JClass,
+    session_gen: jlong,
+    base_url: JString,
+    trust_token: JString,
+    text: JString,
+) -> jstring {
+    let base = get_str(&mut env, &base_url);
+    let token = get_str(&mut env, &trust_token);
+    let txt = get_str(&mut env, &text);
+    match shared_runtime().block_on(crate::sidecar::push_stream_clipboard_text(
+        session_gen as u64,
+        &base,
+        &token,
+        &txt,
+    )) {
+        Ok(transport) => json_ok(&mut env, json!({ "ok": true, "transport": transport })),
         Err(e) => json_err(&mut env, e),
     }
 }

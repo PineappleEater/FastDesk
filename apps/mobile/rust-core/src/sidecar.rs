@@ -209,6 +209,25 @@ pub async fn get_clipboard(
         .map_err(|e| format!("parse /v1/clipboard json: {e}"))
 }
 
+/// Send only to the Core session the user is viewing. An older host may
+/// lack the capability, but a missing ACK is ambiguous and must not trigger
+/// another write over HTTP.
+pub(crate) async fn push_stream_clipboard_text(
+    session_gen: u64,
+    base_url: &str,
+    trust_token: &str,
+    text: &str,
+) -> Result<&'static str, String> {
+    if text.contains('\0') {
+        return Err("clipboard text contains a NUL character".into());
+    }
+    if crate::core_client::core_push_clipboard_text(session_gen, text).await? {
+        return Ok("core");
+    }
+    push_clipboard(base_url, trust_token, &build_text_clipboard_payload(text)).await?;
+    Ok("sidecar")
+}
+
 pub async fn push_clipboard(
     base_url: &str,
     trust_token: &str,

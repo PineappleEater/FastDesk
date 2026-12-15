@@ -313,14 +313,47 @@ fun ClipboardSyncSheet(
     hostName: String,
     baseUrl: String,
     trustToken: String,
+    coreGeneration: Long? = null,
+    sessionReady: Boolean = true,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var composeText by remember { mutableStateOf("") }
-    var lastSha by remember { mutableStateOf("") }
     var remotePreview by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val ready = !busy && sessionReady
+
+    fun sendText(text: String, fromEditor: Boolean) {
+        if (busy || !sessionReady) return
+        if (text.isEmpty() || '\u0000' in text) {
+            statusMsg = "请提供有效的纯文本"
+            return
+        }
+        busy = true
+        statusMsg = "正在发送…"
+        scope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    val raw = if (coreGeneration != null) {
+                        NativeCore.streamPushClipboardText(coreGeneration, baseUrl, trustToken, text)
+                    } else {
+                        NativeCore.sidecarPushClipboardText(baseUrl, trustToken, text)
+                    }
+                    runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw) }.getOrNull()
+                }
+                if (response?.ok == true) {
+                    if (fromEditor && composeText == text) composeText = ""
+                    statusMsg = "文本已复制到桌面剪贴板"
+                } else {
+                    statusMsg = response?.error ?: "未收到桌面确认，请检查远端剪贴板"
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -331,6 +364,7 @@ fun ClipboardSyncSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("剪贴板同步 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            if (!sessionReady) Text("等待串流连接…", style = MaterialTheme.typography.bodySmall)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -339,26 +373,12 @@ fun ClipboardSyncSheet(
                 Button(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = cm.primaryClip
-                        val txt = if (clip != null && clip.itemCount > 0) {
-                            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        } else {
-                            ""
-                        }
-                        if (txt.isEmpty()) {
-                            statusMsg = "本机剪贴板为空"
-                            return@Button
-                        }
-                        scope.launch {
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.sidecarPushClipboardText(baseUrl, trustToken, txt)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                            }.getOrNull()
-                            statusMsg = if (res?.ok == true) "已推送本机文本到桌面" else (res?.error ?: "推送失败")
-                        }
+                        val clip = runCatching { cm.primaryClip }.getOrNull()
+                        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                        if (text.isNullOrEmpty()) statusMsg = "本机剪贴板中没有可发送的文本"
+                        else sendText(text, fromEditor = false)
                     },
+                    enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("发送本机剪贴板", fontSize = 12.sp)
@@ -366,30 +386,38 @@ fun ClipboardSyncSheet(
 
                 OutlinedButton(
                     onClick = {
+                        if (busy) return@OutlinedButton
+                        busy = true
+                        statusMsg = "正在读取…"
                         scope.launch {
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.sidecarGetClipboard(baseUrl, trustToken, lastSha)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(ClipboardGetResp.serializer(), raw)
-                            }.getOrNull()
-                            if (res?.ok == true && res.changed && res.payload != null) {
-                                lastSha = res.payload.sha256
-                                val txt = res.payload.text
-                                if (txt != null) {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("FastDesk", txt))
-                                    remotePreview = txt
-                                    statusMsg = "已拉取远端文本到本机"
-                                } else {
-                                    remotePreview = "[远端图片]"
-                                    statusMsg = "收到远端图片剪贴板"
+                            try {
+                                // A manual pull must fetch the current content even if the
+                                // user changed the local clipboard after the previous pull.
+                                val res = withContext(Dispatchers.IO) {
+                                    val raw = NativeCore.sidecarGetClipboard(baseUrl, trustToken, "")
+                                    runCatching {
+                                        NativeCore.json.decodeFromString(ClipboardGetResp.serializer(), raw)
+                                    }.getOrNull()
                                 }
-                            } else {
-                                statusMsg = "远端剪贴板无新变化"
+                                val text = res?.payload?.text
+                                remotePreview = null
+                                statusMsg = when {
+                                    res?.ok != true -> res?.error ?: "无法读取桌面剪贴板"
+                                    !res.changed || res.payload == null -> "桌面剪贴板没有可读取的内容"
+                                    text == null -> "桌面剪贴板内容不是文本"
+                                    else -> runCatching {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("FastDesk", text))
+                                        remotePreview = text
+                                        "文本已复制到本机剪贴板"
+                                    }.getOrDefault("本机剪贴板写入失败")
+                                }
+                            } finally {
+                                busy = false
                             }
                         }
                     },
+                    enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("拉取桌面剪贴板", fontSize = 12.sp)
@@ -402,24 +430,8 @@ fun ClipboardSyncSheet(
                 label = { Text("输入文本直接推送至远端") },
                 trailingIcon = {
                     TextButton(
-                        onClick = {
-                            val txt = composeText
-                            scope.launch {
-                                val raw = withContext(Dispatchers.IO) {
-                                    NativeCore.sidecarPushClipboardText(baseUrl, trustToken, txt)
-                                }
-                                val res = runCatching {
-                                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                }.getOrNull()
-                                if (res?.ok == true) {
-                                    composeText = ""
-                                    statusMsg = "已推送文本"
-                                } else {
-                                    statusMsg = res?.error ?: "推送文本失败"
-                                }
-                            }
-                        },
-                        enabled = composeText.isNotEmpty()
+                        onClick = { sendText(composeText, fromEditor = true) },
+                        enabled = ready && composeText.isNotEmpty()
                     ) {
                         Text("发送")
                     }

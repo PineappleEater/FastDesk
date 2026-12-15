@@ -1473,6 +1473,7 @@ struct StreamView: View {
     @State private var streamRetryToken: Int = 0
     @State private var streamRequested = true
     @State private var ownsStream = false
+    @State private var streamGeneration: UInt64 = 0
     @State private var audioGeneration: UInt64?
     @State private var isLeaving = false
     @State private var reconnectAttempt: Int?
@@ -1726,7 +1727,9 @@ struct StreamView: View {
             ClipboardSyncSheet(
                 hostName: peer.hostname,
                 baseURL: tunnel.sidecarBaseURL,
-                trustToken: config.trustToken
+                trustToken: config.trustToken,
+                coreGeneration: streamStatus?.isCoreEngine == true ? streamGeneration : nil,
+                sessionReady: streamGeneration > 0 && streamStatus?.connected == true
             )
         }
         .sheet(isPresented: $showGestureGuide) {
@@ -2390,6 +2393,8 @@ struct StreamView: View {
         inputSession.suspend()
         systemKeyboardActive = false
         if ownsStream {
+            streamGeneration = 0
+            showClipboard = false
             RustCoreBridge.stopStream()
             ownsStream = false
         }
@@ -2549,7 +2554,7 @@ struct StreamView: View {
         inputSession.canvas?.resetVideoDecoder()
 
         do {
-            _ = try RustCoreBridge.coreStartStream(coreReq)
+            streamGeneration = try RustCoreBridge.coreStartStream(coreReq)
             ownsStream = true
             return true
         } catch {
@@ -2558,7 +2563,7 @@ struct StreamView: View {
                 return false
             }
             do {
-                _ = try RustCoreBridge.startStream(fallbackMoonlight)
+                streamGeneration = try RustCoreBridge.startStream(fallbackMoonlight)
                 ownsStream = true
                 return true
             } catch {

@@ -481,6 +481,7 @@ fun StreamScreen(
     var showAddMacroDialog by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
+    var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
     // Edge-snapping Floating Ball state
@@ -705,6 +706,8 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            streamGeneration = 0L
+            showClipboard = false
             val wasEnabled = inputDispatcher.enabled
             releaseAllStickyModifiers()
             if (interceptedHardwareKeys.isNotEmpty()) {
@@ -827,6 +830,7 @@ fun StreamScreen(
                 parsed
             }
             val sessionGen = launchResult?.session_gen ?: 0L
+            streamGeneration = sessionGen
             if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
                 NativeCore.streamStop()
@@ -2780,6 +2784,8 @@ fun StreamScreen(
             hostName = peer.hostname,
             baseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
+            coreGeneration = if (isCoreEngine) streamGeneration else null,
+            sessionReady = streamGeneration > 0L && streamStatus?.connected == true,
             onDismiss = { showClipboard = false }
         )
     }

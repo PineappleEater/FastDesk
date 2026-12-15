@@ -25,12 +25,13 @@ use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection, SendStream};
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 /// Dedicated QUIC ALPN for FastDesk Core v1 (matches `crates/core-proto::CORE_ALPN`).
 pub const CORE_ALPN: &[u8] = b"fastdesk-core/1";
@@ -44,8 +45,15 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 // ================= Wire Constants (exact match with crates/core-proto/src/wire.rs) =================
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
+const MAGIC_CLIPBOARD_STREAM: u8 = 0xFC;
 pub const MAGIC_MEDIA_DGRAM: u8 = 0xFD;
 pub const MAGIC_UNI_VIDEO: u8 = 0xFE;
+
+const CLIP_KIND_TEXT: u8 = 1;
+const MAX_CLIP_TEXT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_UNCONFIRMED_CLIPBOARD_WRITES: usize = 64;
+const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+const CLIPBOARD_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
@@ -304,6 +312,8 @@ pub struct HostCapabilities {
     pub supports_privacy_screen: bool,
     pub supports_dynamic_bitrate: bool,
     pub supports_vfr: bool,
+    #[serde(default)]
+    pub supports_clipboard: bool,
 }
 
 impl Default for HostCapabilities {
@@ -316,6 +326,7 @@ impl Default for HostCapabilities {
             supports_privacy_screen: false,
             supports_dynamic_bitrate: true,
             supports_vfr: true,
+            supports_clipboard: false,
         }
     }
 }
@@ -453,6 +464,9 @@ pub enum ControlMessage {
     UnlockResult {
         ok: bool,
         message: String,
+    },
+    ClipboardAck {
+        sha256: String,
     },
     Pong {
         seq: u64,
@@ -1350,11 +1364,56 @@ pub struct CoreClientStreams {
     pub control_rx: mpsc::Receiver<ControlMessage>,
 }
 
+#[derive(Default)]
+struct ClipboardAcks {
+    pending: Option<([u8; 32], oneshot::Sender<()>)>,
+    unconfirmed: HashSet<[u8; 32]>,
+    closed: bool,
+}
+
+impl ClipboardAcks {
+    fn begin(&mut self, sha256: [u8; 32]) -> Result<oneshot::Receiver<()>, String> {
+        if self.closed {
+            return Err("FastDesk Core control stream is closed".into());
+        }
+        // A serialized send can leave a waiter behind after timeout or cancellation.
+        // ACKs have no sequence number, so that hash stays reserved until its ACK arrives.
+        if let Some((previous, _)) = self.pending.take() {
+            self.unconfirmed.insert(previous);
+        }
+        if self.unconfirmed.contains(&sha256) {
+            return Err("previous write of this clipboard text is still unconfirmed".into());
+        }
+        if self.unconfirmed.len() >= MAX_UNCONFIRMED_CLIPBOARD_WRITES {
+            return Err("too many unconfirmed clipboard writes on this session".into());
+        }
+
+        let (tx, rx) = oneshot::channel();
+        self.pending = Some((sha256, tx));
+        Ok(rx)
+    }
+
+    fn resolve(&mut self, sha256: &str) {
+        let mut digest = [0; 32];
+        if hex::decode_to_slice(sha256, &mut digest).is_err() {
+            return;
+        }
+        self.unconfirmed.remove(&digest);
+        if self.pending.as_ref().map(|(hash, _)| *hash) == Some(digest) {
+            if let Some((_, tx)) = self.pending.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
+    clipboard_seq: AsyncMutex<u64>,
+    clipboard_acks: Arc<Mutex<ClipboardAcks>>,
     reader_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     reassembler: Arc<Mutex<VideoReassembler>>,
     last_idr_req: Arc<Mutex<Option<Instant>>>,
@@ -1430,12 +1489,22 @@ impl CoreClientSession {
 
         // Control reader task (Stream 0)
         let ctrl_tx_bg = control_tx.clone();
+        let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
+        let acks_bg = Arc::clone(&clipboard_acks);
         tasks.push(tokio::spawn(async move {
             while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
-                if ctrl_tx_bg.send(msg).await.is_err() {
+                if let ControlMessage::ClipboardAck { sha256 } = msg {
+                    acks_bg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .resolve(&sha256);
+                } else if ctrl_tx_bg.send(msg).await.is_err() {
                     break;
                 }
             }
+            let mut acks = acks_bg.lock().unwrap_or_else(|e| e.into_inner());
+            acks.closed = true;
+            acks.pending = None;
         }));
 
         // Datagram reader task (video shards + Opus audio)
@@ -1554,6 +1623,8 @@ impl CoreClientSession {
                 conn,
                 ctrl_send: ctrl_send_arc,
                 input_send: Arc::new(AsyncMutex::new(input_send)),
+                clipboard_seq: AsyncMutex::new(1),
+                clipboard_acks,
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
                 last_idr_req,
@@ -2494,6 +2565,93 @@ fn active_handle() -> Result<Arc<ActiveCoreHandle>, String> {
     Ok(Arc::clone(h))
 }
 
+fn clipboard_handle(session_gen: u64) -> Result<Arc<ActiveCoreHandle>, String> {
+    let handle = active_handle()?;
+    if session_gen == 0 || handle.session_gen != session_gen {
+        return Err("FastDesk Core clipboard session changed".into());
+    }
+    if handle
+        .session
+        .clipboard_acks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .closed
+    {
+        return Err("FastDesk Core control stream is closed".into());
+    }
+    Ok(handle)
+}
+
+/// Returns true after the host confirms its OS clipboard write.
+/// Returns false when the active host advertises no Core clipboard support.
+pub async fn core_push_clipboard_text(session_gen: u64, text: &str) -> Result<bool, String> {
+    let handle = clipboard_handle(session_gen)?;
+    let data = text.as_bytes();
+    if data.is_empty() || data.len() > MAX_CLIP_TEXT_BYTES {
+        return Err(format!(
+            "clipboard text length out of range ({} bytes)",
+            data.len()
+        ));
+    }
+
+    let session = &handle.session;
+    if !session.server_hello.capabilities.supports_clipboard {
+        return Ok(false);
+    }
+
+    let mut seq = session
+        .clipboard_seq
+        .try_lock()
+        .map_err(|_| "clipboard write already in progress".to_string())?;
+    let sha256: [u8; 32] = Sha256::digest(data).into();
+    let mut header = BytesMut::with_capacity(48);
+    header.put_u8(MAGIC_CLIPBOARD_STREAM);
+    header.put_u8(CLIP_KIND_TEXT);
+    header.put_u16(0);
+    header.put_u64(*seq);
+    header.put_slice(&sha256);
+    header.put_u32(data.len() as u32);
+
+    let ack = tokio::time::timeout(CLIPBOARD_WRITE_TIMEOUT, async {
+        let mut stream = session
+            .conn
+            .open_uni()
+            .await
+            .map_err(|e| format!("open clipboard stream: {e}"))?;
+        clipboard_handle(session_gen)?;
+        let ack = session
+            .clipboard_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin(sha256)?;
+        *seq = seq.saturating_add(1);
+        let _ = stream.set_priority(2);
+        stream
+            .write_all(&header)
+            .await
+            .map_err(|e| format!("send clipboard header: {e}"))?;
+        stream
+            .write_all(data)
+            .await
+            .map_err(|e| format!("send clipboard text: {e}"))?;
+        stream
+            .finish()
+            .map_err(|e| format!("finish clipboard stream: {e}"))?;
+        Ok::<_, String>(ack)
+    })
+    .await
+    .map_err(|_| "clipboard write timed out".to_string())??;
+
+    tokio::time::timeout(CLIPBOARD_ACK_TIMEOUT, ack)
+        .await
+        .map_err(|_| "host did not confirm the clipboard write".to_string())?
+        .map_err(|_| {
+            "FastDesk Core control stream closed before clipboard confirmation".to_string()
+        })?;
+    clipboard_handle(session_gen)?;
+    Ok(true)
+}
+
 pub async fn core_set_display(
     display_mode: &str,
     target_display_id: Option<&str>,
@@ -2645,5 +2803,37 @@ pub(crate) fn stop_core_session_internal(lock_host: bool) {
             old.session.close(lock_host).await;
             old.endpoint.close().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn older_host_clipboard_capability_defaults_to_false() {
+        let mut caps = serde_json::to_value(HostCapabilities::default()).unwrap();
+        caps.as_object_mut().unwrap().remove("supports_clipboard");
+        let caps: HostCapabilities = serde_json::from_value(caps).unwrap();
+        assert!(!caps.supports_clipboard);
+    }
+
+    #[test]
+    fn late_clipboard_ack_does_not_confirm_a_different_write() {
+        let mut acks = ClipboardAcks::default();
+        let first = [1; 32];
+        let second = [2; 32];
+        drop(acks.begin(first).unwrap());
+        assert!(acks.begin(first).is_err());
+
+        let mut pending = acks.begin(second).unwrap();
+        acks.resolve(&hex::encode(first));
+        assert_eq!(pending.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        acks.resolve(&hex::encode(second));
+        assert_eq!(pending.try_recv(), Ok(()));
+
+        let mut repeat = acks.begin(first).unwrap();
+        acks.resolve(&hex::encode(first));
+        assert_eq!(repeat.try_recv(), Ok(()));
     }
 }

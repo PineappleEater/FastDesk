@@ -305,12 +305,18 @@ enum RustCoreBridge {
         }.value
     }
 
-    static func pushClipboardText(baseURL: String, trustToken: String, text: String) async throws {
+    static func pushClipboardText(baseURL: String, trustToken: String, text: String, coreGeneration: UInt64? = nil) async throws {
+        guard !text.isEmpty, !text.utf8.contains(0) else {
+            throw RustBridgeError.message("请提供有效的纯文本")
+        }
         try await Task.detached(priority: .userInitiated) {
             let raw = baseURL.withCString { cBase in
                 trustToken.withCString { cTok in
                     text.withCString { cTxt in
-                        consumeString(fastdesk_mobile_sidecar_push_clipboard_text(cBase, cTok, cTxt))
+                        if let generation = coreGeneration {
+                            return consumeString(fastdesk_mobile_stream_push_clipboard_text(generation, cBase, cTok, cTxt))
+                        }
+                        return consumeString(fastdesk_mobile_sidecar_push_clipboard_text(cBase, cTok, cTxt))
                     }
                 }
             }

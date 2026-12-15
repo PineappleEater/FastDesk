@@ -433,6 +433,29 @@ pub extern "C" fn fastdesk_mobile_sidecar_get_clipboard(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_push_clipboard_text(
+    session_gen: u64,
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    text: *const c_char,
+) -> *mut c_char {
+    let Ok(txt) = c_str_to_string(text) else {
+        return json_err("invalid text");
+    };
+    let base = c_str_opt(base_url).unwrap_or_default();
+    let token = c_str_opt(trust_token).unwrap_or_default();
+    match shared_runtime().block_on(crate::sidecar::push_stream_clipboard_text(
+        session_gen,
+        &base,
+        &token,
+        &txt,
+    )) {
+        Ok(transport) => json_ok(json!({ "ok": true, "transport": transport })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_sidecar_push_clipboard_text(
     base_url: *const c_char,
     trust_token: *const c_char,
