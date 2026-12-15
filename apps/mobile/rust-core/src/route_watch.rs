@@ -1,6 +1,4 @@
-use iroh::endpoint::Connection;
-#[cfg(target_os = "android")]
-use iroh::Endpoint;
+use iroh::{endpoint::Connection, Endpoint};
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
 use tokio::sync::watch;
@@ -29,10 +27,7 @@ impl RouteWatch {
         let connection = connection.clone();
         let changes = network_changes().subscribe();
         Self(tokio::spawn(async move {
-            forward_route_changes(&connection, changes, async || {
-                endpoint.network_change().await
-            })
-            .await;
+            forward_route_changes(&endpoint, &connection, changes, || {}).await;
         }))
     }
 
@@ -49,9 +44,10 @@ impl Drop for RouteWatch {
 }
 
 async fn forward_route_changes(
+    endpoint: &Endpoint,
     connection: &Connection,
     mut changes: watch::Receiver<()>,
-    mut refresh: impl AsyncFnMut(),
+    mut on_refresh: impl FnMut() + Send,
 ) {
     // The watch channel coalesces queued signals. iroh's network monitor debounces
     // delivered signals before it checks local interfaces and updates QUIC paths.
@@ -60,7 +56,8 @@ async fn forward_route_changes(
         _ = connection.closed() => {}
         _ = async {
             while changes.changed().await.is_ok() {
-                refresh().await;
+                endpoint.network_change().await;
+                on_refresh();
             }
         } => {}
     }
@@ -70,7 +67,7 @@ async fn forward_route_changes(
 mod tests {
     use super::*;
     use iroh::endpoint::presets;
-    use iroh::{Endpoint, EndpointAddr, TransportAddr};
+    use iroh::{EndpointAddr, TransportAddr};
     use std::net::Ipv4Addr;
     use std::time::Duration;
     use tokio::sync::mpsc;
@@ -108,8 +105,7 @@ mod tests {
             let endpoint = client.clone();
             let connection = client_conn.clone();
             let watch_task = tokio::spawn(async move {
-                forward_route_changes(&connection, subscription, async || {
-                    endpoint.network_change().await;
+                forward_route_changes(&endpoint, &connection, subscription, move || {
                     refreshed.send(()).unwrap();
                 })
                 .await;
