@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -61,6 +62,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -439,6 +441,9 @@ class MoonlightInputDispatcher {
     }
 }
 
+private val nativeStreamSessions =
+    NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StreamScreen(
@@ -446,7 +451,7 @@ fun StreamScreen(
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
     onDisconnect: () -> Unit
-) {
+) = key(tunnel.session_id) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -484,6 +489,9 @@ fun StreamScreen(
     var showQuickUnlock by remember { mutableStateOf(false) }
     var quickUnlocking by remember { mutableStateOf(false) }
     var showAddMacroDialog by remember { mutableStateOf(false) }
+    val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
+        showQuickUnlock || showAddMacroDialog || showGestureHelp
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
@@ -525,6 +533,7 @@ fun StreamScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val inputDispatcher = remember { MoonlightInputDispatcher() }
+    val nativeSession = remember { nativeStreamSessions.Session() }
     val audioPlayer = remember {
         StreamAudioPlayer(
             initiallyMuted = options.localAudioMuted,
@@ -533,21 +542,6 @@ fun StreamScreen(
     }
     LaunchedEffect(audioPlayer, options.localAudioMuted) {
         audioPlayer.setMuted(options.localAudioMuted)
-    }
-    DisposableEffect(lifecycleOwner, audioPlayer) {
-        audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
-                Lifecycle.Event.ON_PAUSE,
-                Lifecycle.Event.ON_STOP -> audioPlayer.setBackgrounded(true)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
     val videoDecoder = remember {
         MediaCodecVideoDecoder(initialWidth = options.width, initialHeight = options.height)
@@ -602,6 +596,48 @@ fun StreamScreen(
         stickyAlt = StickyModState.OFF
         stickyMeta = StickyModState.OFF
         stickyShift = StickyModState.OFF
+    }
+
+    fun releaseHardwareKeys(stoppingStream: Boolean = false) {
+        if (interceptedHardwareKeys.isEmpty()) return
+        val releases = interceptedHardwareKeys.values.map { (vk, ext) ->
+            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+        }
+        interceptedHardwareKeys.clear()
+        if (stoppingStream) {
+            inputDispatcher.sendReleaseEvents(releases)
+        } else {
+            // Enter and Backspace may still have a pending key-down behind Unicode input.
+            val (textOrdered, immediate) = releases.partition { event ->
+                event.vk.toInt() == 0x0D || event.vk.toInt() == 0x08
+            }
+            inputDispatcher.sendReleaseEvents(immediate)
+            inputDispatcher.sendTextOrderedEvents(textOrdered)
+        }
+    }
+
+    fun releaseKeyboard(stoppingStream: Boolean = false) {
+        releaseAllStickyModifiers()
+        releaseHardwareKeys(stoppingStream)
+    }
+
+    DisposableEffect(lifecycleOwner, audioPlayer) {
+        audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    audioPlayer.setBackgrounded(true)
+                    releaseKeyboard()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     fun setStickyModifierState(
@@ -674,25 +710,24 @@ fun StreamScreen(
         }
     }
 
-    DisposableEffect(inputDispatcher, videoDecoder, audioPlayer) {
+    DisposableEffect(inputDispatcher, videoDecoder, audioPlayer, nativeSession) {
         audioPlayer.start()
         onDispose {
-            releaseAllStickyModifiers()
-            if (interceptedHardwareKeys.isNotEmpty()) {
-                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
-                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+            nativeSession.close(
+                releaseInput = {
+                    releaseKeyboard(stoppingStream = true)
+                    resetTouchOverlayState?.invoke()
+                    resetTouchOverlayState = null
+                    touchOverlayView = null
+                    audioPlayer.close()
+                    inputDispatcher.invalidate()
+                },
+                cleanup = {
+                    // Flush queued key-up events briefly before stopping the native stream.
+                    inputDispatcher.flushAndClose(timeoutMs = 150L)
+                    videoDecoder.release()
                 }
-                interceptedHardwareKeys.clear()
-                inputDispatcher.sendReleaseEvents(upEvs)
-            }
-            resetTouchOverlayState?.invoke()
-            resetTouchOverlayState = null
-            touchOverlayView = null
-            audioPlayer.close()
-            // Flush queued key-up events briefly before stopping the native stream.
-            inputDispatcher.flushAndClose(timeoutMs = 150L)
-            NativeCore.streamStop()
-            videoDecoder.release()
+            )
         }
     }
 
@@ -700,7 +735,6 @@ fun StreamScreen(
 
     // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
     LaunchedEffect(
-        tunnel.session_id,
         options.width,
         options.height,
         options.fps,
@@ -711,14 +745,7 @@ fun StreamScreen(
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
             val wasEnabled = inputDispatcher.enabled
-            releaseAllStickyModifiers()
-            if (interceptedHardwareKeys.isNotEmpty()) {
-                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
-                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
-                }
-                interceptedHardwareKeys.clear()
-                inputDispatcher.sendReleaseEvents(upEvs)
-            }
+            releaseKeyboard(stoppingStream = true)
             val touchReleases = buildList {
                 val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
                 if (dragRaw != "[]") {
@@ -751,7 +778,7 @@ fun StreamScreen(
         clearRemoteInput(flushBeforeStop = true)
         reconnectAttempt = 0
         if (reconnectCancelled) {
-            NativeCore.streamStop()
+            nativeSession.stop()
             streamStatus = StreamStatusResp(stage = "stopped", status_text = "已取消重连")
             return@LaunchedEffect
         }
@@ -817,24 +844,25 @@ fun StreamScreen(
             val request = if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
-            val launchResult = withContext(Dispatchers.IO) {
-                videoDecoder.resetSession()
-                // JNI schedules the connection on Tokio and returns immediately.
-                val startJson = NativeCore.coreStartStream(
+            val launchResult = nativeSession.start(
+                prepare = {
+                    videoDecoder.resetSession()
                     NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), request)
-                )
-                val parsed = runCatching {
-                    NativeCore.json.decodeFromString(StreamStartResp.serializer(), startJson)
-                }.getOrNull()
-                if (parsed?.ok == true && parsed.session_gen > 0L) {
-                    videoDecoder.beginSession(parsed.session_gen)
+                },
+                onStarted = { startJson ->
+                    val parsed = runCatching {
+                        NativeCore.json.decodeFromString(StreamStartResp.serializer(), startJson)
+                    }.getOrNull()
+                    if (parsed?.ok == true && parsed.session_gen > 0L) {
+                        videoDecoder.beginSession(parsed.session_gen)
+                    }
+                    parsed
                 }
-                parsed
-            }
+            )
             val sessionGen = launchResult?.session_gen ?: 0L
             if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
-                NativeCore.streamStop()
+                nativeSession.stop()
                 reconnectAttempt = 0
                 streamStatus = StreamStatusResp(
                     stage = "error",
@@ -868,7 +896,7 @@ fun StreamScreen(
                             retry = established && st.isCoreEngine() && failures < 3
                             if (retry) failures++
                             reconnectAttempt = if (retry) failures else 0
-                            NativeCore.streamStop()
+                            nativeSession.stop()
                             break
                         }
                         if (st.connected && st.frames_received > 0L) {
@@ -895,13 +923,7 @@ fun StreamScreen(
     }
 
     LaunchedEffect(options.touchMode) {
-        releaseAllStickyModifiers()
-        if (interceptedHardwareKeys.isNotEmpty()) {
-            inputDispatcher.sendEvents(interceptedHardwareKeys.values.map { (vk, ext) ->
-                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
-            })
-            interceptedHardwareKeys.clear()
-        }
+        releaseKeyboard()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
         if (raw != "[]") {
             val evs = runCatching {
@@ -972,15 +994,15 @@ fun StreamScreen(
     }
 
     // Keep hardware keyboard focus active on canvas whenever no modal/terminal/IME is open
-    LaunchedEffect(
-        systemKeyboardActive,
-        showTerminal,
-        showControlCenter,
-        showFiles,
-        showClipboard,
-        showQuickUnlock,
-        showAddMacroDialog
-    ) {
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) releaseKeyboard()
+    }
+    LaunchedEffect(systemKeyboardActive, showInputModal) {
+        if (showInputModal) {
+            releaseKeyboard()
+            systemKeyboardActive = false
+            return@LaunchedEffect
+        }
         if (systemKeyboardActive) {
             showQuickMenu = false
             runCatching { kbdFocusRequester.requestFocus() }
@@ -996,9 +1018,7 @@ fun StreamScreen(
             showMacroRow = false
             releaseAllStickyModifiers()
             softwareKeyboard?.hide()
-            if (!showTerminal && !showControlCenter && !showFiles && !showClipboard && !showQuickUnlock && !showAddMacroDialog) {
-                runCatching { canvasFocusRequester.requestFocus() }
-            }
+            runCatching { canvasFocusRequester.requestFocus() }
         }
     }
 
@@ -1316,12 +1336,10 @@ fun StreamScreen(
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
+            .onFocusChanged { if (!it.hasFocus) releaseKeyboard() }
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (!inputDispatcher.enabled) return@onPreviewKeyEvent false
-                if (showTerminal || showControlCenter || showFiles || showClipboard || showQuickUnlock || showAddMacroDialog) {
-                    return@onPreviewKeyEvent false
-                }
                 val native = keyEvent.nativeKeyEvent
                 val action = native.action
                 if (action != AndroidKeyEvent.ACTION_DOWN && action != AndroidKeyEvent.ACTION_UP) {
@@ -1379,6 +1397,8 @@ fun StreamScreen(
                     }
                     return@onPreviewKeyEvent false
                 }
+
+                if (showInputModal || !windowFocused) return@onPreviewKeyEvent false
 
                 val mapped = mapAndroidKeyCodeToVk(
                     keyCode = keyCode,

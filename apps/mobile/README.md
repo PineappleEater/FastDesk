@@ -130,6 +130,8 @@ gradle assembleDebug
 unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep '/libfastdesk_mobile_core\.so$'
 ```
 
+See [Android release signing and upgrades](ANDROID_RELEASE.md) for the isolated device test, release configuration and migration from debug builds.
+
 ### 4. Mobile Companion Web Simulator (`companion-web/`)
 
 ```bash

@@ -229,11 +229,39 @@ jobs:
           cd apps/mobile/rust-core
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
       - name: Build installable Android APK
+        env:
+          ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
           cd apps/mobile/android
-          gradle assembleDebug
           mkdir -p ../../../dist-release
-          cp app/build/outputs/apk/debug/app-debug.apk ../../../dist-release/FastDesk-Android-universal.apk
+          if [[ -n "$ANDROID_RELEASE_CERT_SHA256" ]]; then
+            gradle assembleRelease
+          else
+            echo "::warning::No Android certificate pinned. Publishing a debug-signed APK."
+            gradle assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../../../dist-release/FastDesk-Android-universal.apk
+          fi
+      - name: Sign release APK and verify pinned certificate
+        if: vars.ANDROID_RELEASE_CERT_SHA256 != ''
+        env:
+          ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          bash scripts/sign-android-apk.sh apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            dist-release/FastDesk-Android-universal.apk
+      - name: Check release APK identity and native libraries
+        run: |
+          apk=dist-release/FastDesk-Android-universal.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          info=$("$aapt" dump badging "$apk")
+          grep -Fq "package: name='com.fastdesk.mobile' " <<< "$info"
+          files=$(unzip -Z1 "$apk")
+          for abi in arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libfastdesk_mobile_core.so" <<< "$files"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: fastdesk-android

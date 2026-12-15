@@ -16,6 +16,12 @@ android {
         versionCode = 44
         versionName = "0.3.13"
 
+        // Keep upgrade smoke tests separate from real pairings and installed builds.
+        providers.gradleProperty("fastdeskUpgradeTestCode").orNull?.let { code ->
+            applicationIdSuffix = ".upgradetest"
+            versionCode = code.toInt().also { require(it > 0) }
+        }
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -52,6 +58,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")

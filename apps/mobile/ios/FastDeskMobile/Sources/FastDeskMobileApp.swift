@@ -171,9 +171,9 @@ struct FastDeskMobileApp: App {
     }
 
     private func handleDeepLink(_ url: URL) {
-        guard url.scheme == "fastdesk" else { return }
         let raw = url.absoluteString
-        if raw.hasPrefix("fastdesk://relay") {
+        guard let kind = FastDeskURIKind.classify(raw) else { return }
+        if kind == .relay {
             guard let relay = try? RustCoreBridge.parseRelayURI(raw) else { return }
             if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
             if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
