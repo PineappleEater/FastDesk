@@ -125,7 +125,7 @@ struct DeviceListView: View {
                     if !offlinePeers.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Label("离线设备", systemImage: "moon.zzz.fill")
+                                Label(mobileActionLabel("离线设备", "Offline Devices"), systemImage: "moon.zzz.fill")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(.secondary)
                                 Spacer()
@@ -307,17 +307,16 @@ struct DeviceListView: View {
     // MARK: - Online Device Card
 
     private func onlineDeviceCard(for peer: PeerDevice) -> some View {
-        let secondaryActions = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             // Live desktop preview thumbnail area
             ZStack(alignment: .topLeading) {
                 if let img = previews[peer.id] {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
+                        .frame(maxWidth: .infinity)
                         .frame(height: 146)
+                        .overlay {
+                            Image(uiImage: img).resizable().scaledToFill()
+                        }
                         .clipped()
                 } else {
                     LinearGradient(
@@ -331,9 +330,10 @@ struct DeviceListView: View {
                             Image(systemName: peer.osSymbolName)
                                 .font(.title)
                                 .foregroundColor(.white.opacity(0.55))
-                            Text("轻触进入 \(peer.codec_summary.isEmpty ? "FastDesk Core" : peer.codec_summary)")
+                            Text(peer.codec_summary.isEmpty ? "FastDesk Core" : peer.codec_summary)
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.55))
+                                .lineLimit(2)
                         }
                     }
                 }
@@ -344,7 +344,9 @@ struct DeviceListView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 7, height: 7)
-                            Text(peer.device_id.hasPrefix("qr-") ? "已配对" : "在线")
+                            Text(peer.device_id.hasPrefix("qr-")
+                                 ? mobileActionLabel("已配对", "Paired")
+                                 : mobileActionLabel("在线", "Online"))
                                 .font(.caption2.weight(.semibold))
                         }
                         .padding(.horizontal, 9)
@@ -377,9 +379,12 @@ struct DeviceListView: View {
                                         .foregroundColor(.white)
                                 }
                             }
-                            .frame(width: 28, height: 28)
+                            .frame(width: 44, height: 44)
                             .background(.black.opacity(0.45), in: Circle())
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
                         .disabled(connectingId != nil || previewingIds.contains(peer.id))
                     }
                 }
@@ -408,85 +413,24 @@ struct DeviceListView: View {
                     if connectingId == peer.id {
                         ProgressView().controlSize(.small)
                     }
-                    Text(connectingId == peer.id ? "正在连接…" : "进入桌面")
+                    Text(connectingId == peer.id
+                         ? mobileActionLabel("正在连接…", "Connecting…")
+                         : mobileActionLabel("进入桌面", "Connect"))
                         .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
             .disabled(connectingId != nil)
 
-            secondaryActions {
-                Button {
-                    Task { await openUtility(peer: peer, target: .terminal) }
-                } label: {
-                    Label("终端", systemImage: "terminal")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(.green)
-                .controlSize(.small)
-                .disabled(connectingId != nil)
-
-                Button {
-                    Task { await openUtility(peer: peer, target: .files) }
-                } label: {
-                    Label("文件", systemImage: "folder")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(connectingId != nil)
-
-                Button {
-                    Task { await openUtility(peer: peer, target: .clipboard) }
-                } label: {
-                    Label("剪贴板", systemImage: "doc.on.clipboard")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(connectingId != nil)
-
-                if peer.isWindows {
-                    Button {
-                        triggerWindowsUnlock(for: peer)
-                    } label: {
-                        if unlockingId == peer.id {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            Label("解锁", systemImage: KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) ? "lock.open.fill" : "key.fill")
-                                .font(.caption.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.orange)
-                    .controlSize(.small)
-                    .disabled(connectingId != nil || unlockingId != nil)
-                    .contextMenu {
-                        Button {
-                            unlockPasswordInput = KeychainPasswordStore.load(for: peer.endpoint_id) ?? ""
-                            unlockSaveToKeychain = true
-                            unlockPromptPeer = peer
-                        } label: {
-                            Label("输入或修改解锁密码", systemImage: "key")
-                        }
-                        if KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) {
-                            Button(role: .destructive) {
-                                KeychainPasswordStore.delete(for: peer.endpoint_id)
-                                infoBanner = "已清除 \(peer.hostname) 的已保存解锁密码"
-                            } label: {
-                                Label("清除已保存密码", systemImage: "trash")
-                            }
-                        }
-                    }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) { deviceUtilities(for: peer, expanded: true) }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { deviceUtilities(for: peer, expanded: false) }
+                    VStack(spacing: 8) { deviceUtilities(for: peer, expanded: true) }
                 }
             }
         }
@@ -504,6 +448,84 @@ struct DeviceListView: View {
                 )
         )
         .shadow(color: .black.opacity(0.07), radius: 14, y: 6)
+    }
+
+    @ViewBuilder
+    private func deviceUtilities(for peer: PeerDevice, expanded: Bool) -> some View {
+        Button {
+            Task { await openUtility(peer: peer, target: .terminal) }
+        } label: {
+            deviceUtilityLabel(mobileActionLabel("终端", "Terminal"), icon: "terminal", expanded: expanded)
+        }
+        .buttonStyle(.bordered)
+        .tint(.green)
+        .controlSize(.small)
+        .disabled(connectingId != nil)
+
+        Button {
+            Task { await openUtility(peer: peer, target: .files) }
+        } label: {
+            deviceUtilityLabel(mobileActionLabel("文件", "Files"), icon: "folder", expanded: expanded)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(connectingId != nil)
+
+        Button {
+            Task { await openUtility(peer: peer, target: .clipboard) }
+        } label: {
+            deviceUtilityLabel(mobileActionLabel("剪贴板", "Clipboard"), icon: "doc.on.clipboard", expanded: expanded)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(connectingId != nil)
+
+        if peer.isWindows {
+            Button {
+                triggerWindowsUnlock(for: peer)
+            } label: {
+                if unlockingId == peer.id {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(minWidth: 44, maxWidth: expanded ? .infinity : nil, minHeight: 44)
+                        .accessibilityLabel(Text(mobileActionLabel("正在解锁…", "Unlocking…")))
+                } else {
+                    deviceUtilityLabel(
+                        mobileActionLabel("解锁", "Unlock"),
+                        icon: KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) ? "lock.open.fill" : "key.fill",
+                        expanded: expanded
+                    )
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(.orange)
+            .controlSize(.small)
+            .disabled(connectingId != nil || unlockingId != nil)
+            .contextMenu {
+                Button {
+                    unlockPasswordInput = KeychainPasswordStore.load(for: peer.endpoint_id) ?? ""
+                    unlockSaveToKeychain = true
+                    unlockPromptPeer = peer
+                } label: {
+                    Label(mobileActionLabel("输入或修改解锁密码", "Enter or Change Password"), systemImage: "key")
+                }
+                if KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) {
+                    Button(role: .destructive) {
+                        KeychainPasswordStore.delete(for: peer.endpoint_id)
+                        infoBanner = "已清除 \(peer.hostname) 的已保存解锁密码"
+                    } label: {
+                        Label(mobileActionLabel("清除已保存密码", "Clear Saved Password"), systemImage: "trash")
+                    }
+                }
+            }
+        }
+    }
+
+    private func deviceUtilityLabel(_ title: String, icon: String, expanded: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .font(.caption.weight(.medium))
+            .fixedSize(horizontal: !expanded, vertical: true)
+            .frame(minWidth: 44, maxWidth: expanded ? .infinity : nil, minHeight: 44)
     }
 
     // MARK: - Offline Remembered Device Card (WOL)
@@ -537,10 +559,13 @@ struct DeviceListView: View {
                         } else {
                             Image(systemName: "bolt.fill")
                         }
-                        Text(isWaking ? "正在唤醒…" : "唤醒桌面")
+                        Text(isWaking
+                             ? mobileActionLabel("正在唤醒…", "Waking…")
+                             : mobileActionLabel("唤醒桌面", "Wake Desktop"))
                             .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
@@ -582,10 +607,10 @@ struct DeviceListView: View {
                     .padding(.vertical, 4)
                 }
 
-                Section("Windows 登录密码") {
-                    SecureField("输入 Windows 账户密码 / PIN", text: $unlockPasswordInput)
+                Section(mobileActionLabel("Windows 登录密码", "Windows Password")) {
+                    SecureField(mobileActionLabel("输入 Windows 账户密码 / PIN", "Enter Windows Password or PIN"), text: $unlockPasswordInput)
                         .textContentType(.password)
-                    Toggle("存入本机钥匙串（下次一键免密）", isOn: $unlockSaveToKeychain)
+                    Toggle(mobileActionLabel("存入本机钥匙串（下次一键免密）", "Save to Keychain"), isOn: $unlockSaveToKeychain)
                 }
 
                 Section {
@@ -597,7 +622,7 @@ struct DeviceListView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Label("立即解锁桌面", systemImage: "lock.open.fill")
+                            Label(mobileActionLabel("立即解锁桌面", "Unlock Desktop"), systemImage: "lock.open.fill")
                                 .font(.headline)
                             Spacer()
                         }
@@ -605,15 +630,15 @@ struct DeviceListView: View {
                     .disabled(unlockPasswordInput.isEmpty)
                 }
             }
-            .navigationTitle("Win11 远端解锁")
+            .navigationTitle(mobileActionLabel("Win11 远端解锁", "Remote Windows Unlock"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { unlockPromptPeer = nil }
+                    Button(mobileActionLabel("取消", "Cancel")) { unlockPromptPeer = nil }
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
     }
 
     private enum UtilityTarget { case terminal, files, clipboard }

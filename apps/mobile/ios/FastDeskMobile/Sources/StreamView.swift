@@ -1467,6 +1467,7 @@ struct StreamView: View {
     @State private var showFiles: Bool = false
     @State private var showClipboard: Bool = false
     @State private var showGestureGuide: Bool = false
+    @State private var showDisconnectConfirmation: Bool = false
     @State private var toastMessage: String?
 
     @State private var streamStatus: StreamStatusModel?
@@ -1483,7 +1484,7 @@ struct StreamView: View {
     private let orbSize: CGFloat = 44
 
     private var anyModalSheetPresented: Bool {
-        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide
+        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation
     }
 
     private var streamHasVideo: Bool {
@@ -1732,6 +1733,10 @@ struct StreamView: View {
         .sheet(isPresented: $showGestureGuide) {
             gestureGuide
         }
+        .alert(mobileActionLabel("断开连接？", "Disconnect?"), isPresented: $showDisconnectConfirmation) {
+            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
+            Button(mobileActionLabel("断开", "Disconnect"), role: .destructive, action: disconnect)
+        }
     }
 
     // MARK: - UU-Style Edge-Snapping Floating Ball & Quick Bar
@@ -1750,11 +1755,8 @@ struct StreamView: View {
             let liveX = min(max(baseX + orbDragOffset.width, minX), maxX)
             let liveY = min(max(baseY + orbDragOffset.height, safeTop), safeBottom)
             let maxMenuWidth = max(1, rightSafe - leftSafe - orbSize - 10)
-            let barWidth = min(maxMenuWidth, 208)
-            let rawMenuX = orbEdgeRight
-                ? (liveX - orbSize * 0.5 - 8 - barWidth * 0.5)
-                : (liveX + orbSize * 0.5 + 8 + barWidth * 0.5)
-            let menuCenterX = min(max(rawMenuX, leftSafe + barWidth * 0.5), rightSafe - barWidth * 0.5)
+            let barWidth = min(maxMenuWidth, 360)
+            let menuEdgeX = liveX + (orbEdgeRight ? -1 : 1) * (orbSize * 0.5 + 8)
 
             ZStack(alignment: .topLeading) {
                 if isFloatingMenuOpen {
@@ -1763,9 +1765,10 @@ struct StreamView: View {
                     }
                     .ignoresSafeArea()
 
-                    floatingQuickBar(width: barWidth)
-                        .position(x: menuCenterX, y: liveY)
-                        .transition(.scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity))
+                    QuickBarPlacement(width: barWidth, edge: CGPoint(x: menuEdgeX, y: liveY), alignTrailing: orbEdgeRight) {
+                        floatingQuickBar
+                            .transition(.scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity))
+                    }
                 }
 
                 floatingOrbButton
@@ -1850,58 +1853,34 @@ struct StreamView: View {
                     )
                     .offset(x: -1, y: 1)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb) ? 0.48 : 1.0)
         .animation(.easeInOut(duration: 0.3), value: isOrbIdleDimmed)
-        .accessibilityLabel("快捷菜单悬浮球")
+        .accessibilityLabel(Text(mobileActionLabel("快捷菜单", "Stream Shortcuts")))
     }
 
-    private func floatingQuickBar(width: CGFloat) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                quickBarItem(
-                    icon: "keyboard",
-                    label: "键盘",
-                    highlighted: systemKeyboardActive
-                ) {
-                    toggleNativeKeyboard()
-                    collapseFloatingMenuIfOpen()
+    private var floatingQuickBar: some View {
+        HStack(spacing: 4) {
+            ViewThatFits {
+                HStack(spacing: 4) { primaryQuickBarItems }
+                    .fixedSize()
+                VStack(spacing: 4) { primaryQuickBarItems }
+                    .fixedSize()
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) { primaryQuickBarItems }
+                        .fixedSize()
                 }
-
-                quickBarItem(
-                    icon: options.touchMode == .directTouch ? "hand.point.up.left" : "computermouse",
-                    label: options.touchMode == .directTouch ? "触控" : "指针",
-                    highlighted: options.touchMode == .trackpadRelative
-                ) {
-                    if options.touchMode == .directTouch {
-                        options.touchMode = .trackpadRelative
-                        flash("已切换为指针模式")
-                    } else {
-                        options.touchMode = .directTouch
-                        options.dragLock = false
-                        flash("已切换为直接触控")
-                    }
-                }
-
-                quickBarMore
-
-                Divider()
-                    .frame(height: 26)
-
-                quickBarItem(
-                    icon: "power",
-                    label: "断开",
-                    tint: Color.red.opacity(0.32),
-                    foreground: Color(red: 1.0, green: 0.45, blue: 0.42)
-                ) {
-                    disconnect()
-                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+
+            quickBarMore
+                .fixedSize()
+                .layoutPriority(1)
         }
-        .frame(width: width)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -1914,8 +1893,39 @@ struct StreamView: View {
                     ),
                     lineWidth: 0.75
                 )
+                .allowsHitTesting(false)
         )
         .shadow(color: .black.opacity(0.38), radius: 18, y: 6)
+    }
+
+    @ViewBuilder
+    private var primaryQuickBarItems: some View {
+        quickBarItem(
+            icon: "keyboard",
+            label: mobileActionLabel("键盘", "Keyboard"),
+            highlighted: systemKeyboardActive
+        ) {
+            toggleNativeKeyboard()
+            collapseFloatingMenuIfOpen()
+        }
+        .disabled(!streamHasVideo)
+        .opacity(streamHasVideo ? 1 : 0.55)
+
+        let directTouch = options.touchMode == .directTouch
+        quickBarItem(
+            icon: directTouch ? "hand.point.up.left" : "computermouse",
+            label: directTouch ? mobileActionLabel("触控", "Touch") : mobileActionLabel("指针", "Pointer"),
+            highlighted: !directTouch
+        ) {
+            if directTouch {
+                options.touchMode = .trackpadRelative
+                flash(mobileActionLabel("已切换为指针模式", "Pointer mode"))
+            } else {
+                options.touchMode = .directTouch
+                options.dragLock = false
+                flash(mobileActionLabel("已切换为直接触控", "Direct touch mode"))
+            }
+        }
     }
 
     private var quickBarMore: some View {
@@ -1923,29 +1933,40 @@ struct StreamView: View {
             Section {
                 if options.touchMode == .trackpadRelative {
                     Toggle(isOn: $options.dragLock) {
-                        Label("拖拽锁定", systemImage: "hand.tap")
+                        Label(mobileActionLabel("拖拽锁定", "Drag Lock"), systemImage: "hand.tap")
                     }
                     .disabled(!streamHasVideo)
                 }
                 if peer.isWindows {
                     Button(action: togglePrivacyFromQuickBar) {
-                        Label(options.privacyScreen ? "关闭防窥屏" : "开启防窥屏", systemImage: "eye.slash")
+                        Label(
+                            options.privacyScreen
+                                ? mobileActionLabel("关闭防窥屏", "Turn Off Privacy Screen")
+                                : mobileActionLabel("开启防窥屏", "Turn On Privacy Screen"),
+                            systemImage: "eye.slash"
+                        )
                     }
                 }
                 Toggle(isOn: $options.showTopHUD) {
-                    Label("显示顶栏", systemImage: "rectangle.topthird.inset.filled")
+                    Label(mobileActionLabel("显示顶栏", "Show Top Bar"), systemImage: "rectangle.topthird.inset.filled")
                 }
             }
 
             Section {
-                Button { showTerminal = true } label: { Label("终端", systemImage: "terminal") }
-                Button { showFiles = true } label: { Label("文件", systemImage: "folder") }
-                Button { showClipboard = true } label: { Label("剪贴板", systemImage: "doc.on.clipboard") }
-                Button { showControlCenter = true } label: { Label("控制中心", systemImage: "slider.horizontal.3") }
-                Button { showGestureGuide = true } label: { Label("手势指南", systemImage: "hand.draw") }
+                Button { showTerminal = true } label: { Label(mobileActionLabel("终端", "Terminal"), systemImage: "terminal") }
+                Button { showFiles = true } label: { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }
+                Button { showClipboard = true } label: { Label(mobileActionLabel("剪贴板", "Clipboard"), systemImage: "doc.on.clipboard") }
+                Button { showControlCenter = true } label: { Label(mobileActionLabel("控制中心", "Control Center"), systemImage: "slider.horizontal.3") }
+                Button { showGestureGuide = true } label: { Label(mobileActionLabel("手势指南", "Gesture Guide"), systemImage: "hand.draw") }
+            }
+
+            Section {
+                Button(role: .destructive, action: requestDisconnect) {
+                    Label(mobileActionLabel("断开", "Disconnect"), systemImage: "power")
+                }
             }
         } label: {
-            quickBarLabel(icon: "ellipsis", label: "更多")
+            quickBarLabel(icon: "ellipsis", label: mobileActionLabel("更多", "More"))
                 .foregroundColor(.white)
         }
         .buttonStyle(.plain)
@@ -1979,8 +2000,6 @@ struct StreamView: View {
         icon: String,
         label: String,
         highlighted: Bool = false,
-        tint: Color? = nil,
-        foreground: Color = .white,
         action: @escaping () -> Void
     ) -> some View {
         Button {
@@ -1988,26 +2007,32 @@ struct StreamView: View {
             action()
         } label: {
             quickBarLabel(icon: icon, label: label)
-                .foregroundColor(foreground)
+                .foregroundColor(.white)
                 .background(
                     highlighted
                         ? Color.accentColor.opacity(0.88)
-                        : (tint ?? Color.white.opacity(0.10)),
+                        : Color.white.opacity(0.10),
                     in: RoundedRectangle(cornerRadius: 11, style: .continuous)
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 
     private func quickBarLabel(icon: String, label: String) -> some View {
         VStack(spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
+                .accessibilityHidden(true)
             Text(label)
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.caption.weight(.medium))
                 .lineLimit(1)
+                .fixedSize()
         }
-        .frame(width: 42, height: 40)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private func wakeOrb() {
@@ -2043,14 +2068,15 @@ struct StreamView: View {
 
     private var topOverlayBar: some View {
         HStack(spacing: 8) {
-            Button {
-                disconnect()
-            } label: {
+            Button(action: requestDisconnect) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
                     .frame(width: 28, height: 28)
                     .background(.white.opacity(0.14), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(Text(mobileActionLabel("断开", "Disconnect")))
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
@@ -2374,6 +2400,11 @@ struct StreamView: View {
         streamStartError = "已取消自动重连"
     }
 
+    private func requestDisconnect() {
+        collapseFloatingMenuIfOpen()
+        showDisconnectConfirmation = true
+    }
+
     private func disconnect() {
         guard !isLeaving else { return }
         isLeaving = true
@@ -2636,9 +2667,30 @@ struct StreamView: View {
     }
 }
 
-/// Full-screen transparent UIKit touch/scroll-swallowing backdrop shown beneath the expanded
-/// floating quick bar so tapping, pressing+dragging, long-pressing, or trackpad-scrolling
-/// outside the menu only dismisses the quick bar with zero input leaking to the remote canvas.
+private struct QuickBarPlacement: Layout {
+    let width: CGFloat
+    let edge: CGPoint
+    let alignTrailing: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let bar = subviews.first else { return }
+        let barProposal = ProposedViewSize(width: width, height: max(0, bounds.height - 8))
+        let height = bar.sizeThatFits(barProposal).height
+        let inset = min(height / 2 + 4, bounds.height / 2)
+        let y = min(max(edge.y, inset), bounds.height - inset)
+        bar.place(
+            at: CGPoint(x: bounds.minX + edge.x, y: bounds.minY + y),
+            anchor: alignTrailing ? .trailing : .leading,
+            proposal: barProposal
+        )
+    }
+}
+
+/// The backdrop absorbs touches and trackpad scrolling outside the shortcut bar.
 private struct QuickMenuDismissBackdrop: UIViewRepresentable {
     var onDismiss: () -> Void
 
