@@ -58,6 +58,13 @@ object NativeCore {
         sinceSha: String
     ): String
 
+    external fun streamPushClipboardText(
+        sessionGen: Long,
+        baseUrl: String,
+        trustToken: String,
+        text: String
+    ): String
+
     external fun sidecarPushClipboardText(
         baseUrl: String,
         trustToken: String,

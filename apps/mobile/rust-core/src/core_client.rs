@@ -25,12 +25,13 @@ use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection, SendStream};
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 /// Dedicated QUIC ALPN for FastDesk Core v1 (matches `crates/core-proto::CORE_ALPN`).
 pub const CORE_ALPN: &[u8] = b"fastdesk-core/1";
@@ -44,8 +45,25 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 // ================= Wire Constants (exact match with crates/core-proto/src/wire.rs) =================
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
+const MAGIC_CLIPBOARD_STREAM: u8 = 0xFC;
 pub const MAGIC_MEDIA_DGRAM: u8 = 0xFD;
 pub const MAGIC_UNI_VIDEO: u8 = 0xFE;
+
+const CLIP_KIND_TEXT: u8 = 1;
+const MAX_CLIP_TEXT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_UNCONFIRMED_CLIPBOARD_WRITES: usize = 64;
+const UNCONFIRMED_CLIPBOARD_TTL: Duration = Duration::from_secs(20);
+const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+const CLIPBOARD_ACK_BASE_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIPBOARD_ACK_MAX_TIMEOUT: Duration = Duration::from_secs(10);
+const CLIPBOARD_ACK_BYTES_PER_SEC: usize = 256 * 1024;
+
+fn clipboard_ack_timeout(payload_len: usize) -> Duration {
+    let extra_secs = (payload_len / CLIPBOARD_ACK_BYTES_PER_SEC) as u64;
+    CLIPBOARD_ACK_BASE_TIMEOUT
+        .saturating_add(Duration::from_secs(extra_secs))
+        .min(CLIPBOARD_ACK_MAX_TIMEOUT)
+}
 
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
@@ -304,6 +322,8 @@ pub struct HostCapabilities {
     pub supports_privacy_screen: bool,
     pub supports_dynamic_bitrate: bool,
     pub supports_vfr: bool,
+    #[serde(default)]
+    pub supports_clipboard: bool,
 }
 
 impl Default for HostCapabilities {
@@ -316,6 +336,7 @@ impl Default for HostCapabilities {
             supports_privacy_screen: false,
             supports_dynamic_bitrate: true,
             supports_vfr: true,
+            supports_clipboard: false,
         }
     }
 }
@@ -453,6 +474,9 @@ pub enum ControlMessage {
     UnlockResult {
         ok: bool,
         message: String,
+    },
+    ClipboardAck {
+        sha256: String,
     },
     Pong {
         seq: u64,
@@ -1350,11 +1374,158 @@ pub struct CoreClientStreams {
     pub control_rx: mpsc::Receiver<ControlMessage>,
 }
 
+struct PendingClipboardAck {
+    id: u64,
+    sha256: [u8; 32],
+    recorded_at: Instant,
+    tx: oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct ClipboardAcks {
+    next_id: u64,
+    pending: Option<PendingClipboardAck>,
+    unconfirmed: HashMap<[u8; 32], Instant>,
+    closed: bool,
+}
+
+impl ClipboardAcks {
+    fn prune_expired(&mut self, now: Instant) {
+        self.unconfirmed.retain(|_, recorded_at| {
+            now.saturating_duration_since(*recorded_at) < UNCONFIRMED_CLIPBOARD_TTL
+        });
+    }
+
+    #[cfg(test)]
+    fn begin(&mut self, sha256: [u8; 32]) -> Result<oneshot::Receiver<()>, String> {
+        self.begin_at(sha256, Instant::now())
+    }
+
+    #[cfg(test)]
+    fn begin_at(
+        &mut self,
+        sha256: [u8; 32],
+        now: Instant,
+    ) -> Result<oneshot::Receiver<()>, String> {
+        self.begin_tracked_at(sha256, now).map(|(_, rx)| rx)
+    }
+
+    fn begin_tracked_at(
+        &mut self,
+        sha256: [u8; 32],
+        now: Instant,
+    ) -> Result<(u64, oneshot::Receiver<()>), String> {
+        if self.closed {
+            return Err("FastDesk Core control stream is closed".into());
+        }
+        // A serialized send can leave a waiter behind after timeout or cancellation.
+        // ACKs have no sequence number, so that hash stays reserved until its ACK arrives
+        // or the unconfirmed TTL expires.
+        if let Some(previous) = self.pending.take() {
+            self.unconfirmed
+                .insert(previous.sha256, previous.recorded_at);
+        }
+        self.prune_expired(now);
+        if self.unconfirmed.contains_key(&sha256) {
+            return Err("previous write of this clipboard text is still unconfirmed".into());
+        }
+        if self.unconfirmed.len() >= MAX_UNCONFIRMED_CLIPBOARD_WRITES {
+            return Err("too many unconfirmed clipboard writes on this session".into());
+        }
+
+        self.next_id = self.next_id.wrapping_add(1);
+        let id = self.next_id;
+        let (tx, rx) = oneshot::channel();
+        self.pending = Some(PendingClipboardAck {
+            id,
+            sha256,
+            recorded_at: now,
+            tx,
+        });
+        Ok((id, rx))
+    }
+
+    fn cancel_pending(&mut self, id: u64, sha256: [u8; 32]) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && p.sha256 == sha256)
+        {
+            self.pending = None;
+        }
+    }
+
+    fn mark_unconfirmed(&mut self, id: u64, sha256: [u8; 32], now: Instant) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && p.sha256 == sha256)
+        {
+            if let Some(previous) = self.pending.take() {
+                self.unconfirmed.insert(previous.sha256, now);
+            }
+        }
+    }
+
+    fn resolve(&mut self, sha256: &str) {
+        let mut digest = [0; 32];
+        if hex::decode_to_slice(sha256, &mut digest).is_err() {
+            return;
+        }
+        self.unconfirmed.remove(&digest);
+        if self.pending.as_ref().map(|p| p.sha256) == Some(digest) {
+            if let Some(pending) = self.pending.take() {
+                let _ = pending.tx.send(());
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.pending = None;
+    }
+}
+
+struct ClipboardAcksCloseGuard(Arc<Mutex<ClipboardAcks>>);
+
+impl Drop for ClipboardAcksCloseGuard {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close();
+    }
+}
+
+struct PendingHeaderGuard {
+    acks: Arc<Mutex<ClipboardAcks>>,
+    pending: Option<(u64, [u8; 32])>,
+}
+
+impl PendingHeaderGuard {
+    fn disarm(&mut self) {
+        self.pending = None;
+    }
+}
+
+impl Drop for PendingHeaderGuard {
+    fn drop(&mut self) {
+        if let Some((id, sha256)) = self.pending.take() {
+            self.acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancel_pending(id, sha256);
+        }
+    }
+}
+
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
+    clipboard_seq: AsyncMutex<u64>,
+    clipboard_acks: Arc<Mutex<ClipboardAcks>>,
     reader_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     reassembler: Arc<Mutex<VideoReassembler>>,
     last_idr_req: Arc<Mutex<Option<Instant>>>,
@@ -1430,9 +1601,18 @@ impl CoreClientSession {
 
         // Control reader task (Stream 0)
         let ctrl_tx_bg = control_tx.clone();
+        let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
+        let acks_bg = Arc::clone(&clipboard_acks);
+        let acks_close_guard = ClipboardAcksCloseGuard(Arc::clone(&clipboard_acks));
         tasks.push(tokio::spawn(async move {
+            let _close_guard = acks_close_guard;
             while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
-                if ctrl_tx_bg.send(msg).await.is_err() {
+                if let ControlMessage::ClipboardAck { sha256 } = msg {
+                    acks_bg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .resolve(&sha256);
+                } else if ctrl_tx_bg.send(msg).await.is_err() {
                     break;
                 }
             }
@@ -1554,6 +1734,8 @@ impl CoreClientSession {
                 conn,
                 ctrl_send: ctrl_send_arc,
                 input_send: Arc::new(AsyncMutex::new(input_send)),
+                clipboard_seq: AsyncMutex::new(1),
+                clipboard_acks,
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
                 last_idr_req,
@@ -1618,6 +1800,10 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        self.clipboard_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close();
         let _ = self
             .send_control(ControlMessage::Disconnect { lock_host })
             .await;
@@ -1627,6 +1813,100 @@ impl CoreClientSession {
             }
         }
         self.conn.close(0u32.into(), b"client_closed");
+    }
+
+    #[cfg(test)]
+    async fn push_clipboard_text(&self, text: &str) -> Result<bool, String> {
+        self.push_clipboard_text_with_check(text, || Ok(())).await
+    }
+
+    async fn push_clipboard_text_with_check<F>(
+        &self,
+        text: &str,
+        mut verify_active: F,
+    ) -> Result<bool, String>
+    where
+        F: FnMut() -> Result<(), String>,
+    {
+        let data = text.as_bytes();
+        if data.is_empty() || data.len() > MAX_CLIP_TEXT_BYTES {
+            return Err(format!(
+                "clipboard text length out of range ({} bytes)",
+                data.len()
+            ));
+        }
+
+        if !self.server_hello.capabilities.supports_clipboard {
+            return Ok(false);
+        }
+
+        let mut seq = self
+            .clipboard_seq
+            .try_lock()
+            .map_err(|_| "clipboard write already in progress".to_string())?;
+        let sha256: [u8; 32] = Sha256::digest(data).into();
+        let mut header = BytesMut::with_capacity(48);
+        header.put_u8(MAGIC_CLIPBOARD_STREAM);
+        header.put_u8(CLIP_KIND_TEXT);
+        header.put_u16(0);
+        header.put_u64(*seq);
+        header.put_slice(&sha256);
+        header.put_u32(data.len() as u32);
+
+        let (ack_id, ack) = tokio::time::timeout(CLIPBOARD_WRITE_TIMEOUT, async {
+            let mut stream = self
+                .conn
+                .open_uni()
+                .await
+                .map_err(|e| format!("open clipboard stream: {e}"))?;
+            verify_active()?;
+            let (ack_id, ack) = self
+                .clipboard_acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .begin_tracked_at(sha256, Instant::now())?;
+            let mut header_guard = PendingHeaderGuard {
+                acks: Arc::clone(&self.clipboard_acks),
+                pending: Some((ack_id, sha256)),
+            };
+            let _ = stream.set_priority(2);
+            stream
+                .write_all(&header)
+                .await
+                .map_err(|e| format!("send clipboard header: {e}"))?;
+            header_guard.disarm();
+            *seq = seq.saturating_add(1);
+            stream
+                .write_all(data)
+                .await
+                .map_err(|e| format!("send clipboard text: {e}"))?;
+            stream
+                .finish()
+                .map_err(|e| format!("finish clipboard stream: {e}"))?;
+            Ok::<_, String>((ack_id, ack))
+        })
+        .await
+        .map_err(|_| "clipboard write timed out".to_string())??;
+
+        let ack_timeout = clipboard_ack_timeout(data.len());
+        match tokio::time::timeout(ack_timeout, ack).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                return Err(
+                    "FastDesk Core control stream closed before clipboard confirmation"
+                        .to_string(),
+                );
+            }
+            Err(_) => {
+                self.clipboard_acks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_unconfirmed(ack_id, sha256, Instant::now());
+                return Err("host did not confirm the clipboard write".to_string());
+            }
+        }
+        verify_active()?;
+        Ok(true)
     }
 }
 
@@ -1866,6 +2146,11 @@ struct ActiveCoreHandle {
 impl ActiveCoreHandle {
     fn abort_pumps(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.session
+            .clipboard_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close();
         #[cfg(target_os = "android")]
         self.route_watch.abort();
         if let Ok(mut g) = self.pump_tasks.lock() {
@@ -2500,6 +2785,33 @@ fn active_handle() -> Result<Arc<ActiveCoreHandle>, String> {
     Ok(Arc::clone(h))
 }
 
+fn clipboard_handle(session_gen: u64) -> Result<Arc<ActiveCoreHandle>, String> {
+    let handle = active_handle()?;
+    if session_gen == 0 || handle.session_gen != session_gen {
+        return Err("FastDesk Core clipboard session changed".into());
+    }
+    if handle
+        .session
+        .clipboard_acks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .closed
+    {
+        return Err("FastDesk Core control stream is closed".into());
+    }
+    Ok(handle)
+}
+
+/// Returns true after the host confirms its OS clipboard write.
+/// Returns false when the active host advertises no Core clipboard support.
+pub async fn core_push_clipboard_text(session_gen: u64, text: &str) -> Result<bool, String> {
+    let handle = clipboard_handle(session_gen)?;
+    handle
+        .session
+        .push_clipboard_text_with_check(text, || clipboard_handle(session_gen).map(|_| ()))
+        .await
+}
+
 pub async fn core_set_display(
     display_mode: &str,
     target_display_id: Option<&str>,
@@ -2650,6 +2962,327 @@ pub(crate) fn stop_core_session_internal(lock_host: bool) {
         shared_runtime().spawn(async move {
             old.session.close(lock_host).await;
             old.endpoint.close().await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn older_host_clipboard_capability_defaults_to_false() {
+        let mut caps = serde_json::to_value(HostCapabilities::default()).unwrap();
+        caps.as_object_mut().unwrap().remove("supports_clipboard");
+        let caps: HostCapabilities = serde_json::from_value(caps).unwrap();
+        assert!(!caps.supports_clipboard);
+    }
+
+    #[test]
+    fn late_clipboard_ack_does_not_confirm_a_different_write() {
+        let mut acks = ClipboardAcks::default();
+        let first = [1; 32];
+        let second = [2; 32];
+        drop(acks.begin(first).unwrap());
+        assert!(acks.begin(first).is_err());
+
+        let mut pending = acks.begin(second).unwrap();
+        acks.resolve(&hex::encode(first));
+        assert_eq!(pending.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        acks.resolve(&hex::encode(second));
+        assert_eq!(pending.try_recv(), Ok(()));
+
+        let mut repeat = acks.begin(first).unwrap();
+        acks.resolve(&hex::encode(first));
+        assert_eq!(repeat.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn unconfirmed_clipboard_entries_expire_after_ttl() {
+        let mut acks = ClipboardAcks::default();
+        let digest = [7; 32];
+        let t0 = Instant::now();
+
+        drop(acks.begin_at(digest, t0).unwrap());
+        // Still rejected just before TTL expires.
+        let before_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL - Duration::from_secs(1);
+        assert!(acks.begin_at(digest, before_expiry).is_err());
+
+        // Allowed once TTL has elapsed, and ACK resolves the retry cleanly.
+        let at_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL;
+        let mut retry = acks.begin_at(digest, at_expiry).unwrap();
+        acks.resolve(&hex::encode(digest));
+        assert_eq!(retry.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn unconfirmed_clipboard_cap_recovers_after_ttl_expiry() {
+        let mut acks = ClipboardAcks::default();
+        let t0 = Instant::now();
+
+        for i in 0..MAX_UNCONFIRMED_CLIPBOARD_WRITES {
+            let mut digest = [0u8; 32];
+            digest[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            drop(acks.begin_at(digest, t0).unwrap());
+        }
+
+        let extra = [0xFF; 32];
+        let before_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL - Duration::from_secs(1);
+        let err = acks.begin_at(extra, before_expiry).unwrap_err();
+        assert!(err.contains("too many unconfirmed"), "unexpected err: {err}");
+
+        // Once expired, pruning clears the cap so new writes succeed.
+        let at_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL;
+        let mut ok_rx = acks.begin_at(extra, at_expiry).unwrap();
+        acks.resolve(&hex::encode(extra));
+        assert_eq!(ok_rx.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn cancel_pending_prevents_unconfirmed_lockout_on_header_write_error() {
+        let mut acks = ClipboardAcks::default();
+        let digest = [9; 32];
+        let other = [10; 32];
+        let t0 = Instant::now();
+
+        let (id, rx) = acks.begin_tracked_at(digest, t0).unwrap();
+        drop(rx);
+        // Mismatched digest or id must not clear the pending entry.
+        acks.cancel_pending(id, other);
+        acks.cancel_pending(id.wrapping_add(1), digest);
+        assert!(acks.pending.is_some());
+
+        // Matching cancel clears pending without placing digest into unconfirmed.
+        acks.cancel_pending(id, digest);
+        assert!(acks.pending.is_none());
+        assert!(acks.unconfirmed.is_empty());
+
+        // Immediate retry at t0 succeeds without waiting for TTL.
+        let mut retry = acks.begin_at(digest, t0).unwrap();
+        acks.resolve(&hex::encode(digest));
+        assert_eq!(retry.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn clipboard_ack_timeout_scales_and_caps() {
+        assert_eq!(clipboard_ack_timeout(1), Duration::from_secs(2));
+        assert_eq!(clipboard_ack_timeout(256 * 1024 - 1), Duration::from_secs(2));
+        assert_eq!(clipboard_ack_timeout(256 * 1024), Duration::from_secs(3));
+        assert_eq!(clipboard_ack_timeout(1024 * 1024), Duration::from_secs(6));
+        assert_eq!(clipboard_ack_timeout(2 * 1024 * 1024), Duration::from_secs(10));
+        assert_eq!(clipboard_ack_timeout(MAX_CLIP_TEXT_BYTES), Duration::from_secs(10));
+    }
+
+    async fn attach_loopback_clipboard_session_without_ack(
+    ) -> (
+        Endpoint,
+        Endpoint,
+        Arc<CoreClientSession>,
+        CoreClientStreams,
+        Arc<tokio::sync::Notify>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let keys = derive_workspace_keys("clipboard-close-test-pass").unwrap();
+        let auth_key = *keys.auth_key();
+        let host_ep = Endpoint::builder(presets::Minimal)
+            .alpns(vec![CORE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let host_id = host_ep.id();
+        let host_addrs: Vec<String> = host_ep
+            .bound_sockets()
+            .into_iter()
+            .map(|sa| {
+                if sa.ip().is_unspecified() {
+                    SocketAddr::from(([127, 0, 0, 1], sa.port())).to_string()
+                } else {
+                    sa.to_string()
+                }
+            })
+            .collect();
+
+        let clipboard_received = Arc::new(tokio::sync::Notify::new());
+        let clip_rx_host = Arc::clone(&clipboard_received);
+        let host_ep_bg = host_ep.clone();
+        let host_task = tokio::spawn(async move {
+            let Some(inc) = host_ep_bg.accept().await else {
+                return;
+            };
+            let Ok(conn) = inc.await else {
+                return;
+            };
+            let Ok((mut ctrl_send, mut ctrl_recv)) = conn.accept_bi().await else {
+                return;
+            };
+            let Ok(hello) = read_json_frame::<_, ClientHello>(&mut ctrl_recv).await else {
+                return;
+            };
+            let reply = ServerHello {
+                accepted: true,
+                reject_reason: String::new(),
+                session_id: 42,
+                resumed: false,
+                host_name: "Test-Clipboard-Host".into(),
+                host_os: OsKind::Windows,
+                capabilities: HostCapabilities {
+                    supports_clipboard: true,
+                    ..HostCapabilities::default()
+                },
+                negotiated: hello.requested,
+                displays: Vec::new(),
+                active_display_id: String::new(),
+                pre_unlock_attempted: false,
+                pre_unlock_ok: false,
+                deferred_display_pending: false,
+            };
+            let _ = write_json_frame(&mut ctrl_send, &reply).await;
+
+            // Keep ctrl_send alive without sending ClipboardAck until peer closes.
+            let conn_uni = conn.clone();
+            let uni_task = tokio::spawn(async move {
+                while let Ok(mut u) = conn_uni.accept_uni().await {
+                    let clip_rx = Arc::clone(&clip_rx_host);
+                    tokio::spawn(async move {
+                        let mut first = [0u8; 1];
+                        if u.read_exact(&mut first).await.is_err() {
+                            return;
+                        }
+                        if first[0] == MAGIC_CLIPBOARD_STREAM {
+                            let mut hdr = [0u8; 47];
+                            if u.read_exact(&mut hdr).await.is_err() {
+                                return;
+                            }
+                            let len = u32::from_be_bytes(hdr[43..47].try_into().unwrap()) as usize;
+                            let mut body = vec![0u8; len];
+                            if u.read_exact(&mut body).await.is_ok() {
+                                clip_rx.notify_one();
+                            }
+                        }
+                    });
+                }
+            });
+
+            while read_json_frame::<_, ControlMessage>(&mut ctrl_recv)
+                .await
+                .is_ok()
+            {}
+            uni_task.abort();
+            drop(ctrl_send);
+        });
+
+        let client_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let addr = build_endpoint_addr(&host_id.to_string(), &host_addrs, None).unwrap();
+        let conn = client_ep.connect(addr, CORE_ALPN).await.unwrap();
+        let (session, streams) = CoreClientSession::attach(
+            conn,
+            *client_ep.id().as_bytes(),
+            auth_key,
+            "Test-Mobile".into(),
+            OsKind::MacOS,
+            StreamSpec::default(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        (
+            host_ep,
+            client_ep,
+            Arc::new(session),
+            streams,
+            clipboard_received,
+            host_task,
+        )
+    }
+
+    #[test]
+    fn session_close_immediately_wakes_pending_clipboard_push() {
+        shared_runtime().block_on(async {
+            let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
+                attach_loopback_clipboard_session_without_ack().await;
+
+            let push = session.push_clipboard_text("wake on close");
+            tokio::pin!(push);
+            tokio::select! {
+                _ = clipboard_received.notified() => {}
+                res = &mut push => panic!("clipboard push completed before close: {res:?}"),
+            }
+
+            let started = Instant::now();
+            session.close(false).await;
+            let err = push
+                .await
+                .expect_err("close() must fail pending clipboard push");
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "close() took {:?} to wake clipboard waiter (expected well under 2s)",
+                started.elapsed()
+            );
+            assert!(
+                err.contains("closed"),
+                "expected stream closed error, got: {err}"
+            );
+
+            // Subsequent pushes on the closed session also fail immediately.
+            let after_err = session.push_clipboard_text("after close").await.unwrap_err();
+            assert!(
+                after_err.contains("closed") || after_err.contains("open clipboard stream"),
+                "unexpected post-close error: {after_err}"
+            );
+
+            host_task.abort();
+            client_ep.close().await;
+            host_ep.close().await;
+        });
+    }
+
+    #[test]
+    fn aborting_control_reader_task_wakes_pending_clipboard_push() {
+        shared_runtime().block_on(async {
+            let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
+                attach_loopback_clipboard_session_without_ack().await;
+
+            let push = session.push_clipboard_text("wake on reader abort");
+            tokio::pin!(push);
+            tokio::select! {
+                _ = clipboard_received.notified() => {}
+                res = &mut push => panic!("clipboard push completed before reader abort: {res:?}"),
+            }
+
+            let started = Instant::now();
+            // Abort reader tasks directly without calling CoreClientSession::close()
+            // to prove the control reader task's Drop guard wakes pending waiters.
+            if let Ok(mut tasks) = session.reader_tasks.lock() {
+                for task in tasks.drain(..) {
+                    task.abort();
+                }
+            }
+            let err = push
+                .await
+                .expect_err("aborting control reader must fail pending clipboard push");
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "reader abort took {:?} to wake clipboard waiter",
+                started.elapsed()
+            );
+            assert!(
+                err.contains("closed"),
+                "expected stream closed error, got: {err}"
+            );
+            assert!(
+                session
+                    .clipboard_acks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .closed
+            );
+
+            session.close(false).await;
+            host_task.abort();
+            client_ep.close().await;
+            host_ep.close().await;
         });
     }
 }

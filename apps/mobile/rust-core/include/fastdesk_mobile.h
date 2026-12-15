@@ -114,6 +114,15 @@ char *fastdesk_mobile_sidecar_get_clipboard(
     const char *since_sha
 );
 
+/* Send UTF-8 text to this active Core generation. Only hosts without
+ * clipboard support fall back to the provided authenticated Sidecar. */
+char *fastdesk_mobile_stream_push_clipboard_text(
+    uint64_t session_gen,
+    const char *base_url,
+    const char *trust_token,
+    const char *text
+);
+
 char *fastdesk_mobile_sidecar_push_clipboard_text(
     const char *base_url,
     const char *trust_token,

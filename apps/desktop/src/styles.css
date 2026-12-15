@@ -2438,11 +2438,17 @@ select {
 }
 
 /* Let the status area yield to display and session controls at large text sizes. */
-.stream-topbar:has(.topbar-mon-strip) .topbar-drag-fill {
+.stream-topbar:not(.fs-capsule):has(.topbar-mon-strip) .topbar-drag-fill {
   container: display-status / inline-size;
   flex: 1 1 200px;
   overflow: hidden;
   min-width: 0;
+}
+
+.stream-topbar.fs-capsule:has(.topbar-mon-strip) .topbar-drag-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .stream-topbar:has(.topbar-mon-strip) .topbar-route-trigger {

@@ -31,8 +31,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="fastdesk" android:host="join" />
-                <data android:scheme="fastdesk" android:host="relay" />
+                <!-- Match hostless FastDesk links here. MainActivity validates the full route. -->
+                <data android:scheme="fastdesk" />
             </intent-filter>
         </activity>
     </application>

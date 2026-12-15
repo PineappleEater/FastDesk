@@ -53,15 +53,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +74,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -435,6 +441,9 @@ class MoonlightInputDispatcher {
     }
 }
 
+private val nativeStreamSessions =
+    NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StreamScreen(
@@ -442,7 +451,7 @@ fun StreamScreen(
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
     onDisconnect: () -> Unit
-) {
+) = key(tunnel.session_id) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -469,6 +478,7 @@ fun StreamScreen(
 
     var showQuickMenu by remember { mutableStateOf(false) }
     var showGestureHelp by remember { mutableStateOf(false) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
     var reconnectAttempt by remember { mutableIntStateOf(0) }
     var reconnectCancelled by remember { mutableStateOf(false) }
@@ -479,8 +489,12 @@ fun StreamScreen(
     var showQuickUnlock by remember { mutableStateOf(false) }
     var quickUnlocking by remember { mutableStateOf(false) }
     var showAddMacroDialog by remember { mutableStateOf(false) }
+    val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
+        showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
+    var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
     // Edge-snapping Floating Ball state
@@ -520,6 +534,7 @@ fun StreamScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val inputDispatcher = remember { MoonlightInputDispatcher() }
+    val nativeSession = remember { nativeStreamSessions.Session() }
     val audioPlayer = remember {
         StreamAudioPlayer(
             initiallyMuted = options.localAudioMuted,
@@ -528,21 +543,6 @@ fun StreamScreen(
     }
     LaunchedEffect(audioPlayer, options.localAudioMuted) {
         audioPlayer.setMuted(options.localAudioMuted)
-    }
-    DisposableEffect(lifecycleOwner, audioPlayer) {
-        audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
-                Lifecycle.Event.ON_PAUSE,
-                Lifecycle.Event.ON_STOP -> audioPlayer.setBackgrounded(true)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
     val videoDecoder = remember {
         MediaCodecVideoDecoder(initialWidth = options.width, initialHeight = options.height)
@@ -597,6 +597,48 @@ fun StreamScreen(
         stickyAlt = StickyModState.OFF
         stickyMeta = StickyModState.OFF
         stickyShift = StickyModState.OFF
+    }
+
+    fun releaseHardwareKeys(stoppingStream: Boolean = false) {
+        if (interceptedHardwareKeys.isEmpty()) return
+        val releases = interceptedHardwareKeys.values.map { (vk, ext) ->
+            MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+        }
+        interceptedHardwareKeys.clear()
+        if (stoppingStream) {
+            inputDispatcher.sendReleaseEvents(releases)
+        } else {
+            // Enter and Backspace may still have a pending key-down behind Unicode input.
+            val (textOrdered, immediate) = releases.partition { event ->
+                event.vk.toInt() == 0x0D || event.vk.toInt() == 0x08
+            }
+            inputDispatcher.sendReleaseEvents(immediate)
+            inputDispatcher.sendTextOrderedEvents(textOrdered)
+        }
+    }
+
+    fun releaseKeyboard(stoppingStream: Boolean = false) {
+        releaseAllStickyModifiers()
+        releaseHardwareKeys(stoppingStream)
+    }
+
+    DisposableEffect(lifecycleOwner, audioPlayer) {
+        audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    audioPlayer.setBackgrounded(true)
+                    releaseKeyboard()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     fun setStickyModifierState(
@@ -669,25 +711,24 @@ fun StreamScreen(
         }
     }
 
-    DisposableEffect(inputDispatcher, videoDecoder, audioPlayer) {
+    DisposableEffect(inputDispatcher, videoDecoder, audioPlayer, nativeSession) {
         audioPlayer.start()
         onDispose {
-            releaseAllStickyModifiers()
-            if (interceptedHardwareKeys.isNotEmpty()) {
-                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
-                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
+            nativeSession.close(
+                releaseInput = {
+                    releaseKeyboard(stoppingStream = true)
+                    resetTouchOverlayState?.invoke()
+                    resetTouchOverlayState = null
+                    touchOverlayView = null
+                    audioPlayer.close()
+                    inputDispatcher.invalidate()
+                },
+                cleanup = {
+                    // Flush queued key-up events briefly before stopping the native stream.
+                    inputDispatcher.flushAndClose(timeoutMs = 150L)
+                    videoDecoder.release()
                 }
-                interceptedHardwareKeys.clear()
-                inputDispatcher.sendReleaseEvents(upEvs)
-            }
-            resetTouchOverlayState?.invoke()
-            resetTouchOverlayState = null
-            touchOverlayView = null
-            audioPlayer.close()
-            // Flush queued key-up events briefly before stopping the native stream.
-            inputDispatcher.flushAndClose(timeoutMs = 150L)
-            NativeCore.streamStop()
-            videoDecoder.release()
+            )
         }
     }
 
@@ -695,7 +736,6 @@ fun StreamScreen(
 
     // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
     LaunchedEffect(
-        tunnel.session_id,
         options.width,
         options.height,
         options.fps,
@@ -705,15 +745,10 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            streamGeneration = 0L
+            showClipboard = false
             val wasEnabled = inputDispatcher.enabled
-            releaseAllStickyModifiers()
-            if (interceptedHardwareKeys.isNotEmpty()) {
-                val upEvs = interceptedHardwareKeys.values.map { (vk, ext) ->
-                    MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
-                }
-                interceptedHardwareKeys.clear()
-                inputDispatcher.sendReleaseEvents(upEvs)
-            }
+            releaseKeyboard(stoppingStream = true)
             val touchReleases = buildList {
                 val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
                 if (dragRaw != "[]") {
@@ -746,7 +781,7 @@ fun StreamScreen(
         clearRemoteInput(flushBeforeStop = true)
         reconnectAttempt = 0
         if (reconnectCancelled) {
-            NativeCore.streamStop()
+            nativeSession.stop()
             streamStatus = StreamStatusResp(stage = "stopped", status_text = "已取消重连")
             return@LaunchedEffect
         }
@@ -812,24 +847,25 @@ fun StreamScreen(
             val request = if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
-            val launchResult = withContext(Dispatchers.IO) {
-                videoDecoder.resetSession()
-                // JNI schedules the connection on Tokio and returns immediately.
-                val startJson = NativeCore.coreStartStream(
+            val launchResult = nativeSession.start(
+                prepare = {
+                    videoDecoder.resetSession()
                     NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), request)
-                )
-                val parsed = runCatching {
-                    NativeCore.json.decodeFromString(StreamStartResp.serializer(), startJson)
-                }.getOrNull()
-                if (parsed?.ok == true && parsed.session_gen > 0L) {
-                    videoDecoder.beginSession(parsed.session_gen)
+                },
+                onStarted = { startJson ->
+                    val parsed = runCatching {
+                        NativeCore.json.decodeFromString(StreamStartResp.serializer(), startJson)
+                    }.getOrNull()
+                    if (parsed?.ok == true && parsed.session_gen > 0L) {
+                        videoDecoder.beginSession(parsed.session_gen)
+                    }
+                    parsed
                 }
-                parsed
-            }
+            )
             val sessionGen = launchResult?.session_gen ?: 0L
             if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
-                NativeCore.streamStop()
+                nativeSession.stop()
                 reconnectAttempt = 0
                 streamStatus = StreamStatusResp(
                     stage = "error",
@@ -837,6 +873,7 @@ fun StreamScreen(
                 )
                 break
             }
+            streamGeneration = sessionGen
             val decoder = launch(Dispatchers.IO) {
                 while (isActive) {
                     val packet = NativeCore.streamNextFrame(sessionGen, 50L)
@@ -863,7 +900,7 @@ fun StreamScreen(
                             retry = established && st.isCoreEngine() && failures < 3
                             if (retry) failures++
                             reconnectAttempt = if (retry) failures else 0
-                            NativeCore.streamStop()
+                            nativeSession.stop()
                             break
                         }
                         if (st.connected && st.frames_received > 0L) {
@@ -890,13 +927,7 @@ fun StreamScreen(
     }
 
     LaunchedEffect(options.touchMode) {
-        releaseAllStickyModifiers()
-        if (interceptedHardwareKeys.isNotEmpty()) {
-            inputDispatcher.sendEvents(interceptedHardwareKeys.values.map { (vk, ext) ->
-                MoonlightInputEventDto(kind = "keyboard", vk = vk.toShort(), down = false, modifiers = ext)
-            })
-            interceptedHardwareKeys.clear()
-        }
+        releaseKeyboard()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
         if (raw != "[]") {
             val evs = runCatching {
@@ -967,15 +998,19 @@ fun StreamScreen(
     }
 
     // Keep hardware keyboard focus active on canvas whenever no modal/terminal/IME is open
-    LaunchedEffect(
-        systemKeyboardActive,
-        showTerminal,
-        showControlCenter,
-        showFiles,
-        showClipboard,
-        showQuickUnlock,
-        showAddMacroDialog
-    ) {
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) releaseKeyboard()
+    }
+    LaunchedEffect(systemKeyboardActive, showInputModal) {
+        if (showInputModal) {
+            releaseKeyboard()
+            systemKeyboardActive = false
+            kbdFieldValue = TextFieldValue(" ", TextRange(1))
+            showFnRow = false
+            showMacroRow = false
+            softwareKeyboard?.hide()
+            return@LaunchedEffect
+        }
         if (systemKeyboardActive) {
             showQuickMenu = false
             runCatching { kbdFocusRequester.requestFocus() }
@@ -991,9 +1026,7 @@ fun StreamScreen(
             showMacroRow = false
             releaseAllStickyModifiers()
             softwareKeyboard?.hide()
-            if (!showTerminal && !showControlCenter && !showFiles && !showClipboard && !showQuickUnlock && !showAddMacroDialog) {
-                runCatching { canvasFocusRequester.requestFocus() }
-            }
+            runCatching { canvasFocusRequester.requestFocus() }
         }
     }
 
@@ -1195,15 +1228,8 @@ fun StreamScreen(
     val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
     val isCoreEngine = streamStatus?.isCoreEngine() ?: true
     val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
-    val liveLinkBadge = remember(liveLinkMode, streamStatus?.rtt_ms, tunnel.rtt_ms) {
-        val rtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
-        when (liveLinkMode) {
-            "lan" -> if (rtt != null) "局域网直连 ${rtt}ms" else "局域网直连"
-            "campus" -> if (rtt != null) "校园网直连 ${rtt}ms" else "校园网直连"
-            "relay" -> if (rtt != null) "加密中继 ${rtt}ms" else "加密中继"
-            else -> if (rtt != null) "P2P 直连 ${rtt}ms" else "P2P 直连"
-        }
-    }
+    val liveRtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
+    val liveLinkBadge = mobileRouteLabel(liveLinkMode, liveRtt)
     val linkDotColor = when (liveLinkMode) {
         "lan", "campus" -> Color(0xFF22C55E)
         "relay" -> Color(0xFFF59E0B)
@@ -1282,6 +1308,26 @@ fun StreamScreen(
         } else Modifier)
         .clipToBounds()
 
+    if (confirmDisconnect) {
+        AlertDialog(
+            onDismissRequest = { confirmDisconnect = false },
+            title = { Text(stringResource(R.string.mobile_shortcuts_disconnect_title, peer.hostname)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDisconnect = false
+                    onDisconnect()
+                }) {
+                    Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnect = false }) {
+                    Text(stringResource(R.string.mobile_action_cancel))
+                }
+            }
+        )
+    }
+
     if (showGestureHelp) {
         AlertDialog(
             onDismissRequest = { showGestureHelp = false },
@@ -1298,12 +1344,10 @@ fun StreamScreen(
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
+            .onFocusChanged { if (!it.hasFocus) releaseKeyboard() }
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (!inputDispatcher.enabled) return@onPreviewKeyEvent false
-                if (showTerminal || showControlCenter || showFiles || showClipboard || showQuickUnlock || showAddMacroDialog) {
-                    return@onPreviewKeyEvent false
-                }
                 val native = keyEvent.nativeKeyEvent
                 val action = native.action
                 if (action != AndroidKeyEvent.ACTION_DOWN && action != AndroidKeyEvent.ACTION_UP) {
@@ -1361,6 +1405,8 @@ fun StreamScreen(
                     }
                     return@onPreviewKeyEvent false
                 }
+
+                if (showInputModal || !windowFocused) return@onPreviewKeyEvent false
 
                 val mapped = mapAndroidKeyCodeToVk(
                     keyCode = keyCode,
@@ -2059,8 +2105,13 @@ fun StreamScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(onClick = onDisconnect, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "断开", tint = Color.White, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = { confirmDisconnect = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.mobile_shortcuts_disconnect),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -2451,7 +2502,7 @@ fun StreamScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.KeyboardHide,
-                                    contentDescription = "收起键盘",
+                                    contentDescription = stringResource(R.string.mobile_shortcuts_hide_keyboard),
                                     tint = Color.White.copy(alpha = 0.90f),
                                     modifier = Modifier.size(19.dp)
                                 )
@@ -2465,16 +2516,14 @@ fun StreamScreen(
         // UU-style Draggable Edge-Snapping Floating Ball & Expandable Frosted Quick-Action Bar
         if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
             // Insets have already been consumed by the stream root.
-            val statusTopPx = 0f
-            val navBottomPx = 0f
-            val ballSizeDp = 46.dp
+            val ballSizeDp = 48.dp
             val ballSizePx = with(density) { ballSizeDp.toPx() }
             val edgeMarginDp = 10.dp
             val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
             val minX = edgeMarginPx
             val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
-            val minY = statusTopPx + with(density) { 12.dp.toPx() }
-            val maxY = (rootSizePx.height - navBottomPx - ballSizePx - with(density) { 12.dp.toPx() }).coerceAtLeast(minY)
+            val minY = with(density) { 12.dp.toPx() }
+            val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
             val snappedX = if (ballSnappedRight) maxX else minX
             val snappedY = (minY + (maxY - minY) * ballYFraction).coerceIn(minY, maxY)
 
@@ -2486,28 +2535,32 @@ fun StreamScreen(
             val latestMinY by rememberUpdatedState(minY)
             val latestMaxY by rememberUpdatedState(maxY)
 
+            val animateMotion = android.animation.ValueAnimator.areAnimatorsEnabled()
+            val ballPositionAnimation = if (isDraggingBall || !animateMotion) snap<Float>() else spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
             val animBallX by animateFloatAsState(
                 targetValue = if (isDraggingBall) dragBallX else snappedX,
-                animationSpec = if (isDraggingBall) snap() else spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
+                animationSpec = ballPositionAnimation,
                 label = "floatingBallX"
             )
             val animBallY by animateFloatAsState(
                 targetValue = if (isDraggingBall) dragBallY else snappedY,
-                animationSpec = if (isDraggingBall) snap() else spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
+                animationSpec = ballPositionAnimation,
                 label = "floatingBallY"
             )
             val ballAlpha by animateFloatAsState(
-                targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.48f else 0.96f,
-                animationSpec = tween(durationMillis = 320),
+                targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.76f else 0.96f,
+                animationSpec = if (animateMotion) tween(durationMillis = 320) else snap(),
                 label = "floatingBallAlpha"
             )
 
+            val ballX = animBallX.coerceIn(minX, maxX)
+            val ballY = animBallY.coerceIn(minY, maxY)
+            val shortcutLabel = stringResource(
+                if (showQuickMenu) R.string.mobile_shortcuts_close else R.string.mobile_shortcuts_open
+            )
             // Full-screen gesture-swallowing scrim: tap, press+drag, or long-press outside
             // collapses the quick-action bar with zero input leaking to the remote canvas.
             if (showQuickMenu) {
@@ -2529,68 +2582,69 @@ fun StreamScreen(
                         }
                 )
 
-                val barHeightPx = with(density) { 58.dp.toPx() }
-                val barMaxY = (rootSizePx.height - navBottomPx - barHeightPx - with(density) { 10.dp.toPx() }).coerceAtLeast(minY)
-                val barY = (animBallY + (ballSizePx - barHeightPx) * 0.5f).coerceIn(minY, barMaxY)
-                val sideClearanceDp = edgeMarginDp + ballSizeDp + 8.dp
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .offset { IntOffset(0, barY.roundToInt()) }
-                        .padding(
-                            start = if (ballSnappedRight) 10.dp else sideClearanceDp,
-                            end = if (ballSnappedRight) sideClearanceDp else 10.dp
-                        ),
-                    contentAlignment = if (ballSnappedRight) Alignment.CenterEnd else Alignment.CenterStart
+                val isPointerMode = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
+                val keyboardLabel = stringResource(R.string.mobile_shortcuts_keyboard)
+                val pointerModeLabel = stringResource(R.string.mobile_shortcuts_pointer_mode)
+                val touchModeLabel = stringResource(R.string.mobile_shortcuts_touch_mode)
+                val modeLabel = stringResource(
+                    if (isPointerMode) R.string.mobile_shortcuts_pointer else R.string.mobile_shortcuts_touch
+                )
+                val moreLabel = stringResource(R.string.mobile_shortcuts_more)
+                StreamQuickBar(
+                    labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
+                    ballTop = ballY.roundToInt(),
+                    ballSize = ballSizePx.roundToInt(),
+                    ballOnRight = ballSnappedRight,
+                    route = liveLinkBadge
                 ) {
-                    Surface(
-                        color = Color(0xDC151821),
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-                        shadowElevation = 8.dp
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            QuickBarActionItem(
-                                icon = Icons.Outlined.Keyboard,
-                                label = "键盘",
-                                onClick = {
-                                    showQuickMenu = false
-                                    systemKeyboardActive = true
-                                    ballInteractionNonce++
-                                }
+                    QuickBarActionItem(
+                        icon = Icons.Outlined.Keyboard,
+                        label = keyboardLabel,
+                        onClick = { latestToggleSystemKeyboard() }
+                    )
+                    QuickBarActionItem(
+                        icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
+                        label = modeLabel,
+                        active = isPointerMode,
+                        spokenState = if (isPointerMode) pointerModeLabel else touchModeLabel,
+                        onClick = {
+                            val nextMode = if (isPointerMode) {
+                                TouchControlMode.DIRECT_TOUCH
+                            } else {
+                                TouchControlMode.TRACKPAD_RELATIVE
+                            }
+                            options = options.copy(
+                                touchMode = nextMode,
+                                dragLock = nextMode == TouchControlMode.TRACKPAD_RELATIVE && options.dragLock
                             )
-                            val isPointerMode = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
-                            QuickBarActionItem(
-                                icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
-                                label = if (isPointerMode) "指针" else "触控",
-                                active = isPointerMode,
-                                onClick = {
-                                    val nextMode = if (isPointerMode) {
-                                        TouchControlMode.DIRECT_TOUCH
-                                    } else {
-                                        TouchControlMode.TRACKPAD_RELATIVE
-                                    }
-                                    options = options.copy(
-                                        touchMode = nextMode,
-                                        dragLock = if (nextMode == TouchControlMode.DIRECT_TOUCH) false else options.dragLock
-                                    )
-                                    toastMsg = if (nextMode == TouchControlMode.TRACKPAD_RELATIVE) "已切换为指针模式" else "已切换为触控模式"
-                                    ballInteractionNonce++
-                                }
-                            )
+                            toastMsg = if (isPointerMode) touchModeLabel else pointerModeLabel
+                            ballInteractionNonce++
+                        }
+                    )
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        QuickBarActionItem(
+                            icon = Icons.Outlined.MoreHoriz,
+                            label = moreLabel,
+                            onClick = { moreOpen = true }
+                        )
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            fun dismiss() {
+                                moreOpen = false
+                                showQuickMenu = false
+                            }
                             if (isPointerMode) {
-                                QuickBarActionItem(
-                                    icon = Icons.Outlined.DragIndicator,
-                                    label = "拖拽",
-                                    active = options.dragLock,
+                                val dragEnabledToast = stringResource(R.string.mobile_shortcuts_drag_enabled)
+                                val dragDisabledToast = stringResource(R.string.mobile_shortcuts_drag_disabled)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(stringResource(
+                                            if (options.dragLock) R.string.mobile_shortcuts_drag_disable
+                                            else R.string.mobile_shortcuts_drag_enable
+                                        ))
+                                    },
                                     onClick = {
+                                        dismiss()
                                         val next = !options.dragLock
                                         options = options.copy(dragLock = next)
                                         val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
@@ -2598,53 +2652,78 @@ fun StreamScreen(
                                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
                                         }.getOrDefault(emptyList())
                                         inputDispatcher.sendEvents(evs)
+                                        toastMsg = if (next) dragEnabledToast else dragDisabledToast
                                         ballInteractionNonce++
                                     }
                                 )
+                                HorizontalDivider()
                             }
-                            var moreOpen by remember { mutableStateOf(false) }
-                            Box {
-                                QuickBarActionItem(
-                                    icon = Icons.Outlined.MoreHoriz,
-                                    label = "更多",
-                                    onClick = { moreOpen = true }
-                                )
-                                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                                    fun dismiss() {
-                                        moreOpen = false
-                                        showQuickMenu = false
-                                    }
-                                    DropdownMenuItem(text = { Text("终端") }, onClick = { dismiss(); showTerminal = true })
-                                    DropdownMenuItem(text = { Text("文件") }, onClick = { dismiss(); showFiles = true })
-                                    DropdownMenuItem(text = { Text("剪贴板") }, onClick = { dismiss(); showClipboard = true })
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text(if (options.privacyScreen) "关闭防窥" else "开启防窥") },
-                                        onClick = { dismiss(); togglePrivacyScreen() }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(if (options.showTopHud) "隐藏顶栏" else "显示顶栏") },
-                                        onClick = { dismiss(); options = options.copy(showTopHud = !options.showTopHud) }
-                                    )
-                                    DropdownMenuItem(text = { Text("控制中心") }, onClick = { dismiss(); showControlCenter = true })
-                                    DropdownMenuItem(text = { Text("手势指南") }, onClick = { dismiss(); showGestureHelp = true })
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("断开连接", color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
-                                        onClick = { dismiss(); onDisconnect() }
-                                    )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_action_terminal)) },
+                                onClick = {
+                                    dismiss()
+                                    showTerminal = true
                                 }
-                            }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_action_files)) },
+                                onClick = {
+                                    dismiss()
+                                    showFiles = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_action_clipboard)) },
+                                onClick = {
+                                    dismiss()
+                                    showClipboard = true
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(
+                                        if (options.privacyScreen) R.string.mobile_shortcuts_privacy_disable
+                                        else R.string.mobile_shortcuts_privacy_enable
+                                    ))
+                                },
+                                onClick = { dismiss(); togglePrivacyScreen() }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(if (options.showTopHud) R.string.mobile_shortcuts_hud_hide else R.string.mobile_shortcuts_hud_show))
+                                },
+                                onClick = { dismiss(); options = options.copy(showTopHud = !options.showTopHud) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_shortcuts_control_center)) },
+                                onClick = {
+                                    dismiss()
+                                    showControlCenter = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
+                                onClick = {
+                                    dismiss()
+                                    showGestureHelp = true
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = { dismiss(); confirmDisconnect = true }
+                            )
                         }
                     }
                 }
             }
 
-            // 46dp frosted dark-glass floating ball with live link status dot
+            // Floating shortcuts with a live link status dot.
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(animBallX.roundToInt(), animBallY.roundToInt()) }
+                    .offset { IntOffset(ballX.roundToInt(), ballY.roundToInt()) }
                     .size(ballSizeDp)
                     .alpha(ballAlpha)
                     .pointerInput(Unit) {
@@ -2689,7 +2768,11 @@ fun StreamScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
-                        .clickable {
+                        .semantics {
+                            contentDescription = shortcutLabel
+                            stateDescription = liveLinkBadge
+                        }
+                        .clickable(role = Role.Button) {
                             if (!isDraggingBall && System.currentTimeMillis() - lastDragEndMs > 180L) {
                                 showQuickMenu = !showQuickMenu
                                 ballInteractionNonce++
@@ -2699,7 +2782,7 @@ fun StreamScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Apps,
-                            contentDescription = "快捷浮球",
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(21.dp)
                         )
@@ -2761,7 +2844,7 @@ fun StreamScreen(
                     else -> sendShortcut(name, name.uppercase())
                 }
             },
-            onDisconnect = onDisconnect,
+            onDisconnect = { confirmDisconnect = true },
             onDismiss = { showControlCenter = false }
         )
     }
@@ -2780,6 +2863,8 @@ fun StreamScreen(
             hostName = peer.hostname,
             baseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
+            coreGeneration = if (isCoreEngine) streamGeneration else null,
+            sessionReady = streamGeneration > 0L && streamStatus?.connected == true,
             onDismiss = { showClipboard = false }
         )
     }
@@ -3114,45 +3199,5 @@ private fun StickyModifierKeyButton(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun QuickBarActionItem(
-    icon: ImageVector,
-    label: String,
-    active: Boolean = false,
-    iconTint: Color? = null,
-    onClick: () -> Unit
-) {
-    val bg = if (active) Color(0xFF2563EB).copy(alpha = 0.34f) else Color.Transparent
-    val tint = when {
-        iconTint != null -> iconTint
-        active -> Color(0xFF93C5FD)
-        else -> Color.White
-    }
-    Column(
-        modifier = Modifier
-            .widthIn(min = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(
-            text = label,
-            color = if (active) Color.White else Color.White.copy(alpha = 0.88f),
-            fontSize = 10.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1
-        )
     }
 }

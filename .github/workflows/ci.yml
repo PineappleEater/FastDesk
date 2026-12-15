@@ -29,6 +29,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Compile the macOS display probe without changing the display layout
+        run: bash probes/probe2-mac-displays/run.sh --build-only
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -182,7 +184,11 @@ jobs:
           cd apps/mobile/rust-core
           cargo ndk -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
           cd ../android
-          gradle assembleDebug
+          gradle testDebugUnitTest assembleDebug assembleRelease
+      - name: Test release signing with a disposable key
+        run: |
+          bash scripts/test-android-signing.sh "$RUNNER_TEMP" \
+            apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Verify packaged Rust libraries
         working-directory: apps/mobile/android
         run: |
