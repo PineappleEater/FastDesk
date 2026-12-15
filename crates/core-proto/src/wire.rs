@@ -1492,3 +1492,6 @@ mod tests {
         assert_eq!(poll_ev.nacks[0].missing_shards, vec![10, 11]);
     }
 }
+
+#[cfg(test)]
+mod weak_network;
