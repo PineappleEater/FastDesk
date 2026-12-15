@@ -16,6 +16,9 @@ pub struct AbrDecision {
     pub changed: bool,
 }
 
+const BURST_FEC_GROUP_SIZE: u8 = 3;
+const BURST_FEC_HOLD_TICKS: u8 = 8;
+
 pub struct AdaptiveBitrateController {
     min_kbps: u32,
     max_direct_kbps: u32,
@@ -29,6 +32,8 @@ pub struct AdaptiveBitrateController {
     consec_congested: u32,
     consec_queue_backed_up: u32,
     ticks_since_bitrate_change: u32,
+    after_network_backoff: bool,
+    burst_fec_ticks: u8,
 }
 
 impl AdaptiveBitrateController {
@@ -67,6 +72,8 @@ impl AdaptiveBitrateController {
             consec_congested: 0,
             consec_queue_backed_up: 0,
             ticks_since_bitrate_change: 4,
+            after_network_backoff: false,
+            burst_fec_ticks: 0,
         }
     }
 
@@ -84,6 +91,15 @@ impl AdaptiveBitrateController {
     }
 
     pub fn on_sample(&mut self, sample: NetworkSample) -> AbrDecision {
+        self.on_sample_with_nack_recoveries(sample, 0)
+    }
+
+    /// Observe frames with a previously NACKed shard since the preceding sample.
+    pub fn on_sample_with_nack_recoveries(
+        &mut self,
+        sample: NetworkSample,
+        nack_recovered_frames: u64,
+    ) -> AbrDecision {
         let prev_kbps = self.current_kbps;
         let prev_fec = self.fec_group_size;
 
@@ -102,6 +118,8 @@ impl AdaptiveBitrateController {
             self.consec_congested = 0;
             self.reset_client_queue_streak();
             self.ticks_since_bitrate_change = 0;
+            self.after_network_backoff = false;
+            self.burst_fec_ticks = 0;
             if self.was_relay && !sample.is_relay {
                 // Relay -> Direct promotion: jump immediately to 65% of Direct cap
                 self.current_kbps = self.current_kbps.max((cap * 65) / 100).min(cap);
@@ -141,9 +159,13 @@ impl AdaptiveBitrateController {
 
         self.ticks_since_bitrate_change = self.ticks_since_bitrate_change.saturating_add(1);
 
-        let severe_loss = sample.loss_ppm >= 20_000; // >= 2.0%
-        let moderate_loss = sample.loss_ppm >= 5_000; // >= 0.5%
-        let rtt_bloat = (ema as u32) > base_rtt.saturating_mul(2).saturating_add(30);
+        let severe_loss = sample.loss_ppm >= 20_000;
+        let moderate_loss = sample.loss_ppm >= 5_000;
+        // A fixed doubling test misses a full shallow datagram queue on higher-RTT paths.
+        let rtt_headroom_ms = (base_rtt / 3).max(12);
+        let rtt_growth_ms = cur_rtt.saturating_sub(base_rtt);
+        let rtt_bloat = rtt_growth_ms > rtt_headroom_ms
+            && ema > f64::from(base_rtt.saturating_add(rtt_headroom_ms));
         let queue_backed_up = sample.client_queue_frames.is_some_and(|depth| depth >= 4);
         if queue_backed_up {
             self.consec_queue_backed_up = self.consec_queue_backed_up.saturating_add(1);
@@ -158,6 +180,7 @@ impl AdaptiveBitrateController {
             self.current_kbps = ((self.current_kbps as u64 * 75) / 100)
                 .clamp(self.min_kbps as u64, cap as u64) as u32;
             if severe_loss {
+                self.after_network_backoff = true;
                 self.consec_congested = self.consec_congested.saturating_add(1);
                 self.fec_group_size = 4;
             } else {
@@ -170,8 +193,15 @@ impl AdaptiveBitrateController {
             // Ignore isolated 1-tick Wi-Fi RTT blips: require 2 consecutive ticks before cutting bitrate
             // so NVENC doesn't repeatedly flush its async pipeline on campus Wi-Fi jitter!
             if self.consec_congested >= 2 && self.ticks_since_bitrate_change >= 3 {
-                self.current_kbps = ((self.current_kbps as u64 * 86) / 100)
-                    .clamp(self.min_kbps as u64, cap as u64) as u32;
+                let retained_pct = if rtt_bloat && rtt_growth_ms >= (base_rtt / 2).max(20) {
+                    75
+                } else {
+                    86
+                };
+                self.current_kbps = ((self.current_kbps as u64 * retained_pct) / 100)
+                    .clamp(self.min_kbps as u64, cap as u64)
+                    as u32;
+                self.after_network_backoff = true;
                 self.fec_group_size = 4;
                 self.ticks_since_bitrate_change = 0;
             }
@@ -182,16 +212,23 @@ impl AdaptiveBitrateController {
         } else {
             self.consec_congested = 0;
             self.clean_ticks = self.clean_ticks.saturating_add(1);
-            // Ramp up smoothly with >=6s cooldown and >=15% deadband (prevents encoder flush spikes!)
-            if self.current_kbps < cap && self.ticks_since_bitrate_change >= 6 && self.clean_ticks >= 3 {
-                let candidate = if cap.saturating_sub(self.current_kbps) <= (cap / 6) {
+            // Limit the cadence of encoder changes and step up after several clean samples.
+            if self.current_kbps < cap
+                && self.ticks_since_bitrate_change >= 6
+                && self.clean_ticks >= 3
+            {
+                let candidate = if self.after_network_backoff {
+                    // Limit the next probe to a fraction of the cap after a network cut.
+                    let step = (self.current_kbps / 4).clamp(cap / 16, cap / 8);
+                    (self.current_kbps + step).min(cap)
+                } else if cap.saturating_sub(self.current_kbps) <= (cap / 6) {
                     cap
                 } else {
                     (self.current_kbps + ((cap - self.current_kbps) / 2).max(8_000)).min(cap)
                 };
                 let delta_pct = ((candidate.saturating_sub(self.current_kbps) as u64) * 100)
                     / (self.current_kbps.max(1) as u64);
-                if candidate == cap || delta_pct >= 15 {
+                if self.after_network_backoff || candidate == cap || delta_pct >= 15 {
                     self.current_kbps = candidate;
                     self.ticks_since_bitrate_change = 0;
                 }
@@ -203,6 +240,23 @@ impl AdaptiveBitrateController {
             } else {
                 self.fec_group_size = 4;
             }
+        }
+
+        // NACK recoveries expose bursts that frame-loss feedback can hide. Add parity
+        // on a stable direct path and avoid increasing wire load during queueing.
+        if sample.is_relay || severe_loss || rtt_growth_ms > rtt_headroom_ms || queue_backed_up {
+            self.burst_fec_ticks = 0;
+        } else if nack_recovered_frames >= 3
+            || (nack_recovered_frames > 0 && self.burst_fec_ticks > 0)
+        {
+            self.burst_fec_ticks = BURST_FEC_HOLD_TICKS;
+        } else {
+            self.burst_fec_ticks = self.burst_fec_ticks.saturating_sub(1);
+        }
+        if self.burst_fec_ticks > 0 {
+            self.fec_group_size = BURST_FEC_GROUP_SIZE;
+        } else if self.fec_group_size == BURST_FEC_GROUP_SIZE {
+            self.fec_group_size = 4;
         }
 
         AbrDecision {
@@ -241,7 +295,10 @@ mod tests {
             is_relay: false,
             client_queue_frames: Some(0),
         });
-        assert!(!blip.changed, "single RTT blip should not thrash NVENC bitrate");
+        assert!(
+            !blip.changed,
+            "single RTT blip should not thrash NVENC bitrate"
+        );
 
         // After cooldown (>=6 ticks), ramps cleanly up toward 80 Mbps cap
         let mut last = blip;
@@ -292,5 +349,83 @@ mod tests {
             assert!(!abr.on_sample(sample(Some(0))).changed);
         }
         assert!(abr.on_sample(sample(Some(0))).target_bitrate_kbps > 22_500);
+    }
+
+    #[test]
+    fn sustained_queue_delay_backs_off_relay_before_rtt_doubles() {
+        let mut abr = AdaptiveBitrateController::new(0, false, true);
+        let sample = |rtt_ms| NetworkSample {
+            rtt_ms,
+            loss_ppm: 0,
+            is_relay: true,
+            client_queue_frames: None,
+        };
+
+        assert!(!abr.on_sample(sample(60)).changed);
+        assert!(!abr.on_sample(sample(110)).changed);
+        assert!(!abr.on_sample(sample(60)).changed);
+        assert!(!abr.on_sample(sample(110)).changed);
+        let backoff = abr.on_sample(sample(110));
+        assert_eq!(backoff.target_bitrate_kbps, 12_000);
+        assert_eq!(backoff.fec_group_size, 4);
+        for _ in 0..5 {
+            assert!(!abr.on_sample(sample(60)).changed);
+        }
+        assert_eq!(abr.on_sample(sample(60)).target_bitrate_kbps, 14_000);
+    }
+
+    #[test]
+    fn direct_burst_fec_expires_and_respects_congestion_and_relay() {
+        let mut abr = AdaptiveBitrateController::new(40_000, false, false);
+        let direct = NetworkSample {
+            rtt_ms: 24,
+            loss_ppm: 0,
+            is_relay: false,
+            client_queue_frames: Some(0),
+        };
+
+        assert!(!abr.on_sample_with_nack_recoveries(direct, 2).changed);
+        let boosted = abr.on_sample_with_nack_recoveries(direct, 3);
+        assert_eq!(boosted.target_bitrate_kbps, 40_000);
+        assert_eq!(boosted.fec_group_size, 3);
+        for _ in 0..BURST_FEC_HOLD_TICKS - 1 {
+            assert!(!abr.on_sample(direct).changed);
+        }
+        assert_eq!(abr.on_sample(direct).fec_group_size, 4);
+
+        assert_eq!(
+            abr.on_sample_with_nack_recoveries(direct, 3).fec_group_size,
+            3
+        );
+        let backed_up = NetworkSample {
+            client_queue_frames: Some(4),
+            ..direct
+        };
+        let queue_sample = abr.on_sample_with_nack_recoveries(backed_up, 10);
+        assert_eq!(queue_sample.target_bitrate_kbps, 40_000);
+        assert_eq!(queue_sample.fec_group_size, 4);
+
+        let inflated_rtt = NetworkSample {
+            rtt_ms: 50,
+            ..direct
+        };
+        assert_eq!(
+            abr.on_sample_with_nack_recoveries(inflated_rtt, 10)
+                .fec_group_size,
+            4
+        );
+
+        let relay = NetworkSample {
+            is_relay: true,
+            ..direct
+        };
+        assert_eq!(
+            abr.on_sample_with_nack_recoveries(relay, 10).fec_group_size,
+            4
+        );
+        assert_eq!(
+            abr.on_sample_with_nack_recoveries(relay, 10).fec_group_size,
+            4
+        );
     }
 }

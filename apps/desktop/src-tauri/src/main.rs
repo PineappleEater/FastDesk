@@ -7787,6 +7787,7 @@ async fn open_stream_window(
                                                 neg_chroma444,
                                                 init_is_relay,
                                             );
+                                        let mut last_abr_nack_recovered = Some(cli_c.smoothness_stats().0);
                                         // Fast one-shot auto-unlock: triggers immediately on the first
                                         // LockScreen state (arrives in ~6ms from Ping #1), with a 220ms
                                         // fallback if initial state is Reattaching; never retries in a loop!
@@ -7834,6 +7835,7 @@ async fn open_stream_window(
                                                         break;
                                                     }
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
+                                                        last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
                                                         continue;
                                                     }
@@ -7855,6 +7857,7 @@ async fn open_stream_window(
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
+                                                        last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
                                                         let st = app_c.state::<AppState>();
                                                         match reconnect_active_core_session(&app_c, &st, core_session_id).await {
@@ -8039,15 +8042,21 @@ async fn open_stream_window(
                                                         }
                                                     }
                                                     if auto_br {
-                                                        let dec = abr.on_sample(
+                                                        let nack_recovered = cli_c.smoothness_stats().0;
+                                                        let interval_nack_recovered = last_abr_nack_recovered
+                                                            .replace(nack_recovered)
+                                                            .map_or(0, |last| nack_recovered.saturating_sub(last));
+                                                        let previous_bitrate = abr.current_bitrate_kbps();
+                                                        let dec = abr.on_sample_with_nack_recoveries(
                                                             fastdesk_core_proto::abr::NetworkSample {
                                                                 rtt_ms: rtt,
                                                                 loss_ppm: real_loss_ppm,
                                                                 is_relay: path.is_relay,
                                                                 client_queue_frames: active_core_c.decode_queue_frames(),
                                                             },
+                                                            interval_nack_recovered,
                                                         );
-                                                        if dec.changed {
+                                                        if dec.target_bitrate_kbps != previous_bitrate {
                                                             let _ = cli_c
                                                                 .send_control(
                                                                     fastdesk_core_proto::control::ControlMessage::SetBitrate {
@@ -8055,6 +8064,13 @@ async fn open_stream_window(
                                                                     },
                                                                 )
                                                                 .await;
+                                                            if let Ok(slot) = st.stream.lock() {
+                                                                if let Some(h) = slot.as_ref() {
+                                                                    h.set_target_bitrate_kbps(dec.target_bitrate_kbps);
+                                                                }
+                                                            }
+                                                        }
+                                                        if dec.changed {
                                                             if !active_core_c.fec_pinned.load(Ordering::Relaxed) {
                                                                 let _ = cli_c
                                                                     .send_control(
@@ -8063,11 +8079,6 @@ async fn open_stream_window(
                                                                         },
                                                                     )
                                                                     .await;
-                                                            }
-                                                            if let Ok(slot) = st.stream.lock() {
-                                                                if let Some(h) = slot.as_ref() {
-                                                                    h.set_target_bitrate_kbps(dec.target_bitrate_kbps);
-                                                                }
                                                             }
                                                         }
                                                     }
