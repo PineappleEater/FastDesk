@@ -18,6 +18,7 @@
 - (void)setVendorID:(unsigned int)value;
 - (void)setProductID:(unsigned int)value;
 - (void)setSerialNum:(unsigned int)value;
+- (void)setSerialNumber:(unsigned int)value;
 - (void)setMaxPixelsWide:(unsigned int)value;
 - (void)setMaxPixelsHigh:(unsigned int)value;
 - (void)setSizeInMillimeters:(CGSize)value;
@@ -105,6 +106,11 @@ static const Display *findDisplay(const Snapshot *snapshot, CGDirectDisplayID id
     return NULL;
 }
 
+static bool isReady(const Display *display) {
+    return display && display->active && !display->inMirrorSet &&
+        display->width == probeWidth && display->height == probeHeight;
+}
+
 // Ignore only the virtual display owned by this process. Compare every preexisting output.
 static bool layoutMatches(const Snapshot *baseline, const Snapshot *now, CGDirectDisplayID ignore) {
     if (baseline->main != now->main ||
@@ -172,12 +178,12 @@ static bool inspectVirtualAPI(VirtualClasses *classes) {
     const bool displayReady = HAS_METHODS(classes->display, displayMethods);
 #undef HAS_METHODS
     const bool ready = descriptorReady && settingsReady && modeReady && displayReady;
-    printf("virtual_api=%s creation=not_tested\n", ready ? "methods_present" : "unavailable");
+    printf("virtual_api=%s\n", ready ? "methods_present" : "unavailable");
     return ready;
 }
 
 static void handleStop(int signum) {
-    stopSignal = signum;
+    if (!stopSignal) stopSignal = signum;
 }
 
 static bool observeAttachment(
@@ -190,9 +196,7 @@ static bool observeAttachment(
                 printSnapshot("unexpected_during_attach", attached);
                 return false;
             }
-            const Display *d = findDisplay(attached, target);
-            if (d && d->active && !d->inMirrorSet &&
-                d->width == probeWidth && d->height == probeHeight) {
+            if (isReady(findDisplay(attached, target))) {
                 return true;
             }
         }
@@ -205,13 +209,21 @@ static bool observeRestoration(const Snapshot *baseline, CGDirectDisplayID targe
     const NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 8;
     Snapshot restored = {0};
     bool sampled = false;
+    unsigned stableSamples = 0;
     while (NSProcessInfo.processInfo.systemUptime < deadline) {
-        if (readSnapshot(&restored)) {
+        Snapshot now;
+        if (readSnapshot(&now)) {
+            restored = now;
             sampled = true;
-            if (!findDisplay(&restored, target) && layoutMatches(baseline, &restored, 0)) {
-                printSnapshot("restored", &restored);
+            // Give WindowServer time to finish publishing the topology after release.
+            const bool matches = !findDisplay(&now, target) && layoutMatches(baseline, &now, 0);
+            stableSamples = matches ? stableSamples + 1 : 0;
+            if (stableSamples == 4) {
+                printSnapshot("restored", &now);
                 return true;
             }
+        } else {
+            stableSamples = 0;
         }
         [NSThread sleepForTimeInterval:0.1];
     }
@@ -251,8 +263,12 @@ static int exerciseVirtualDisplay(
             [descriptor setName:@"FastDesk Display Probe"];
             [descriptor setVendorID:0x4654];
             [descriptor setProductID:0x5052];
-            // A fresh serial avoids reusing a previous run's saved arrangement.
-            [descriptor setSerialNum:arc4random_uniform(UINT32_MAX - 1) + 1];
+            // Give each run a new identity to avoid a saved display arrangement.
+            const unsigned int serial = arc4random_uniform(UINT32_MAX - 1) + 1;
+            [descriptor setSerialNum:serial];
+            if (class_getInstanceMethod(classes->descriptor, @selector(setSerialNumber:))) {
+                [descriptor setSerialNumber:serial];
+            }
             [descriptor setMaxPixelsWide:probeWidth];
             [descriptor setMaxPixelsHigh:probeHeight];
             [descriptor setSizeInMillimeters:CGSizeMake(320, 180)];
@@ -268,7 +284,7 @@ static int exerciseVirtualDisplay(
             target = [display displayID];
             Snapshot attached;
             if (!display || target == kCGNullDirectDisplay || findDisplay(baseline, target) ||
-                ![display applySettings:settings]) {
+                stopSignal || ![display applySettings:settings]) {
                 fputs("virtual_result=creation_or_settings_rejected\n", stderr);
             } else if (!observeAttachment(baseline, target, &attached)) {
                 fputs("virtual_result=attachment_not_verified\n", stderr);
@@ -280,14 +296,20 @@ static int exerciseVirtualDisplay(
                 passed = true;
                 while (!stopSignal && NSProcessInfo.processInfo.systemUptime < deadline) {
                     Snapshot now;
-                    if (!readSnapshot(&now) || !layoutMatches(baseline, &now, target)) {
+                    if (!readSnapshot(&now)) {
+                        fputs("virtual_result=snapshot_unavailable_during_hold\n", stderr);
+                        passed = false;
+                        break;
+                    }
+                    if (!layoutMatches(baseline, &now, target)) {
+                        printSnapshot("unexpected_during_hold", &now);
                         fputs("virtual_result=layout_changed_during_hold\n", stderr);
                         passed = false;
                         break;
                     }
-                    const Display *d = findDisplay(&now, target);
-                    if (!d || !d->active || d->inMirrorSet) {
-                        fputs("virtual_result=disconnected_during_hold\n", stderr);
+                    if (!isReady(findDisplay(&now, target))) {
+                        printSnapshot("target_changed_during_hold", &now);
+                        fputs("virtual_result=target_changed_during_hold\n", stderr);
                         passed = false;
                         break;
                     }
@@ -323,10 +345,12 @@ int main(int argc, const char *argv[]) {
         }
 
         printf("macos=%s\n", NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String);
-        puts("physical_privacy=not_exercised scope=read_only");
+        puts("physical_privacy=not_exercised");
         if (@available(macOS 10.15, *)) {
             printf("screen_capture_preflight=%s\n",
                    CGPreflightScreenCaptureAccess() ? "granted" : "not_granted");
+        } else {
+            puts("screen_capture_preflight=unavailable");
         }
         Snapshot baseline;
         if (!readSnapshot(&baseline)) {
@@ -336,7 +360,14 @@ int main(int argc, const char *argv[]) {
         printSnapshot("baseline", &baseline);
         VirtualClasses classes;
         bool apiReady = inspectVirtualAPI(&classes);
-        if (holdSeconds == 0) return 0;
-        return apiReady ? exerciseVirtualDisplay(&classes, &baseline, holdSeconds) : 3;
+        if (holdSeconds == 0) {
+            puts("creation=not_tested");
+            return 0;
+        }
+        if (!apiReady) {
+            fputs("virtual_result=blocked_api_unavailable\n", stderr);
+            return 3;
+        }
+        return exerciseVirtualDisplay(&classes, &baseline, holdSeconds);
     }
 }

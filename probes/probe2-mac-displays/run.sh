@@ -36,9 +36,44 @@ build_dir="$(mktemp -d "${TMPDIR:-/tmp}/fastdesk-display-probe.XXXXXXXX")"
 binary="$build_dir/display-probe"
 trap 'rm -f -- "$binary"; rmdir -- "$build_dir"' EXIT
 
-xcrun --sdk macosx clang -std=c11 -fobjc-arc -Wall -Wextra -Werror \
+probe_pid=
+stop_requested=0
+forward_stop() {
+  stop_requested="$1"
+  if [[ -n "$probe_pid" ]]; then
+    # A TERM sent directly to the launcher must reach the display owner.
+    kill -TERM "$probe_pid" 2>/dev/null || true
+  fi
+}
+trap 'forward_stop 2' INT
+trap 'forward_stop 15' TERM
+trap 'forward_stop 1' HUP
+
+xcrun --sdk macosx clang -std=c11 -fobjc-arc -fobjc-arc-exceptions -Wall -Wextra -Werror \
   -framework Foundation -framework CoreGraphics -o "$binary" "$source_dir/display_probe.m"
 
-if [[ "${1:-}" != --build-only ]]; then
-  "$binary" "$@"
+if (( stop_requested )); then
+  exit "$((128 + stop_requested))"
 fi
+if [[ "${1:-}" == --build-only ]]; then
+  exit 0
+fi
+if [[ "${1:-}" != --virtual ]]; then
+  "$binary" "$@"
+  exit
+fi
+
+"$binary" "$@" &
+probe_pid=$!
+if (( stop_requested )); then
+  forward_stop "$stop_requested"
+fi
+status=0
+wait "$probe_pid" || status=$?
+if (( stop_requested )); then
+  # A trapped signal may wake wait before the probe has restored the layout.
+  trap '' INT TERM HUP
+  status=0
+  wait "$probe_pid" || status=$?
+fi
+exit "$status"
