@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -143,9 +143,12 @@ export default function OrbView() {
   const [tel, setTel] = useState<StreamTelemetry | null>(null);
   const [isFsInstant, setIsFsInstant] = useState<boolean | null>(null);
   const [fsBarVisible, setFsBarVisible] = useState(true);
+  const [fsDisplayPickerActive, setFsDisplayPickerActive] = useState(false);
   const [notice, setNotice] = useState("");
   const [reconfiguring, setReconfiguring] = useState(false);
-  const [switchingDisplayId, setSwitchingDisplayId] = useState<string | null>(null);
+  const [localSwitchingDisplayId, setLocalSwitchingDisplayId] = useState<string | null>(null);
+  const [nativeSwitchingDisplayId, setNativeSwitchingDisplayId] = useState<string | null>(null);
+  const switchingDisplayId = localSwitchingDisplayId ?? nativeSwitchingDisplayId;
   const [wsAliases, setWsAliases] = useState<Record<string, string>>({});
   const [wsKnownPeers, setWsKnownPeers] = useState<
     Array<{ endpoint_id: string; name: string }>
@@ -233,6 +236,12 @@ export default function OrbView() {
 
   const dragOrigin = useRef<{ x: number; y: number } | null>(null);
   const topbarRef = useRef<HTMLDivElement | null>(null);
+  const fsCapsuleHoveredRef = useRef(false);
+  const fsDisplayPickerActiveRef = useRef(false);
+  const localDisplaySwitchRef = useRef<{ displayId: string } | null>(null);
+  const nativeDisplaySwitchRef = useRef<string | null>(null);
+  const telemetryPollRef = useRef(0);
+  const acceptedTelemetryPollRef = useRef(0);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const dpiFetched = useRef(false);
   const menuOpenRef = useRef(false);
@@ -269,6 +278,27 @@ export default function OrbView() {
   function isPending(group: string): boolean {
     return (pendingMutationsRef.current[group] ?? 0) > Date.now();
   }
+
+  const syncFsTopbarHover = useCallback((activate = false) => {
+    const hovered = fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
+    if (hovered) {
+      if (activate) {
+        invoke("set_topbar_hover", { hovered: true }).catch(() => {});
+      }
+      return;
+    }
+    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+  }, []);
+
+  const setDisplayPickerActive = useCallback(
+    (active: boolean) => {
+      if (fsDisplayPickerActiveRef.current === active) return;
+      fsDisplayPickerActiveRef.current = active;
+      setFsDisplayPickerActive(active);
+      syncFsTopbarHover(active);
+    },
+    [syncFsTopbarHover]
+  );
 
   useEffect(() => {
     if (displayMode === "virtual_extended") {
@@ -400,7 +430,7 @@ export default function OrbView() {
     setSwitchingRoute(routeId || kind);
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
-    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    syncFsTopbarHover();
     if (!menuOpenRef.current) {
       await syncOverlayBounds(false, false);
     }
@@ -470,7 +500,7 @@ export default function OrbView() {
     }
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
-    invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+    syncFsTopbarHover();
     await syncOverlayBounds(menuOpenRef.current, false);
   }
 
@@ -540,9 +570,16 @@ export default function OrbView() {
     syncAliasesFromConfig();
 
     const t = setInterval(async () => {
+      const poll = ++telemetryPollRef.current;
       try {
         const res = await invoke<StreamTelemetry>("get_stream_telemetry");
-        setTel(res);
+        if (poll <= acceptedTelemetryPollRef.current) return;
+        acceptedTelemetryPollRef.current = poll;
+        if (res.active && (localDisplaySwitchRef.current || nativeDisplaySwitchRef.current)) {
+          setTel((cur) => cur?.active ? { ...res, active_display_id: cur.active_display_id } : res);
+        } else {
+          setTel(res);
+        }
         if (res.active) {
           if (Date.now() - lastOrbStateEventTsRef.current > 800) {
             setIsFsInstant(Boolean(res.is_fullscreen));
@@ -691,9 +728,15 @@ export default function OrbView() {
             setVfrEnabled(false);
             setIsFsInstant(null);
             setFsBarVisible(true);
+            fsCapsuleHoveredRef.current = false;
+            fsDisplayPickerActiveRef.current = false;
+            setFsDisplayPickerActive(false);
             setBetterRouteOffer(null);
             setSwitchingRoute(null);
-            setSwitchingDisplayId(null);
+            localDisplaySwitchRef.current = null;
+            nativeDisplaySwitchRef.current = null;
+            setLocalSwitchingDisplayId(null);
+            setNativeSwitchingDisplayId(null);
             setReconfiguring(false);
             setProbingRoutes(false);
             setResKey("2560x1600");
@@ -711,7 +754,7 @@ export default function OrbView() {
               max_attempts: 20,
               message: "",
             });
-            invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+            syncFsTopbarHover();
             syncOverlayBounds(false, false);
           }
         }
@@ -740,7 +783,7 @@ export default function OrbView() {
       if (!info) return;
       betterOfferRef.current = null;
       setBetterRouteOffer(null);
-      invoke("set_topbar_hover", { hovered: false }).catch(() => {});
+      syncFsTopbarHover();
       setActiveRouteKind(info.route_kind);
       setActiveRelayUrl(
         info.route_kind === "p2p_relay" ? normalizeRelayUrl(info.relay_url) : ""
@@ -911,9 +954,14 @@ export default function OrbView() {
       ({ payload }) => {
         if (!active || !payload) return;
         if (payload.status === "switching") {
-          setSwitchingDisplayId(payload.display_id);
+          nativeDisplaySwitchRef.current = payload.display_id;
+          setNativeSwitchingDisplayId(payload.display_id);
         } else if (payload.status === "done") {
-          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+          if (nativeDisplaySwitchRef.current === payload.display_id) {
+            confirmActiveDisplay(payload.display_id);
+            nativeDisplaySwitchRef.current = null;
+            setNativeSwitchingDisplayId(null);
+          }
         } else if (payload.status === "busy") {
           flashNotice(
             tr(
@@ -922,7 +970,10 @@ export default function OrbView() {
             )
           );
         } else if (payload.status === "error") {
-          setSwitchingDisplayId((cur) => (cur === payload.display_id ? null : cur));
+          if (nativeDisplaySwitchRef.current === payload.display_id) {
+            nativeDisplaySwitchRef.current = null;
+            setNativeSwitchingDisplayId(null);
+          }
           flashNotice(
             tr(
               `切换显示器失败: ${payload.error ?? ""}`,
@@ -1518,15 +1569,33 @@ export default function OrbView() {
     }
   }
 
+  function confirmActiveDisplay(displayId: string) {
+    // The native command updates telemetry before acknowledging. An earlier
+    // poll may still be in flight with the previous display.
+    acceptedTelemetryPollRef.current = telemetryPollRef.current;
+    setTel((cur) => cur?.active ? { ...cur, active_display_id: displayId } : cur);
+  }
+
   async function handleSwitchDisplay(displayId: string) {
-    if (switchingDisplayId || togglingDisplayId || reconfiguring || displayId === tel?.active_display_id) return;
-    setSwitchingDisplayId(displayId);
+    if (localDisplaySwitchRef.current || nativeDisplaySwitchRef.current ||
+        togglingDisplayId || reconfiguring || displayId === tel?.active_display_id) return;
+    const request = { displayId };
+    localDisplaySwitchRef.current = request;
+    setLocalSwitchingDisplayId(request.displayId);
     try {
-      await invoke("switch_remote_display", { displayId });
+      const res = await invoke<{ active_display_id?: string }>("switch_remote_display", { displayId });
+      if (localDisplaySwitchRef.current === request) {
+        confirmActiveDisplay(res?.active_display_id || displayId);
+      }
     } catch (e) {
-      flashNotice(tr(`切换显示器失败: ${String(e)}`, `Display switch failed: ${String(e)}`));
+      if (localDisplaySwitchRef.current === request) {
+        flashNotice(tr(`切换显示器失败: ${String(e)}`, `Display switch failed: ${String(e)}`));
+      }
     } finally {
-      setSwitchingDisplayId(null);
+      if (localDisplaySwitchRef.current === request) {
+        localDisplaySwitchRef.current = null;
+        setLocalSwitchingDisplayId(null);
+      }
     }
   }
 
@@ -1670,6 +1739,33 @@ export default function OrbView() {
   const activeDisplayId = tel?.active_display_id || "";
   const openAuxSet = new Set(tel?.open_aux_display_ids ?? []);
   const showMultiMonitorTabs = isCoreEngine && remoteDisplays.length > 1;
+  const displaySwitcherDisabled = reconfiguring || Boolean(togglingDisplayId);
+  useEffect(() => {
+    if (isFs && tel?.active && showMultiMonitorTabs && !displaySwitcherDisabled) return;
+    if (!isFs || !tel?.active) fsCapsuleHoveredRef.current = false;
+    setDisplayPickerActive(false);
+  }, [isFs, tel?.active, showMultiMonitorTabs, displaySwitcherDisabled, setDisplayPickerActive]);
+
+  useEffect(() => {
+    if (!isFs) return;
+    const handleWindowBlur = () => {
+      const wasPickerActive = fsDisplayPickerActiveRef.current;
+      fsCapsuleHoveredRef.current = false;
+      if (
+        document.activeElement instanceof HTMLSelectElement &&
+        topbarRef.current?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+      if (wasPickerActive || fsDisplayPickerActiveRef.current) {
+        setDisplayPickerActive(false);
+      } else {
+        syncFsTopbarHover();
+      }
+    };
+    window.addEventListener("blur", handleWindowBlur);
+    return () => window.removeEventListener("blur", handleWindowBlur);
+  }, [isFs, setDisplayPickerActive, syncFsTopbarHover]);
   const showDisplayManager =
     isCoreEngine &&
     (remoteDisplays.length > 1 ||
@@ -1762,7 +1858,7 @@ export default function OrbView() {
     return null;
   }
 
-  const fsCapsuleVisible = fsBarVisible || menuOpen || Boolean(betterRouteOffer);
+  const fsCapsuleVisible = fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
   const topbarElement = (
     <div
@@ -1855,10 +1951,11 @@ export default function OrbView() {
                   displays={remoteDisplays}
                   activeId={activeDisplayId}
                   switchingId={switchingDisplayId}
-                  disabled={reconfiguring || Boolean(togglingDisplayId)}
+                  disabled={displaySwitcherDisabled}
                   isMac={isMacClient}
                   shortcutsEnabled={keymapMode === "office_smart"}
                   onSelect={handleSwitchDisplay}
+                  onPickerInteraction={isFs ? setDisplayPickerActive : undefined}
                 />
                 {popTarget && (
                   <button
@@ -2183,12 +2280,15 @@ export default function OrbView() {
           className={`fs-capsule-hitwrap ${
             fsCapsuleVisible ? "fs-shown" : "fs-hidden"
           }`}
-          onMouseEnter={() =>
-            invoke("set_topbar_hover", { hovered: true }).catch(() => {})
-          }
-          onMouseLeave={() =>
-            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
-          }
+          onMouseEnter={() => {
+            fsCapsuleHoveredRef.current = true;
+            syncFsTopbarHover(true);
+          }}
+          onMouseLeave={() => {
+            fsCapsuleHoveredRef.current = false;
+            // The native select popup can extend beyond the WebView.
+            syncFsTopbarHover();
+          }}
         >
           {topbarElement}
         </div>
@@ -2220,9 +2320,7 @@ export default function OrbView() {
           onMouseEnter={() =>
             invoke("set_topbar_hover", { hovered: true }).catch(() => {})
           }
-          onMouseLeave={() =>
-            invoke("set_topbar_hover", { hovered: false }).catch(() => {})
-          }
+          onMouseLeave={() => syncFsTopbarHover()}
         >
           <div className="route-upgrade-banner">
             <div className="route-upgrade-info">
