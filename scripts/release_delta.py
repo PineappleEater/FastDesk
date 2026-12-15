@@ -28,7 +28,13 @@ def git(work, *arguments, **options):
     )
 
 
+def check_output(output, *inputs):
+    if any(output.resolve() == source.resolve() for source in inputs):
+        raise ValueError("use a separate output path to preserve the input files")
+
+
 def create(base, target, patch):
+    check_output(patch, base, target)
     with TemporaryDirectory(dir=patch.parent) as temp:
         work = Path(temp)
         before = work / "old" / ARTIFACT
@@ -88,6 +94,7 @@ def try_patch(work, base, patch, base_sha, target_sha, target_size):
 
 
 def restore(base, patch, full, output, base_sha, target_sha, target_size):
+    check_output(output, base, patch, full)
     with TemporaryDirectory(dir=output.parent) as temp:
         work = Path(temp)
         reason = try_patch(work, base, patch, base_sha, target_sha, target_size)

@@ -51,6 +51,15 @@ class ReleaseDeltaTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["source"], "delta")
         self.assertEqual(self.output.read_bytes(), self.target.read_bytes())
 
+    def test_input_cannot_be_used_as_output(self):
+        with self.assertRaisesRegex(ValueError, "separate output"):
+            create(self.base, self.target, self.target)
+        self.output = self.base
+        with self.assertRaisesRegex(ValueError, "separate output"):
+            self.restore()
+        self.assertEqual(sha256(self.base), self.report["base_sha256"])
+        self.assertEqual(sha256(self.target), self.report["target_sha256"])
+
     def test_wrong_base_falls_back(self):
         self.base.write_bytes(self.target.read_bytes())
         self.assert_fallback("base_sha256_mismatch")
