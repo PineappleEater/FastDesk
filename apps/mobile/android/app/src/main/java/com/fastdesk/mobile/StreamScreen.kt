@@ -830,7 +830,6 @@ fun StreamScreen(
                 parsed
             }
             val sessionGen = launchResult?.session_gen ?: 0L
-            streamGeneration = sessionGen
             if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
                 NativeCore.streamStop()
@@ -841,6 +840,7 @@ fun StreamScreen(
                 )
                 break
             }
+            streamGeneration = sessionGen
             val decoder = launch(Dispatchers.IO) {
                 while (isActive) {
                     val packet = NativeCore.streamNextFrame(sessionGen, 50L)

@@ -362,6 +362,7 @@ private struct ShareFileActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
+@MainActor
 struct ClipboardSyncSheet: View {
     let hostName: String
     let baseURL: String
@@ -525,6 +526,8 @@ struct ClipboardSyncSheet: View {
                 UIPasteboard.general.image = img
                 record(dir: "桌面 → 手机", kind: "image", preview: "[截图 · \(data.count / 1024) KB]")
                 statusText = "已拉取图片到本机剪贴板"
+            } else {
+                statusText = "远端剪贴板内容无法解析或暂不支持"
             }
         } catch {
             statusText = error.localizedDescription

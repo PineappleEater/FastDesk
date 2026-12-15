@@ -386,7 +386,7 @@ fun ClipboardSyncSheet(
 
                 OutlinedButton(
                     onClick = {
-                        if (busy) return@OutlinedButton
+                        if (busy || !sessionReady) return@OutlinedButton
                         busy = true
                         statusMsg = "正在读取…"
                         scope.launch {
