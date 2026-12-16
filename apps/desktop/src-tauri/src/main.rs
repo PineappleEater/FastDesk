@@ -7787,6 +7787,7 @@ async fn open_stream_window(
                                                 neg_chroma444,
                                                 init_is_relay,
                                             );
+                                        let mut last_abr_nack_recovered = Some(cli_c.smoothness_stats().0);
                                         // Fast one-shot auto-unlock: triggers immediately on the first
                                         // LockScreen state (arrives in ~6ms from Ping #1), with a 220ms
                                         // fallback if initial state is Reattaching; never retries in a loop!
@@ -7841,6 +7842,7 @@ async fn open_stream_window(
                                                     let tick_dt_ms = last_abr_tick.elapsed().as_millis().max(1) as u64;
                                                     last_abr_tick = Instant::now();
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
+                                                        last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
                                                         let _ = cli_c.take_video_rx_bytes();
                                                         pending_ping = None;
@@ -7874,6 +7876,7 @@ async fn open_stream_window(
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
+                                                        last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
                                                         let _ = cli_c.take_video_rx_bytes();
                                                         pending_ping = None;
@@ -7903,26 +7906,28 @@ async fn open_stream_window(
                                                     let path = fastdesk_p2p::tunnel::inspect_connection_path(
                                                         &cli_c.current_connection(),
                                                     );
-                                                    let quic_rtt = path.rtt_ms.unwrap_or(20);
                                                     let fresh_app_rtt = last_pong_at
                                                         .filter(|t| t.elapsed() <= Duration::from_secs(3))
-                                                        .and_then(|_| last_app_rtt_ms)
-                                                        .unwrap_or(0);
+                                                        .and_then(|_| last_app_rtt_ms);
+                                                    let overdue_ping_rtt = (inflight_ping_ms >= 150)
+                                                        .then_some(inflight_ping_ms);
                                                     // Combine QUIC path RTT with real end-to-end control Ping-Pong
                                                     // RTT (and overdue in-flight Ping age) so video queue bloat on
-                                                    // TCP-backed relays triggers immediate ABR backoff!
-                                                    let rtt = quic_rtt
-                                                        .max(fresh_app_rtt)
-                                                        .max(if inflight_ping_ms >= 150 { inflight_ping_ms } else { 0 });
+                                                    // TCP-backed relays triggers immediate ABR backoff, without
+                                                    // fabricating a baseline RTT when no sample is available yet.
+                                                    let measured_rtt = [path.rtt_ms, fresh_app_rtt, overdue_ping_rtt]
+                                                        .into_iter()
+                                                        .flatten()
+                                                        .max();
                                                     let real_loss_ppm = cli_c.take_loss_ppm();
                                                     let rx_bytes = cli_c.take_video_rx_bytes();
                                                     let observed_rx_kbps = Some(
                                                         ((rx_bytes.saturating_mul(8)) / tick_dt_ms).min(u32::MAX as u64) as u32,
                                                     );
-                                                    let display_rtt_opt = Some(rtt);
+                                                    let display_rtt_opt = measured_rtt;
                                                     let st = app_c.state::<AppState>();
                                                     if let Ok(slot) = st.stream.lock() {
-                                                        if let Some(h) = slot.as_ref() {
+                                                        if let (Some(h), Some(rtt)) = (slot.as_ref(), measured_rtt) {
                                                             h.update_core_rtt(rtt);
                                                         }
                                                     }
@@ -8076,8 +8081,15 @@ async fn open_stream_window(
                                                             last_reported_rtt = display_rtt_opt;
                                                         }
                                                     }
-                                                    if auto_br {
-                                                        let dec = abr.on_sample(
+                                                    // A fabricated RTT during path selection can permanently lower
+                                                    // the controller's baseline and trigger repeated bitrate cuts.
+                                                    if let (true, Some(rtt)) = (auto_br, measured_rtt) {
+                                                        let nack_recovered = cli_c.smoothness_stats().0;
+                                                        let interval_nack_recovered = last_abr_nack_recovered
+                                                            .replace(nack_recovered)
+                                                            .map_or(0, |last| nack_recovered.saturating_sub(last));
+                                                        let previous_bitrate = abr.current_bitrate_kbps();
+                                                        let dec = abr.on_sample_with_nack_recoveries(
                                                             fastdesk_core_proto::abr::NetworkSample {
                                                                 rtt_ms: rtt,
                                                                 loss_ppm: real_loss_ppm,
@@ -8085,8 +8097,9 @@ async fn open_stream_window(
                                                                 client_queue_frames: active_core_c.decode_queue_frames(),
                                                                 observed_rx_kbps,
                                                             },
+                                                            interval_nack_recovered,
                                                         );
-                                                        if dec.changed {
+                                                        if dec.target_bitrate_kbps != previous_bitrate {
                                                             let _ = cli_c
                                                                 .send_control(
                                                                     fastdesk_core_proto::control::ControlMessage::SetBitrate {
@@ -8094,6 +8107,13 @@ async fn open_stream_window(
                                                                     },
                                                                 )
                                                                 .await;
+                                                            if let Ok(slot) = st.stream.lock() {
+                                                                if let Some(h) = slot.as_ref() {
+                                                                    h.set_target_bitrate_kbps(dec.target_bitrate_kbps);
+                                                                }
+                                                            }
+                                                        }
+                                                        if dec.changed {
                                                             if !active_core_c.fec_pinned.load(Ordering::Relaxed) {
                                                                 let _ = cli_c
                                                                     .send_control(
@@ -8103,12 +8123,9 @@ async fn open_stream_window(
                                                                     )
                                                                     .await;
                                                             }
-                                                            if let Ok(slot) = st.stream.lock() {
-                                                                if let Some(h) = slot.as_ref() {
-                                                                    h.set_target_bitrate_kbps(dec.target_bitrate_kbps);
-                                                                }
-                                                            }
                                                         }
+                                                    } else {
+                                                        last_abr_nack_recovered = None;
                                                     }
                                                 }
                                                 msg_opt = streams.control_rx.recv() => {
