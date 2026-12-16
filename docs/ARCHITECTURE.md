@@ -9,6 +9,10 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 | **Media Data Plane** | Low-latency 120Hz HEVC/H.264 video, Opus audio, and coalesced mouse/keyboard events | **Default (`FastDesk Core`, `fastdesk-core/1`)**: single authenticated `iroh` QUIC connection carrying interleaved-FEC video datagrams, Opus audio, and binary input streams between native hosts (`DXGI → NVENC/MF` on Windows, `ScreenCaptureKit → VideoToolbox` on macOS) and zero-copy native GPU decoders (`AVSampleBufferDisplayLayer` on macOS, `MediaFoundation D3D11VA` on Windows), including independent auxiliary windows for simultaneous multi-monitor viewing. iOS and Android also try Core first. Desktop and mobile clients use `moonlight-common-c` (RTP/ENet/FEC) for Apollo/Sunshine compatibility. Video frames never enter WebView or JS. |
 | **Control & Workspace Plane** | Device discovery, pairing, virtual display, privacy screen, DPI, clipboard, file transfer, self-updater | `Tauri v2` + React console & transparent child overlay topbar (`apps/desktop`) communicating with a windowless Rust `Sidecar` HTTP daemon (`crates/sidecar`, `:27995`) over local LAN or `iroh` QUIC BiStreams. |
 
+### Opt-in return channels
+
+Microphone and gamepad support are disabled by default. Both peers must negotiate the matching capability before the session opens a return channel. The gamepad prototype separates replaceable axis snapshots from reliable button edges, resets slots on timeout or replacement, and confines rumble to the owning session. The user-mode Windows example creates no system device. See [validation evidence](TRACK1_VALIDATION.md).
+
 ## 2. Native Rendering & Overlay Shell
 
 - **macOS (`crates/render-mac`)**:
