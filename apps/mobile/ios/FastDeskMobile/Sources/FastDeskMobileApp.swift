@@ -107,9 +107,17 @@ struct FastDeskMobileApp: App {
     }
 
     private func loadPersistedConfig() {
-        // Migrate away from retired placeholder URL if present from earlier builds
-        if storedRendezvous == "https://rv.fastdesk.app" {
+        // Migrate away from retired default URLs if present from earlier builds
+        if storedRendezvous == "https://rv.fastdesk.app"
+            || storedRendezvous == "https://rv.alex-liang.com"
+            || storedRendezvous == "https://rv.alex-liang.com/"
+        {
             storedRendezvous = ""
+        }
+        if storedRelay == "https://relay.alex-liang.com"
+            || storedRelay == "https://relay.alex-liang.com/"
+        {
+            storedRelay = ""
         }
         config = WorkspaceConfig(
             kdfVersion: storedKdfVersion,

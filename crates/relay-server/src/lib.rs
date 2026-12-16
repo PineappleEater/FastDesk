@@ -622,7 +622,12 @@ pub async fn start_fastdesk_server(
             let bytes_per_sec = (settings.relay_client_max_mbps as u64) * 125_000;
             if let Some(rate) = NonZeroU32::new(bytes_per_sec.min(u32::MAX as u64) as u32) {
                 let mut lim = Limits::default();
-                lim.client_rx = Some(ClientRateLimit::new(rate));
+                let mut client_lim = ClientRateLimit::new(rate);
+                // Default iroh-relay burst (rate / 10, e.g. 125 KiB at 10 Mbps) is smaller than a
+                // single 2.5K/4K HEVC IDR keyframe and stalls control/video traffic on the shared WS.
+                let burst = (bytes_per_sec / 4).clamp(512 * 1024, 4 * 1024 * 1024) as u32;
+                client_lim.max_burst_bytes = NonZeroU32::new(burst);
+                lim.client_rx = Some(client_lim);
                 relay_cfg.limits = lim;
             }
         }

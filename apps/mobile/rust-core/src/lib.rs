@@ -17,6 +17,8 @@ mod mic_qa;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
+#[cfg(any(target_os = "android", test))]
+mod route_watch;
 pub mod sidecar;
 pub mod stream_engine;
 pub mod touch;
@@ -27,8 +29,8 @@ use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 use tunnel::TunnelRegistry;
 
-pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
-pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
+pub const DEFAULT_PUBLIC_RELAY_URL: &str = "http://39.108.69.118:3340";
+pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "http://39.108.69.118:3341";
 
 pub fn addrs_are_loopback_only(addrs: &[String]) -> bool {
     !addrs.is_empty()
@@ -1422,6 +1424,8 @@ mod tests {
             let received_inputs: Arc<Mutex<Vec<CoreInputEvent>>> = Arc::new(Mutex::new(Vec::new()));
             let rc_host = Arc::clone(&received_controls);
             let ri_host = Arc::clone(&received_inputs);
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let host_resume = Arc::clone(&resume);
             let host_ep_bg = host_ep.clone();
             let auth_key = *keys.auth_key();
 
@@ -1430,6 +1434,7 @@ mod tests {
                     let Ok(conn) = inc.await else { continue; };
                     let rc = Arc::clone(&rc_host);
                     let ri = Arc::clone(&ri_host);
+                    let resume = Arc::clone(&host_resume);
                     let audio = Arc::clone(&audio_host);
                     let clip_received = Arc::clone(&clipboard_host_received);
                     let clip_ack_ready = Arc::clone(&clipboard_host_ack_ready);
@@ -1647,6 +1652,25 @@ mod tests {
 
                         // Pump control messages
                         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+                            if matches!(&msg, ControlMessage::ForceIdr { reason } if reason == "mobile_video_quiet") {
+                                // Ignore the first refresh, then simulate a host that resumes
+                                // after the subscription has been quiet for both grace periods.
+                                let retried = rc.lock().unwrap().iter().any(|c| {
+                                    matches!(c, ControlMessage::ForceIdr { reason } if reason == "mobile_video_quiet")
+                                });
+                                if retried {
+                                    let mut uni = conn.open_uni().await.unwrap();
+                                    let meta = VideoFrameMeta {
+                                        frame_id: 4,
+                                        codec: VideoCodec::Hevc,
+                                        flags: VIDEO_FLAG_KEYFRAME,
+                                        capture_ts_us: 12_000_000,
+                                    };
+                                    resume.notified().await;
+                                    uni.write_all(&encode_uni_video_frame(meta, &idr)).await.unwrap();
+                                    uni.finish().unwrap();
+                                }
+                            }
                             let is_set_disp = matches!(msg, ControlMessage::SetDisplay { .. });
                             rc.lock().unwrap().push(msg);
                             if is_set_disp {
@@ -1725,6 +1749,8 @@ mod tests {
             assert_eq!(st.engine, "core");
             assert!(st.frames_received >= 3);
             assert!(st.idr_frames >= 2);
+            assert_eq!(st.video_health, "receiving");
+            assert!(st.last_video_frame_age_ms.is_some());
 
             // Verify the QUIC datagram reader, session pump and native consumer ABI together.
             let generation = ffi::fastdesk_mobile_core_audio_generation();
@@ -1795,6 +1821,27 @@ mod tests {
             assert_eq!(session.extension_stats.unknown_datagrams(), 1);
             drop(session);
 
+            // Keep the QUIC session alive while the host sends no new pictures.
+            tokio::time::timeout(Duration::from_secs(25), async {
+                for expected in ["probing", "stalled", "receiving"] {
+                    loop {
+                        let status = stream_status();
+                        assert!(status.connected);
+                        if status.video_health == expected {
+                            if expected == "stalled" {
+                                resume.notify_one();
+                            }
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                }
+            })
+            .await
+            .expect("missing quiet-video probe, stall detection or recovery");
+            assert!(stream_status().frames_received > st.frames_received);
+            assert_eq!(ffi::fastdesk_mobile_core_audio_generation(), generation);
+
             // Verify host received input and controls
             assert!(received_inputs.lock().unwrap().iter().any(|e| matches!(
                 e,
@@ -1814,6 +1861,8 @@ mod tests {
             drop(ctrls);
 
             stop_stream();
+            assert_eq!(stream_status().video_health, "inactive");
+            assert!(stream_status().last_video_frame_age_ms.is_none());
             assert_eq!(ffi::fastdesk_mobile_core_audio_generation(), 0);
             assert_eq!(poll_audio(&mut buf), 0);
             tokio::time::sleep(Duration::from_millis(50)).await;
