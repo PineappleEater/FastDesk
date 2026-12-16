@@ -1535,3 +1535,62 @@ pub extern "C" fn fastdesk_mobile_sidecar_wol(
         Err(e) => json_err(e),
     }
 }
+
+// The UI owns this handle on the main thread. Never retain samples across sessions.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_create() -> *mut crate::touch::PrecisionPad {
+    Box::into_raw(Box::default())
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_destroy(ptr: *mut crate::touch::PrecisionPad) {
+    if !ptr.is_null() {
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_process(
+    ptr: *mut crate::touch::PrecisionPad,
+    payload: *const c_char,
+) -> *mut c_char {
+    let Some(pad) = (unsafe { ptr.as_mut() }) else {
+        return json_err("pad closed");
+    };
+    to_c_string(pad.process_json(&c_str_opt(payload).unwrap_or_default()))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_action(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    operation: *const c_char,
+    payload: *const c_char,
+) -> *mut c_char {
+    match shared_runtime().block_on(crate::sidecar::mobile_action(
+        &c_str_opt(base_url).unwrap_or_default(),
+        &c_str_opt(trust_token).unwrap_or_default(),
+        &c_str_opt(operation).unwrap_or_default(),
+        &c_str_opt(payload).unwrap_or_default(),
+    )) {
+        Ok(v) => json_ok(v),
+        Err(err) => json_err(err),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_agent_generation() -> *mut c_char {
+    to_c_string(crate::core_client::agent_generation())
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_agent_identity(secret: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(secret) else {
+        return json_err("无效标识");
+    };
+    json_ok(crate::core_client::agent_identity(
+        &zeroize::Zeroizing::new(raw),
+    ))
+}

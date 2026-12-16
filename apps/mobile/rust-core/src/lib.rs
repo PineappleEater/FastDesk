@@ -1,3 +1,5 @@
+#[path = "../../../../crates/core-proto/src/agent.rs"]
+pub mod agent;
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
@@ -1392,6 +1394,11 @@ mod tests {
             const AUDIO_FRAME: &[u8] = &[0xec, 0xff, 0xfe];
             let audio_ready = Arc::new(tokio::sync::Notify::new());
             let audio_host = Arc::clone(&audio_ready);
+            // Uni-streams and datagrams have no inter-stream ordering guarantee.
+            // Advance this sequential transport fixture only after the prior
+            // expected frame reached the decoder queue, even on a busy runner.
+            let progress=Arc::new(tokio::sync::Notify::new());
+            let progress_host=Arc::clone(&progress);
             let clipboard_received = Arc::new(tokio::sync::Notify::new());
             let clipboard_ack_ready = Arc::new(tokio::sync::Notify::new());
             let clipboard_host_received = Arc::clone(&clipboard_received);
@@ -1438,6 +1445,7 @@ mod tests {
                     let ri = Arc::clone(&ri_host);
                     let resume = Arc::clone(&host_resume);
                     let audio = Arc::clone(&audio_host);
+                    let decoded=Arc::clone(&progress_host);
                     let clip_received = Arc::clone(&clipboard_host_received);
                     let clip_ack_ready = Arc::clone(&clipboard_host_ack_ready);
                     let host_bytes = *host_ep_bg.id().as_bytes();
@@ -1604,8 +1612,7 @@ mod tests {
                             let _ = conn.send_datagram(pkt);
                         }
 
-                        // Give client reader tasks 40ms to establish Keyframe #1 before streaming P-frame #2
-                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        decoded.notified().await;
 
                         // Send Frame #2 (HEVC P-frame) via persistent GOP uni-stream (0xFB)
                         if let Ok(mut gop_send) = conn.open_uni().await {
@@ -1623,7 +1630,7 @@ mod tests {
                         }
 
                         // Send Frame #3 (giant IDR) via one-shot uni-stream fallback (0xFE)
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        decoded.notified().await;
                         if let Ok(mut uni_send) = conn.open_uni().await {
                             let mut big_idr = Vec::new();
                             big_idr.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0xAA, 0xBB]);
@@ -1739,8 +1746,10 @@ mod tests {
             assert_eq!(f_cfg.flags, FRAME_FLAG_CONFIG | FRAME_FLAG_IDR | FRAME_FLAG_HEVC);
             let f_idr = poll_next_frame(2000).expect("must receive HVCC IDR slice frame");
             assert_eq!(f_idr.flags, FRAME_FLAG_IDR | FRAME_FLAG_HEVC);
+            progress.notify_one();
             let f_p = poll_next_frame(2000).expect("must receive HVCC P-frame from GOP uni-stream");
             assert_eq!(f_p.flags, FRAME_FLAG_HEVC);
+            progress.notify_one();
             assert_eq!(f_p.payload, vec![0, 0, 0, 5, 0x02, 0x01, 0x99, 0x88, 0x77]);
             let f_uni = poll_next_frame(2000).expect("must receive HVCC giant IDR from 0xFE uni-stream");
             assert_eq!(f_uni.flags, FRAME_FLAG_IDR | FRAME_FLAG_HEVC);

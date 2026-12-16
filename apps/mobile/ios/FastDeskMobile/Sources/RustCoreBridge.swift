@@ -100,6 +100,64 @@ enum RustCoreBridge {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    static func agentIdentity(secret: String) throws -> (secret: String, publicID: String) {
+        struct Response: Decodable {
+            let secret: String
+            let public_id: String
+        }
+
+        let raw = secret.withCString { consumeString(fastdesk_mobile_agent_identity($0)) }
+        let response = try decodeMobileResponse(raw, as: Response.self)
+        guard MobileAgentIdentityStore.isIdentityHex(response.secret),
+              MobileAgentIdentityStore.isIdentityHex(response.public_id),
+              secret.isEmpty || response.secret.caseInsensitiveCompare(secret) == .orderedSame else {
+            throw RustBridgeError.message(mobileActionLabel("助手身份格式有误", "Invalid assistant identity"))
+        }
+        return (response.secret, response.public_id)
+    }
+
+    static func agentGeneration() -> String? {
+        let generation = consumeString(fastdesk_mobile_agent_generation()).trimmingCharacters(in: .whitespacesAndNewlines)
+        return generation.isEmpty ? nil : generation
+    }
+
+    static func mobileAction<Payload: Encodable, Result: Decodable & Sendable>(
+        baseURL: String,
+        trustToken: String,
+        operation: String,
+        payload: Payload,
+        as type: Result.Type
+    ) async throws -> Result {
+        let request = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+        return try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { base in
+                trustToken.withCString { token in
+                    operation.withCString { action in
+                        request.withCString { body in
+                            consumeString(fastdesk_mobile_action(base, token, action, body))
+                        }
+                    }
+                }
+            }
+            return try decodeMobileResponse(raw, as: type)
+        }.value
+    }
+
+    static func precisionUpdate(_ handle: UnsafeMutableRawPointer, event: MobilePrecisionEvent) -> MobilePrecisionResult? {
+        guard let data = try? JSONEncoder().encode(event) else { return nil }
+        let raw = String(decoding: data, as: UTF8.self).withCString {
+            consumeString(fastdesk_mobile_precision_process(handle, $0))
+        }
+        return try? decodeMobileResponse(raw, as: MobilePrecisionResult.self)
+    }
+
+    private static func decodeMobileResponse<Result: Decodable>(_ raw: String, as type: Result.Type) throws -> Result {
+        if let problem = try? decodeJSON(raw, as: MobileActionFailure.self), let error = problem.error {
+            throw RustBridgeError.message(error)
+        }
+        return try decodeJSON(raw, as: type)
+    }
+
     static func generatePassphrase() -> String {
         consumeString(fastdesk_mobile_generate_passphrase())
     }

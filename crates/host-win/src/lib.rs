@@ -168,12 +168,14 @@ extern "C" {
     fn fd_host_win_vdd_recover_if_needed();
     fn fd_host_win_vdd_teardown();
     fn fd_host_win_set_privacy_curtain(enabled: i32);
+    fn fd_host_win_desktop_controls_ready() -> i32;
     fn fd_host_win_vdd_apply_mode(
         mode: i32,
         width: i32,
         height: i32,
         fps: i32,
         dpi_percent: i32,
+        strict_mobile: i32,
         out_device_utf8: *mut c_char,
         out_device_cap: i32,
         out_rect_left: *mut i32,
@@ -813,6 +815,7 @@ fn apply_windows_display_mode(
     req_h: u32,
     req_fps: u32,
     dpi_percent: Option<u32>,
+    mobile_super: bool,
 ) -> AppliedWinDisplay {
     let mode_int = match requested_mode {
         DisplayMode::Physical | DisplayMode::PhysicalPrivacy => 0,
@@ -834,6 +837,7 @@ fn apply_windows_display_mode(
             rh,
             rfps,
             rdpi,
+            i32::from(mobile_super),
             dev_buf.as_mut_ptr() as *mut c_char,
             dev_buf.len() as i32,
             &mut rl,
@@ -879,6 +883,19 @@ fn apply_windows_display_mode(
             fps: (rfps.clamp(30, 240)) as u32,
             dpi_percent: if rdpi >= 100 { Some(rdpi as u32) } else { dpi_percent },
         };
+    }
+
+    if mobile_super {
+        // A failed profile resize can leave the previous virtual monitor active.
+        // Resolve the fallback only after restoring the physical topology.
+        return apply_windows_display_mode(
+            DisplayMode::Physical,
+            req_w,
+            req_h,
+            req_fps,
+            None,
+            false,
+        );
     }
 
     // Graceful fallback to primary physical display if SudoVDA is unavailable.
@@ -1053,6 +1070,33 @@ struct WinCoreEncoderSession {
 }
 
 #[cfg(target_os = "windows")]
+const MOBILE_SUPER_TARGET: &str = "fastdesk:mobile-super";
+
+#[cfg(target_os = "windows")]
+struct WinDisplayActivity {
+    secondary_sessions: usize,
+    mobile_super: bool,
+}
+
+#[cfg(target_os = "windows")]
+static WIN_DISPLAY_ACTIVITY: Mutex<WinDisplayActivity> = Mutex::new(WinDisplayActivity {
+    secondary_sessions: 0,
+    mobile_super: false,
+});
+
+#[cfg(any(test, target_os = "windows"))]
+fn valid_mobile_super_size(w: u32, h: u32, dpi: Option<u32>) -> bool {
+    let Some(dpi @ (200 | 225)) = dpi else {
+        return false;
+    };
+    (640 * dpi / 100..=3840).contains(&w)
+        && (480..=3840).contains(&h)
+        && w.is_multiple_of(2)
+        && h.is_multiple_of(2)
+        && w * h <= 3840 * 2160
+}
+
+#[cfg(target_os = "windows")]
 unsafe impl Send for WinCoreEncoderSession {}
 #[cfg(target_os = "windows")]
 unsafe impl Sync for WinCoreEncoderSession {}
@@ -1108,6 +1152,24 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         dpi_percent: Option<u32>,
         target_display_id: Option<String>,
     ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+        let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        if self.raw.lock().unwrap_or_else(|e| e.into_inner()).is_null() {
+            return Err("capture session stopped".into());
+        }
+        let mobile_super = target_display_id.as_deref().map(str::trim) == Some(MOBILE_SUPER_TARGET);
+        if mobile_super {
+            if display_mode != DisplayMode::SuperScreen
+                || !valid_mobile_super_size(width, height, dpi_percent)
+            {
+                return Err("手机大字屏分辨率或缩放无效".into());
+            }
+            if self.secondary_display || activity.secondary_sessions != 0 {
+                return Err("请关闭辅助分窗后切换手机大字屏".into());
+            }
+            if unsafe { fd_host_win_desktop_controls_ready() } == 0 {
+                return Err("请解锁远程桌面后切换手机大字屏".into());
+            }
+        }
         // Explicit user/deferred display change clears any pending lock-screen deferral
         if let Ok(mut dg) = self.deferred_display.lock() {
             *dg = None;
@@ -1129,7 +1191,7 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         let explicit_tid = target_display_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty() && *s != MOBILE_SUPER_TARGET);
 
         // Instant (<5ms, zero frame drop) Physical <-> PhysicalPrivacy curtain toggle on the same display!
         let same_target = match explicit_tid {
@@ -1188,6 +1250,7 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                         height,
                         fps,
                         dpi_percent,
+                        false,
                     );
                 }
                 if let Some((rl, rt, rw, rh, _rfps)) = query_win_display_rect(tid) {
@@ -1227,7 +1290,8 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                         (rl, rt, rw, rh),
                     )
                 } else {
-                    let applied = apply_windows_display_mode(display_mode, width, height, fps, dpi_percent);
+                    let applied =
+                        apply_windows_display_mode(display_mode, width, height, fps, dpi_percent, false);
                     (
                         applied.width,
                         applied.height,
@@ -1239,7 +1303,14 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                     )
                 }
             } else {
-                let applied = apply_windows_display_mode(display_mode, width, height, fps, dpi_percent);
+                let applied = apply_windows_display_mode(
+                    display_mode,
+                    width,
+                    height,
+                    fps,
+                    dpi_percent,
+                    mobile_super,
+                );
                 (
                     applied.width,
                     applied.height,
@@ -1251,6 +1322,10 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                 )
             };
 
+        if !self.secondary_display {
+            activity.mobile_super =
+                (mobile_super || activity.mobile_super) && eff_mode == DisplayMode::SuperScreen;
+        }
         // Note: apply_windows_display_mode() and the explicit_tid branch above already synchronized
         // fd_host_win_set_privacy_curtain(...) once — avoid redundant second curtain calls here.
         if let Ok(mut mg) = self.cur_mode.lock() {
@@ -1325,6 +1400,13 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
         if self.secondary_display {
             return Err("辅助分窗会话不支持开关显示器".into());
+        }
+        let activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        if activity.mobile_super {
+            return Err("退出手机大字屏后再开关显示器".into());
+        }
+        if self.raw.lock().unwrap_or_else(|e| e.into_inner()).is_null() {
+            return Err("capture session stopped".into());
         }
         let target = display_id.trim();
         if target.is_empty() {
@@ -1504,18 +1586,23 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     }
 
     fn stop(&self) {
+        let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
         let ptr = {
             let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
             let p = *g;
             *g = std::ptr::null_mut();
             p
         };
-        if !ptr.is_null() {
-            unsafe { fd_host_win_capture_stop(ptr) };
+        if ptr.is_null() {
+            return;
         }
+        unsafe { fd_host_win_capture_stop(ptr) };
         // Only the primary session owns virtual display & privacy curtain lifecycle; closing an
         // auxiliary monitor window MUST NEVER disturb VDD or primary display topology!
-        if !self.secondary_display {
+        if self.secondary_display {
+            activity.secondary_sessions -= 1;
+        } else {
+            activity.mobile_super = false;
             unsafe {
                 fd_host_win_set_privacy_curtain(0);
                 fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
@@ -1545,7 +1632,10 @@ impl WinCoreBackend {
     pub fn new(hostname: String) -> Self {
         #[cfg(target_os = "windows")]
         let (probed, vdd_available) = unsafe {
-            fd_host_win_vdd_recover_if_needed();
+            let activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+            if !activity.mobile_super && activity.secondary_sessions == 0 {
+                fd_host_win_vdd_recover_if_needed();
+            }
             (
                 fd_host_win_probe_codecs(),
                 fd_host_win_vdd_is_available() != 0,
@@ -1646,6 +1736,13 @@ impl CoreMediaBackend for WinCoreBackend {
     ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
         #[cfg(target_os = "windows")]
         {
+            let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+            if activity.mobile_super {
+                return Err("手机大字屏会话正在独占显示配置".into());
+            }
+            if spec.target_display_id.as_deref().map(str::trim) == Some(MOBILE_SUPER_TARGET) {
+                return Err("手机大字屏需要在已连接的会话上配置".into());
+            }
             let has_hevc = (self.codec_mask
                 & (SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444))
                 != 0;
@@ -1743,6 +1840,7 @@ impl CoreMediaBackend for WinCoreBackend {
                 negotiated.chroma444 = use_444;
                 negotiated.ten_bit = use_10bit;
                 negotiated.target_display_id = Some(target_id.clone());
+                activity.secondary_sessions += 1;
                 return Ok((
                     negotiated,
                     Box::new(WinCoreEncoderSession {
@@ -1796,6 +1894,7 @@ impl CoreMediaBackend for WinCoreBackend {
                 } else {
                     spec.dpi_percent
                 },
+                false,
             );
             // Honor explicit target_display_id on initial Physical / PhysicalPrivacy connect if specified
             if matches!(
@@ -2117,6 +2216,19 @@ pub fn test_capture_encoded_frames(
 #[cfg(test)]
 mod aspect_tests {
     use super::fit_aspect_even;
+
+    #[test]
+    fn mobile_super_rejects_dimensions_that_could_break_the_desktop_layout() {
+        use super::valid_mobile_super_size;
+
+        assert!(valid_mobile_super_size(1440, 3200, Some(225)));
+        assert!(valid_mobile_super_size(1280, 3800, Some(200)));
+        assert!(!valid_mobile_super_size(1438, 3200, Some(225)));
+        assert!(!valid_mobile_super_size(1441, 3200, Some(225)));
+        assert!(!valid_mobile_super_size(3840, 3840, Some(200)));
+        assert!(!valid_mobile_super_size(1920, 1080, Some(150)));
+        assert!(!valid_mobile_super_size(u32::MAX, 3200, Some(225)));
+    }
 
     #[test]
     fn fit_aspect_even_preserves_aspect_and_caps_4k_fallback() {

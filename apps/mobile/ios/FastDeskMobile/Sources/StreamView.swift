@@ -808,26 +808,27 @@ private final class HardwareKeyCatcherView: UIView {
     }
 }
 
-// MARK: - Full UITextField Native IME Responder (Pinyin / Shuangpin / Dictation / 3rd-Party IME + Hardware Intercept)
+// MARK: - Multiline native IME with hardware interception
 
-private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
-    var isMacHost: Bool = false
-    var capsLockAsEsc: Bool = true
-    var swapCmdCtrlOnWindows: Bool = true
+private final class RemoteNativeTextView: UITextView, UITextViewDelegate {
+    var isMacHost = false
+    var capsLockAsEsc = true
+    var swapCmdCtrlOnWindows = true
 
     var onCommittedText: ((String) -> Void)?
     var onSoftBackspace: (() -> Void)?
-    var onSoftReturn: (() -> Void)?
     var onHardwareEvents: (([DecodedInputEvent]) -> Void)?
     var onDidResign: (() -> Void)?
+    var onDraftChanged: ((Bool) -> Void)?
+    var onDraftTooLong: (() -> Void)?
 
-    private var isResettingSentinel: Bool = false
+    private static let sentinel = "\u{200B}"
     private var interceptedKeys: [UIKeyboardHIDUsage: HardwareKeyMapper.MappedKey] = [:]
     private var interceptedModifierMask: UInt8 = 0
     private var syntheticModifiersForKey: [UIKeyboardHIDUsage: UInt8] = [:]
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
         delegate = self
         autocorrectionType = .no
         autocapitalizationType = .none
@@ -837,105 +838,65 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
         smartInsertDeleteType = .no
         keyboardAppearance = .dark
         returnKeyType = .default
-        enablesReturnKeyAutomatically = false
-        tintColor = .clear
-        textColor = .clear
-        backgroundColor = .clear
-        addTarget(self, action: #selector(editingDidChange), for: .editingChanged)
+        font = .preferredFont(forTextStyle: .body)
+        textColor = .white
+        backgroundColor = .secondarySystemBackground.withAlphaComponent(0.32)
+        layer.cornerRadius = 10
+        accessibilityLabel = mobileActionLabel("远端输入", "Remote input")
         resetSentinel()
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var draft: String {
+        let current = text ?? ""
+        return current.hasPrefix(Self.sentinel) ? String(current.dropFirst()) : current
     }
 
     func resetSentinel() {
-        isResettingSentinel = true
-        text = " "
-        moveCaretToEnd()
-        isResettingSentinel = false
+        text = Self.sentinel
+        selectedRange = NSRange(location: 1, length: 0)
+        onDraftChanged?(false)
     }
 
-    private func moveCaretToEnd() {
-        let end = endOfDocument
-        selectedTextRange = textRange(from: end, to: end)
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok {
-            resetSentinel()
+    func sendDraft() {
+        guard markedTextRange == nil, !draft.isEmpty else { return }
+        let message = draft
+        guard message.utf8.count <= 4096 else {
+            onDraftTooLong?()
+            return
         }
-        return ok
+        resetSentinel()
+        onCommittedText?(message)
     }
 
     override func resignFirstResponder() -> Bool {
         releaseInterceptedKeys()
-        let ok = super.resignFirstResponder()
-        if ok {
-            onDidResign?()
-        }
-        return ok
+        let resigned = super.resignFirstResponder()
+        if resigned { onDidResign?() }
+        return resigned
     }
 
     override func deleteBackward() {
-        // While IME composition is active (e.g. Pinyin syllables), let UIKit edit the marked text.
-        if markedTextRange != nil {
+        if markedTextRange != nil || !draft.isEmpty {
             super.deleteBackward()
-            return
-        }
-        let current = text ?? ""
-        if current.isEmpty {
+        } else {
             onSoftBackspace?()
             resetSentinel()
-            return
         }
-        // If caret somehow sits before the sentinel space, send backspace directly without double-firing.
-        if let sel = selectedTextRange, sel.isEmpty, sel.start == beginningOfDocument {
-            onSoftBackspace?()
-            moveCaretToEnd()
-            return
-        }
-        // Normal path: super deletes the sentinel space -> editingDidChange fires with empty text -> 1 Backspace.
-        super.deleteBackward()
     }
 
-    @objc private func editingDidChange() {
-        guard !isResettingSentinel else { return }
-        // CRITICAL: Never commit partial Pinyin / Shuangpin / Japanese composition!
-        if markedTextRange != nil {
-            return
-        }
+    func textViewDidChange(_ textView: UITextView) {
+        guard markedTextRange == nil else { return }
         let current = text ?? ""
-        if current.isEmpty {
-            onSoftBackspace?()
-            resetSentinel()
-            return
+        if !current.hasPrefix(Self.sentinel) {
+            let selection = selectedRange
+            text = Self.sentinel + current
+            selectedRange = NSRange(location: selection.location + 1, length: selection.length)
         }
-        if current == " " {
-            moveCaretToEnd()
-            return
-        }
-        let committed: String = current.hasPrefix(" ") ? String(current.dropFirst()) : current
-        resetSentinel()
-        if !committed.isEmpty {
-            onCommittedText?(committed)
-        }
+        onDraftChanged?(!draft.isEmpty)
     }
-
-    // MARK: UITextFieldDelegate
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        // If composing in Pinyin/Japanese IME, let Return confirm raw composition text.
-        if textField.markedTextRange != nil {
-            return true
-        }
-        onSoftReturn?()
-        return false
-    }
-
-    // MARK: Hardware Keyboard Interception Inside Active IME TextField
 
     func releaseInterceptedKeys() {
         guard !interceptedKeys.isEmpty else { return }
@@ -1109,7 +1070,8 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
 
 private final class RemoteKeyboardHostView: UIView {
     let hardwareCatcher = HardwareKeyCatcherView(frame: .zero)
-    let textField = RemoteNativeTextField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let textField = RemoteNativeTextView(frame: .zero, textContainer: nil)
+    private let sendButton = UIButton(type: .system)
     let accessoryBar: RemoteAccessoryToolbarView
 
     var wantsSystemKeyboard: Bool = false
@@ -1119,14 +1081,18 @@ private final class RemoteKeyboardHostView: UIView {
         self.accessoryBar = RemoteAccessoryToolbarView(isMacHost: isMacHost)
         super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         backgroundColor = .clear
-        isUserInteractionEnabled = false
-
         hardwareCatcher.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(hardwareCatcher)
 
         textField.inputAccessoryView = accessoryBar
-        textField.alpha = 0.01
+        textField.onDraftChanged = { [weak self] available in self?.sendButton.isEnabled = available }
         addSubview(textField)
+        sendButton.configuration = .filled()
+        sendButton.setImage(UIImage(systemName: "arrow.up"), for: .normal)
+        sendButton.accessibilityLabel = mobileActionLabel("发送到电脑", "Send to computer")
+        sendButton.isEnabled = false
+        sendButton.addTarget(self, action: #selector(sendDraft), for: .touchUpInside)
+        addSubview(sendButton)
     }
 
     @available(*, unavailable)
@@ -1142,6 +1108,15 @@ private final class RemoteKeyboardHostView: UIView {
             }
         }
     }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let editorWidth = max(0, bounds.width - 74)
+        textField.frame = CGRect(x: 12, y: 4, width: editorWidth, height: max(0, bounds.height - 8))
+        sendButton.frame = CGRect(x: editorWidth + 20, y: max(4, (bounds.height - 44) / 2), width: 44, height: 44)
+    }
+
+    @objc private func sendDraft() { textField.sendDraft() }
 
     func syncResponderState() {
         guard window != nil else { return }
@@ -1176,6 +1151,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     var onViewCreated: (RemoteKeyboardHostView) -> Void
 
     var onCommittedText: (String) -> Void
+    var onDraftTooLong: () -> Void
     var onSoftKey: (_ vk: Int16, _ extended: Bool) -> Void
     var onHardwareEvents: ([DecodedInputEvent]) -> Void
 
@@ -1189,6 +1165,8 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     func updateUIView(_ uiView: RemoteKeyboardHostView, context: Context) {
         wireCallbacks(uiView)
         uiView.wantsSystemKeyboard = isSystemKeyboardActive
+        uiView.textField.isHidden = !isSystemKeyboardActive
+        uiView.isUserInteractionEnabled = isSystemKeyboardActive
         uiView.allowHardwareFocus = allowHardwareFocus
 
         uiView.hardwareCatcher.isMacHost = isMacHost
@@ -1212,11 +1190,9 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
         host.hardwareCatcher.onRawEvents = onHardwareEvents
         host.textField.onHardwareEvents = onHardwareEvents
         host.textField.onCommittedText = onCommittedText
+        host.textField.onDraftTooLong = onDraftTooLong
         host.textField.onSoftBackspace = {
             onSoftKey(0x08, false)
-        }
-        host.textField.onSoftReturn = {
-            onSoftKey(0x0D, false)
         }
         host.textField.onDidResign = { [weak host] in
             DispatchQueue.main.async {
@@ -1355,6 +1331,9 @@ private final class TextOrderBox: @unchecked Sendable {
 
 @MainActor
 private final class StreamInputSession {
+    var remoteCursor = CGPoint(x: 0.5, y: 0.5)
+    var scrollRemainder = CGPoint.zero
+    var lastHitQuery: TimeInterval = 0
     weak var keyboard: RemoteKeyboardHostView?
     weak var canvas: VideoCanvasUIView?
     var acceptsInput = false
@@ -1454,14 +1433,48 @@ struct StreamView: View {
     @State private var stickyModifiers = StickyModifierStates()
     @State private var heldMouseStickyMask: UInt8 = 0
 
-    // UU-style edge-snapping floating ball state
-    @State private var orbEdgeRight: Bool = true
-    @State private var orbYRatio: CGFloat = 0.62
-    @State private var orbDragOffset: CGSize = .zero
-    @State private var isDraggingOrb: Bool = false
-    @State private var isFloatingMenuOpen: Bool = false
-    @State private var isOrbIdleDimmed: Bool = false
-    @State private var orbIdleTask: Task<Void, Never>?
+    @State private var showSessionMenu = false
+    @State private var immersive = false
+    @State private var padExpanded = true
+    @State private var padHeight: CGFloat = 205
+    @State private var initialPadHeight: CGFloat?
+    @State private var precisionResetToken = 0
+    @State private var precisionLocked = false
+    @State private var geometry = MobileCanvasGeometry()
+    @State private var keyboardTarget = CGPoint(x: 0.5, y: 0.5)
+    @State private var magnet = false
+    @State private var hitTask: Task<Void, Never>?
+
+    @State private var largeScreen = false
+    @State private var profileRevision = 0
+    @State private var profileTask: Task<Void, Never>?
+    @State private var lastProfile: String?
+    @State private var nativeDisplayID: String?
+    @State private var windows: [MobileWindow] = []
+    @State private var windowTask: Task<Void, Never>?
+    @State private var windowPickerStart: Int?
+    @State private var pickedWindow: MobileWindow?
+    @State private var currentWindow: MobileWindow?
+    @State private var carouselNeighbor: MobileWindow?
+    @State private var carouselProgress: CGFloat = 0
+    @State private var windowRevision = 0
+
+    @State private var selection: MobileSelection?
+    @State private var selectionTask: Task<Void, Never>?
+    @State private var selectionRevision = 0
+    @State private var magnifierPoint: CGPoint?
+    @State private var magnifierHandle: String?
+    @State private var selectionDragOrigin: CGPoint?
+
+    @StateObject private var agent = MobileAgentSession()
+    @StateObject private var voice = MobileVoiceInput()
+    @State private var showAgent = false
+    @State private var showAgentIdentity = false
+    @State private var agentPrompt = ""
+    @State private var agentQuote: String?
+    @State private var agentAnchor: CGPoint?
+    @State private var pickingAnchor = false
+    @State private var voicePressed = false
 
     @State private var showControlCenter: Bool = false
     @State private var showTerminal: Bool = false
@@ -1484,10 +1497,14 @@ struct StreamView: View {
 
     private static let reconnectDelays: [UInt64] = [1, 2, 4]
 
-    private let orbSize: CGFloat = 44
-
     private var anyModalSheetPresented: Bool {
-        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
+        showSessionMenu || showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showAgentIdentity
+            || showDisconnectConfirmation || pendingDisconnectConfirmation
+    }
+
+    private var canSendDesktopInput: Bool {
+        inputSession.acceptsInput && !agent.controlsDesktop && agent.response?.state != .confirm
+            && !showAgent && !anyModalSheetPresented
     }
 
     private var streamHasVideo: Bool {
@@ -1529,123 +1546,49 @@ struct StreamView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
-            RemoteNativeKeyboardBridge(
-                isSystemKeyboardActive: $systemKeyboardActive,
-                stickyModifiers: $stickyModifiers,
-                isMacHost: peer.isMacOS,
-                capsLockAsEsc: options.capsLockAsEsc,
-                swapCmdCtrlOnWindows: options.swapCmdCtrlOnWindows,
-                allowHardwareFocus: streamHasVideo && !anyModalSheetPresented,
-                focusTriggerToken: focusTriggerToken,
-                onViewCreated: { inputSession.keyboard = $0 },
-                onCommittedText: { text in
-                    handleCommittedNativeText(text)
-                },
-                onSoftKey: { vk, extended in
-                    sendSoftKey(vk: vk, extended: extended)
-                },
-                onHardwareEvents: { events in
-                    inputSession.send(events)
+        GeometryReader { layout in
+            let landscape = layout.size.width > layout.size.height * 1.15
+            let showControls = !immersive && !systemKeyboardActive && !showAgent
+            let sidePadWidth = min(268, layout.size.width * 0.35)
+            VStack(spacing: 5) {
+                if !immersive || showAgent || systemKeyboardActive {
+                    mobileTopBar
                 }
-            )
-            .frame(width: 1, height: 1)
-            .opacity(0.01)
-
-            MetalVideoCanvas(
-                touchMode: options.touchMode,
-                streamSize: CGSize(
-                    width: Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth,
-                    height: Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
-                ),
-                dragLock: options.dragLock,
-                resetZoomToken: resetZoomToken,
-                onInputEvents: { events in
-                    handleCanvasInputEvents(events)
-                },
-                onZoomChanged: { zoom in
-                    currentZoom = zoom
-                },
-                onThreeFingerTap: {
-                    toggleNativeKeyboard()
-                },
-                dismissOverlayMenuIfOpen: {
-                    collapseFloatingMenuIfOpen()
-                },
-                onViewCreated: { inputSession.canvas = $0 }
-            )
-            .allowsHitTesting(streamHasVideo)
-
-            if !streamHasVideo || reconnectAttempt != nil || streamEnded {
-                streamLoadingOverlay
-            }
-
-            // Optional Top HUD, Lock Screen Unlock Banner, Reset-Zoom Pill & Toasts
-            VStack(spacing: 6) {
-                if options.showTopHUD {
-                    topOverlayBar
-                        .transition(accessibilityReduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                } else if currentZoom > 1.02 {
-                    HStack {
-                        Spacer()
-                        Button {
-                            resetZoomToken += 1
-                            flash("已重置画面缩放")
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(String(format: "%.1f× 复位", currentZoom))
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                HStack(alignment: .top, spacing: 5) {
+                    mobileStage(landscape: landscape, showControls: showControls)
+                    if landscape && showControls && padExpanded {
+                        VStack(spacing: 5) {
+                            precisionPad(height: max(106, layout.size.height - 111), resizable: false)
+                            voiceBar
                         }
+                        .frame(width: sidePadWidth)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
                 }
+                .frame(height: showAgent ? max(72, layout.size.height * 0.24) : nil)
 
-                if peer.isWindows, streamStatus?.desktop_state == "lock_screen" {
-                    Button {
-                        quickUnlockFromHUD()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "lock.open.fill")
-                                .font(.caption2.weight(.bold))
-                            Text("检测到锁屏 · 点此一键免密解锁")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.92), in: Capsule())
-                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                if showAgent {
+                    MobileAgentPanel(session: agent, prompt: $agentPrompt, quote: agentQuote, anchor: agentAnchor,
+                                     ask: submitAgentPrompt, start: startAgent)
+                } else if showControls && !landscape {
+                    if padExpanded {
+                        precisionPad(height: min(padHeight, max(106, layout.size.height * 0.40)), resizable: true)
                     }
-                    .padding(.top, options.showTopHUD ? 2 : 8)
+                    HStack(spacing: 6) {
+                        mobileQuickKeys
+                        Spacer(minLength: 0)
+                        voiceBar
+                    }
                 }
 
-                if let toastMessage {
-                    Text(toastMessage)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(.top, 4)
-                        .transition(.opacity)
-                }
-
-                Spacer()
+                nativeInputBridge
+                    .frame(height: systemKeyboardActive ? 62 : 0)
+                    .opacity(systemKeyboardActive ? 1 : 0.01)
             }
-
-            // UU-style draggable edge-snapping floating orb + expandable frosted quick bar
-            floatingOrbOverlay
+            .padding(.horizontal, immersive ? 0 : 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: landscape) { _ in releaseInputState() }
         }
+        .background(MobileTouchMonitor(onTouch: pauseAgentForTouch).allowsHitTesting(false))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, dockedKeyboardInset)
         .background {
@@ -1654,16 +1597,16 @@ struct StreamView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
-        .statusBarHidden(!options.showTopHUD)
-        .onAppear {
-            scheduleOrbIdleDim()
+        .statusBarHidden(immersive)
+        .persistentSystemOverlays(immersive ? .hidden : .visible)
+        .preferredColorScheme(.dark)
+        .onChange(of: streamHasVideo) { ready in
+            if ready { prepareMobileControls() }
         }
         .task(id: streamRetryToken) {
             await runStream(retryToken: streamRetryToken)
         }
         .onDisappear {
-            orbIdleTask?.cancel()
-            orbIdleTask = nil
             streamRequested = false
             stopLiveStream()
             if !isLeaving {
@@ -1676,7 +1619,7 @@ struct StreamView: View {
             if presented {
                 releaseInputState()
                 systemKeyboardActive = false
-                collapseFloatingMenuIfOpen()
+                pauseAgentForTouch()
             } else {
                 focusTriggerToken &+= 1
             }
@@ -1687,14 +1630,59 @@ struct StreamView: View {
                 focusTriggerToken &+= 1
             } else {
                 releaseInputState()
+                pauseAgentForTouch()
+                voice.cancel()
+                voicePressed = false
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
-        .onChange(of: systemKeyboardActive) { active in
-            if !active { releaseInputState() }
+        .onChange(of: systemKeyboardActive) { _ in
+            releaseInputState()
+            queueDisplayProfile()
+        }
+        .onChange(of: streamStatus?.active_display_id) { _ in
+            if streamHasVideo { fetchWindows() }
+        }
+        .onChange(of: agent.isAvailable) { available in
+            if !available {
+                resetAgentUI()
+                if let error = agent.error { flash(error) }
+            }
+        }
+        .onChange(of: agent.response?.state) { state in
+            if state == .confirm {
+                releaseInputState()
+                systemKeyboardActive = false
+                voice.cancel()
+                showAgent = false
+            }
         }
         .onChange(of: options.touchMode) { _ in
             releaseInputState()
+        }
+        .onChange(of: options.displayMode) { mode in
+            releaseInputState()
+            currentWindow = nil
+            lastProfile = nil
+            largeScreen = peer.isWindows && mode == .superScreen
+            queueDisplayProfile()
+        }
+        .confirmationDialog(mobileActionLabel("会话菜单", "Session menu"), isPresented: $showSessionMenu, titleVisibility: .visible) {
+            if peer.isWindows {
+                Button(options.privacyScreen ? mobileActionLabel("关闭防窥", "Turn off privacy screen")
+                       : mobileActionLabel("开启防窥", "Turn on privacy screen"), action: togglePrivacyFromQuickBar)
+            }
+            Button(mobileActionLabel("旋转屏幕", "Rotate screen"), action: rotateScreen)
+            Button(mobileActionLabel("控制中心", "Control Center")) { showControlCenter = true }
+            Button(mobileActionLabel("助手身份", "Assistant identity")) { showAgentIdentity = true }
+            Button(mobileActionLabel("终端", "Terminal")) { showTerminal = true }
+            Button(mobileActionLabel("文件", "Files")) { showFiles = true }
+            Button(mobileActionLabel("剪贴板", "Clipboard")) { showClipboard = true }
+            Button(mobileActionLabel("返回设备", "Return to devices"), role: .destructive, action: requestDisconnect)
+            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
+        }
+        .sheet(isPresented: $showAgentIdentity) {
+            MobileAgentIdentitySheet(reconnect: retryManually)
         }
         .sheet(isPresented: $showControlCenter, onDismiss: {
             if pendingDisconnectConfirmation {
@@ -1751,478 +1739,27 @@ struct StreamView: View {
         }
     }
 
-    // MARK: - UU-Style Edge-Snapping Floating Ball & Quick Bar
-
-    private var floatingOrbOverlay: some View {
-        GeometryReader { geo in
-            let safeTop = min(28, geo.size.height * 0.5)
-            let safeBottom = geo.size.height - safeTop
-            let leftSafe = min(10, geo.size.width * 0.5)
-            let rightSafe = geo.size.width - leftSafe
-            let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
-            let maxX = geo.size.width - minX
-
-            let baseX = orbEdgeRight ? maxX : minX
-            let baseY = min(max(safeTop + (safeBottom - safeTop) * orbYRatio, safeTop), safeBottom)
-            let liveX = min(max(baseX + orbDragOffset.width, minX), maxX)
-            let liveY = min(max(baseY + orbDragOffset.height, safeTop), safeBottom)
-            let maxMenuWidth = max(1, rightSafe - leftSafe - orbSize - 10)
-            let barWidth = min(maxMenuWidth, 360)
-            let menuEdgeX = liveX + (orbEdgeRight ? -1 : 1) * (orbSize * 0.5 + 8)
-
-            ZStack(alignment: .topLeading) {
-                if isFloatingMenuOpen {
-                    QuickMenuDismissBackdrop {
-                        collapseFloatingMenuIfOpen()
-                    }
-                    .ignoresSafeArea()
-
-                    QuickBarPlacement(width: barWidth, edge: CGPoint(x: menuEdgeX, y: liveY), alignTrailing: orbEdgeRight) {
-                        floatingQuickBar
-                    }
-                    .transition(
-                        accessibilityReduceMotion
-                            ? .opacity
-                            : .scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity)
-                    )
-                }
-
-                floatingOrbButton
-                    .position(x: liveX, y: liveY)
-                    .gesture(
-                        DragGesture(minimumDistance: 4)
-                            .onChanged { value in
-                                if !isDraggingOrb {
-                                    isDraggingOrb = true
-                                    wakeOrb()
-                                    if isFloatingMenuOpen {
-                                        withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                            isFloatingMenuOpen = false
-                                        }
-                                    }
-                                }
-                                orbDragOffset = value.translation
-                            }
-                            .onEnded { value in
-                                let finalX = baseX + value.translation.width
-                                let finalY = min(max(baseY + value.translation.height, safeTop), safeBottom)
-                                let nextRight = finalX >= geo.size.width * 0.5
-                                let span = max(safeBottom - safeTop, 1)
-                                let nextRatio = min(max((finalY - safeTop) / span, 0), 1)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
-                                    orbEdgeRight = nextRight
-                                    orbYRatio = nextRatio
-                                    orbDragOffset = .zero
-                                    isDraggingOrb = false
-                                }
-                                scheduleOrbIdleDim()
-                            }
-                    )
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var floatingOrbButton: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            wakeOrb()
-            withAnimation(
-                accessibilityReduceMotion
-                    ? .easeInOut(duration: 0.15)
-                    : .spring(response: 0.30, dampingFraction: 0.82)
-            ) {
-                isFloatingMenuOpen.toggle()
-            }
-            if !isFloatingMenuOpen {
-                scheduleOrbIdleDim()
-            }
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    Circle()
-                        .fill(Color.black.opacity(0.42))
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                    Image(systemName: isFloatingMenuOpen ? "xmark" : "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                }
-                .frame(width: orbSize, height: orbSize)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.48), .white.opacity(0.12)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.85
-                        )
-                )
-                .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
-
-                // Live link-status indicator dot (green LAN / blue P2P / amber Relay)
-                Circle()
-                    .fill(liveLinkBadgeColor)
-                    .frame(width: 9, height: 9)
-                    .overlay(
-                        Circle()
-                            .stroke(Color.black.opacity(0.75), lineWidth: 1.5)
-                    )
-                    .offset(x: -1, y: 1)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb) ? 0.76 : 1.0)
-        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.3), value: isOrbIdleDimmed)
-        .accessibilityLabel(Text(isFloatingMenuOpen
-            ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
-            : mobileActionLabel("打开快捷菜单", "Open Shortcuts")))
-        .accessibilityValue(Text(liveLinkBadgeText))
-    }
-
-    private var floatingQuickBar: some View {
-        HStack(spacing: 4) {
-            ViewThatFits {
-                HStack(spacing: 4) { primaryQuickBarItems }
-                    .fixedSize()
-                VStack(spacing: 4) { primaryQuickBarItems }
-                    .fixedSize()
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) { primaryQuickBarItems }
-                        .fixedSize()
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            quickBarMore
-                .fixedSize()
-                .layoutPriority(1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.42), .white.opacity(0.10)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
-        )
-        .shadow(color: .black.opacity(0.38), radius: 18, y: 6)
-    }
-
-    @ViewBuilder
-    private var primaryQuickBarItems: some View {
-        quickBarItem(
-            icon: "keyboard",
-            label: mobileActionLabel("键盘", "Keyboard"),
-            highlighted: systemKeyboardActive
-        ) {
-            toggleNativeKeyboard()
-            collapseFloatingMenuIfOpen()
-        }
-        .disabled(!streamHasVideo)
-        .opacity(streamHasVideo ? 1 : 0.55)
-
-        let directTouch = options.touchMode == .directTouch
-        quickBarItem(
-            icon: directTouch ? "hand.point.up.left" : "computermouse",
-            label: directTouch ? mobileActionLabel("触控", "Touch") : mobileActionLabel("指针", "Pointer"),
-            highlighted: !directTouch
-        ) {
-            if directTouch {
-                options.touchMode = .trackpadRelative
-                flash(mobileActionLabel("已切换为指针模式", "Pointer mode"))
-            } else {
-                options.touchMode = .directTouch
-                options.dragLock = false
-                flash(mobileActionLabel("已切换为直接触控", "Direct touch mode"))
-            }
-        }
-    }
-
-    private var quickBarMore: some View {
-        Menu {
-            Section {
-                if options.touchMode == .trackpadRelative {
-                    Toggle(isOn: $options.dragLock) {
-                        Label(mobileActionLabel("拖拽锁定", "Drag Lock"), systemImage: "hand.tap")
-                    }
-                    .disabled(!streamHasVideo)
-                }
-                if peer.isWindows {
-                    Button(action: togglePrivacyFromQuickBar) {
-                        Label(
-                            options.privacyScreen
-                                ? mobileActionLabel("关闭防窥屏", "Turn Off Privacy Screen")
-                                : mobileActionLabel("开启防窥屏", "Turn On Privacy Screen"),
-                            systemImage: "eye.slash"
-                        )
-                    }
-                }
-                Toggle(isOn: $options.showTopHUD) {
-                    Label(mobileActionLabel("显示顶栏", "Show Top Bar"), systemImage: "rectangle.topthird.inset.filled")
-                }
-            }
-
-            Section {
-                Button { showTerminal = true } label: { Label(mobileActionLabel("终端", "Terminal"), systemImage: "terminal") }
-                Button { showFiles = true } label: { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }
-                Button { showClipboard = true } label: { Label(mobileActionLabel("剪贴板", "Clipboard"), systemImage: "doc.on.clipboard") }
-                Button { showControlCenter = true } label: { Label(mobileActionLabel("控制中心", "Control Center"), systemImage: "slider.horizontal.3") }
-                Button { showGestureGuide = true } label: { Label(mobileActionLabel("手势指南", "Gesture Guide"), systemImage: "hand.draw") }
-            }
-
-            Section {
-                Button(role: .destructive, action: requestDisconnect) {
-                    Label(mobileActionLabel("断开", "Disconnect"), systemImage: "power")
-                }
-            }
-        } label: {
-            quickBarLabel(icon: "ellipsis", label: mobileActionLabel("更多", "More"))
-                .foregroundColor(.white)
-        }
-        .buttonStyle(.plain)
-    }
-
     private var gestureGuide: some View {
         NavigationStack {
             List {
-                Section("直接触控") {
-                    Text("轻点直接点击远端对应位置，单指滑动拖拽。")
+                Section(mobileActionLabel("画面", "Screen")) {
+                    Text(mobileActionLabel("单点点击电脑。双击选择文字。用键盘按钮打开手机键盘。", "Tap to click the desktop. Double-tap to select text. Use the keyboard button to open the phone keyboard."))
                 }
-                Section("指针模式") {
-                    Text("单指滑动移动指针，轻点执行左键，双击后按住滑动可拖拽。")
+                Section(mobileActionLabel("精密触控板", "Precision trackpad")) {
+                    Text(mobileActionLabel("单指移鼠标，长按左键锁定拖拽。双指滑动选择窗口，松手进入。", "Move the cursor with one finger. Hold Left click to lock dragging. Slide with two fingers to select a window and lift to enter it."))
+                    Text(mobileActionLabel("单窗中双指左右切窗，上下滚动。", "In single-window view, swipe left or right with two fingers to switch and up or down to scroll."))
                 }
-                Section("通用手势") {
-                    Text("长按或双指轻点执行右键。")
-                    Text("双指滑动滚动，捏合缩放。")
-                    Text("三指轻点显示或隐藏键盘。")
+                Section("AI") {
+                    Text(mobileActionLabel("长按语音按钮说话。AI 控机时，触屏即可暂停。", "Hold the microphone button to speak. Touch the screen at any time to pause AI control."))
                 }
             }
-            .navigationTitle("手势指南")
+            .navigationTitle(mobileActionLabel("手势指南", "Gesture guide"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showGestureGuide = false }
+                    Button(mobileActionLabel("完成", "Done")) { showGestureGuide = false }
                 }
             }
         }
-    }
-
-    private func quickBarItem(
-        icon: String,
-        label: String,
-        highlighted: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            action()
-        } label: {
-            quickBarLabel(icon: icon, label: label)
-                .foregroundColor(.white)
-                .background(
-                    highlighted
-                        ? Color.accentColor.opacity(0.88)
-                        : Color.white.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(highlighted ? .isSelected : [])
-    }
-
-    private func quickBarLabel(icon: String, label: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .accessibilityHidden(true)
-            Text(label)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
-    }
-
-    private func wakeOrb() {
-        orbIdleTask?.cancel()
-        orbIdleTask = nil
-        isOrbIdleDimmed = false
-    }
-
-    private func scheduleOrbIdleDim() {
-        orbIdleTask?.cancel()
-        orbIdleTask = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                if !isFloatingMenuOpen && !isDraggingOrb {
-                    isOrbIdleDimmed = true
-                }
-            }
-        }
-    }
-
-    @discardableResult
-    private func collapseFloatingMenuIfOpen() -> Bool {
-        guard isFloatingMenuOpen else { return false }
-        withAnimation(
-            accessibilityReduceMotion
-                ? .easeInOut(duration: 0.12)
-                : .spring(response: 0.25, dampingFraction: 0.85)
-        ) {
-            isFloatingMenuOpen = false
-        }
-        scheduleOrbIdleDim()
-        return true
-    }
-
-    // MARK: - Top Overlay HUD (Optional, Controlled via options.showTopHUD)
-
-    private var topOverlayBar: some View {
-        HStack(spacing: 8) {
-            Button(action: requestDisconnect) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.14), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text(mobileActionLabel("断开", "Disconnect")))
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(peer.hostname)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-
-                    if let engineLabel = streamStatus?.engineBadgeLabel, !engineLabel.isEmpty {
-                        Text(engineLabel)
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(
-                                (streamStatus?.isCoreEngine == true ? Color.indigo : Color.gray).opacity(0.9),
-                                in: Capsule()
-                            )
-                    }
-
-                    Text(liveLinkBadgeText)
-                        .font(.system(size: 9, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(liveLinkBadgeColor.opacity(0.85), in: Capsule())
-                }
-                Text(hudTelemetryText)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.72))
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if currentZoom > 1.02 {
-                Button {
-                    resetZoomToken += 1
-                    flash("已重置画面缩放")
-                } label: {
-                    Text(String(format: "%.1f×", currentZoom))
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.16), in: Capsule())
-                }
-            }
-
-            Button {
-                showTerminal = true
-            } label: {
-                Image(systemName: "terminal")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.green.opacity(0.28), in: Circle())
-            }
-
-            Button {
-                showFiles = true
-            } label: {
-                Image(systemName: "folder")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-
-            Button {
-                showClipboard = true
-            } label: {
-                Image(systemName: "doc.on.clipboard")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-
-            Button {
-                showControlCenter = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.accentColor.opacity(0.85), in: Circle())
-            }
-
-            Button {
-                withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.2)) { options.showTopHUD = false }
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.caption2.weight(.bold))
-                    .frame(width: 24, height: 24)
-                    .background(.white.opacity(0.1), in: Circle())
-            }
-        }
-        .foregroundColor(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.45), .white.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-        )
-        .shadow(color: .black.opacity(0.32), radius: 16, y: 6)
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
-    }
-
-    private var hudTelemetryText: String {
-        let w = Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth
-        let h = Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
-        let codec = streamStatus?.codec ?? (options.chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 4:2:0")
-        if let fps = streamStatus?.live_fps, fps > 0.5 {
-            let mbps = streamStatus?.bitrate_mbps ?? 0
-            return String(format: "%d×%d · %.0f fps · %.1f Mbps · %@", w, h, fps, mbps, codec)
-        }
-        return "\(w)×\(h) · \(options.fps)Hz · \(codec)"
     }
 
     private var streamLoadingOverlay: some View {
@@ -2289,13 +1826,33 @@ struct StreamView: View {
     // MARK: - Native Keyboard Input Routing & Sticky Modifier Handling
 
     private func toggleNativeKeyboard() {
-        guard streamHasVideo else { return }
+        guard streamHasVideo, !agent.controlsDesktop, agent.response?.state != .confirm else { return }
+        releaseInputState()
+        if !systemKeyboardActive {
+            keyboardTarget = inputSession.remoteCursor
+            clearSelection()
+            immersive = false
+        }
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
             systemKeyboardActive.toggle()
         }
     }
 
     private func releaseInputState() {
+        if precisionLocked {
+            inputSession.send([.mouseButton(pressed: false, button: 1)])
+            precisionLocked = false
+        }
+        precisionResetToken &+= 1
+        inputSession.scrollRemainder = .zero
+        windowPickerStart = nil
+        pickedWindow = nil
+        initialPadHeight = nil
+        carouselNeighbor = nil
+        carouselProgress = 0
+        magnifierPoint = nil
+        magnifierHandle = nil
+        selectionDragOrigin = nil
         inputSession.canvas?.releaseInput()
         inputSession.keyboard?.hardwareCatcher.releaseAllHeldKeys()
         inputSession.keyboard?.textField.releaseInterceptedKeys()
@@ -2307,7 +1864,7 @@ struct StreamView: View {
     }
 
     private func handleCommittedNativeText(_ text: String) {
-        guard inputSession.acceptsInput, !text.isEmpty else { return }
+        guard canSendDesktopInput, !text.isEmpty else { return }
         let stickyMask = stickyModifiers.activeMask
         let hasNonASCII = text.unicodeScalars.contains { !$0.isASCII }
 
@@ -2348,7 +1905,7 @@ struct StreamView: View {
     }
 
     private func sendSoftKey(vk: Int16, extended: Bool) {
-        guard inputSession.acceptsInput else { return }
+        guard canSendDesktopInput else { return }
         let stickyMask = stickyModifiers.activeMask
         let events = HardwareKeyMapper.wrapKeyPress(vk: vk, extended: extended, modifiers: stickyMask)
         inputSession.sendTextOrdered(events)
@@ -2367,6 +1924,35 @@ struct StreamView: View {
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
         guard inputSession.acceptsInput else { return }
+        if canSendDesktopInput {
+            sendCanvasInput(events)
+        } else {
+            sendCanvasInput(events.filter(isInputRelease))
+        }
+    }
+
+    private func isInputRelease(_ event: DecodedInputEvent) -> Bool {
+        switch event {
+        case .mouseButton(let pressed, _), .keyboard(_, let pressed, _):
+            return !pressed
+        default:
+            return false
+        }
+    }
+
+    private func sendCanvasInput(_ events: [DecodedInputEvent]) {
+        guard inputSession.acceptsInput, !events.isEmpty else { return }
+        for event in events {
+            switch event {
+            case .mouseMoveAbs(let x, let y, let w, let h) where w > 0 && h > 0:
+                inputSession.remoteCursor = CGPoint(x: CGFloat(x) / CGFloat(w), y: CGFloat(y) / CGFloat(h))
+            case .mouseMoveRel(let x, let y):
+                inputSession.remoteCursor = CGPoint(x: min(max(inputSession.remoteCursor.x + CGFloat(x) / max(1, streamPixelSize.width), 0), 1),
+                                       y: min(max(inputSession.remoteCursor.y + CGFloat(y) / max(1, streamPixelSize.height), 0), 1))
+            default:
+                break
+            }
+        }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
             inputSession.send(events)
@@ -2428,7 +2014,7 @@ struct StreamView: View {
     }
 
     private func requestDisconnect() {
-        collapseFloatingMenuIfOpen()
+        releaseInputState()
         showDisconnectConfirmation = true
     }
 
@@ -2438,11 +2024,26 @@ struct StreamView: View {
         streamRequested = false
         streamRetryToken &+= 1
         stopLiveStream()
-        collapseFloatingMenuIfOpen()
         onDisconnect()
     }
 
     private func stopLiveStream() {
+        profileTask?.cancel()
+        profileTask = nil
+        windowTask?.cancel()
+        windowTask = nil
+        hitTask?.cancel()
+        hitTask = nil
+        selectionTask?.cancel()
+        selectionTask = nil
+        selectionRevision &+= 1
+        windowRevision &+= 1
+        selection = nil
+        currentWindow = nil
+        windows = []
+        lastProfile = nil
+        agent.end()
+        resetAgentUI()
         syncStreamAudio(active: false)
         releaseInputState()
         inputSession.suspend()
@@ -2505,6 +2106,10 @@ struct StreamView: View {
                 if !inputSession.acceptsInput {
                     releaseInputState()
                     inputSession.acceptsInput = true
+                    if isCore {
+                        agent.attach(generation: RustCoreBridge.agentGeneration(),
+                                     baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken)
+                    }
                 }
                 reconnectAttempt = nil
             }
@@ -2577,6 +2182,14 @@ struct StreamView: View {
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedUnlockPw = !automatic && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
+        let assistantSecret: String?
+        do {
+            assistantSecret = try MobileAgentIdentityStore.loadSecret()
+        } catch {
+            streamStartError = mobileActionLabel("无法读取本机的助手身份", "Couldn’t read the assistant identity from this device")
+            return false
+        }
+
         let coreReq = CoreStreamStartRequestModel(
             kdf_version: config.kdfVersion,
             passphrase: config.passphrase,
@@ -2584,7 +2197,7 @@ struct StreamView: View {
             direct_addrs: peer.direct_addrs,
             relay_url: effectiveRelay,
             invite_code: trimmedInvite.isEmpty ? nil : trimmedInvite,
-            secret_key_hex: nil,
+            secret_key_hex: assistantSecret,
             client_name: UIDevice.current.name,
             client_os: "ios",
             width: UInt32(options.resolutionWidth),
@@ -2697,92 +2310,953 @@ struct StreamView: View {
     }
 }
 
-private struct QuickBarPlacement: Layout {
-    let width: CGFloat
-    let edge: CGPoint
-    let alignTrailing: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+private extension StreamView {
+    var nativeInputBridge: some View {
+        RemoteNativeKeyboardBridge(
+            isSystemKeyboardActive: $systemKeyboardActive,
+            stickyModifiers: $stickyModifiers,
+            isMacHost: peer.isMacOS,
+            capsLockAsEsc: options.capsLockAsEsc,
+            swapCmdCtrlOnWindows: options.swapCmdCtrlOnWindows,
+            allowHardwareFocus: streamHasVideo && !anyModalSheetPresented && !showAgent
+                && !agent.controlsDesktop && agent.response?.state != .confirm,
+            focusTriggerToken: focusTriggerToken,
+            onViewCreated: { inputSession.keyboard = $0 },
+            onCommittedText: handleCommittedNativeText,
+            onDraftTooLong: { flash(mobileActionLabel("单次最多发送 4096 字节，请分段发送", "Send up to 4,096 bytes at a time")) },
+            onSoftKey: sendSoftKey,
+            onHardwareEvents: { inputSession.send(canSendDesktopInput ? $0 : $0.filter(isInputRelease)) }
+        )
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let bar = subviews.first else { return }
-        let barProposal = ProposedViewSize(width: width, height: max(0, bounds.height - 8))
-        let height = bar.sizeThatFits(barProposal).height
-        let inset = min(height / 2 + 4, bounds.height / 2)
-        let y = min(max(edge.y, inset), bounds.height - inset)
-        bar.place(
-            at: CGPoint(x: bounds.minX + edge.x, y: bounds.minY + y),
-            anchor: alignTrailing ? .trailing : .leading,
-            proposal: barProposal
-        )
+    var mobileTopBar: some View {
+        HStack(spacing: 3) {
+            Button(action: smartBack) {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left").font(.subheadline.weight(.semibold))
+                    if showAgent || systemKeyboardActive || currentWindow != nil {
+                        Text(backLabel).font(.caption.weight(.semibold)).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .frame(minWidth: 34, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(backLabel)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(streamHasVideo ? liveLinkBadgeColor : .gray)
+                    .frame(width: 6, height: 6)
+                Text(peer.hostname)
+                    .lineLimit(1)
+                    .font(.caption.weight(.semibold))
+                if options.showTopHUD {
+                    Text(liveLinkBadgeText).font(.caption2).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(.white.opacity(0.10), in: Capsule())
+            Spacer(minLength: 0)
+            Button {
+                if showAgent {
+                    closeAgent()
+                } else if agent.isAvailable {
+                    openAgent()
+                } else {
+                    releaseInputState()
+                    showAgentIdentity = true
+                }
+            } label: {
+                Label("AI", systemImage: "sparkles")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .frame(height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(agent.isAvailable ? mobileActionLabel("AI 控机", "AI control")
+                                : mobileActionLabel("设置助手身份", "Set up assistant identity"))
+            .disabled(!streamHasVideo)
+            mobileIcon("scope", label: mobileActionLabel("复位镜头", "Reset camera"), active: cameraZoomed, action: resetCamera)
+            if !systemKeyboardActive {
+                mobileIcon("questionmark", label: mobileActionLabel("手势指南", "Gesture guide")) { showGestureGuide = true }
+                mobileIcon("arrow.up.left.and.arrow.down.right", label: mobileActionLabel("沉浸全屏", "Immersive full screen")) {
+                    releaseInputState()
+                    immersive = true
+                }
+            }
+        }
+        .padding(.horizontal, 1)
+        .foregroundStyle(.white)
+    }
+
+    var backLabel: String {
+        if showAgent { return mobileActionLabel("返回画面", "Return to desktop") }
+        if systemKeyboardActive { return mobileActionLabel("收起键盘", "Hide keyboard") }
+        if currentWindow != nil { return mobileActionLabel("返回多窗", "Return to multiple windows") }
+        if cameraZoomed { return mobileActionLabel("退回全景", "Reset camera") }
+        return mobileActionLabel("会话菜单", "Session menu")
+    }
+
+    var cameraZoomed: Bool {
+        currentZoom > 1.02 || currentWindow != nil || systemKeyboardActive
+    }
+
+    func smartBack() {
+        if showAgent {
+            closeAgent()
+        } else if systemKeyboardActive {
+            systemKeyboardActive = false
+        } else if currentWindow != nil {
+            leaveWindow()
+        } else if currentZoom > 1.02 {
+            resetCamera()
+        } else if immersive {
+            releaseInputState()
+            immersive = false
+        } else {
+            releaseInputState()
+            showSessionMenu = true
+        }
+    }
+
+    func resetCamera() {
+        releaseInputState()
+        resetZoomToken &+= 1
+        if currentWindow != nil { leaveWindow() }
+        if systemKeyboardActive { keyboardTarget = CGPoint(x: 0.5, y: 0.5) }
+    }
+
+    func mobileIcon(_ icon: String, label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 38, height: 44)
+                .contentShape(Rectangle())
+                .background(.white.opacity(active ? 0.13 : 0.05), in: RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    if active {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(.blue.opacity(0.95), lineWidth: 1.2)
+                            .padding(2)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .foregroundStyle(.white)
+    }
+
+    var streamPixelSize: CGSize {
+        let width = Int(streamStatus?.width ?? 0)
+        let height = Int(streamStatus?.height ?? 0)
+        return CGSize(width: width > 0 ? width : options.resolutionWidth,
+                      height: height > 0 ? height : options.resolutionHeight)
+    }
+
+    var stageCamera: MobileCamera? {
+        if showAgent { return MobileCamera(center: CGPoint(x: 0.5, y: 0.5), zoom: 1) }
+        if let state = agent.response?.state, state == .running || state == .confirm,
+           let focus = agent.response?.focus {
+            let zoom = min(2.7, max(1.35, 0.65 / max(focus.w, focus.h, 0.03)))
+            return MobileCamera(center: CGPoint(x: focus.rect.midX, y: focus.rect.midY), zoom: zoom)
+        }
+        if systemKeyboardActive {
+            let zoom: CGFloat = largeScreen || currentWindow != nil ? 1.14 : 1.55
+            let center = CGPoint(x: keyboardTarget.x, y: max(0, keyboardTarget.y - 0.06))
+            if let window = currentWindow {
+                let crop = CGRect(x: center.x - window.w / (zoom * 2), y: center.y - window.h / (zoom * 2),
+                                  width: window.w / zoom, height: window.h / zoom)
+                return MobileCamera(center: center, zoom: zoom, crop: crop)
+            }
+            return MobileCamera(center: center, zoom: zoom)
+        }
+        if let window = currentWindow {
+            let rect = window.rect
+            let crop: CGRect
+            if let neighbor = carouselNeighbor, carouselProgress > 0 {
+                let other = neighbor.rect
+                crop = CGRect(x: rect.minX + (other.minX - rect.minX) * carouselProgress,
+                              y: rect.minY + (other.minY - rect.minY) * carouselProgress,
+                              width: rect.width + (other.width - rect.width) * carouselProgress,
+                              height: rect.height + (other.height - rect.height) * carouselProgress)
+            } else {
+                crop = rect
+            }
+            return MobileCamera(center: CGPoint(x: crop.midX, y: crop.midY), zoom: 1, crop: crop)
+        }
+        return nil
+    }
+
+    func mobileStage(landscape: Bool, showControls: Bool) -> some View {
+        ZStack {
+            MetalVideoCanvas(
+                touchMode: options.touchMode,
+                streamSize: streamPixelSize,
+                dragLock: false,
+                resetZoomToken: resetZoomToken,
+                camera: stageCamera,
+                spring: !accessibilityReduceMotion && carouselNeighbor == nil,
+                magnifierPoint: magnifierPoint,
+                claimDirectTouch: { pickingAnchor || !canSendDesktopInput },
+                onDesktopTap: handleDesktopTap,
+                onGeometryChanged: updateGeometry,
+                onInputCancelled: releaseInputState,
+                onInputEvents: handleCanvasInputEvents,
+                onZoomChanged: { currentZoom = $0 },
+                onThreeFingerTap: toggleNativeKeyboard,
+                onViewCreated: { inputSession.canvas = $0 }
+            )
+            .allowsHitTesting(streamHasVideo && !showAgent)
+
+            if !streamHasVideo || reconnectAttempt != nil || streamEnded {
+                streamLoadingOverlay
+            } else {
+                if let pickedWindow { windowPickerOverlay(pickedWindow) }
+                if let selection, !showAgent, !systemKeyboardActive, !agent.controlsDesktop {
+                    selectionOverlay(selection)
+                }
+                if pickingAnchor || agentAnchor != nil && !showAgent {
+                    anchorOverlay
+                }
+                if showAgent {
+                    Button(action: closeAgent) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .overlay(alignment: .topLeading) {
+                                Label(mobileActionLabel("返回画面", "Return to desktop"), systemImage: "chevron.left")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(8)
+                                    .background(.regularMaterial, in: Capsule())
+                                    .padding(8)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack {
+                if let toastMessage {
+                    Text(toastMessage)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.8), in: Capsule())
+                        .padding(.top, 6)
+                        .allowsHitTesting(false)
+                }
+                if peer.isWindows, streamStatus?.desktop_state == "lock_screen", !showAgent, !agent.controlsDesktop {
+                    Button(action: quickUnlockFromHUD) {
+                        Label(mobileActionLabel("解锁电脑", "Unlock computer"), systemImage: "lock.open")
+                            .font(.caption.weight(.semibold))
+                            .padding(8)
+                            .background(.orange, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .foregroundStyle(.white)
+
+            if agent.response?.state == .paused && !showAgent {
+                VStack {
+                    Spacer()
+                    Button(action: { openAgent() }) {
+                        Label(mobileActionLabel("AI 已暂停", "AI paused"), systemImage: "pause.circle")
+                            .font(.caption.weight(.semibold))
+                            .padding(8)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 8)
+                }
+            }
+
+            if let focus = agent.response?.focus, agent.response?.state == .running {
+                focusRadar(focus)
+            }
+
+            if let response = agent.response, response.state == .confirm {
+                ZStack {
+                    Color.black.opacity(0.55)
+                    MobileAgentConfirmationCard(message: response.confirmation ?? response.message,
+                                                busy: agent.busy, perform: resolveAgentConfirmation)
+                        .padding(12)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if immersive {
+                mobileIcon("arrow.down.right.and.arrow.up.left", label: mobileActionLabel("退出全屏", "Exit full screen")) {
+                    releaseInputState()
+                    immersive = false
+                }
+                .padding(6)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if landscape && showControls {
+                VStack(alignment: .leading, spacing: 3) {
+                    mobileQuickKeys
+                    if !padExpanded { voiceBar }
+                }
+                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                .padding(7)
+            }
+        }
+        .clipped()
+    }
+
+    var mobileQuickKeys: some View {
+        HStack(spacing: 3) {
+            mobileIcon("keyboard", label: mobileActionLabel("键盘", "Keyboard"), action: toggleNativeKeyboard)
+            mobileIcon("rectangle.and.hand.point.up.left", label: mobileActionLabel("精密触控板", "Precision trackpad"),
+                       active: padExpanded) {
+                releaseInputState()
+                padExpanded.toggle()
+            }
+            if streamStatus?.isCoreEngine == true {
+                mobileIcon("rectangle.on.rectangle", label: mobileActionLabel("选择窗口", "Choose window"),
+                           active: currentWindow != nil) {
+                    if currentWindow != nil {
+                        leaveWindow()
+                    } else if pickedWindow != nil {
+                        commitWindow(pickedWindow)
+                    } else {
+                        releaseInputState()
+                        fetchWindows(showFirst: true)
+                    }
+                }
+            }
+            if peer.isWindows && streamStatus?.isCoreEngine == true {
+                mobileIcon("textformat.size.larger", label: mobileActionLabel("大字屏", "Large text display"),
+                           active: largeScreen) {
+                    releaseInputState()
+                    currentWindow = nil
+                    largeScreen.toggle()
+                    queueDisplayProfile()
+                }
+            }
+        }
+        .disabled(!streamHasVideo || agent.controlsDesktop || agent.response?.state == .confirm)
+    }
+
+    var voiceBar: some View {
+        HStack(spacing: 3) {
+            Image(systemName: voice.recording ? "waveform" : "mic.fill")
+                .foregroundStyle(voice.recording ? .red : .white)
+                .frame(width: 38, height: 44)
+                .contentShape(Rectangle())
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            if !voicePressed {
+                                voicePressed = true
+                                beginVoiceInput()
+                            }
+                        }
+                        .onEnded { _ in
+                            voicePressed = false
+                            voice.end()
+                        }
+                )
+                .accessibilityLabel(mobileActionLabel("按住说话", "Hold to speak"))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    if voice.recording { voice.end() } else { beginVoiceInput() }
+                }
+            mobileIcon("location.viewfinder", label: mobileActionLabel("指哪说哪", "Point and speak"),
+                       active: pickingAnchor || agentAnchor != nil) {
+                releaseInputState()
+                if pickingAnchor {
+                    pickingAnchor = false
+                    agentAnchor = nil
+                } else {
+                    agentAnchor = nil
+                    pickingAnchor = true
+                    flash(mobileActionLabel("点一下要标记的位置，再按住说话", "Tap a location, then hold to speak"))
+                }
+            }
+        }
+        .disabled(!streamHasVideo || !agent.isAvailable || agent.controlsDesktop || agent.response?.state == .confirm)
+        .onDisappear {
+            voicePressed = false
+            voice.cancel()
+        }
+    }
+
+    func precisionPad(height: CGFloat, resizable: Bool) -> some View {
+        MobilePrecisionPad(height: height, resizable: resizable, single: currentWindow != nil, magnet: magnet,
+                           resetToken: precisionResetToken, locked: precisionLocked,
+                           onResize: resizePad, onResult: handlePrecision, onButton: padClick,
+                           onLock: togglePrecisionLock, onScroll: scrollPad, onCancelled: releaseInputState)
+            .disabled(!streamHasVideo || agent.controlsDesktop || agent.response?.state == .confirm)
+    }
+
+    func windowPickerOverlay(_ window: MobileWindow) -> some View {
+        let rect = geometry.project(window.rect)
+        return ZStack(alignment: .topLeading) {
+            Path { path in
+                path.addRect(geometry.bounds)
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: 8, height: 8))
+            }
+            .fill(.black.opacity(0.62), style: FillStyle(eoFill: true))
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(.cyan, lineWidth: 2)
+                .shadow(color: .cyan.opacity(0.65), radius: 8)
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+            Text(window.title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.84), in: Capsule())
+                .position(x: geometry.bounds.midX, y: max(18, geometry.bounds.maxY - 26))
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    var anchorOverlay: some View {
+        if let anchor = agentAnchor {
+            let point = geometry.project(anchor)
+            Image(systemName: "mappin.circle.fill")
+                .font(.title)
+                .foregroundStyle(.cyan)
+                .shadow(radius: 2)
+                .position(x: point.x, y: point.y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    func focusRadar(_ focus: MobileAgentFocus) -> some View {
+        VStack {
+            HStack {
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.48), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(.cyan.opacity(0.36))
+                            .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(.cyan, lineWidth: 1) }
+                            .frame(width: max(2, focus.w * 70), height: max(2, focus.h * 40))
+                            .offset(x: focus.x * 70, y: focus.y * 40)
+                    }
+                    .frame(width: 70, height: 40)
+                    Label(focus.step_label, systemImage: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: 185, alignment: .trailing)
+                }
+                .padding(7)
+                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 8))
+            }
+            Spacer()
+        }
+        .padding(8)
+        .allowsHitTesting(false)
+    }
+
+    func selectionOverlay(_ value: MobileSelection) -> some View {
+        let rect = geometry.project(value.rect)
+        let actionWidth = min(max(1, geometry.bounds.width - 12), 310)
+        let actionX = min(max(rect.midX, actionWidth / 2 + 5), geometry.bounds.width - actionWidth / 2 - 5)
+        let actionY = rect.minY > 51 ? rect.minY - 29 : min(geometry.bounds.height - 24, rect.maxY + 31)
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(.cyan.opacity(0.80), lineWidth: 1)
+                .frame(width: max(1, rect.width), height: max(1, rect.height))
+                .position(x: rect.midX, y: rect.midY)
+                .allowsHitTesting(false)
+            selectionHandle("start", point: CGPoint(x: rect.minX, y: rect.minY))
+            selectionHandle("end", point: CGPoint(x: rect.maxX, y: rect.maxY))
+            if magnifierHandle == nil {
+                HStack(spacing: 0) {
+                    selectionButton(mobileActionLabel("剪切", "Cut")) { selectText("cut") }
+                    selectionButton(mobileActionLabel("复制", "Copy")) { selectText("copy") }
+                    selectionButton(mobileActionLabel("全选", "Select all")) { selectText("all") }
+                    if agent.isAvailable {
+                        selectionButton(mobileActionLabel("✨ 问 AI", "✨ Ask AI")) {
+                            openAgent(quote: value.text)
+                            clearSelection()
+                        }
+                    }
+                }
+                .frame(width: actionWidth, height: 44)
+                .background(.regularMaterial, in: Capsule())
+                .position(x: actionX, y: actionY)
+            }
+        }
+    }
+
+    func selectionHandle(_ name: String, point: CGPoint) -> some View {
+        Image(systemName: "drop.fill")
+            .rotationEffect(.degrees(name == "start" ? 180 : 0))
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(.cyan)
+            .shadow(color: .black.opacity(0.9), radius: 2)
+            .frame(width: 38, height: 44)
+            .overlay {
+                MobileSelectionHandleSurface(
+                    label: name == "start" ? mobileActionLabel("选区起点", "Start of selection")
+                        : mobileActionLabel("选区终点", "End of selection"),
+                    onUpdate: { delta, finished in
+                        if selectionDragOrigin == nil { selectionDragOrigin = point }
+                        let origin = selectionDragOrigin ?? point
+                        let location = CGPoint(x: origin.x + delta.width, y: origin.y + delta.height)
+                        let target = geometry.desktopPoint(at: location)
+                        magnifierHandle = finished ? nil : name
+                        magnifierPoint = finished ? nil : target
+                        if finished { selectionDragOrigin = nil }
+                        if finished || delta != .zero { selectText(name, at: target) }
+                    },
+                    onCancelled: releaseInputState
+                )
+            }
+            .position(x: point.x, y: point.y)
+    }
+
+    func selectionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// The backdrop absorbs touches and trackpad scrolling outside the shortcut bar.
-private struct QuickMenuDismissBackdrop: UIViewRepresentable {
-    var onDismiss: () -> Void
 
-    func makeUIView(context: Context) -> QuickMenuDismissUIView {
-        let view = QuickMenuDismissUIView(frame: .zero)
-        view.onDismiss = onDismiss
-        return view
-    }
-
-    func updateUIView(_ uiView: QuickMenuDismissUIView, context: Context) {
-        uiView.onDismiss = onDismiss
-    }
-}
-
-private final class QuickMenuDismissUIView: UIView {
-    var onDismiss: (() -> Void)?
-    private var didDismissForCurrentGesture = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isUserInteractionEnabled = true
-        isMultipleTouchEnabled = true
-
-        let scrollInterceptor = UIPanGestureRecognizer(
-            target: self,
-            action: #selector(handleIndirectScroll(_:))
+private extension StreamView {
+    func desktopAction<Result: Decodable & Sendable>(_ operation: String, command: MobileActionCommand = MobileActionCommand(),
+                                           as type: Result.Type) async throws -> Result {
+        try await RustCoreBridge.mobileAction(
+            baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, operation: operation, payload: command, as: type
         )
-        scrollInterceptor.allowedScrollTypesMask = .all
-        scrollInterceptor.allowedTouchTypes = []
-        addGestureRecognizer(scrollInterceptor)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    func prepareMobileControls() {
+        guard streamStatus?.isCoreEngine == true else { return }
+        nativeDisplayID = RustCoreBridge.coreGetDisplays()?.displays?.first(where: { $0.is_primary && !$0.is_virtual })?.id
+        largeScreen = peer.isWindows && options.displayMode == .superScreen
+        if largeScreen { queueDisplayProfile() }
+        fetchWindows()
     }
 
-    @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
-        if recognizer.state == .began {
-            onDismiss?()
+    func updateGeometry(_ value: MobileCanvasGeometry) {
+        let resized = geometry.bounds.size != value.bounds.size
+        geometry = value
+        if resized { queueDisplayProfile() }
+    }
+
+    func queueDisplayProfile() {
+        guard streamHasVideo, streamStatus?.isCoreEngine == true, peer.isWindows, !showAgent,
+              currentWindow == nil, geometry.bounds.width >= 80, geometry.bounds.height >= 80,
+              largeScreen || lastProfile?.hasPrefix("mobile_super:") == true || profileTask != nil else { return }
+        profileRevision &+= 1
+        guard profileTask == nil else { return }
+        let generation = streamGeneration
+        profileTask = Task {
+            defer { if streamGeneration == generation { profileTask = nil } }
+            while !Task.isCancelled, streamGeneration == generation, streamHasVideo, !showAgent {
+                let revision = profileRevision
+                do { try await Task.sleep(nanoseconds: 210_000_000) } catch { return }
+                if revision != profileRevision { continue }
+                let nextLarge = largeScreen
+                let mode = nextLarge ? "mobile_super" : "native"
+                let width = Int(geometry.bounds.width.rounded())
+                let height = Int(geometry.bounds.height.rounded())
+                let key = "\(mode):\(width):\(height)"
+                if lastProfile == key { return }
+                do {
+                    let profile = try await desktopAction("display-profile", command: MobileActionCommand(
+                        mode: mode, viewport_w: width, viewport_h: height, display_id: streamStatus?.active_display_id
+                    ), as: MobileDisplayProfile.self)
+                    guard streamGeneration == generation, !Task.isCancelled, !showAgent, currentWindow == nil else { return }
+                    if revision != profileRevision { continue }
+                    guard profile.ok else { throw RustBridgeError.message(mobileActionLabel("无法切换屏幕", "Display switch failed")) }
+                    if nextLarge {
+                        guard profile.target_display_id == "fastdesk:mobile-super",
+                              let width = profile.width, let height = profile.height, let dpi = profile.dpi_percent else {
+                            throw RustBridgeError.message(mobileActionLabel("电脑尚未支持自适应大字屏", "This computer does not support adaptive large text"))
+                        }
+                        try await RustCoreBridge.coreSetDisplay(displayMode: "super_screen",
+                            targetDisplayId: profile.target_display_id, width: width, height: height,
+                            fps: streamStatus?.target_fps ?? UInt32(options.fps), dpiPercent: dpi)
+                    } else {
+                        try await RustCoreBridge.coreSetDisplay(displayMode: "physical", targetDisplayId: nativeDisplayID,
+                            width: UInt32(options.resolutionWidth), height: UInt32(options.resolutionHeight),
+                            fps: streamStatus?.target_fps ?? UInt32(options.fps))
+                    }
+                    guard streamGeneration == generation, !Task.isCancelled else { return }
+                    lastProfile = key
+                    windows = []
+                    fetchWindows()
+                } catch {
+                    guard streamGeneration == generation, !Task.isCancelled else { return }
+                    if revision == profileRevision {
+                        largeScreen = lastProfile?.hasPrefix("mobile_super:") == true
+                        flash(error.localizedDescription)
+                        return
+                    }
+                }
+                if revision == profileRevision { return }
+            }
         }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !didDismissForCurrentGesture {
-            didDismissForCurrentGesture = true
-            onDismiss?()
+    func fetchWindows(showFirst: Bool = false) {
+        guard streamStatus?.isCoreEngine == true else { return }
+        if !windows.isEmpty && showFirst {
+            pickedWindow = windows.first
+        }
+        guard windowTask == nil else { return }
+        let generation = streamGeneration
+        let displayID = streamStatus?.active_display_id
+        windowTask = Task {
+            defer { if streamGeneration == generation { windowTask = nil } }
+            do {
+                let list = try await desktopAction("windows", command: MobileActionCommand(display_id: displayID),
+                                                   as: MobileWindowList.self)
+                guard !Task.isCancelled, streamGeneration == generation else { return }
+                guard displayID == streamStatus?.active_display_id else { return }
+                windows = list.windows.filter { $0.w > 0.005 && $0.h > 0.005 }
+                if showFirst {
+                    pickedWindow = windows.first
+                    if windows.isEmpty { flash(mobileActionLabel("没有可选窗口", "No windows available")) }
+                }
+            } catch {
+                if showFirst, !Task.isCancelled, streamGeneration == generation { flash(error.localizedDescription) }
+            }
         }
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // Intentionally absorbed so dragging after dismiss never leaks to the remote canvas.
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if (event?.allTouches?.allSatisfy { $0.phase == .ended || $0.phase == .cancelled }) ?? true {
-            didDismissForCurrentGesture = false
+    func commitWindow(_ window: MobileWindow?) {
+        guard let window else { return }
+        releaseInputState()
+        clearSelection()
+        windowRevision &+= 1
+        let revision = windowRevision
+        let generation = streamGeneration
+        let viewport = geometry.bounds.size
+        Task {
+            do {
+                let result = try await desktopAction("display-profile", command: MobileActionCommand(
+                    mode: "single_window", viewport_w: max(1, Int(viewport.width.rounded())),
+                    viewport_h: max(1, Int(viewport.height.rounded())),
+                    window_id: window.id, display_id: streamStatus?.active_display_id, activate_window: true
+                ), as: MobileDisplayProfile.self)
+                guard streamGeneration == generation, revision == windowRevision else { return }
+                guard result.ok, let selected = result.window, selected.w > 0.005, selected.h > 0.005 else {
+                    throw RustBridgeError.message(mobileActionLabel("窗口已关闭", "Window no longer available"))
+                }
+                currentWindow = selected
+                resetZoomToken &+= 1
+                UISelectionFeedbackGenerator().selectionChanged()
+            } catch {
+                if streamGeneration == generation, revision == windowRevision { flash(error.localizedDescription) }
+            }
         }
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        didDismissForCurrentGesture = false
+    func leaveWindow() {
+        releaseInputState()
+        clearSelection()
+        windowRevision &+= 1
+        currentWindow = nil
+        resetZoomToken &+= 1
+        queueDisplayProfile()
+    }
+
+    func resizePad(_ offset: CGFloat, finished: Bool) {
+        if initialPadHeight == nil {
+            releaseInputState()
+            initialPadHeight = padHeight
+        }
+        let next = (initialPadHeight ?? padHeight) - offset
+        padHeight = max(106, min(340, next))
+        if finished {
+            initialPadHeight = nil
+            if next < 112 {
+                padExpanded = false
+                padHeight = 205
+            }
+        }
+    }
+
+    func padClick(_ button: UInt8, double: Bool) {
+        guard canSendDesktopInput else { return }
+        if pickedWindow != nil {
+            if button == 1 { commitWindow(pickedWindow) } else { pickedWindow = nil }
+            return
+        }
+        if precisionLocked, button == 1 {
+            togglePrecisionLock()
+            return
+        }
+        sendCanvasInput([.mouseButton(pressed: true, button: button), .mouseButton(pressed: false, button: button)])
+        if double && button == 1 {
+            selectText("word", at: inputSession.remoteCursor)
+        } else if button == 1 {
+            dismissSelectionAtCursor()
+        }
+    }
+
+    func togglePrecisionLock() {
+        guard canSendDesktopInput else { return }
+        precisionLocked.toggle()
+        sendCanvasInput([.mouseButton(pressed: precisionLocked, button: 1)])
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    func handlePrecision(_ action: MobilePrecisionResult) {
+        guard canSendDesktopInput else { return }
+        switch action.kind {
+        case .none:
+            break
+        case .move:
+            guard action.dx != 0 || action.dy != 0 else { return }
+            let size = streamPixelSize
+            let limits = currentWindow?.rect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            let point = CGPoint(
+                x: min(max(inputSession.remoteCursor.x + action.dx / max(1, size.width), limits.minX), limits.maxX),
+                y: min(max(inputSession.remoteCursor.y + action.dy / max(1, size.height), limits.minY), limits.maxY)
+            )
+            let width = Int16(clamping: Int(size.width))
+            let height = Int16(clamping: Int(size.height))
+            sendCanvasInput([.mouseMoveAbs(x: Int16((point.x * CGFloat(width)).rounded()),
+                                            y: Int16((point.y * CGFloat(height)).rounded()), refW: width, refH: height)])
+            queryMagnet(at: point)
+        case .tap:
+            padClick(1, double: false)
+        case .double:
+            padClick(1, double: true)
+        case .pick:
+            handleWindowPicker(action)
+        case .switch:
+            handleWindowCarousel(action)
+        case .scroll:
+            scrollPad(0, action.dy)
+        case .cancel:
+            releaseInputState()
+        }
+    }
+
+    func handleWindowPicker(_ action: MobilePrecisionResult) {
+        if windows.isEmpty {
+            fetchWindows(showFirst: action.finished)
+            return
+        }
+        if windowPickerStart == nil {
+            if precisionLocked { togglePrecisionLock() }
+            windowPickerStart = windows.firstIndex(where: { $0.rect.contains(inputSession.remoteCursor) }) ?? 0
+            resetZoomToken &+= 1
+        }
+        let start = windowPickerStart ?? 0
+        let primary = abs(action.dx) >= abs(action.dy) ? action.dx : action.dy
+        let steps = Int((primary / 48).rounded())
+        let index = ((start + steps) % windows.count + windows.count) % windows.count
+        let next = windows[index]
+        if pickedWindow?.id != next.id {
+            UISelectionFeedbackGenerator().selectionChanged()
+            pickedWindow = next
+        }
+        if action.finished { commitWindow(next) }
+    }
+
+    func handleWindowCarousel(_ action: MobilePrecisionResult) {
+        guard let currentWindow, let index = windows.firstIndex(where: { $0.id == currentWindow.id }),
+              windows.count > 1 else { return }
+        if precisionLocked { togglePrecisionLock() }
+        let direction = action.dx < 0 ? 1 : -1
+        let neighbor = windows[(index + direction + windows.count) % windows.count]
+        let progress = min(abs(action.dx) * 1.85 / max(1, geometry.bounds.width), 0.96)
+        if progress > 0.24, carouselProgress <= 0.24 { UISelectionFeedbackGenerator().selectionChanged() }
+        carouselProgress = progress
+        carouselNeighbor = neighbor
+        if action.finished {
+            carouselProgress = 0
+            carouselNeighbor = nil
+            if progress > 0.24 { commitWindow(neighbor) }
+        }
+    }
+
+    func scrollPad(_ horizontal: CGFloat, _ vertical: CGFloat) {
+        guard canSendDesktopInput else { return }
+        inputSession.scrollRemainder.x += horizontal * 2.6
+        inputSession.scrollRemainder.y += vertical * 2.6
+        let h = Int16(clamping: Int(inputSession.scrollRemainder.x))
+        let v = Int16(clamping: Int(inputSession.scrollRemainder.y))
+        guard h != 0 || v != 0 else { return }
+        inputSession.scrollRemainder.x -= CGFloat(h)
+        inputSession.scrollRemainder.y -= CGFloat(v)
+        sendCanvasInput([.highResScroll(deltaV: v, deltaH: h)])
+    }
+
+    func queryMagnet(at point: CGPoint) {
+        let time = ProcessInfo.processInfo.systemUptime
+        guard streamStatus?.isCoreEngine == true, hitTask == nil, time - inputSession.lastHitQuery > 0.14 else { return }
+        inputSession.lastHitQuery = time
+        let generation = streamGeneration
+        hitTask = Task {
+            defer { if streamGeneration == generation { hitTask = nil } }
+            let result = try? await desktopAction("ui-hit", command: MobileActionCommand(
+                display_id: streamStatus?.active_display_id, x: point.x, y: point.y
+            ), as: MobileTarget.self)
+            guard streamGeneration == generation, !Task.isCancelled else { return }
+            let role = result?.role.lowercased() ?? ""
+            magnet = ["edit", "text", "input", "button", "link", "menuitem", "checkbox"].contains { role.contains($0) }
+        }
+    }
+
+    func handleDesktopTap(_ point: CGPoint, _ double: Bool, _ claimed: Bool) {
+        if pickingAnchor {
+            agentAnchor = point
+            pickingAnchor = false
+            UISelectionFeedbackGenerator().selectionChanged()
+            return
+        }
+        guard !claimed, canSendDesktopInput else { return }
+        if options.touchMode == .directTouch { inputSession.remoteCursor = point }
+        if let window = pickedWindow {
+            if window.rect.contains(point) { commitWindow(window) } else { pickedWindow = nil }
+        } else if double {
+            selectText("word", at: inputSession.remoteCursor)
+        } else {
+            dismissSelectionAtCursor()
+        }
+    }
+
+    func dismissSelectionAtCursor() {
+        if let selection, !selection.rect.contains(inputSession.remoteCursor) {
+            clearSelection()
+        }
+    }
+
+    func clearSelection() {
+        guard selection != nil || selectionTask != nil else { return }
+        selection = nil
+        magnifierPoint = nil
+        magnifierHandle = nil
+        selectText("clear")
+    }
+
+    func selectText(_ action: String, at point: CGPoint? = nil) {
+        guard streamHasVideo, !agent.controlsDesktop else { return }
+        selectionRevision &+= 1
+        let revision = selectionRevision
+        let prior = selectionTask
+        let generation = streamGeneration
+        selectionTask = Task {
+            await prior?.value
+            guard selectionRevision == revision, streamGeneration == generation, !Task.isCancelled else { return }
+            defer { if selectionRevision == revision { selectionTask = nil } }
+            do {
+                let result = try await desktopAction("text-selection", command: MobileActionCommand(
+                    action: action, display_id: streamStatus?.active_display_id, x: point?.x, y: point?.y
+                ), as: MobileSelectionResponse.self)
+                guard selectionRevision == revision, streamGeneration == generation, !Task.isCancelled else { return }
+                if action == "copy" || action == "cut" {
+                    if let text = result.text, !text.isEmpty {
+                        UIPasteboard.general.string = text
+                    } else {
+                        let clipboard = try await RustCoreBridge.getClipboard(baseURL: tunnel.sidecarBaseURL,
+                                                                              trustToken: config.trustToken, sinceSha: "")
+                        guard selectionRevision == revision, streamGeneration == generation else { return }
+                        if let text = clipboard.payload?.text, !text.isEmpty { UIPasteboard.general.string = text }
+                    }
+                    if action == "cut" { selection = nil }
+                } else if action != "clear" {
+                    if let updated = result.selection {
+                        if selection != updated { UISelectionFeedbackGenerator().selectionChanged() }
+                        selection = updated
+                    } else if action == "word" || action == "all" {
+                        selection = nil
+                    }
+                }
+            } catch {
+                guard selectionRevision == revision, streamGeneration == generation, !Task.isCancelled else { return }
+                if action == "copy" || action == "cut" || action == "all" { flash(error.localizedDescription) }
+            }
+        }
+    }
+
+    func resetAgentUI() {
+        showAgent = false
+        agentPrompt = ""
+        agentQuote = nil
+        agentAnchor = nil
+        pickingAnchor = false
+        voice.cancel()
+        voicePressed = false
+    }
+
+    func openAgent(quote: String? = nil) {
+        guard streamHasVideo, agent.isAvailable else { return }
+        releaseInputState()
+        systemKeyboardActive = false
+        immersive = false
+        showAgent = true
+        if let quote { agentQuote = quote }
+    }
+
+    func closeAgent() {
+        releaseInputState()
+        showAgent = false
+        queueDisplayProfile()
+    }
+
+    func submitAgentPrompt() {
+        let prompt = agentPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, streamHasVideo, agent.isAvailable, !agent.busy, !agent.controlsDesktop,
+              agent.response?.state != .thinking else { return }
+        agentPrompt = ""
+        releaseInputState()
+        agent.ask(prompt, quote: agentQuote, anchor: agentAnchor)
+    }
+
+    func startAgent() {
+        closeAgent()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        agent.perform("start")
+    }
+
+    func pauseAgentForTouch() {
+        guard agent.controlsDesktop else { return }
+        releaseInputState()
+        agent.pauseForTouch()
+    }
+
+    func resolveAgentConfirmation(_ action: String) {
+        releaseInputState()
+        agent.perform(action)
+    }
+
+    func beginVoiceInput() {
+        guard streamHasVideo, agent.isAvailable, !agent.controlsDesktop else { return }
+        releaseInputState()
+        voice.start(onError: flash) { text in
+            agentQuote = nil
+            openAgent()
+            agentPrompt = text
+        }
+    }
+
+    func rotateScreen() {
+        releaseInputState()
+        guard let scene = inputSession.canvas?.window?.windowScene else { return }
+        let orientation: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .portrait : .landscape
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { _ in
+            Task { @MainActor in
+                flash(mobileActionLabel("旋转不可用，请检查系统方向锁定", "Rotation is unavailable. Check orientation lock."))
+            }
+        }
     }
 }

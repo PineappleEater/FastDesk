@@ -359,6 +359,21 @@ pub struct ServerHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlMessage {
+    /// Only after both peers opt in on the authenticated primary connection.
+    AgentAction {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    AgentResult {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<crate::agent::AgentFocusRoi>,
+    },
     // Client -> Host
     SetBitrate {
         bitrate_kbps: u32,

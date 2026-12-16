@@ -10,6 +10,8 @@ use axum::{
     Json, Router,
 };
 
+mod agent;
+mod desktop_controls;
 mod self_update;
 mod terminal;
 use base64::Engine;
@@ -3999,6 +4001,8 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/privacy", post(set_privacy))
         .route("/v1/preview", get(get_preview))
         .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
+        .merge(desktop_controls::routes())
+        .route("/v1/agent/mcp", post(agent::bridge).layer(DefaultBodyLimit::max(32768)))
         .route("/v1/system-action", post(system_action))
         .route("/v1/system/unlock", post(system_unlock))
         .route("/v1/system/self-update", post(post_system_self_update))
@@ -4045,6 +4049,10 @@ fn main() {
         .enable_all()
         .build()
         .expect("build tokio runtime");
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--mcp") {
+        rt.block_on(agent::stdio());
+        return;
+    }
     rt.block_on(async_main());
 }
 
@@ -4363,6 +4371,7 @@ async fn run_sidecar_zk_p2p(
                         allowed_clients: None,
                     },
                 );
+                srv.set_agent_factory(agent::open);
                 srv.set_enabled(!host_paused.load(Ordering::Relaxed));
                 srv
             })
@@ -4378,6 +4387,7 @@ async fn run_sidecar_zk_p2p(
                     allowed_clients: None,
                 },
             );
+            srv.set_agent_factory(agent::open);
             srv.set_enabled(!host_paused.load(Ordering::Relaxed));
             Some(srv)
         };
@@ -4765,6 +4775,70 @@ mod tests {
             #[cfg(target_os = "windows")]
             win_host: None,
         })
+    }
+
+    #[tokio::test]
+    async fn desktop_routes_require_host_auth_and_validate_without_accessing_the_desktop() {
+        const TOKEN: &str = "test-desktop-control-token";
+        let state = test_shared_state(TOKEN);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (path, payload) in [
+            ("windows", json!({})),
+            ("ui-hit", json!({"x": 0.5, "y": 0.5})),
+            ("text-selection", json!({"action": "clear"})),
+            (
+                "display-profile",
+                json!({"mode": "native", "viewport_w": 390, "viewport_h": 850}),
+            ),
+        ] {
+            let response = client
+                .post(format!("http://{address}/v1/{path}"))
+                .json(&payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        let response = client
+            .post(format!("http://{address}/v1/ui-hit"))
+            .header("X-FastDesk-Token", TOKEN)
+            .json(&json!({"x": 1.01, "y": 0.5}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = client
+            .post(format!("http://{address}/v1/display-profile"))
+            .header("X-FastDesk-Token", TOKEN)
+            .json(&json!({"mode": "native", "viewport_w": 390, "viewport_h": 850}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({
+                "ok": true, "mode": "native", "width": 390, "height": 850,
+            })
+        );
+        state.host_paused.store(true, Ordering::Release);
+        let response = client
+            .post(format!("http://{address}/v1/windows"))
+            .header("X-FastDesk-Token", TOKEN)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        server.abort();
     }
 
     #[cfg(target_os = "windows")]

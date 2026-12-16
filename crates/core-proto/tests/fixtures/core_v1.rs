@@ -255,3 +255,42 @@ fn unknown_datagrams_are_counted_separately_from_bad_packets() {
     assert_eq!(stats.unknown_datagrams(), 2);
     assert_eq!(stats.unknown_controls(), 0);
 }
+
+#[test]
+fn agent_wire_is_opt_in_and_roi_round_trips_with_fixed_point_coordinates() {
+    let sample = serde_json::json!({"type":"agent_result","seq":7,"payload":{"state":"confirm"},
+        "focus":{"x":100,"y":200,"w":300,"h":400,"step_label":"编辑","requires_confirm":true}});
+    let msg: ControlMessage = from_value(sample.clone()).unwrap();
+    assert_eq!(to_value(&msg).unwrap(), sample);
+    let ControlMessage::AgentResult { focus: Some(f), .. } = msg else {
+        panic!()
+    };
+    assert_eq!(
+        crate::agent::AgentFocusRoi::from_native(&f.native().unwrap()).unwrap(),
+        f
+    );
+    assert!(crate::agent::AgentFocusRoi { x: 65535, ..f }
+        .native()
+        .is_none());
+    let empty: ControlMessage = from_str(r#"{"type":"agent_result"}"#).unwrap();
+    assert!(matches!(
+        empty,
+        ControlMessage::AgentResult {
+            seq: 0,
+            focus: None,
+            ..
+        }
+    ));
+    let offered = ExtensionCapabilities {
+        supports_agent_focus: true,
+        ..NO_EXTENSIONS
+    };
+    for (a, b) in [
+        (offered, NO_EXTENSIONS),
+        (NO_EXTENSIONS, offered),
+        (NO_EXTENSIONS, NO_EXTENSIONS),
+    ] {
+        assert!(!a.intersection(b).supports_agent_focus);
+    }
+    assert!(offered.intersection(offered).supports_agent_focus);
+}

@@ -502,6 +502,21 @@ pub struct ServerHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlMessage {
+    /// Only after both peers opt in on the authenticated primary connection.
+    AgentAction {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    AgentResult {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<crate::agent::AgentFocusRoi>,
+    },
     // Client -> Host
     SetBitrate {
         bitrate_kbps: u32,
@@ -1641,7 +1656,44 @@ impl Drop for MicUplinkCloseGuard {
     }
 }
 
+type AgentReplies =
+    Arc<Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>>;
+
+struct PendingAgentReply(AgentReplies, u64);
+impl Drop for PendingAgentReply {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+pub fn agent_generation() -> String {
+    active_handle()
+        .ok()
+        .filter(|h| {
+            h.session
+                .server_hello
+                .capabilities
+                .extensions
+                .supports_agent_focus
+        })
+        .map(|h| h.session_gen.to_string())
+        .unwrap_or_default()
+}
+pub async fn agent_action(mut payload: serde_json::Value) -> Result<serde_json::Value, String> {
+    let h = active_handle().map_err(|_| "尚未连接电脑")?;
+    let generation = payload.as_object_mut().and_then(|o| o.remove("generation"));
+    if generation.as_ref().and_then(|g| g.as_str()) != Some(&h.session_gen.to_string()) {
+        return Err("连接已切换，请重新开启助手".into());
+    }
+    h.session.agent_request(payload).await
+}
+
 pub struct CoreClientSession {
+    agent_seq: std::sync::atomic::AtomicU64,
+    agent_replies: AgentReplies,
     gamepad: Mutex<Option<crate::gamepad::GamepadClient>>,
     gamepad_feedback: Option<crate::gamepad::Feedback>,
     pub server_hello: ServerHello,
@@ -1796,6 +1848,7 @@ impl CoreClientSession {
         let hello = ClientHello {
             extensions: ExtensionCapabilities {
                 supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_agent_focus: !requested.secondary_display,
                 supports_gamepad: gamepad_opt_in && !requested.secondary_display,
                 supports_mic_passthrough: mic_opt_in && !requested.secondary_display,
                 ..Default::default()
@@ -1837,6 +1890,8 @@ impl CoreClientSession {
             .capabilities
             .extensions
             .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_agent_focus &=
+            !server_hello.negotiated.secondary_display;
         server_hello.capabilities.extensions.supports_gamepad &=
             !server_hello.negotiated.secondary_display;
         let (gamepad, gamepad_feedback) = crate::gamepad::GamepadClient::negotiated(
@@ -1868,6 +1923,9 @@ impl CoreClientSession {
         let dg_stats = Arc::clone(&extension_stats);
 
         // Control reader task (Stream 0)
+        let agent_enabled = server_hello.capabilities.extensions.supports_agent_focus;
+        let agent_replies: AgentReplies = Arc::default();
+        let agent_rx = Arc::clone(&agent_replies);
         let ctrl_tx_bg = control_tx.clone();
         let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
         let acks_bg = Arc::clone(&clipboard_acks);
@@ -1877,10 +1935,41 @@ impl CoreClientSession {
         let mic_close_guard = MicUplinkCloseGuard(Arc::clone(&mic_negotiated));
         tasks.push(tokio::spawn(async move {
             let _close_guard = acks_close_guard;
+            struct CloseReplies(AgentReplies);
+            impl Drop for CloseReplies {
+                fn drop(&mut self) {
+                    self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+            }
+            let _agent_close_guard = CloseReplies(Arc::clone(&agent_rx));
             let _mic_close_guard = mic_close_guard;
             let _pad_guard = pad_guard;
             while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
-                if let ControlMessage::ClipboardAck { sha256 } = msg {
+                if let ControlMessage::AgentResult {
+                    seq,
+                    mut payload,
+                    focus,
+                } = msg
+                {
+                    if agent_enabled && payload.is_object() {
+                        if let Some(tx) = agent_rx
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&seq)
+                        {
+                            if let Some(obj) = payload.as_object_mut() {
+                                obj.insert("seq".into(), seq.into());
+                                obj.remove("focus");
+                                if let Some(value) = focus.and_then(|f| f.native()) {
+                                    obj.insert("focus".into(), value);
+                                }
+                            }
+                            let _ = tx.send(payload);
+                        }
+                    }
+                } else if matches!(msg, ControlMessage::AgentAction { .. }) {
+                    continue;
+                } else if let ControlMessage::ClipboardAck { sha256 } = msg {
                     acks_bg
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -2034,6 +2123,8 @@ impl CoreClientSession {
                 ctrl_send: ctrl_send_arc,
                 input_send: Arc::new(AsyncMutex::new(input_send)),
                 clipboard_seq: AsyncMutex::new(1),
+                agent_seq: std::sync::atomic::AtomicU64::new(1),
+                agent_replies,
                 clipboard_acks,
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
@@ -2073,7 +2164,69 @@ impl CoreClientSession {
             .unwrap_or_else(|e| e.into_inner()) = false;
     }
 
+    async fn agent_request(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        if !self
+            .server_hello
+            .capabilities
+            .extensions
+            .supports_agent_focus
+            || self.server_hello.negotiated.secondary_display
+        {
+            return Err("当前电脑没有为本设备开启助手".into());
+        }
+        let seq = self
+            .agent_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if matches!(
+            payload["action"].as_str(),
+            Some("pause" | "cancel" | "manual")
+        ) {
+            // Priority takeover does not queue behind slow display reconfiguration.
+            let conn = self.conn.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(1), async move {
+                    if let Ok(mut stream) = conn.open_uni().await {
+                        let _ = stream.set_priority(16);
+                        let mut bytes = [crate::agent::MAGIC_TAKEOVER; 9];
+                        bytes[1..].copy_from_slice(&seq.to_be_bytes());
+                        let _ = stream.write_all(&bytes).await;
+                        let _ = stream.finish();
+                    }
+                })
+                .await;
+            });
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut map = self.agent_replies.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 16 && payload["action"] != "pause" {
+                return Err("请求过多".into());
+            }
+            if map.len() >= 20 {
+                return Err("助手连接繁忙".into());
+            }
+            map.insert(seq, tx);
+        }
+        let _pending = PendingAgentReply(Arc::clone(&self.agent_replies), seq);
+        self.send_control(ControlMessage::AgentAction { seq, payload })
+            .await?;
+        tokio::time::timeout(Duration::from_secs(3), rx)
+            .await
+            .map_err(|_| "助手响应超时")?
+            .map_err(|_| "助手已断开".into())
+    }
+
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
+        if matches!(msg, ControlMessage::AgentResult { .. })
+            || (matches!(msg, ControlMessage::AgentAction { .. })
+                && !self
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_agent_focus)
+        {
+            return Err("agent control not negotiated".into());
+        }
         let mut w = self.ctrl_send.lock().await;
         write_json_frame(&mut *w, &msg).await
     }
@@ -2559,6 +2712,25 @@ async fn build_core_iroh_endpoint(
         .map_err(|e| format!("iroh core endpoint bind failed: {e}"))?;
     let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
     Ok(ep)
+}
+
+/// Device opt-in only. The private seed stays in the native platform keystore.
+/// Nothing from this helper is added to a pairing URI or a ClientHello.
+pub fn agent_identity(raw: &str) -> serde_json::Value {
+    let key = if raw.is_empty() {
+        let mut key = [0; 32];
+        if rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng, &mut key).is_err() {
+            return serde_json::json!({"error":"无法创建本机标识"});
+        }
+        key
+    } else if let Some(key) = decode_secret_key_hex(Some(raw)).filter(|k| *k != [0; 32]) {
+        key
+    } else {
+        return serde_json::json!({"error":"本机标识无效"});
+    };
+    let secret = zeroize::Zeroizing::new(key);
+    let public_id = SecretKey::from_bytes(&secret).public().to_string();
+    serde_json::json!({"secret":hex::encode(secret.as_slice()),"public_id":public_id})
 }
 
 fn decode_secret_key_hex(raw: Option<&str>) -> Option<[u8; 32]> {
@@ -3651,5 +3823,132 @@ mod clipboard_tests {
             client_ep.close().await;
             host_ep.close().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    #[test]
+    fn enrollment_roundtrips_and_corruption_never_replaces_a_phone_identity() {
+        let first = super::agent_identity("");
+        let public = first["public_id"].as_str().unwrap();
+        assert_eq!(public.len(), 64);
+        let secret = first["secret"].as_str().unwrap();
+        assert_ne!(secret, public);
+        assert_eq!(super::agent_identity(secret)["public_id"], public);
+        assert_ne!(super::agent_identity("")["public_id"], public);
+        assert!(super::agent_identity("invalid").get("error").is_some());
+    }
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn agent_rpc_is_bound_to_the_negotiated_primary_and_correlates_focus() {
+        let host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .alpns(vec![CORE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .bind()
+            .await
+            .unwrap();
+        for (offered, secondary) in [(false, false), (true, false), (true, true)] {
+            let connect = async {
+                let conn = client.connect(host.addr(), CORE_ALPN).await.unwrap();
+                CoreClientSession::attach(
+                    conn,
+                    *client.id().as_bytes(),
+                    [3; 32],
+                    "phone".into(),
+                    OsKind::Windows,
+                    StreamSpec {
+                        secondary_display: secondary,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap()
+            };
+            let accept = async {
+                let conn = host.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let hello: ClientHello = read_json_frame(&mut recv).await.unwrap();
+                assert_eq!(hello.extensions.supports_agent_focus, !secondary);
+                let mut capabilities = HostCapabilities::default();
+                capabilities.extensions.supports_agent_focus = offered;
+                write_json_frame(
+                    &mut send,
+                    &ServerHello {
+                        accepted: true,
+                        reject_reason: String::new(),
+                        session_id: 7,
+                        resumed: false,
+                        host_name: "test".into(),
+                        host_os: OsKind::Windows,
+                        capabilities,
+                        negotiated: hello.requested,
+                        displays: vec![],
+                        active_display_id: String::new(),
+                        pre_unlock_attempted: false,
+                        pre_unlock_ok: false,
+                        deferred_display_pending: false,
+                    },
+                )
+                .await
+                .unwrap();
+                (conn, send, recv)
+            };
+            let ((session, _streams), (_conn, mut send, mut recv)) = tokio::join!(connect, accept);
+            if !offered || secondary {
+                assert!(session
+                    .agent_request(json!({"action":"ask"}))
+                    .await
+                    .is_err());
+                assert!(tokio::time::timeout(
+                    Duration::from_millis(50),
+                    read_json_frame::<_, ControlMessage>(&mut recv)
+                )
+                .await
+                .is_err());
+                continue;
+            }
+            let driver = async {
+                let ControlMessage::AgentAction { seq, payload } =
+                    read_json_frame(&mut recv).await.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(payload["text"], "分析这段内容");
+                for reply in [seq + 1, seq] {
+                    write_json_frame(
+                        &mut send,
+                        &ControlMessage::AgentResult {
+                            seq: reply,
+                            payload: json!({"id":reply,"state":"ready"}),
+                            focus: Some(crate::agent::AgentFocusRoi {
+                                x: 10,
+                                y: 20,
+                                w: 200,
+                                h: 300,
+                                step_label: "检查".into(),
+                                requires_confirm: false,
+                            }),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+            let (result, _) = tokio::join!(
+                session.agent_request(json!({"action":"ask","text":"分析这段内容"})),
+                driver
+            );
+            let result = result.unwrap();
+            assert_eq!(result["id"], 1);
+            assert_eq!(result["focus"]["step_label"], "检查");
+            assert!(session.agent_replies.lock().unwrap().is_empty());
+        }
     }
 }

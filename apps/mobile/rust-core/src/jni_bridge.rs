@@ -1312,3 +1312,78 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarWol(
         Err(e) => json_err(&mut env, e),
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionCreate(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jlong {
+    crate::ffi::fastdesk_mobile_precision_create() as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionDestroy(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+) {
+    crate::ffi::fastdesk_mobile_precision_destroy(handle as *mut crate::touch::PrecisionPad);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionProcess(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    payload: JString,
+) -> jstring {
+    let Some(pad) = (unsafe { (handle as *mut crate::touch::PrecisionPad).as_mut() }) else {
+        return json_err(&mut env, "pad closed");
+    };
+    let raw = get_str(&mut env, &payload);
+    ret_str(&mut env, pad.process_json(&raw))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_mobileAction(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    operation: JString,
+    payload: JString,
+) -> jstring {
+    let result = shared_runtime().block_on(crate::sidecar::mobile_action(
+        &get_str(&mut env, &base_url),
+        &get_str(&mut env, &trust_token),
+        &get_str(&mut env, &operation),
+        &get_str(&mut env, &payload),
+    ));
+    match result {
+        Ok(v) => json_ok(&mut env, v),
+        Err(err) => json_err(&mut env, err),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_agentGeneration(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    ret_str(&mut env, crate::core_client::agent_generation())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_agentIdentity(
+    mut env: JNIEnv,
+    _cls: JClass,
+    secret: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&secret).map(String::from) else {
+        return json_err(&mut env, "无效标识");
+    };
+    json_ok(
+        &mut env,
+        crate::core_client::agent_identity(&zeroize::Zeroizing::new(raw)),
+    )
+}

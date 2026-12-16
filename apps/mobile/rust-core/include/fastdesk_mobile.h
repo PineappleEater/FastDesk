@@ -257,6 +257,16 @@ typedef struct {
     float f_c;     /* pan_y */
 } FdInputEvent;
 
+/* Precision pad handles are confined to the native UI thread. Free returned
+ * UTF-8 JSON strings with fastdesk_mobile_free_string. Run network calls off UI. */
+void *fastdesk_mobile_precision_create(void);
+void fastdesk_mobile_precision_destroy(void *handle);
+char *fastdesk_mobile_precision_process(void *handle, const char *payload);
+char *fastdesk_mobile_agent_identity(const char *secret);
+char *fastdesk_mobile_agent_generation(void);
+char *fastdesk_mobile_action(const char *base_url, const char *trust_token,
+                             const char *operation, const char *payload);
+
 FdTouchTranslator *fastdesk_mobile_touch_create(
     uint8_t mode,
     float view_w,

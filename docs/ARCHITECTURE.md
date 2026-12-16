@@ -13,6 +13,12 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 
 Microphone and gamepad support are disabled by default. Both peers must negotiate the matching capability before the session opens a return channel. The gamepad prototype separates replaceable axis snapshots from reliable button edges, resets slots on timeout or replacement, and confines rumble to the owning session. The user-mode Windows example creates no system device. See [validation evidence](TRACK1_VALIDATION.md).
 
+### Mobile stream controls
+
+Android and iOS use a shared Rust precision pad. Profile negotiation computes geometry before a Core display switch. The authenticated desktop service resolves local windows, hit tests and selections. The native stream surface remains the only video renderer. See the [mobile handoff](TRACK2_HANDOFF.md) for user actions, host preparation and device tests.
+
+An enabled assistant requires an enrolled endpoint, an authenticated primary stream and a bilateral `supports_agent_focus` exchange. Control replies carry bounded normalized focus metadata. An independent priority stream can revoke ongoing work while a display request is pending. The host exposes a local stdio MCP adapter and a credentialed direct-loopback bridge. Mobile never passes assistant commands to the generic HTTP terminal. Confirmation, foreground ownership, timeouts and process supervision remain on the host.
+
 ## 2. Native Rendering & Overlay Shell
 
 - **macOS (`crates/render-mac`)**:

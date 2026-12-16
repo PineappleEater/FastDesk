@@ -662,12 +662,23 @@ impl ActiveHostSession {
     }
 }
 
+/// A session is created only for an authorized primary connection. Dispatch
+/// must return quickly; slow inference belongs on a worker owned by the session.
+pub trait AgentSession: Send + Sync {
+    fn interrupt(&self, seq: u64);
+    fn dispatch(&self, request: serde_json::Value) -> serde_json::Value;
+}
+
+pub type AgentFactory =
+    fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>;
+
 /// Native FastDesk Core host session manager.
 ///
 /// Accepts `CORE_ALPN` connections on an `iroh::Endpoint`, validates 1-RTT workspace HMAC,
 /// runs the active `CoreMediaBackend`, and supports zero-restart hot path migration whenever
 /// the authenticated client reconnects with its existing `resume_session_id`.
 pub struct CoreHostServer<B: CoreMediaBackend> {
+    agent_factory: RwLock<Option<AgentFactory>>,
     /// Aggregated over all authenticated connections handled by this server.
     pub extension_stats: Arc<ExtensionStats>,
     backend: Arc<B>,
@@ -683,11 +694,19 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         Arc::new(Self {
             backend,
             extension_stats: Arc::new(ExtensionStats::default()),
+            agent_factory: RwLock::new(None),
             cfg: Arc::new(RwLock::new(cfg)),
             enabled: AtomicBool::new(true),
             active: Arc::new(AsyncMutex::new(None)),
             aux_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
         })
+    }
+
+    pub fn set_agent_factory(&self, factory: AgentFactory) {
+        *self
+            .agent_factory
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = Some(factory);
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -1107,6 +1126,48 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         .then(|| self.backend.open_gamepad_backend())
         .flatten();
         capabilities.extensions.supports_gamepad = pad_backend.is_some();
+        // AI cannot inherit a prior operator's grant on an auxiliary or resumed stream.
+        let agent = if hello.extensions.supports_agent_focus
+            && !is_secondary
+            && !negotiated.secondary_display
+            && hello.resume_session_id.is_none()
+        {
+            let factory = *self
+                .agent_factory
+                .read()
+                .unwrap_or_else(|err| err.into_inner());
+            factory.and_then(|open| {
+                let owner = Arc::clone(&active_conn_arc);
+                let conn_id = conn.stable_id();
+                let surface = displays
+                    .iter()
+                    .find(|d| d.is_primary && d.enabled && d.id == active_display_id)?
+                    .id
+                    .clone();
+                let capture = Arc::downgrade(&encoder);
+                let gate = Arc::clone(&window_input);
+                let host = Arc::downgrade(&self);
+                open(
+                    &remote_ep_str,
+                    Arc::new(move || {
+                        let connected = {
+                            let current = owner.read().unwrap_or_else(|e| e.into_inner());
+                            current.stable_id() == conn_id && current.close_reason().is_none()
+                        };
+                        connected
+                            && host.upgrade().is_some_and(|h| h.is_enabled())
+                            && capture
+                                .upgrade()
+                                .is_some_and(|e| e.active_display_id() == surface)
+                            && !gate.lock().unwrap_or_else(|e| e.into_inner()).closed
+                    }),
+                )
+            })
+        } else {
+            None
+        };
+        let agent: Option<Arc<dyn AgentSession>> = agent.map(Arc::from);
+        capabilities.extensions.supports_agent_focus = agent.is_some();
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -1194,8 +1255,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             .supports_cursor_sync
             .then(|| (sink.inner.cursor.clone(), conn.stable_id()));
         let mic_window = Arc::clone(&window_input);
+        let takeover = agent.as_ref().map(Arc::downgrade);
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
+                let takeover = takeover.clone();
                 let cursor = cursor_receipt.clone();
                 let backend_c = Arc::clone(&backend_in);
                 let enc_c = Arc::clone(&enc_in);
@@ -1208,6 +1271,23 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv_uni.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == crate::agent::MAGIC_TAKEOVER {
+                        if let Some(weak) = takeover {
+                            if let Ok(Ok(bytes)) = tokio::time::timeout(
+                                Duration::from_secs(1),
+                                recv_uni.read_to_end(8),
+                            )
+                            .await
+                            {
+                                if let (Some(agent), Ok(raw)) =
+                                    (weak.upgrade(), <[u8; 8]>::try_from(bytes))
+                                {
+                                    agent.interrupt(u64::from_be_bytes(raw));
+                                }
+                            }
+                        }
                         return;
                     }
                     if magic[0] == MAGIC_CURSOR_STREAM {
@@ -1282,6 +1362,13 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         else {
                             break;
                         };
+                        if !matches!(ev, CoreInputEvent::ResetInput) {
+                            if let Some(agent) =
+                                takeover.as_ref().and_then(std::sync::Weak::upgrade)
+                            {
+                                agent.interrupt(0);
+                            }
+                        }
                         let mut input = input_c.lock().unwrap_or_else(|e| e.into_inner());
                         if input.closed {
                             break;
@@ -1361,11 +1448,47 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         });
 
         // 5. Pump Stream 0 live control messages
+        let mut last_agent_seq = 0;
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
         let promote_busy = Arc::new(AtomicBool::new(false));
         while let Ok(msg) = read_control_message(&mut ctrl_recv, &self.extension_stats).await {
             match msg {
+                ControlMessage::AgentAction { seq, payload } => {
+                    let Some(agent) = &agent else {
+                        continue;
+                    };
+                    if seq <= last_agent_seq
+                        || !payload.is_object()
+                        || !self.is_enabled()
+                        || payload.to_string().len() > 32 * 1024
+                    {
+                        continue;
+                    }
+                    last_agent_seq = seq;
+                    let mut request = payload;
+                    request["_seq"] = seq.into();
+                    let mut result = agent.dispatch(request);
+                    let focus = result
+                        .as_object_mut()
+                        .and_then(|o| o.remove("focus"))
+                        .and_then(|v| crate::agent::AgentFocusRoi::from_native(&v));
+                    let mut w = ctrl_send_arc.lock().await;
+                    if write_json_frame(
+                        &mut *w,
+                        &ControlMessage::AgentResult {
+                            seq,
+                            payload: result,
+                            focus,
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+                ControlMessage::AgentResult { .. } => {}
                 ControlMessage::SetBitrate { bitrate_kbps } => {
                     if encoder.set_bitrate(bitrate_kbps).is_ok() {
                         let mut w = ctrl_send_arc.lock().await;
@@ -1393,6 +1516,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     } else {
                         DisplayMode::Physical
                     });
+                    if let Some(control) = &agent {
+                        control.interrupt(0);
+                    }
                     let enc_sd = Arc::clone(&encoder);
                     let sd_res = tokio::task::spawn_blocking(move || {
                         enc_sd.set_display(
@@ -1442,6 +1568,33 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         }
                         Err(err) => {
                             eprintln!("[FastDesk Core] set_display failed: {err}");
+                            // Still send current DisplayChanged snapshot so client unblocks immediately
+                            // and sees the authoritative state instead of waiting for a timeout.
+                            let cur_spec = {
+                                let ag = self.active.lock().await;
+                                ag.as_ref()
+                                    .filter(|s| s.session_id == session_id)
+                                    .map(|s| s.spec.clone())
+                            };
+                            let displays = self.backend.list_displays();
+                            let active_id = encoder.active_display_id();
+                            if let Some(sp) = cur_spec {
+                                let mut w = ctrl_send_arc.lock().await;
+                                let _ = write_json_frame(
+                                    &mut *w,
+                                    &ControlMessage::DisplayChanged {
+                                        width: sp.width,
+                                        height: sp.height,
+                                        fps: sp.fps,
+                                        virtual_display: sp.display_mode.uses_virtual_display(),
+                                        display_mode: sp.display_mode,
+                                        dpi_percent: sp.dpi_percent,
+                                        active_display_id: active_id,
+                                        displays,
+                                    },
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
@@ -1449,6 +1602,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     display_id,
                     enabled,
                 } => {
+                    if let Some(control) = &agent {
+                        control.interrupt(0);
+                    }
                     let enc_se = Arc::clone(&encoder);
                     let did_clone = display_id.clone();
                     let se_res = tokio::task::spawn_blocking(move || {
@@ -1724,6 +1880,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        if let Some(agent) = agent {
+            agent.interrupt(u64::MAX);
+        }
         input_task.abort();
         input_ack_task.abort();
         drop(pad_guard);
@@ -2754,6 +2913,12 @@ impl CoreClientSession {
     }
 
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
+        if matches!(
+            msg,
+            ControlMessage::AgentAction { .. } | ControlMessage::AgentResult { .. }
+        ) {
+            return Err("desktop client does not negotiate agent control".into());
+        }
         let mut w = self.ctrl_send.lock().await;
         write_json_frame(&mut *w, &msg).await
     }

@@ -11,6 +11,7 @@
 //!   restarting capture, encoder, or virtual display.
 
 pub mod abr;
+pub mod agent;
 pub mod control;
 pub mod cursor;
 mod cursor_host;

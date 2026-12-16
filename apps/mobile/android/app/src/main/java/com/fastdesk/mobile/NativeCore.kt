@@ -59,6 +59,12 @@ object NativeCore {
     external fun connectPeer(passphrase: String, peerJson: String): String
     external fun connectPeerWithKdf(passphrase: String, peerJson: String, kdfVersion: Int): String
     external fun sidecarHealth(baseUrl: String, trustToken: String): String
+    external fun agentGeneration(): String
+    external fun agentIdentity(secret: String): String
+    external fun mobileAction(baseUrl: String, trustToken: String, operation: String, payload: String): String
+    external fun precisionCreate(): Long
+    external fun precisionDestroy(handle: Long)
+    external fun precisionProcess(handle: Long, payload: String): String
     external fun tunnelStatus(sessionId: Long): String
     external fun disconnectPeer(sessionId: Long): Boolean
 
