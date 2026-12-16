@@ -165,9 +165,9 @@ FastDesk Core automatically probes local GPU encode/decode capabilities at start
 
 ## Optional Self-Hosted Blind Relay
 
-FastDesk prefers direct connections. The default workspace uses `rv.alex-liang.com` for device discovery and enables the public Hong Kong relay `relay.alex-liang.com` for encrypted QUIC traffic.
+FastDesk prefers direct connections. The default workspace uses `http://39.108.69.118:3341` for blinded device discovery and enables the public Shenzhen (Mainland China) relay `http://39.108.69.118:3340` for end-to-end encrypted QUIC traffic.
 
-On desktop, **Direct P2P Only** disables relay forwarding. Discovery and STUN probes can still contact public servers. Disabling only the Hong Kong relay leaves `iroh`’s default relays available when there are no candidates or all automatic probes fail.
+On desktop, **Direct P2P Only** disables relay forwarding. Discovery and STUN probes can still contact public servers. Disabling only the built-in public relay leaves `iroh`’s default relays available when there are no candidates or all automatic probes fail.
 
 To run a private relay and discovery service on a Linux VPS, use the setup script below.
 

@@ -405,8 +405,8 @@ fn default_ui_zoom() -> f64 {
     1.0
 }
 
-pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
-pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
+pub const DEFAULT_PUBLIC_RELAY_URL: &str = "http://39.108.69.118:3340";
+pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "http://39.108.69.118:3341";
 
 pub fn normalize_relay_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -432,7 +432,7 @@ pub fn normalize_relay_url(raw: &str) -> String {
 pub fn relay_display_name_from_url(raw: &str) -> String {
     let norm = normalize_relay_url(raw);
     if norm == DEFAULT_PUBLIC_RELAY_URL {
-        return "香港 · 阿里云".into();
+        return "深圳 · 阿里云".into();
     }
     let without_scheme = norm
         .split_once("://")
@@ -452,10 +452,10 @@ pub fn relay_display_name_from_url(raw: &str) -> String {
 
 pub fn builtin_relay_servers() -> Vec<RelayServerEntry> {
     vec![RelayServerEntry {
-        id: "builtin-hk-aliyun".into(),
-        label: "香港 · 阿里云".into(),
+        id: "builtin-cn-shenzhen".into(),
+        label: "深圳 · 阿里云".into(),
         url: DEFAULT_PUBLIC_RELAY_URL.into(),
-        region: "香港".into(),
+        region: "深圳".into(),
         enabled: true,
         builtin: true,
         invite_code: String::new(),
@@ -636,12 +636,12 @@ impl WorkspaceConfig {
                     }
                 }
             }
-            let hk_norm = normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL);
-            let hk_disabled = self
+            let default_norm = normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL);
+            let default_disabled = self
                 .disabled_builtin_relays
                 .iter()
-                .any(|u| normalize_relay_url(u) == hk_norm);
-            if !hk_disabled {
+                .any(|u| normalize_relay_url(u) == default_norm);
+            if !default_disabled {
                 return Some(DEFAULT_PUBLIC_RELAY_URL);
             }
             self.relay_servers
@@ -1160,7 +1160,7 @@ mod tests {
         assert!(all[0].enabled);
 
         // Legacy relay_url is deduplicated if normalized URL matches built-in, added if distinct
-        ws.relay_url = "HTTPS://Relay.Alex-Liang.COM/".into();
+        ws.relay_url = format!("{}/", DEFAULT_PUBLIC_RELAY_URL.to_ascii_uppercase());
         assert_eq!(ws.all_relay_servers().len(), 1);
         ws.relay_url = "https://custom-sh.example.com/".into();
         let with_legacy = ws.all_relay_servers();
@@ -1180,7 +1180,7 @@ mod tests {
             invite_code: "fd-invite-1".into(),
         });
         ws.disabled_builtin_relays
-            .push("https://relay.alex-liang.com/".into());
+            .push(format!("{DEFAULT_PUBLIC_RELAY_URL}/"));
         ws.relay_selection_mode = "manual".into();
         ws.selected_relay_url = "https://sh.example.com/".into();
         let enabled = ws.enabled_relay_servers();

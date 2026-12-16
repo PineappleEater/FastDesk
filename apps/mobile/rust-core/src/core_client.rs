@@ -2470,6 +2470,8 @@ struct ActiveCoreHandle {
     session_gen: u64,
     endpoint: Endpoint,
     session: Arc<CoreClientSession>,
+    #[cfg(target_os = "android")]
+    route_watch: crate::route_watch::RouteWatch,
     input_tx: mpsc::Sender<Vec<CoreInputEvent>>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
@@ -2483,6 +2485,8 @@ impl ActiveCoreHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .close();
+        #[cfg(target_os = "android")]
+        self.route_watch.abort();
         if let Ok(mut g) = self.pump_tasks.lock() {
             for t in g.drain(..) {
                 t.abort();
@@ -2721,6 +2725,8 @@ async fn establish_core_session(
         session_gen: my_gen,
         endpoint: endpoint.clone(),
         session: Arc::clone(&session_arc),
+        #[cfg(target_os = "android")]
+        route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, session_arc.connection()),
         input_tx,
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),
@@ -2782,7 +2788,34 @@ async fn establish_core_session(
         let mut last_ts_u32: Option<u32> = None;
         let mut accum_pts_us: u64 = 0;
 
-        while let Some(frame) = video_rx.recv().await {
+        let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+        watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let frame = tokio::select! {
+                frame = video_rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                _ = watchdog.tick() => {
+                    if h_vid.closed.load(Ordering::Relaxed)
+                        || stream_engine::current_session_gen() != my_gen
+                        || sess_vid.connection().close_reason().is_some()
+                    {
+                        break;
+                    }
+                    if stream_engine::core_video_probe_due(my_gen) {
+                        // A quiet desktop may still have a usable reference frame.
+                        // Request a refresh without dropping subsequent delta frames.
+                        fire_idr_throttled(
+                            &sess_vid.ctrl_send,
+                            &sess_vid.last_idr_req,
+                            "mobile_video_quiet",
+                            Duration::from_millis(250),
+                        );
+                    }
+                    continue;
+                }
+            };
             if h_vid.closed.load(Ordering::Relaxed)
                 || stream_engine::current_session_gen() != my_gen
             {
@@ -2897,11 +2930,11 @@ async fn establish_core_session(
                     }
                     ds.displays = displays;
                 }
-                ControlMessage::Pong { client_ts_us, .. } => {
-                    let now_us = now_unix_us();
-                    let rtt = (now_us.saturating_sub(client_ts_us) / 1000).max(1) as u32;
-                    let (lm, _) = classify_connection_path(h_ctrl.session.connection());
-                    stream_engine::update_core_metrics(my_gen, Some(&lm), Some(rtt), None);
+                ControlMessage::Pong { seq, .. } => {
+                    stream_engine::update_core_metrics(
+                        my_gen,
+                        stream_engine::CoreMetric::Pong(seq),
+                    );
                 }
                 ControlMessage::EncoderStats {
                     width,
@@ -2922,9 +2955,7 @@ async fn establish_core_session(
                     }
                     stream_engine::update_core_metrics(
                         my_gen,
-                        None,
-                        None,
-                        Some(desktop_state.as_str()),
+                        stream_engine::CoreMetric::DesktopState(desktop_state.as_str()),
                     );
                 }
                 ControlMessage::UnlockResult { ok, message } => {
@@ -2982,6 +3013,11 @@ async fn establish_core_session(
                 break;
             }
             let s = seq.fetch_add(1, Ordering::Relaxed);
+            let (mode, ms) = classify_connection_path(sess_ping.connection());
+            stream_engine::update_core_metrics(
+                my_gen,
+                stream_engine::CoreMetric::Probe(s, mode, ms),
+            );
             if sess_ping
                 .send_control(ControlMessage::Ping {
                     seq: s,
@@ -2992,8 +3028,6 @@ async fn establish_core_session(
             {
                 break;
             }
-            let (lm, path_rtt) = classify_connection_path(sess_ping.connection());
-            stream_engine::update_core_metrics(my_gen, Some(&lm), Some(path_rtt), None);
         }
     });
 

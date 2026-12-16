@@ -353,7 +353,7 @@ impl CoreFrameSink {
                     let framed = encode_uni_video_frame(meta, &payload);
                     let sent_ok = match tokio::time::timeout(Duration::from_millis(250), conn.open_uni()).await {
                         Ok(Ok(mut send)) => {
-                            let _ = send.set_priority(6);
+                            let _ = send.set_priority(4);
                             let ok = tokio::time::timeout(Duration::from_millis(400), send.write_all(&framed))
                                 .await
                                 .map(|r| r.is_ok())
@@ -377,6 +377,15 @@ impl CoreFrameSink {
                 // Path B: Relay (or datagram fallback) -> Persistent GOP-Framed QUIC Uni-Stream
                 #[cfg(test)]
                 st.stream_fallbacks.fetch_add(1, Ordering::Relaxed);
+                // If capture already queued >= 4 frames behind slow relay writes, drop stale P-frames
+                // and reset the GOP stream cleanly rather than compounding multi-second bufferbloat.
+                if !meta.is_keyframe() && rx_queue.len() >= 4 {
+                    if let Some((_, mut stale)) = active_stream.take() {
+                        let _ = stale.reset(1u32.into());
+                    }
+                    st.trigger_host_idr_recovery();
+                    continue;
+                }
                 let need_new_stream = match active_stream {
                     Some((gen, _)) => gen != cur_gen,
                     None => true,
@@ -387,7 +396,7 @@ impl CoreFrameSink {
                     }
                     match tokio::time::timeout(Duration::from_millis(250), conn.open_uni()).await {
                         Ok(Ok(mut send)) => {
-                            let _ = send.set_priority(6);
+                            let _ = send.set_priority(4);
                             if send.write_all(&[MAGIC_GOP_VIDEO_STREAM]).await.is_ok() {
                                 active_stream = Some((cur_gen, send));
                             } else {
@@ -404,7 +413,7 @@ impl CoreFrameSink {
                 }
 
                 let framed = encode_gop_stream_frame(meta, &payload);
-                let timeout_ms = if meta.is_keyframe() { 450 } else { 180 };
+                let timeout_ms = if meta.is_keyframe() { 450 } else { 150 };
                 let write_ok = if let Some((_, ref mut send)) = active_stream {
                     tokio::time::timeout(Duration::from_millis(timeout_ms), send.write_all(&framed))
                         .await
@@ -1924,6 +1933,7 @@ pub struct CoreClientSession {
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
+    video_rx_bytes: Arc<AtomicU64>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
     input_journal: Arc<Mutex<ClientInputJournal>>,
@@ -2146,6 +2156,7 @@ impl CoreClientSession {
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
+            video_rx_bytes: Arc::new(AtomicU64::new(0)),
             ctrl_send: Arc::new(AsyncMutex::new(ctrl_send)),
             input_send: Arc::new(AsyncMutex::new(input_send)),
             input_journal: Arc::new(Mutex::new(ClientInputJournal::default())),
@@ -2321,6 +2332,7 @@ impl CoreClientSession {
         let broken_dg = Arc::clone(&self.failed_conn_gen);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
+        let vid_bytes_dg = Arc::clone(&self.video_rx_bytes);
         let v_tx = self.video_tx.clone();
         let a_tx = self.audio_tx.clone();
         let reasm_dg = Arc::clone(&self.reassembler);
@@ -2388,11 +2400,13 @@ impl CoreClientSession {
                                         None
                                     };
                                     for frame in ev.frames {
+                                        let flen = frame.payload.len() as u64;
                                         if v_tx.try_send(frame).is_err() {
                                             g.mark_awaiting_keyframe();
                                             reason = Some("client_queue_full");
                                             break;
                                         }
+                                        vid_bytes_dg.fetch_add(flen, Ordering::Relaxed);
                                     }
                                     (ev.nacks, reason)
                                 };
@@ -2431,6 +2445,7 @@ impl CoreClientSession {
         let broken_uni = Arc::clone(&self.failed_conn_gen);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
+        let vid_bytes_uni = Arc::clone(&self.video_rx_bytes);
         let v_tx_uni = self.video_tx.clone();
         let reasm_uni = Arc::clone(&self.reassembler);
         let ctrl_send_uni = Arc::clone(&self.ctrl_send);
@@ -2447,6 +2462,7 @@ impl CoreClientSession {
                 let idr_gate = Arc::clone(&last_idr_uni);
                 let clip_tx_c = clip_tx_uni.clone();
                 let last_vid_task = Arc::clone(&last_vid_uni);
+                let vid_bytes_task = Arc::clone(&vid_bytes_uni);
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
@@ -2473,11 +2489,13 @@ impl CoreClientSession {
                             None
                         };
                         for f in ev.frames {
+                            let flen = f.payload.len() as u64;
                             if v_tx_c.try_send(f).is_err() {
                                 g.mark_awaiting_keyframe();
                                 reason = Some("uni_queue_full");
                                 break;
                             }
+                            vid_bytes_task.fetch_add(flen, Ordering::Relaxed);
                         }
                         reason
                     };
@@ -2582,6 +2600,11 @@ impl CoreClientSession {
     pub fn ms_since_last_video(&self) -> u64 {
         (self.started_at.elapsed().as_millis() as u64)
             .saturating_sub(self.last_video_rx_ms.load(Ordering::Relaxed))
+    }
+
+    /// Snapshot and reset received video payload bytes since the last call.
+    pub fn take_video_rx_bytes(&self) -> u64 {
+        self.video_rx_bytes.swap(0, Ordering::Relaxed)
     }
 
     /// Reconnect or hot-migrate this live session onto a freshly dialed QUIC `new_conn`.

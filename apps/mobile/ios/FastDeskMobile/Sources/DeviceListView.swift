@@ -247,8 +247,8 @@ struct DeviceListView: View {
                 Text("端到端空间 \(namespaceId.prefix(8))…\(namespaceId.suffix(6))")
                     .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                 Text(config.rendezvousURL.isEmpty
-                     ? "局域网 + 云端发现 · \(config.relayURL.isEmpty ? "默认香港节点" : config.relayURL)"
-                     : (config.relayURL.isEmpty ? "LAN + Rendezvous · 默认香港节点" : config.relayURL))
+                     ? "局域网 + 云端发现 · \(config.relayURL.isEmpty ? "默认深圳节点" : config.relayURL)"
+                     : (config.relayURL.isEmpty ? "LAN + Rendezvous · 默认深圳节点" : config.relayURL))
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .lineLimit(1)

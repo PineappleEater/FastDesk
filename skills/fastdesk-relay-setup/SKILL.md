@@ -5,7 +5,7 @@ description: Turn any Linux VPS (Ubuntu/Debian/Rocky/Alibaba/Tencent/AWS/Oracle/
 
 # FastDesk 私有中继部署（`fastdesk-relay-setup`）
 
-> FastDesk 优先直连，默认启用香港公共盲中继 `relay.alex-liang.com` 和信令服务 `rv.alex-liang.com`。需要自主管理中继或为难以直连的网络提供备用路径时，可用本技能部署私有节点。
+> FastDesk 优先直连，默认启用深圳（阿里云）公共盲中继 `http://39.108.69.118:3340` 和盲信令服务 `http://39.108.69.118:3341`。需要自主管理中继或为难以直连的网络提供备用路径时，可用本技能部署私有节点。
 > **零知识保证**：中继只转发密文房间号（BLAKE3 盲化哈希）和端到端加密 QUIC 包；服务器管理员看不到任何明文主机名、画面或剪贴板内容。
 
 ## 0. 安全与资源红线

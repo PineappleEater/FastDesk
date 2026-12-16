@@ -6171,7 +6171,7 @@ export default function ConsoleView({
                                     normalizeRelayUrl(wsConfig.selected_relay_url) ||
                                     relayList.find((s) => s.enabled && s.available)?.url ||
                                     relayList.find((s) => s.enabled)?.url ||
-                                    "https://relay.alex-liang.com";
+                                    "http://39.108.69.118:3340";
                                   void handleSetRelaySelection("manual", pick);
                                 }}
                               >
@@ -6597,7 +6597,7 @@ export default function ConsoleView({
                             onChange={(e) =>
                               setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
                             }
-                            placeholder={tr("留空使用默认 https://relay.alex-liang.com", "Blank = default https://relay.alex-liang.com")}
+                            placeholder={tr("留空使用默认 http://39.108.69.118:3340", "Blank = default http://39.108.69.118:3340")}
                           />
                           <span className="fd-field-label">{tr("信令发现地址", "Rendezvous Discovery URL")}</span>
                           <input
@@ -6609,7 +6609,7 @@ export default function ConsoleView({
                                 rendezvous_url: e.target.value,
                               }))
                             }
-                            placeholder={tr("留空使用默认 https://rv.alex-liang.com", "Blank = default https://rv.alex-liang.com")}
+                            placeholder={tr("留空使用默认 http://39.108.69.118:3341", "Blank = default http://39.108.69.118:3341")}
                           />
                           <span className="fd-field-label">{tr("访问令牌（可选）", "Invite Token (Optional)")}</span>
                           <div style={{ display: "flex", gap: 6 }}>
@@ -6674,7 +6674,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.13"}
+                                FastDesk v{appVer?.version || "0.3.14"}
                               </span>
                             </div>
                             <button
@@ -7265,7 +7265,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: 14 }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.13"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.14"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -7367,8 +7367,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} color="#10b981" />
                         <span style={{ fontWeight: 550 }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.13"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.13"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.14"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.14"})`
                           )}
                         </span>
                       </div>

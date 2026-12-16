@@ -461,11 +461,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "下载 iOS",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.3.13 · FastDesk Core 120Hz · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.3.14 · FastDesk Core 120Hz · macOS · Windows · iOS · Android",
       title: "120Hz 真彩，点对点直连",
       sub: "自研单路 QUIC 原生内核，免费开源，不限 120Hz 与 10-bit 4:4:4。",
       ctaDemo: "试玩交互桌面",
-      specs: ["v0.3.13", "FastDesk Core 120Hz", "Win Y410 + Mac 10-bit 4:4:4", "开源直连 P2P"],
+      specs: ["v0.3.14", "FastDesk Core 120Hz", "Win Y410 + Mac 10-bit 4:4:4", "开源直连 P2P"],
       tabConsole: "控制台",
       tabRemote: "16:10 实景远控",
       windowTitle: "FastDesk · 本机同时作为控制端与被控端",
@@ -1014,7 +1014,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         relayCallout: {
           title: "设备发现与加密中继",
-          body: "默认通过 rv.alex-liang.com 发现设备，并启用香港公共中继 relay.alex-liang.com。中继转发端到端加密的会话流量。桌面端无可选节点或自动探测全部失败时，可能使用 iroh 默认公共中继。「仅点对点直连」关闭中继转发，设备发现和 STUN 探测仍可访问公共服务。",
+          body: "默认通过 http://39.108.69.118:3341 发现设备，并启用深圳公共盲中继 http://39.108.69.118:3340。中继仅转发端到端加密的 QUIC 会话流量。桌面端无可选节点或自动探测全部失败时，可能使用 iroh 默认公共中继。「仅点对点直连」关闭中继转发，设备发现和 STUN 探测仍可访问公共服务。",
         },
       },
       permissions: {
@@ -1085,7 +1085,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk v0.3.13 · FastDesk Core 120Hz · 端到端 QUIC P2P",
+      left: "FastDesk v0.3.14 · FastDesk Core 120Hz · 端到端 QUIC P2P",
       docsLink: "文档与帮助",
       privacyLink: "隐私政策",
       right: "macOS · Windows · iOS · Android",
@@ -1111,11 +1111,11 @@ export const COPY: Record<Lang, SiteCopy> = {
       downloadIos: "Download IPA",
     },
     hero: {
-      heroEyebrow: "FastDesk 0.3.13 · FastDesk Core 120Hz · macOS · Windows · iOS · Android",
+      heroEyebrow: "FastDesk 0.3.14 · FastDesk Core 120Hz · macOS · Windows · iOS · Android",
       title: "120Hz True Color, Direct P2P",
       sub: "Built-in single-QUIC native engine. Free, open source, zero paywalls on 120Hz or 10-bit 4:4:4.",
       ctaDemo: "Try Interactive Desktop",
-      specs: ["v0.3.13", "FastDesk Core 120Hz", "Win Y410 + Mac 10-bit 4:4:4", "Direct Encrypted P2P"],
+      specs: ["v0.3.14", "FastDesk Core 120Hz", "Win Y410 + Mac 10-bit 4:4:4", "Direct Encrypted P2P"],
       tabConsole: "Console",
       tabRemote: "16:10 Remote Session",
       windowTitle: "FastDesk · Symmetric Controller & Host",
@@ -1664,7 +1664,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         relayCallout: {
           title: "Device Discovery and Encrypted Relay Traffic",
-          body: "FastDesk uses rv.alex-liang.com for discovery and enables the Hong Kong public relay relay.alex-liang.com by default. Relays forward end-to-end encrypted session traffic. The desktop client can fall back to iroh public relays if no candidates remain or all automatic probes fail. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public services.",
+          body: "FastDesk uses http://39.108.69.118:3341 for blinded discovery and enables the Shenzhen public relay http://39.108.69.118:3340 by default. Relays forward end-to-end encrypted QUIC session traffic. The desktop client can fall back to iroh public relays if no candidates remain or all automatic probes fail. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public services.",
         },
       },
       permissions: {
@@ -1735,7 +1735,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk v0.3.13 · FastDesk Core 120Hz · End-to-End QUIC P2P",
+      left: "FastDesk v0.3.14 · FastDesk Core 120Hz · End-to-End QUIC P2P",
       docsLink: "Docs & Help",
       privacyLink: "Privacy Policy",
       right: "macOS · Windows · iOS · Android",
