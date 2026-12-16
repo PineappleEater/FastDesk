@@ -544,11 +544,13 @@ impl P2pNode {
 
         let make_transport_cfg = || {
             iroh::endpoint::QuicTransportConfig::builder()
-                // Generous stream & connection flow-control windows so 80–160 Mbps persistent
-                // GOP video streams never stall on QUIC flow-control credits over Wi-Fi or Relay.
-                .stream_receive_window((16 * 1024 * 1024u32).into())
-                .receive_window((32 * 1024 * 1024u32).into())
-                .send_window(16 * 1024 * 1024)
+                // Bounded stream & connection flow-control windows: 1 MiB / 2 MiB still sustains
+                // >800 Mbps on 10ms LAN and >160 Mbps on 50ms Direct WAN, while capping worst-case
+                // in-flight GOP stream bufferbloat on congested Relay paths by 16x (16 MiB -> 1 MiB).
+                .stream_receive_window((1024 * 1024u32).into())
+                .receive_window((2 * 1024 * 1024u32).into())
+                .send_window(1024 * 1024)
+                .initial_rtt(Duration::from_millis(60))
                 .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
                 .datagram_send_buffer_size(2 * 1024 * 1024)
                 .max_concurrent_uni_streams(512u32.into())
@@ -1595,6 +1597,12 @@ impl P2pNode {
         }
         let mut transport_cfg = iroh::endpoint::QuicTransportConfig::builder();
         transport_cfg = transport_cfg
+            // Tight Relay flow-control window: 512 KiB sustains >40 Mbps even at 100ms RTT
+            // while triggering host-side GOP backpressure before multi-second bufferbloat builds.
+            .stream_receive_window((512 * 1024u32).into())
+            .receive_window((1024 * 1024u32).into())
+            .send_window(512 * 1024)
+            .initial_rtt(Duration::from_millis(60))
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
@@ -1670,9 +1678,10 @@ impl P2pNode {
         }
         let rmap: RelayMap = rcfg.into();
         let transport_cfg = iroh::endpoint::QuicTransportConfig::builder()
-            .stream_receive_window((16 * 1024 * 1024u32).into())
-            .receive_window((32 * 1024 * 1024u32).into())
-            .send_window(16 * 1024 * 1024)
+            .stream_receive_window((512 * 1024u32).into())
+            .receive_window((1024 * 1024u32).into())
+            .send_window(512 * 1024)
+            .initial_rtt(Duration::from_millis(60))
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
