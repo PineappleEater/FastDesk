@@ -8,6 +8,7 @@ license.workspace = true
 cc = "1"
 
 [dependencies]
+fastdesk-render-api = { path = "../render-api" }
 fastdesk-core-proto = { path = "../core-proto" }
 fastdesk-input-map = { path = "../input-map" }
 fastdesk-moonlight-client = { path = "../moonlight-client" }

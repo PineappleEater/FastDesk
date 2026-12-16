@@ -595,6 +595,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
 - (void)updateLocalCursorVisibility;
 - (void)restoreLocalCursorNow;
 - (void)releaseRemoteModifiers;
+- (BOOL)resetCoreInput;
 @end
 
 @interface FastDeskWindowController : NSObject <NSWindowDelegate> {
@@ -1537,7 +1538,18 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     _remoteModFlags = 0;
 }
 
+- (BOOL)resetCoreInput {
+    if (!fd_core_reset_input(self)) return NO;
+    [self releaseCursorLock];
+    _lastModFlags = 0;
+    _remoteModFlags = 0;
+    _scrollAccumX = 0;
+    _scrollAccumY = 0;
+    return YES;
+}
+
 - (void)releaseHeldModifiers {
+    if ([self resetCoreInput]) return;
     [self releaseCursorLock];
     NSEventModifierFlags held = atomic_load(&_readOnly) ? _remoteModFlags : (_lastModFlags | _remoteModFlags);
     if (held & NSEventModifierFlagOption)  fd_ml_send_key(0xA4, false, 0);
@@ -1706,6 +1718,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 }
 
 - (void)scrollWheel:(NSEvent *)event {
+    if (event.phase == NSEventPhaseCancelled && [self resetCoreInput]) return;
     if (atomic_load(&_readOnly)) return;
     double mult = event.hasPreciseScrollingDeltas ? 3.5 : 40.0;
     _scrollAccumY += event.scrollingDeltaY * mult;
@@ -1719,6 +1732,11 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         _scrollAccumX -= (double)dx;
         fd_ml_send_scroll(dy, dx);
     }
+}
+
+- (void)cancelOperation:(id)sender {
+    [self resetCoreInput];
+    [super cancelOperation:sender];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -2581,6 +2599,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     if (!_streamWindow || _backgroundProbeMode || _isDragging || _isLiveResizing || _spaceTransitioning || _morphingFrame || _closingAnimated || atomic_load(&_closeRequested)) {
         return;
     }
+    [_metalView resetCoreInput];
     [self cancelFsHideTimer];
     NSWindow *win = _streamWindow;
     uint64_t gen = ++_morphGeneration;
@@ -2879,6 +2898,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         [self restorePresentationOptionsAsync];
     }
     if (_metalView) {
+        [_metalView resetCoreInput];
         [_metalView releaseCursorLock];
         [_metalView restoreLocalCursorNow];
         _metalView->_keyCb = NULL;
@@ -2960,6 +2980,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         [self restorePresentationOptionsAsync];
     }
     if (_metalView) {
+        [_metalView resetCoreInput];
         [_metalView releaseCursorLock];
         [_metalView restoreLocalCursorNow];
         _metalView->_keyCb = NULL;
@@ -3155,6 +3176,9 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
             return;
         }
         BOOL wasMenuExpanded = ctrl->_menuExpanded;
+        if (expanded && !wasMenuExpanded) {
+            [ctrl->_metalView resetCoreInput];
+        }
         ctrl->_tooltipExpanded = NO;
         ctrl->_menuExpanded = expanded ? YES : NO;
         ctrl->_overlayHeight = expanded ? (height > kTopBarHeight ? height : 620.0) : kTopBarHeight;
@@ -3343,6 +3367,10 @@ void fastdesk_mac_set_window_options(void *handle,
         if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
         BOOL wasFullScreen = ctrl->_isFullScreen;
         BOOL oldMini = ctrl->_miniMode;
+        if (ctrl->_metalView &&
+            (oldMini != mini_mode || atomic_load(&ctrl->_metalView->_readOnly) != read_only)) {
+            [ctrl->_metalView resetCoreInput];
+        }
         ctrl->_alwaysOnTop = always_on_top ? YES : NO;
         ctrl->_miniMode = mini_mode ? YES : NO;
         ctrl->_fsPinTopBar = fs_pin_topbar ? YES : NO;
@@ -3422,12 +3450,15 @@ void fastdesk_mac_set_window_options(void *handle,
     });
 }
 
-void fastdesk_mac_set_mouse_mode(void *handle, bool locked_relative) {
+void fastdesk_mac_set_input_mode(void *handle, bool locked_relative, bool keymap_changed) {
     if (!handle) return;
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
         if (ctrl->_metalView) {
+            if (keymap_changed || atomic_load(&ctrl->_metalView->_lockedRelative) != locked_relative) {
+                [ctrl->_metalView resetCoreInput];
+            }
             atomic_store(&ctrl->_metalView->_lockedRelative, locked_relative);
             if (!locked_relative) {
                 [ctrl->_metalView releaseCursorLock];
@@ -3435,6 +3466,10 @@ void fastdesk_mac_set_mouse_mode(void *handle, bool locked_relative) {
             [ctrl->_metalView updateLocalCursorVisibility];
         }
     });
+}
+
+void fastdesk_mac_set_mouse_mode(void *handle, bool locked_relative) {
+    fastdesk_mac_set_input_mode(handle, locked_relative, false);
 }
 
 void fastdesk_mac_set_topbar_hover(void *handle, bool hovered) {

@@ -26,6 +26,7 @@ sha2 = "0.10"
 hex = "0.4"
 dirs = "6"
 fastdesk-proto = { path = "../../../crates/proto" }
+fastdesk-render-api = { path = "../../../crates/render-api" }
 fastdesk-core-proto = { path = "../../../crates/core-proto" }
 fastdesk-p2p = { path = "../../../crates/p2p" }
 fastdesk-transport = { path = "../../../crates/transport" }

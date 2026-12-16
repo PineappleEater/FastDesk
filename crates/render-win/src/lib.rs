@@ -11,6 +11,9 @@ mod wasapi_audio;
 mod win32_native;
 
 use fastdesk_core_proto::control::{CoreInputEvent, LocalDecoderCaps};
+pub use fastdesk_render_api::{
+    NativeAuxStreamHandle, NativeMediaFeeder, NativeStreamHandle, NativeVideoFeeder,
+};
 use fastdesk_moonlight_client::LaunchSessionInfo;
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use state::WinSharedState;
@@ -24,8 +27,8 @@ pub struct CoreMediaFeeder {
     inner: win32_native::WinCoreMediaFeeder,
 }
 
-impl CoreMediaFeeder {
-    pub fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
+impl NativeVideoFeeder for CoreMediaFeeder {
+    fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
         #[cfg(target_os = "windows")]
         {
             self.inner.submit_video(annexb, is_idr, frame_id, pts_us)
@@ -36,8 +39,10 @@ impl CoreMediaFeeder {
             false
         }
     }
+}
 
-    pub fn submit_audio(&self, opus_payload: &[u8]) {
+impl NativeMediaFeeder for CoreMediaFeeder {
+    fn submit_audio(&self, opus_payload: &[u8]) {
         #[cfg(target_os = "windows")]
         self.inner.submit_audio(opus_payload);
         #[cfg(not(target_os = "windows"))]
@@ -171,196 +176,6 @@ impl WinStreamHandle {
         }
     }
 
-    pub fn resize_orb(&self, expanded: bool, width: f64, height: f64) {
-        #[cfg(target_os = "windows")]
-        self.native.resize_orb(expanded, width, height);
-        #[cfg(not(target_os = "windows"))]
-        let _ = (expanded, width, height);
-    }
-
-    pub fn toggle_fullscreen(&self) {
-        if let Ok(mut g) = self.state.lock() {
-            g.is_fullscreen = !g.is_fullscreen;
-        }
-        #[cfg(target_os = "windows")]
-        self.native.sync_window_mode();
-    }
-
-    pub fn set_topbar_dragging(&self, _dragging: bool) {}
-
-    pub fn move_stream_by(&self, dx: f64, dy: f64) {
-        #[cfg(target_os = "windows")]
-        self.native.move_by(dx, dy);
-        #[cfg(not(target_os = "windows"))]
-        let _ = (dx, dy);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_options(
-        &self,
-        keymap_mode: KeymapMode,
-        mouse_mode: MouseMode,
-        privacy_screen: bool,
-        virtual_display: bool,
-        chroma444: bool,
-        show_hud: bool,
-        audio_muted: bool,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.keymap_mode = keymap_mode;
-            g.mouse_mode = mouse_mode;
-            g.privacy_screen = privacy_screen;
-            g.virtual_display = virtual_display;
-            g.chroma444 = chroma444;
-            g.show_hud = show_hud;
-            g.audio_muted = audio_muted;
-            g.audio_muted_flag.store(audio_muted, Ordering::Relaxed);
-        }
-    }
-
-    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
-        if let Ok(mut g) = self.state.lock() {
-            if let Some(vis) = show_hud {
-                g.show_hud = vis;
-            }
-            if let Some(op) = opacity {
-                g.hud_opacity = op.clamp(0.15, 1.0);
-            }
-        }
-    }
-
-    pub fn set_display_filter(&self, mode: i32, strength: f32) {
-        let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
-        let clean_strength = strength.clamp(0.0, 1.0);
-        if let Ok(mut g) = self.state.lock() {
-            g.display_filter_mode = clean_mode;
-            g.display_filter_strength = clean_strength;
-        }
-        #[cfg(target_os = "windows")]
-        self.native.set_display_filter(clean_mode, clean_strength);
-    }
-
-    pub fn set_appearance(&self, theme_mode: i32) {
-        #[cfg(target_os = "windows")]
-        self.native.set_appearance(theme_mode);
-        #[cfg(not(target_os = "windows"))]
-        let _ = theme_mode;
-    }
-
-    pub fn set_window_options(
-        &self,
-        scale_mode: i32,
-        always_on_top: bool,
-        mini_mode: bool,
-        read_only: bool,
-        fs_pin_topbar: bool,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.scale_mode = scale_mode;
-            g.always_on_top = always_on_top;
-            g.mini_mode = mini_mode;
-            if mini_mode && g.is_fullscreen {
-                g.is_fullscreen = false;
-            }
-            g.read_only = read_only;
-            g.fs_pin_topbar = fs_pin_topbar;
-        }
-        #[cfg(target_os = "windows")]
-        self.native.sync_window_mode();
-    }
-
-    pub fn set_topbar_hover(&self, hovered: bool) {
-        #[cfg(target_os = "windows")]
-        self.native.set_topbar_hover(hovered);
-        #[cfg(not(target_os = "windows"))]
-        let _ = hovered;
-    }
-
-    pub fn restart_stream(
-        &self,
-        virtual_display: bool,
-        chroma444: bool,
-        target_fps: u32,
-        target_bitrate_kbps: u32,
-        launch: &LaunchSessionInfo,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.host_ip = launch.ip.clone();
-            g.https_port = launch.https_port;
-            g.virtual_display = virtual_display;
-            g.chroma444 = chroma444;
-            g.target_fps = target_fps;
-            g.target_bitrate_kbps = target_bitrate_kbps;
-            g.video_w = launch.width;
-            g.video_h = launch.height;
-        }
-        #[cfg(target_os = "windows")]
-        self.native.restart_moonlight(chroma444, launch);
-    }
-
-    pub fn set_route_info(
-        &self,
-        link_mode: String,
-        relay_region: String,
-        route_kind: String,
-        route_label: String,
-        rtt_ms: Option<u32>,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.link_mode = link_mode;
-            g.relay_region = relay_region;
-            g.active_route_kind = route_kind;
-            g.active_route_label = route_label;
-            g.active_rtt_ms = rtt_ms;
-            g.live_net_rtt_ms = None;
-        }
-    }
-
-    pub fn set_target_bitrate_kbps(&self, bitrate_kbps: u32) {
-        if let Ok(mut g) = self.state.lock() {
-            g.target_bitrate_kbps = bitrate_kbps;
-        }
-    }
-
-    pub fn set_display_mode(&self, display_mode: DisplayMode) {
-        if let Ok(mut g) = self.state.lock() {
-            g.display_mode = display_mode;
-            g.virtual_display = display_mode.uses_virtual_display();
-            g.privacy_screen = display_mode.hides_physical_displays();
-        }
-    }
-
-    pub fn set_stream_engine(&self, engine: &str) {
-        if let Ok(mut g) = self.state.lock() {
-            g.stream_engine = engine.to_string();
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn attach_core_session(
-        &self,
-        width: u32,
-        height: u32,
-        fps: u32,
-        is_hevc: bool,
-        chroma444: bool,
-        ten_bit: bool,
-        input_cb: Arc<dyn Fn(CoreInputEvent) + Send + Sync>,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.video_w = width;
-            g.video_h = height;
-            g.target_fps = fps;
-            g.chroma444 = chroma444;
-            g.stream_engine = "core".into();
-        }
-        #[cfg(target_os = "windows")]
-        self.native
-            .attach_core_session(width, height, fps, is_hevc, chroma444, ten_bit, input_cb);
-        #[cfg(not(target_os = "windows"))]
-        let _ = (is_hevc, ten_bit, input_cb);
-    }
-
     pub fn submit_core_video(
         &self,
         annexb: &[u8],
@@ -386,34 +201,247 @@ impl WinStreamHandle {
         #[cfg(not(target_os = "windows"))]
         let _ = opus_payload;
     }
+}
 
-    pub fn core_feeder(&self) -> CoreMediaFeeder {
+impl NativeStreamHandle for WinStreamHandle {
+    type Feeder = CoreMediaFeeder;
+
+    fn resize_orb(&self, expanded: bool, width: f64, height: f64) {
+        #[cfg(target_os = "windows")]
+        self.native.resize_orb(expanded, width, height);
+        #[cfg(not(target_os = "windows"))]
+        let _ = (expanded, width, height);
+    }
+
+    fn toggle_fullscreen(&self) {
+        if let Ok(mut g) = self.state.lock() {
+            g.is_fullscreen = !g.is_fullscreen;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.native.reset_core_input();
+            self.native.sync_window_mode();
+        }
+    }
+
+    fn set_topbar_dragging(&self, _dragging: bool) {}
+
+    fn move_stream_by(&self, dx: f64, dy: f64) {
+        #[cfg(target_os = "windows")]
+        self.native.move_by(dx, dy);
+        #[cfg(not(target_os = "windows"))]
+        let _ = (dx, dy);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_options(
+        &self,
+        keymap_mode: KeymapMode,
+        mouse_mode: MouseMode,
+        privacy_screen: bool,
+        virtual_display: bool,
+        chroma444: bool,
+        show_hud: bool,
+        audio_muted: bool,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            #[cfg(target_os = "windows")]
+            let input_mode_changed = g.keymap_mode != keymap_mode || g.mouse_mode != mouse_mode;
+            g.keymap_mode = keymap_mode;
+            g.mouse_mode = mouse_mode;
+            g.privacy_screen = privacy_screen;
+            g.virtual_display = virtual_display;
+            g.chroma444 = chroma444;
+            g.show_hud = show_hud;
+            g.audio_muted = audio_muted;
+            g.audio_muted_flag.store(audio_muted, Ordering::Relaxed);
+            #[cfg(target_os = "windows")]
+            if input_mode_changed {
+                drop(g);
+                self.native.reset_core_input();
+            }
+        }
+    }
+
+    fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(vis) = show_hud {
+                g.show_hud = vis;
+            }
+            if let Some(op) = opacity {
+                g.hud_opacity = op.clamp(0.15, 1.0);
+            }
+        }
+    }
+
+    fn set_display_filter(&self, mode: i32, strength: f32) {
+        let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
+        let clean_strength = strength.clamp(0.0, 1.0);
+        if let Ok(mut g) = self.state.lock() {
+            g.display_filter_mode = clean_mode;
+            g.display_filter_strength = clean_strength;
+        }
+        #[cfg(target_os = "windows")]
+        self.native.set_display_filter(clean_mode, clean_strength);
+    }
+
+    fn set_appearance(&self, theme_mode: i32) {
+        #[cfg(target_os = "windows")]
+        self.native.set_appearance(theme_mode);
+        #[cfg(not(target_os = "windows"))]
+        let _ = theme_mode;
+    }
+
+    fn set_window_options(
+        &self,
+        scale_mode: i32,
+        always_on_top: bool,
+        mini_mode: bool,
+        read_only: bool,
+        fs_pin_topbar: bool,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            #[cfg(target_os = "windows")]
+            let input_mode_changed = g.mini_mode != mini_mode
+                || g.read_only != read_only
+                || (mini_mode && g.is_fullscreen);
+            g.scale_mode = scale_mode;
+            g.always_on_top = always_on_top;
+            g.mini_mode = mini_mode;
+            if mini_mode && g.is_fullscreen {
+                g.is_fullscreen = false;
+            }
+            g.read_only = read_only;
+            g.fs_pin_topbar = fs_pin_topbar;
+            #[cfg(target_os = "windows")]
+            if input_mode_changed {
+                drop(g);
+                self.native.reset_core_input();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        self.native.sync_window_mode();
+    }
+
+    fn set_topbar_hover(&self, hovered: bool) {
+        #[cfg(target_os = "windows")]
+        self.native.set_topbar_hover(hovered);
+        #[cfg(not(target_os = "windows"))]
+        let _ = hovered;
+    }
+
+    fn restart_stream(
+        &self,
+        virtual_display: bool,
+        chroma444: bool,
+        target_fps: u32,
+        target_bitrate_kbps: u32,
+        launch: &LaunchSessionInfo,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            g.host_ip = launch.ip.clone();
+            g.https_port = launch.https_port;
+            g.virtual_display = virtual_display;
+            g.chroma444 = chroma444;
+            g.target_fps = target_fps;
+            g.target_bitrate_kbps = target_bitrate_kbps;
+            g.video_w = launch.width;
+            g.video_h = launch.height;
+        }
+        #[cfg(target_os = "windows")]
+        self.native.restart_moonlight(chroma444, launch);
+    }
+
+    fn set_route_info(
+        &self,
+        link_mode: String,
+        relay_region: String,
+        route_kind: String,
+        route_label: String,
+        rtt_ms: Option<u32>,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            g.link_mode = link_mode;
+            g.relay_region = relay_region;
+            g.active_route_kind = route_kind;
+            g.active_route_label = route_label;
+            g.active_rtt_ms = rtt_ms;
+            g.live_net_rtt_ms = None;
+        }
+    }
+
+    fn set_target_bitrate_kbps(&self, bitrate_kbps: u32) {
+        if let Ok(mut g) = self.state.lock() {
+            g.target_bitrate_kbps = bitrate_kbps;
+        }
+    }
+
+    fn set_display_mode(&self, display_mode: DisplayMode) {
+        if let Ok(mut g) = self.state.lock() {
+            g.display_mode = display_mode;
+            g.virtual_display = display_mode.uses_virtual_display();
+            g.privacy_screen = display_mode.hides_physical_displays();
+        }
+    }
+
+    fn set_stream_engine(&self, engine: &str) {
+        if let Ok(mut g) = self.state.lock() {
+            g.stream_engine = engine.to_string();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_core_session(
+        &self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        is_hevc: bool,
+        chroma444: bool,
+        ten_bit: bool,
+        input_cb: Arc<dyn Fn(CoreInputEvent) + Send + Sync>,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            g.video_w = width;
+            g.video_h = height;
+            g.target_fps = fps;
+            g.chroma444 = chroma444;
+            g.stream_engine = "core".into();
+        }
+        #[cfg(target_os = "windows")]
+        self.native
+            .attach_core_session(width, height, fps, is_hevc, chroma444, ten_bit, input_cb);
+        #[cfg(not(target_os = "windows"))]
+        let _ = (is_hevc, ten_bit, input_cb);
+    }
+
+    fn core_feeder(&self) -> Self::Feeder {
         CoreMediaFeeder {
             #[cfg(target_os = "windows")]
             inner: self.native.core_feeder(),
         }
     }
 
-    pub fn update_core_rtt(&self, rtt_ms: u32) {
+    fn update_core_rtt(&self, rtt_ms: u32) {
         if let Ok(mut g) = self.state.lock() {
             g.active_rtt_ms = Some(rtt_ms);
             g.live_net_rtt_ms = Some(rtt_ms);
         }
     }
 
-    pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+    fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.state.lock() {
             g.on_closed_hook = Some(hook);
         }
     }
 
-    pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+    fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
         if let Ok(mut state) = self.state.lock() {
             state.display_shortcuts.install(hook);
         }
     }
 
-    pub fn set_orb_state_hook(&self, hook: Arc<dyn Fn(bool, bool) + Send + Sync>) {
+    fn set_orb_state_hook(&self, hook: Arc<dyn Fn(bool, bool) + Send + Sync>) {
         if let Ok(mut g) = self.state.lock() {
             g.orb_state_hook = Some(hook);
         }
@@ -421,7 +449,7 @@ impl WinStreamHandle {
         self.native.sync_window_mode();
     }
 
-    pub fn set_hide_local_cursor(&self, hide: bool) {
+    fn set_hide_local_cursor(&self, hide: bool) {
         if let Ok(mut g) = self.state.lock() {
             g.hide_local_cursor = hide;
         }
@@ -429,7 +457,7 @@ impl WinStreamHandle {
         self.native.refresh_cursor();
     }
 
-    pub fn update_video_size(&self, width: u32, height: u32) {
+    fn update_video_size(&self, width: u32, height: u32) {
         let w = width.max(64);
         let h = height.max(64);
         if let Ok(mut g) = self.state.lock() {
@@ -440,7 +468,7 @@ impl WinStreamHandle {
         self.native.update_video_size(w, h);
     }
 
-    pub fn set_core_color_full_range(&self, full_range: bool) {
+    fn set_core_color_full_range(&self, full_range: bool) {
         if let Ok(mut g) = self.state.lock() {
             g.core_full_range = full_range;
         }
@@ -448,7 +476,7 @@ impl WinStreamHandle {
         self.native.set_core_color_full_range(full_range);
     }
 
-    pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
+    fn take_cancel_on_close(&self) -> Option<(String, u16)> {
         if let Ok(mut g) = self.state.lock() {
             let was = g.closed;
             g.closed = true;
@@ -460,7 +488,7 @@ impl WinStreamHandle {
         None
     }
 
-    pub fn telemetry(&self) -> StreamTelemetry {
+    fn telemetry(&self) -> StreamTelemetry {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -523,8 +551,8 @@ pub struct WinAuxMediaFeeder {
     inner: CoreMediaFeeder,
 }
 
-impl WinAuxMediaFeeder {
-    pub fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
+impl NativeVideoFeeder for WinAuxMediaFeeder {
+    fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
         self.inner.submit_video(annexb, is_idr, frame_id, pts_us)
     }
 }
@@ -618,16 +646,20 @@ impl WinAuxStreamHandle {
             feeder,
         }
     }
+}
 
-    pub fn feeder(&self) -> WinAuxMediaFeeder {
+impl NativeAuxStreamHandle for WinAuxStreamHandle {
+    type Feeder = WinAuxMediaFeeder;
+
+    fn feeder(&self) -> Self::Feeder {
         self.feeder.clone()
     }
 
-    pub fn close(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            if let Some(h) = g.take() {
-                let _ = h.take_cancel_on_close();
-            }
+    fn close(&self) {
+        // Native shutdown may wait for the window thread. Never hold the slot lock then.
+        let handle = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = handle {
+            let _ = h.take_cancel_on_close();
         }
     }
 }

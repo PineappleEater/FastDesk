@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod display_request;
+mod native_stream;
 mod routing;
 mod sidecar_client;
+mod stream_input;
 mod updater;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod video_queue;
 
 use base64::Engine;
@@ -49,23 +49,14 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-#[cfg(target_os = "macos")]
-use fastdesk_render_mac::{
-    get_main_screen_pixels, probe_local_decoder_caps,
-    send_special_combo as native_send_special_combo,
-    set_nswindow_appearance as set_native_window_appearance, stop_moonlight_sync,
-    MacAuxStreamHandle as NativeAuxStreamHandle, MacStreamHandle as NativeStreamHandle,
-};
-
-#[cfg(target_os = "windows")]
-use fastdesk_render_win::{
-    get_main_screen_pixels, probe_local_decoder_caps,
-    send_special_combo as native_send_special_combo, set_native_window_appearance,
-    stop_moonlight_sync, WinAuxStreamHandle as NativeAuxStreamHandle,
-    WinStreamHandle as NativeStreamHandle,
-};
-
+use fastdesk_render_api::{NativeAuxStreamHandle, NativeStreamHandle};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+use fastdesk_render_api::{NativeMediaFeeder, NativeVideoFeeder};
+use native_stream::{get_main_screen_pixels, native_send_special_combo};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use native_stream::{probe_local_decoder_caps, stop_moonlight_sync, StreamWindow};
+use stream_input::{InputQueue, WindowInput};
+
 type PendingDisplayReply = (
     u32,
     u32,
@@ -76,7 +67,6 @@ type PendingDisplayReply = (
     Vec<RemoteDisplayInfo>,
 );
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[derive(Default, Debug, Clone)]
 struct CoreClipTrack {
     initial_synced: bool,
@@ -86,7 +76,6 @@ struct CoreClipTrack {
     last_acked_sha: Option<[u8; 32]>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl CoreClipTrack {
     fn can_skip_poll(&self, cur_seq: Option<u64>) -> bool {
         self.initial_synced && cur_seq.is_some() && cur_seq == self.last_local_seq
@@ -154,7 +143,6 @@ impl CoreClipTrack {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct CoreClipboardSync {
     app: AppHandle,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
@@ -164,7 +152,6 @@ struct CoreClipboardSync {
     state: Mutex<CoreClipTrack>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl CoreClipboardSync {
     fn new(
         app: AppHandle,
@@ -366,7 +353,6 @@ impl CoreClipboardSync {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn is_paste_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool {
     match *ev {
         fastdesk_core_proto::control::CoreInputEvent::Key { vk, down, mods, .. } => {
@@ -376,7 +362,6 @@ fn is_paste_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool 
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn is_copy_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool {
     match *ev {
         fastdesk_core_proto::control::CoreInputEvent::Key { vk, down, mods, .. } => {
@@ -388,7 +373,6 @@ fn is_copy_key_down(ev: &fastdesk_core_proto::control::CoreInputEvent) -> bool {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn spawn_post_copy_hints(
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     stop: Arc<AtomicBool>,
@@ -422,9 +406,8 @@ fn spawn_post_copy_hints(
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn spawn_core_input_pump(
-    mut input_rx: tokio::sync::mpsc::UnboundedReceiver<fastdesk_core_proto::control::CoreInputEvent>,
+    mut input_rx: InputQueue,
     stop: Arc<AtomicBool>,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     clip_sync: Option<Arc<CoreClipboardSync>>,
@@ -434,30 +417,23 @@ fn spawn_core_input_pump(
     use fastdesk_core_proto::input_queue::coalesce_input_slice;
     tauri::async_runtime::spawn(async move {
         let mut raw_batch: Vec<CoreInputEvent> = Vec::with_capacity(128);
-        while let Some(first) = input_rx.recv().await {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            raw_batch.clear();
-            raw_batch.push(first);
-            while raw_batch.len() < 128 {
-                let Ok(next) = input_rx.try_recv() else {
-                    break;
-                };
-                raw_batch.push(next);
-            }
+        while let Some(end) = input_rx.next_batch(&mut raw_batch).await {
             let batch = coalesce_input_slice(&raw_batch);
             let saw_copy = batch.iter().any(is_copy_key_down);
-            if let (Some(ref clip), Some(paste_idx)) =
+            let result = if let (Some(ref clip), Some(paste_idx)) =
                 (&clip_sync, batch.iter().position(is_paste_key_down))
             {
-                if paste_idx > 0 {
-                    let _ = client.send_input_batch(&batch[..paste_idx]).await;
-                }
+                let before = client.send_input_batch(&batch[..paste_idx]).await;
                 clip.flush_before_paste().await;
-                let _ = client.send_input_batch(&batch[paste_idx..]).await;
+                before.and(client.send_input_batch(&batch[paste_idx..]).await)
             } else {
-                let _ = client.send_input_batch(&batch).await;
+                client.send_input_batch(&batch).await
+            };
+            if result.is_err() {
+                input_rx.retry_releases(&batch);
+            }
+            if end.complete(result) {
+                break;
             }
             if saw_copy {
                 if let Some(ref hc) = hint_client {
@@ -468,8 +444,8 @@ fn spawn_core_input_pump(
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveCoreSession {
+    input: WindowInput,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     host_ep_id: String,
     owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
@@ -486,7 +462,6 @@ struct ActiveCoreSession {
     clipboard: Option<Arc<CoreClipboardSync>>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl ActiveCoreSession {
     fn decode_queue_frames(&self) -> Option<usize> {
         if self.stop.load(Ordering::Relaxed) || self.reconnecting.load(Ordering::Acquire) {
@@ -496,12 +471,11 @@ impl ActiveCoreSession {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveAuxDisplay {
-    display_id: String,
-    handle: NativeAuxStreamHandle,
+    input: WindowInput,
+    handle: Box<dyn NativeAuxStreamHandle>,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
-    owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
+    owned_relay_ep: Option<fastdesk_p2p::iroh::Endpoint>,
     stop: Arc<AtomicBool>,
 }
 
@@ -527,7 +501,6 @@ struct ActiveSessionMeta {
     active_relay_url: Option<String>,
     last_switch_at: Instant,
     _bridge: Option<Arc<TunnelBridge>>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     core: Option<Arc<ActiveCoreSession>>,
 }
 
@@ -562,7 +535,6 @@ struct StreamHealthEvent {
     message: String,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn emit_stream_health(
     app: &AppHandle,
     status: &str,
@@ -760,9 +732,7 @@ struct PortForwardProc {
 }
 
 struct AppState {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    stream: Mutex<Option<NativeStreamHandle>>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    stream: Mutex<Option<Box<dyn NativeStreamHandle>>>,
     aux_windows: Mutex<HashMap<String, ActiveAuxDisplay>>,
     session_op_lock: tauri::async_runtime::Mutex<()>,
     meta: Mutex<Option<ActiveSessionMeta>>,
@@ -1814,7 +1784,6 @@ async fn unlock_remote_desktop(
                 m.raw_target.clone(),
                 m.sidecar_ip.clone(),
                 m.sidecar_port,
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 m.core.clone(),
             )
         })
@@ -1837,7 +1806,6 @@ async fn unlock_remote_desktop(
         }
     };
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Some(core) = core_opt {
         let (tx, rx) = tokio::sync::oneshot::channel();
         if let Ok(mut slot) = core.pending_unlock.lock() {
@@ -3076,10 +3044,7 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         .ok()
         .and_then(|g| {
             let m = g.as_ref()?;
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let core_ep = m.core.as_ref().map(|c| c.host_ep_id.clone());
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let core_ep: Option<String> = None;
             Some((
                 m.peer_name.to_lowercase(),
                 m._bridge
@@ -3782,7 +3747,6 @@ async fn probe_peer_routes_inner(
             .as_ref()
             .map(|b| (b.dial_mode(), b.path_status(), b.host_endpoint_id.clone()))
     });
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let active_core_info = state.meta.lock().ok().and_then(|g| {
         let m = g.as_ref()?;
         if m.peer_name.to_lowercase() != norm_name {
@@ -3792,8 +3756,6 @@ async fn probe_peer_routes_inner(
         let st = fastdesk_p2p::tunnel::inspect_connection_path(&c.client.current_connection());
         Some((m.active_route_kind, st, c.host_ep_id.clone()))
     });
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let active_core_info: Option<(RouteKind, TunnelPathStatus, String)> = None;
     let active_meta_relay: Option<String> = state.meta.lock().ok().and_then(|g| {
         let m = g.as_ref()?;
         if m.peer_name.to_lowercase() != norm_name {
@@ -4197,16 +4159,7 @@ async fn get_active_session_routes(
             m.link_mode.clone(),
             m.active_rtt_ms,
             m.active_relay_url.clone(),
-            {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                {
-                    m.core.is_some()
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                {
-                    false
-                }
-            },
+                m.core.is_some(),
         )
     });
     let Some((
@@ -4568,46 +4521,15 @@ async fn set_app_theme(
     if let Ok(mut g) = state.theme_mode.lock() {
         *g = mode;
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(ns) = main_win.ns_window() {
-                set_native_window_appearance(ns, mode);
-            }
-        }
-        if let Ok(slot) = state.stream.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.set_appearance(mode);
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(hwnd) = main_win.hwnd() {
-                set_native_window_appearance(hwnd.0 as *mut std::ffi::c_void, mode);
-            }
-        }
-        if let Ok(slot) = state.stream.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.set_appearance(mode);
-            }
-        }
-    }
+    native_stream::set_main_appearance(&app, mode);
+    let _ = state.with_stream(|handle| handle.set_appearance(mode));
     let _ = app.emit("fastdesk-theme-changed", theme);
     Ok(())
 }
 
 #[tauri::command]
 fn get_screen_resolution() -> (u32, u32) {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        get_main_screen_pixels()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        (2560, 1600)
-    }
+    get_main_screen_pixels()
 }
 
 #[tauri::command]
@@ -6634,49 +6556,50 @@ async fn teardown_active_session_for(app: &AppHandle, state: &AppState, expected
     teardown_active_session_locked(app, state, Some(expected_session_id)).await;
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn close_all_aux_windows(state: &AppState) {
-    let drained: Vec<ActiveAuxDisplay> = state
-        .aux_windows
-        .lock()
-        .ok()
-        .map(|mut map| map.drain().map(|(_, v)| v).collect())
-        .unwrap_or_default();
-    for aux in drained {
-        aux.stop.store(true, Ordering::SeqCst);
-        let handle = aux.handle;
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            handle.close();
-            drop(handle);
-        })
-        .await;
-        let _ = tokio::time::timeout(Duration::from_millis(400), aux.client.close(false)).await;
-        if let Some(ep) = aux.owned_relay_ep.lock().ok().and_then(|mut g| g.take()) {
+impl ActiveAuxDisplay {
+    async fn close(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.input.release(true).await;
+        let handle = self.handle;
+        let _ = tauri::async_runtime::spawn_blocking(move || handle.close()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(400), self.client.close(false)).await;
+        if let Some(ep) = self.owned_relay_ep {
             ep.close().await;
         }
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn close_one_aux_window(state: &AppState, display_id: &str) {
-    let removed = state
-        .aux_windows
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(display_id));
-    if let Some(aux) = removed {
-        let _ = &aux.display_id;
-        aux.stop.store(true, Ordering::SeqCst);
-        let handle = aux.handle;
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            handle.close();
-            drop(handle);
-        })
-        .await;
-        let _ = tokio::time::timeout(Duration::from_millis(400), aux.client.close(false)).await;
-        if let Some(ep) = aux.owned_relay_ep.lock().ok().and_then(|mut g| g.take()) {
-            ep.close().await;
+async fn close_all_aux_windows(state: &AppState) {
+    let drained = std::mem::take(&mut *state.aux_windows.lock().unwrap_or_else(|e| e.into_inner()));
+    for aux in drained.into_values() {
+        aux.close().await;
+    }
+}
+
+// A delayed native callback may refer to an older window on the same display.
+// Check identity and remove the matching entry under the same map lock.
+fn take_aux_window<T>(
+    windows: &Mutex<HashMap<String, T>>,
+    display_id: &str,
+    expected: Option<&Arc<AtomicBool>>,
+    identity: impl FnOnce(&T) -> &Arc<AtomicBool>,
+) -> Option<T> {
+    let mut windows = windows.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(instance) = expected {
+        if !Arc::ptr_eq(identity(windows.get(display_id)?), instance) {
+            return None;
         }
+    }
+    windows.remove(display_id)
+}
+
+async fn close_one_aux_window(
+    state: &AppState,
+    display_id: &str,
+    expected: Option<&Arc<AtomicBool>>,
+) {
+    if let Some(aux) = take_aux_window(&state.aux_windows, display_id, expected, |aux| &aux.stop) {
+        aux.close().await;
     }
 }
 
@@ -6699,7 +6622,6 @@ async fn teardown_active_session_locked(
 
     // Close all independent secondary monitor windows FIRST so remote host stops auxiliary
     // capture streams cleanly before primary teardown restores physical monitors.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     close_all_aux_windows(state).await;
 
     if let Some(orb) = app.get_webview_window("orb") {
@@ -6749,16 +6671,13 @@ async fn teardown_active_session_locked(
 
     if let Some(m) = meta_opt {
         let ended_peer_name = m.peer_name.clone();
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let core_ep_id = m.core.as_ref().map(|c| c.host_ep_id.clone());
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let core_ep_id: Option<String> = None;
         let bridge_ep_id = m._bridge.as_ref().map(|b| b.host_endpoint_id.clone());
         let ended_ep_id = bridge_ep_id.or(core_ep_id);
 
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(core_sess) = m.core {
             core_sess.stop.store(true, Ordering::SeqCst);
+            let _ = core_sess.input.release(true).await;
             let _ = tokio::time::timeout(
                 Duration::from_millis(450),
                 core_sess.client.close(auto_lock),
@@ -7459,7 +7378,9 @@ async fn open_stream_window(
                                     };
                                     let (mut video_queue, video_queue_depth) =
                                         video_queue::VideoQueue::new(streams.video_rx);
+                                    let (input, input_rx) = WindowInput::channel();
                                     let active_core = Arc::new(ActiveCoreSession {
+                                        input,
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
                                         owned_relay_ep: Mutex::new(owned_relay_ep),
@@ -7497,76 +7418,29 @@ async fn open_stream_window(
                                         &steps,
                                     );
 
-                                    let orb_win = app
-                                        .get_webview_window("orb")
-                                        .ok_or_else(|| "orb window not found".to_string())?;
-                                    #[cfg(target_os = "macos")]
-                                    let orb_native_addr: usize = orb_win
-                                        .ns_window()
-                                        .map(|p| p as usize)
-                                        .map_err(|e| format!("failed to get orb ns_window: {e}"))?;
-                                    #[cfg(target_os = "windows")]
-                                    let orb_native_addr: usize = orb_win
-                                        .hwnd()
-                                        .map(|h| h.0 as usize)
-                                        .map_err(|e| format!("failed to get orb hwnd: {e}"))?;
-                                    let orb_native = orb_native_addr as *mut std::ffi::c_void;
-                                    let title = format!("FastDesk Core · {display_host_name}");
-                                    let theme_mode =
-                                        state.theme_mode.lock().map(|g| *g).unwrap_or(0);
-                                    if let Ok(mut g) = state.host_muted.lock() {
-                                        *g = false;
-                                    }
-                                    if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
-                                        *g = false;
-                                    }
-                                    if let Ok(mut g) = state.hide_local_cursor.lock() {
-                                        *g = None;
-                                    }
-
-                                    let (input_tx, input_rx) =
-                                        tokio::sync::mpsc::unbounded_channel::<
-                                            fastdesk_core_proto::control::CoreInputEvent,
-                                        >();
                                     let core_feeder = {
-                                        let mut slot =
-                                            state.stream.lock().map_err(|e| e.to_string())?;
-                                        let handle = NativeStreamHandle::open(
-                                            &title,
-                                            config.host_name.clone(),
-                                            eff_host_os,
-                                            1280.0,
-                                            820.0,
-                                            orb_native,
-                                            config.keymap_mode,
-                                            config.mouse_mode,
-                                            neg.privacy_screen,
-                                            neg.virtual_display,
-                                            neg.chroma444,
-                                            core_link_mode.clone(),
-                                            if core_link_mode == "relay" {
+                                        let handle = StreamWindow {
+                                            title: format!("FastDesk Core · {display_host_name}"),
+                                            host_os: eff_host_os,
+                                            display_mode: neg.display_mode,
+                                            privacy_screen: neg.privacy_screen,
+                                            virtual_display: neg.virtual_display,
+                                            chroma444: neg.chroma444,
+                                            fps: neg.fps,
+                                            bitrate_kbps: neg.bitrate_kbps,
+                                            link_mode: core_link_mode.clone(),
+                                            relay_region: if core_link_mode == "relay" {
                                                 "p2p-relay".into()
                                             } else {
                                                 "p2p-direct".into()
                                             },
-                                            neg.fps,
-                                            neg.bitrate_kbps,
-                                            None,
-                                        );
-                                        handle.set_route_info(
-                                            core_link_mode.clone(),
-                                            if core_link_mode == "relay" {
-                                                "p2p-relay".into()
-                                            } else {
-                                                "p2p-direct".into()
-                                            },
-                                            core_route_kind.as_str().into(),
-                                            core_route_label.clone(),
-                                            path_st.rtt_ms,
-                                        );
-                                        handle.set_display_mode(neg.display_mode);
-                                        handle.set_stream_engine("core");
-                                        handle.set_appearance(theme_mode);
+                                            route_kind: core_route_kind,
+                                            route_label: core_route_label.clone(),
+                                            rtt_ms: path_st.rtt_ms,
+                                            engine: "core",
+                                            launch: None,
+                                        }
+                                        .open(&app, &state, &config)?;
                                         handle.set_core_color_full_range(neg.color_full_range);
                                         handle.set_display_shortcut_hook(display_shortcut_hook(
                                             app.clone(),
@@ -7580,34 +7454,13 @@ async fn open_stream_window(
                                                 != fastdesk_core_proto::wire::VideoCodec::H264,
                                             neg.chroma444,
                                             neg.ten_bit,
-                                            Arc::new(move |ev| {
-                                                let _ = input_tx.send(ev);
-                                            }),
+                                            active_core.input.callback(),
                                         );
                                         if let Some(r) = path_st.rtt_ms {
                                             handle.update_core_rtt(r);
                                         }
                                         let feeder = handle.core_feeder();
-                                        let app_orb = app.clone();
-                                        handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
-                                            let _ = app_orb.emit_to(
-                                                "orb",
-                                                "fastdesk-orb-state",
-                                                json!({ "is_fullscreen": is_fs, "visible": visible }),
-                                            );
-                                        }));
-                                        let app_on_close = app.clone();
-                                        handle.set_on_closed_hook(Arc::new(move || {
-                                            let app_c = app_on_close.clone();
-                                            tauri::async_runtime::spawn(async move {
-                                                let st = app_c.state::<AppState>();
-                                                teardown_active_session_for(&app_c, &st, seq).await;
-                                            });
-                                        }));
-                                        if let Ok(f) = state.display_filter.lock() {
-                                            handle.set_display_filter(f.0, f.1);
-                                        }
-                                        *slot = Some(handle);
+                                        state.install_stream(&app, seq, Box::new(handle))?;
                                         feeder
                                     };
 
@@ -8693,96 +8546,31 @@ async fn open_stream_window(
             Some(launched)
         };
 
-        let orb_win = match app.get_webview_window("orb") {
-            Some(w) => w,
-            None => {
-                cleanup_bridge(bridge_opt).await;
-                return Err("orb window not found".to_string());
-            }
+        let window = StreamWindow {
+            title: format!("FastDesk · {display_host_name}"),
+            host_os: config.host_os,
+            display_mode: config.display_mode,
+            privacy_screen: config.privacy_screen,
+            virtual_display: config.virtual_display,
+            chroma444,
+            fps,
+            bitrate_kbps: effective_bitrate,
+            link_mode: link_mode.clone(),
+            relay_region: relay_region.clone(),
+            route_kind,
+            route_label: route_label.clone(),
+            rtt_ms: known_rtt,
+            engine: "apollo",
+            launch: launch_res.as_ref(),
         };
-        #[cfg(target_os = "macos")]
-        let orb_native_res: Result<usize, String> = orb_win
-            .ns_window()
-            .map(|p| p as usize)
-            .map_err(|e| format!("failed to get orb ns_window: {e}"));
-        #[cfg(target_os = "windows")]
-        let orb_native_res: Result<usize, String> = orb_win
-            .hwnd()
-            .map(|h| h.0 as usize)
-            .map_err(|e| format!("failed to get orb hwnd: {e}"));
-        let orb_native_addr = match orb_native_res {
-            Ok(addr) => addr,
+        let handle = match window.open(&app, &state, &config) {
+            Ok(handle) => handle,
             Err(e) => {
                 cleanup_bridge(bridge_opt).await;
                 return Err(e);
             }
         };
-        let orb_native = orb_native_addr as *mut std::ffi::c_void;
-
-        let title = format!("FastDesk · {display_host_name}");
-        let theme_mode = state.theme_mode.lock().map(|g| *g).unwrap_or(0);
-
-        if let Ok(mut g) = state.host_muted.lock() {
-            *g = false;
-        }
-        if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
-            *g = false;
-        }
-        if let Ok(mut g) = state.hide_local_cursor.lock() {
-            *g = None;
-        }
-
-        {
-            let mut slot = state.stream.lock().map_err(|e| e.to_string())?;
-            let handle = NativeStreamHandle::open(
-                &title,
-                config.host_name.clone(),
-                config.host_os,
-                1280.0,
-                820.0,
-                orb_native,
-                config.keymap_mode,
-                config.mouse_mode,
-                config.privacy_screen,
-                config.virtual_display,
-                chroma444,
-                link_mode.clone(),
-                relay_region.clone(),
-                fps,
-                effective_bitrate,
-                launch_res.as_ref(),
-            );
-            handle.set_route_info(
-                link_mode.clone(),
-                relay_region.clone(),
-                route_kind.as_str().into(),
-                route_label.clone(),
-                known_rtt,
-            );
-            handle.set_display_mode(config.display_mode);
-            handle.set_stream_engine("apollo");
-            handle.set_appearance(theme_mode);
-            let app_orb = app.clone();
-            handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
-                let _ = app_orb.emit_to(
-                    "orb",
-                    "fastdesk-orb-state",
-                    json!({ "is_fullscreen": is_fs, "visible": visible }),
-                );
-            }));
-            let app_on_close = app.clone();
-            handle.set_on_closed_hook(Arc::new(move || {
-                let app_c = app_on_close.clone();
-                tauri::async_runtime::spawn(async move {
-                    let st = app_c.state::<AppState>();
-                    teardown_active_session_for(&app_c, &st, seq).await;
-                });
-            }));
-            if let Ok(f) = state.display_filter.lock() {
-                handle.set_display_filter(f.0, f.1);
-            }
-            *slot = Some(handle);
-        }
+        state.install_stream(&app, seq, Box::new(handle))?;
 
         // Populate state.meta IMMEDIATELY (with session_id = seq) BEFORE spawning the Stage-4 IDR poller
         // and BEFORE any async sidecar probe so the IDR poller never observes state.meta == None!
@@ -9535,7 +9323,6 @@ fn cap_aspect_even(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     (out_w, out_h)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl ActiveCoreSession {
     // Every caller holds session_op_lock until this request releases the shared reply slot.
     async fn request_display_update(
@@ -9544,6 +9331,7 @@ impl ActiveCoreSession {
         timeout: Duration,
     ) -> Result<Option<PendingDisplayReply>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        self.input.release(false).await?;
         let _request = display_request::PendingDisplayRequest::reserve(&self.pending_display, tx)?;
         self.client.send_control(message).await?;
         Ok(tokio::time::timeout(timeout, rx)
@@ -9702,7 +9490,7 @@ async fn set_remote_display_enabled(
     {
         let _op_guard = state.session_op_lock.lock().await;
         if !enabled {
-            close_one_aux_window(&state, &display_id).await;
+            close_one_aux_window(&state, &display_id, None).await;
         }
         let core_sess = state
             .meta
@@ -9761,14 +9549,17 @@ async fn open_aux_display_window(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let _op_guard = state.session_op_lock.lock().await;
-        if let Ok(map) = state.aux_windows.lock() {
-            if map.contains_key(&display_id) {
-                return Ok(json!({
-                    "ok": true,
-                    "already_open": true,
-                    "display_id": display_id,
-                }));
-            }
+        if state
+            .aux_windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&display_id)
+        {
+            return Ok(json!({
+                "ok": true,
+                "already_open": true,
+                "display_id": display_id,
+            }));
         }
         let (core_sess, peer_name, route_kind, link_mode, stored_host_os, stored_keymap_mode) =
             state
@@ -9914,36 +9705,30 @@ async fn open_aux_display_window(
         let neg = client.server_hello.negotiated.clone();
         let client_arc = Arc::new(client);
         let aux_stop = Arc::new(AtomicBool::new(false));
-        let (input_tx, input_rx) =
-            tokio::sync::mpsc::unbounded_channel::<fastdesk_core_proto::control::CoreInputEvent>();
+        let (input, input_rx) = WindowInput::channel();
 
         let app_for_close = app.clone();
         let did_for_close = display_id.clone();
+        let stop_for_close = Arc::clone(&aux_stop);
+        let on_closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let app = app_for_close.clone();
+            let id = did_for_close.clone();
+            let expected = Arc::clone(&stop_for_close);
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                // Opening the window holds this guard through publication in aux_windows.
+                let _guard = state.session_op_lock.lock().await;
+                close_one_aux_window(&state, &id, Some(&expected)).await;
+            });
+        });
         let title = format!("FastDesk · {} · {}", peer_name, disp_label);
-        let handle = NativeAuxStreamHandle::open_ex(
+        let handle = native_stream::open_aux_stream(
             &title,
-            1160.0,
-            720.0,
-            neg.width,
-            neg.height,
-            neg.fps,
-            neg.codec != fastdesk_core_proto::wire::VideoCodec::H264,
-            neg.chroma444,
-            neg.ten_bit,
-            Arc::new(move |ev| {
-                let _ = input_tx.send(ev);
-            }),
-            Arc::new(move || {
-                let app_c = app_for_close.clone();
-                let did_c = did_for_close.clone();
-                tauri::async_runtime::spawn(async move {
-                    let st = app_c.state::<AppState>();
-                    close_one_aux_window(&st, &did_c).await;
-                });
-            }),
+            &neg,
             eff_host_os,
             stored_keymap_mode,
-            neg.color_full_range,
+            &input,
+            Arc::clone(&on_closed),
         );
         let feeder = handle.feeder();
 
@@ -10010,20 +9795,25 @@ async fn open_aux_display_window(
                     }
                 }
             }
+            if !stop_c.load(Ordering::Acquire) {
+                on_closed();
+            }
         });
 
-        if let Ok(mut map) = state.aux_windows.lock() {
-            map.insert(
+        state
+            .aux_windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
                 display_id.clone(),
                 ActiveAuxDisplay {
-                    display_id: display_id.clone(),
-                    handle,
+                    input,
+                    handle: Box::new(handle),
                     client: client_arc,
-                    owned_relay_ep: Mutex::new(owned_relay_ep),
+                    owned_relay_ep,
                     stop: aux_stop,
                 },
             );
-        }
 
         Ok(json!({
             "ok": true,
@@ -10046,13 +9836,8 @@ async fn close_aux_display_window(
     state: State<'_, AppState>,
     display_id: String,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let _op_guard = state.session_op_lock.lock().await;
-        close_one_aux_window(&state, &display_id).await;
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (state, display_id);
+    let _op_guard = state.session_op_lock.lock().await;
+    close_one_aux_window(&state, &display_id, None).await;
     Ok(())
 }
 
@@ -10069,62 +9854,27 @@ fn set_orb_expanded(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.resize_orb(expanded, width, height);
-        }
-    }
-    Ok(())
+    state.with_stream(|handle| handle.resize_orb(expanded, width, height))
 }
 
 #[tauri::command]
 fn toggle_fullscreen(state: State<'_, AppState>) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.toggle_fullscreen();
-        }
-    }
-    Ok(())
+    state.with_stream(|handle| handle.toggle_fullscreen())
 }
 
 #[tauri::command]
 fn set_topbar_dragging(state: State<'_, AppState>, dragging: bool) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.set_topbar_dragging(dragging);
-        }
-    }
-    Ok(())
+    state.with_stream(|handle| handle.set_topbar_dragging(dragging))
 }
 
 #[tauri::command]
 fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.move_stream_by(dx, dy);
-        }
-    }
-    Ok(())
+    state.with_stream(|handle| handle.move_stream_by(dx, dy))
 }
 
 #[tauri::command]
 fn set_topbar_hover(state: State<'_, AppState>, hovered: bool) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.set_topbar_hover(hovered);
-        }
-    }
-    Ok(())
+    state.with_stream(|handle| handle.set_topbar_hover(hovered))
 }
 
 #[tauri::command]
@@ -10133,16 +9883,7 @@ fn set_hud_prefs(
     show_hud: Option<bool>,
     opacity: Option<f32>,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.set_hud_prefs(show_hud, opacity);
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (state, show_hud, opacity);
-    Ok(())
+    state.with_stream(|handle| handle.set_hud_prefs(show_hud, opacity))
 }
 
 #[tauri::command]
@@ -10161,15 +9902,7 @@ fn set_display_filter(
     if let Ok(mut g) = state.display_filter.lock() {
         *g = (clean_mode, clean_strength);
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.set_display_filter(clean_mode, clean_strength);
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (clean_mode, clean_strength);
+    state.with_stream(|handle| handle.set_display_filter(clean_mode, clean_strength))?;
     let _ = app.emit(
         "fastdesk-display-filter-changed",
         serde_json::json!({
@@ -10197,24 +9930,20 @@ async fn update_stream_options(
             *g = Some(h);
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.update_options(
-                keymap_mode,
-                mouse_mode,
-                privacy_screen,
-                virtual_display,
-                chroma444,
-                show_hud,
-                audio_muted.unwrap_or(false),
-            );
-            if let Some(h) = hide_local_cursor {
-                handle.set_hide_local_cursor(h);
-            }
+    state.with_stream(|handle| {
+        handle.update_options(
+            keymap_mode,
+            mouse_mode,
+            privacy_screen,
+            virtual_display,
+            chroma444,
+            show_hud,
+            audio_muted.unwrap_or(false),
+        );
+        if let Some(h) = hide_local_cursor {
+            handle.set_hide_local_cursor(h);
         }
-    }
+    })?;
     let target = state.meta.lock().ok().and_then(|mut g| {
         let m = g.as_mut()?;
         m.current_config.keymap_mode = keymap_mode;
@@ -10255,19 +9984,9 @@ async fn update_window_options(
         "fill" => 2,
         _ => 0,
     };
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let slot = state.stream.lock().map_err(|e| e.to_string())?;
-        if let Some(handle) = slot.as_ref() {
-            handle.set_window_options(
-                scale_i,
-                always_on_top,
-                mini_mode,
-                read_only,
-                fs_pin_topbar,
-            );
-        }
-    }
+    state.with_stream(|handle| {
+        handle.set_window_options(scale_i, always_on_top, mini_mode, read_only, fs_pin_topbar);
+    })?;
 
     if let Some(lock) = auto_lock_on_disconnect {
         if let Ok(mut g) = state.auto_lock_on_disconnect.lock() {
@@ -10300,7 +10019,6 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
 
     match combo.as_str() {
         "cad" => {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native_send_special_combo(0);
             Ok(())
         }
@@ -10313,12 +10031,10 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
                     return Ok(());
                 }
             }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native_send_special_combo(1);
             Ok(())
         }
         "show_desktop" => {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native_send_special_combo(2);
             Ok(())
         }
@@ -10331,7 +10047,6 @@ async fn send_special_combo(state: State<'_, AppState>, combo: String) -> Result
                     return Ok(());
                 }
             }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             native_send_special_combo(3);
             Ok(())
         }
@@ -10450,16 +10165,10 @@ async fn get_remote_display_scale(state: State<'_, AppState>) -> Result<Value, S
         .lock()
         .ok()
         .and_then(|g| {
-            g.as_ref().map(|m| {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let c = m.core.clone();
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let c: Option<()> = None;
-                (m.sidecar_ip.clone(), m.sidecar_port, c)
-            })
+            g.as_ref()
+                .map(|m| (m.sidecar_ip.clone(), m.sidecar_port, m.core.clone()))
         })
         .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Some(core_sess) = core_snap {
         let (w, dpi_opt, mode) = core_sess
             .spec
@@ -10501,16 +10210,10 @@ async fn set_remote_display_scale(
         .lock()
         .ok()
         .and_then(|g| {
-            g.as_ref().map(|m| {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let c = m.core.clone();
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let c: Option<()> = None;
-                (m.sidecar_ip.clone(), m.sidecar_port, c)
-            })
+            g.as_ref()
+                .map(|m| (m.sidecar_ip.clone(), m.sidecar_port, m.core.clone()))
         })
         .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Some(core_sess) = core_snap {
         let spec = core_sess
             .spec
@@ -10934,15 +10637,12 @@ async fn push_clipboard_item(
         })
         .ok_or_else(|| "未找到该条剪贴板历史".to_string())?;
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let core_clip = state.meta.lock().ok().and_then(|g| {
-            g.as_ref()
-                .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
-        });
-        if let Some(clip) = core_clip {
-            return clip.push_explicit(&payload).await;
-        }
+    let core_clip = state.meta.lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
+    });
+    if let Some(clip) = core_clip {
+        return clip.push_explicit(&payload).await;
     }
 
     let (eff_ip, eff_sport) =
@@ -10992,16 +10692,13 @@ async fn sync_local_clipboard_now(
         .ok_or_else(|| "本机剪贴板为空或暂无可同步的文字/图片".to_string())?;
 
     let mut sent_via_core = false;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let core_clip = state.meta.lock().ok().and_then(|g| {
-            g.as_ref()
-                .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
-        });
-        if let Some(clip) = core_clip {
-            clip.push_explicit(&payload).await?;
-            sent_via_core = true;
-        }
+    let core_clip = state.meta.lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|m| m.core.as_ref().and_then(|c| c.clipboard.clone()))
+    });
+    if let Some(clip) = core_clip {
+        clip.push_explicit(&payload).await?;
+        sent_via_core = true;
     }
 
     if !sent_via_core {
@@ -11217,11 +10914,7 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> DesktopStreamTelemetry {
         .and_then(|g| {
             g.as_ref().map(|m| {
                 let is_win = m.current_config.host_os == OsKind::Windows;
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let queue_frames = m.core.as_ref().and_then(|c| c.decode_queue_frames());
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let queue_frames: Option<usize> = None;
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) =
                     if let Some(ref c) = m.core {
                         let caps = &c.client.server_hello.capabilities;
@@ -11264,18 +10957,6 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> DesktopStreamTelemetry {
                             0u64,
                         )
                     };
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let (svd, spriv, eng, disps, act_id, spec_full_range, spec_vfr, nack_rec, idr_cnt) = (
-                    is_win,
-                    is_win,
-                    "apollo".to_string(),
-                    Vec::new(),
-                    String::new(),
-                    m.current_config.color_full_range,
-                    m.current_config.vfr_enabled,
-                    0u64,
-                    0u64,
-                );
                 (
                     Some(m.current_config.host_os),
                     Some(m.current_config.bitrate_kbps),
@@ -11314,50 +10995,48 @@ fn get_stream_telemetry(state: State<'_, AppState>) -> DesktopStreamTelemetry {
             0,
             None,
         ));
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let open_aux_display_ids: Vec<String> = state
         .aux_windows
         .lock()
         .ok()
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        if let Ok(slot) = state.stream.lock() {
-            if let Some(handle) = slot.as_ref() {
-                let mut tel = handle.telemetry();
-                tel.auto_switch_better_route = auto_switch;
-                tel.host_muted = host_muted;
-                tel.auto_lock_on_disconnect = auto_lock;
-                tel.host_os = host_os_opt;
-                tel.configured_bitrate_kbps = cfg_bitrate_opt;
-                tel.supports_virtual_display = supports_vd;
-                tel.supports_privacy_screen = supports_priv;
-                tel.display_mode = disp_mode;
-                tel.virtual_display = disp_mode.uses_virtual_display();
-                tel.privacy_screen = disp_mode.hides_physical_displays();
-                tel.displays = displays;
-                tel.active_display_id = active_display_id;
-                tel.open_aux_display_ids = open_aux_display_ids;
-                tel.preferred_codec = active_pref_codec;
-                tel.chroma_profile = active_chroma_profile;
-                tel.color_full_range = active_full_range;
-                tel.fec_group_size = active_fec;
-                tel.vfr_enabled = active_vfr;
-                tel.nack_recovered = nack_recovered;
-                tel.idr_count = idr_count;
-                if let Some(h) = hide_local_cursor_override {
-                    tel.hide_local_cursor = h;
-                }
-                if !eng_name.is_empty() {
-                    tel.stream_engine = eng_name;
-                }
-                return DesktopStreamTelemetry {
-                    stream: tel,
-                    decode_queue_frames,
-                };
-            }
+    let telemetry = state
+        .stream
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_deref().map(NativeStreamHandle::telemetry));
+    if let Some(mut tel) = telemetry {
+        tel.auto_switch_better_route = auto_switch;
+        tel.host_muted = host_muted;
+        tel.auto_lock_on_disconnect = auto_lock;
+        tel.host_os = host_os_opt;
+        tel.configured_bitrate_kbps = cfg_bitrate_opt;
+        tel.supports_virtual_display = supports_vd;
+        tel.supports_privacy_screen = supports_priv;
+        tel.display_mode = disp_mode;
+        tel.virtual_display = disp_mode.uses_virtual_display();
+        tel.privacy_screen = disp_mode.hides_physical_displays();
+        tel.displays = displays;
+        tel.active_display_id = active_display_id;
+        tel.open_aux_display_ids = open_aux_display_ids;
+        tel.preferred_codec = active_pref_codec;
+        tel.chroma_profile = active_chroma_profile;
+        tel.color_full_range = active_full_range;
+        tel.fec_group_size = active_fec;
+        tel.vfr_enabled = active_vfr;
+        tel.nack_recovered = nack_recovered;
+        tel.idr_count = idr_count;
+        if let Some(h) = hide_local_cursor_override {
+            tel.hide_local_cursor = h;
         }
+        if !eng_name.is_empty() {
+            tel.stream_engine = eng_name;
+        }
+        return DesktopStreamTelemetry {
+            stream: tel,
+            decode_queue_frames,
+        };
     }
     let stream = StreamTelemetry {
         active: false,
@@ -11850,9 +11529,7 @@ fn main() {
     let initial_host_enabled = initial_ws.host_mode_enabled;
     tauri::Builder::default()
         .manage(AppState {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             stream: Mutex::new(None),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             aux_windows: Mutex::new(HashMap::new()),
             session_op_lock: tauri::async_runtime::Mutex::new(()),
             meta: Mutex::new(None),
@@ -12165,6 +11842,17 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn old_aux_callback_cannot_close_reopened_display() {
+        let old = Arc::new(AtomicBool::new(false));
+        let current = Arc::new(AtomicBool::new(false));
+        let windows = Mutex::new(HashMap::from([("panel".into(), Arc::clone(&current))]));
+        assert!(take_aux_window(&windows, "panel", Some(&old), |v| v).is_none());
+        let removed = take_aux_window(&windows, "panel", Some(&current), |v| v).unwrap();
+        assert!(Arc::ptr_eq(&removed, &current));
+        assert!(take_aux_window(&windows, "panel", None, |v| v).is_none());
+    }
+
     fn mk_peer(id: &str, name: &str, endpoint_id: Option<&str>, is_self: bool) -> PeerDevice {
         PeerDevice {
             id: id.into(),
@@ -12255,7 +11943,6 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn core_clip_track_syncs_initial_clears_echo_and_retries_unacked() {
         let sha_a = [0xAAu8; 32];
