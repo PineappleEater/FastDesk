@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 460" role="img">
+<title>Effective frame coverage by secondary one-way delay difference</title>
+<rect width="930" height="460" rx="16" fill="#f5f8fc"/>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#172945" font-size="16">
+<text x="36" y="44" font-size="24" font-weight="700">Effective frame coverage</text>
+<text x="36" y="74">Secondary path delay above primary · mean across seeds, loss levels and outage modes</text>
+<text x="300" y="115" text-anchor="middle">0 ms</text>
+<text x="36" y="159" font-weight="600">S0   Single path</text>
+<rect x="221" y="128" width="158" height="48" rx="6" fill="#b5e3e5"/>
+<text x="300" y="159" font-weight="600" fill="#172945" text-anchor="middle">97.91%</text>
+<text x="36" y="213" font-weight="600">S1   Full mirror</text>
+<rect x="221" y="182" width="158" height="48" rx="6" fill="#104659"/>
+<text x="300" y="213" font-weight="600" fill="#ffffff" text-anchor="middle">99.97%</text>
+<text x="36" y="267" font-weight="600">S2   Critical only</text>
+<rect x="221" y="236" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="300" y="267" font-weight="600" fill="#ffffff" text-anchor="middle">98.68%</text>
+<text x="36" y="321" font-weight="600">S3   Split FEC</text>
+<rect x="221" y="290" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="300" y="321" font-weight="600" fill="#ffffff" text-anchor="middle">98.64%</text>
+<text x="36" y="375" font-weight="600">S4   Adaptive</text>
+<rect x="221" y="344" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="300" y="375" font-weight="600" fill="#ffffff" text-anchor="middle">98.76%</text>
+<text x="465" y="115" text-anchor="middle">10 ms</text>
+<rect x="386" y="128" width="158" height="48" rx="6" fill="#b5e3e5"/>
+<text x="465" y="159" font-weight="600" fill="#172945" text-anchor="middle">97.91%</text>
+<rect x="386" y="182" width="158" height="48" rx="6" fill="#104659"/>
+<text x="465" y="213" font-weight="600" fill="#ffffff" text-anchor="middle">99.90%</text>
+<rect x="386" y="236" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="465" y="267" font-weight="600" fill="#ffffff" text-anchor="middle">98.34%</text>
+<rect x="386" y="290" width="158" height="48" rx="6" fill="#b5e3e5"/>
+<text x="465" y="321" font-weight="600" fill="#172945" text-anchor="middle">97.98%</text>
+<rect x="386" y="344" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="465" y="375" font-weight="600" fill="#ffffff" text-anchor="middle">98.44%</text>
+<text x="630" y="115" text-anchor="middle">25 ms</text>
+<rect x="551" y="128" width="158" height="48" rx="6" fill="#b5e3e5"/>
+<text x="630" y="159" font-weight="600" fill="#172945" text-anchor="middle">97.91%</text>
+<rect x="551" y="182" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="630" y="213" font-weight="600" fill="#ffffff" text-anchor="middle">98.48%</text>
+<rect x="551" y="236" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="630" y="267" font-weight="600" fill="#ffffff" text-anchor="middle">98.25%</text>
+<rect x="551" y="290" width="158" height="48" rx="6" fill="#fff0cd"/>
+<text x="630" y="321" font-weight="600" fill="#172945" text-anchor="middle">95.72%</text>
+<rect x="551" y="344" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="630" y="375" font-weight="600" fill="#ffffff" text-anchor="middle">98.18%</text>
+<text x="795" y="115" text-anchor="middle">50 ms</text>
+<rect x="716" y="128" width="158" height="48" rx="6" fill="#b5e3e5"/>
+<text x="795" y="159" font-weight="600" fill="#172945" text-anchor="middle">97.91%</text>
+<rect x="716" y="182" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="795" y="213" font-weight="600" fill="#ffffff" text-anchor="middle">98.08%</text>
+<rect x="716" y="236" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="795" y="267" font-weight="600" fill="#ffffff" text-anchor="middle">98.08%</text>
+<rect x="716" y="290" width="158" height="48" rx="6" fill="#fff0cd"/>
+<text x="795" y="321" font-weight="600" fill="#172945" text-anchor="middle">95.58%</text>
+<rect x="716" y="344" width="158" height="48" rx="6" fill="#1f737c"/>
+<text x="795" y="375" font-weight="600" fill="#ffffff" text-anchor="middle">98.01%</text>
+<text x="36" y="433" font-size="14">S0 uses only the primary. A frame counts only if usable before its deadline. Virtual time, 60 fps.</text>
+</g></svg>
