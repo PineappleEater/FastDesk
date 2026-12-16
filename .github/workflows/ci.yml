@@ -107,6 +107,79 @@ jobs:
         shell: pwsh
         run: cargo test --workspace --exclude fastdesk-render-mac
 
+  linux-console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-console
+      - name: Build the opaque console and verify the Debian package
+        working-directory: apps/desktop
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libwayland-dev libxkbcommon-dev
+          npm ci
+          npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --debug --bundles deb
+          dpkg-deb --info ../../target/debug/bundle/deb/*.deb
+
+  rust-linux-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux native dependencies and Moonlight
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libclang-dev libssl-dev libopus-dev ffmpeg \
+            libavcodec-dev libavutil-dev libva-dev libdrm-dev libffmpeg-nvenc-dev \
+            libegl-dev libegl-mesa0 libgles-dev libgl-dev libgl1-mesa-dri \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxi-dev libxfixes-dev \
+            xauth xvfb
+          bash scripts/setup-deps.sh
+      - name: Check and test Linux Rust packages
+        env:
+          # Keep loopback timing tests clear of concurrent key derivation.
+          RUST_TEST_THREADS: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          packages=(
+            -p fastdesk-clipboard
+            -p fastdesk-core-proto
+            -p fastdesk-host-proto
+            -p fastdesk-input-map
+            -p fastdesk-moonlight-client
+            -p fastdesk-moonlight-sys
+            -p fastdesk-p2p
+            -p fastdesk-proto
+            -p fastdesk-relay-server
+            -p fastdesk-render-api
+            -p fastdesk-render-linux
+            -p fastdesk-sidecar
+            -p fastdesk-transport
+            -p fastdesk-workspace-kdf
+          )
+          bash crates/render-linux/native/test.sh
+          cargo check --all-targets "${packages[@]}"
+          xvfb-run -a env -u WAYLAND_DISPLAY FASTDESK_TEST_X11_CLIPBOARD=1 \
+            cargo test --no-fail-fast "${packages[@]}"
+          cargo build --profile test "${packages[@]}" --example linux_controller
+          xvfb-run -a env -u WAYLAND_DISPLAY timeout 30s \
+            target/debug/examples/linux_controller --smoke
+
   mobile-rust-core:
     runs-on: ubuntu-latest
     steps:

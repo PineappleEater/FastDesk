@@ -16,6 +16,9 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
   - Attaches the Tauri `orb` webview window as a transparent borderless `NSWindow` child (`addChildWindow:ordered:NSWindowAbove`) anchored to the top 38 pt chrome (expanding downward only when Control Center is open) so resizing, dragging, fullscreen morphing, and Mini Mode (`520×340`) track with zero frame drops.
 - **Windows (`crates/render-win`)**:
   - Dedicated `Win32` window with a Media Foundation `D3D11VA` decoder presenting **true 10-bit 4:4:4 Full-Range (`DXGI_FORMAT_Y410`)** via HLSL BT.709 shaders into a `DXGI` swapchain (`DXGI_FORMAT_B8G8R8A8_UNORM`), with automatic fallback to `P010` / `NV12` on older GPUs, WASAPI audio playback, independent auxiliary windows (`WinAuxStreamHandle`), and a synchronized transparent child overlay bar.
+- **Linux controller prototype (`crates/render-linux`)**:
+  - The Linux Tauri configuration creates a single opaque console. The [native controller](research/results/t1-4/report.md) runs separately, with a winit event loop, one EGL surface per stream window and a GPU toolbar composited onto the same surface. D5 rules out a transparent companion window for Linux.
+  - Before a Core connection, the window probes the selected FFmpeg hardware backend, direct DRM PRIME export and EGL import. Missing H.264 capability blocks the session. HEVC, bit depth and chroma are negotiated through the existing Core fields. The player retains decoder surfaces until GPU sampling completes. No decoded image crosses the web bridge.
 - **Mobile (`apps/mobile`)**:
   - Shared independent Rust FFI core (`apps/mobile/rust-core`, C ABI for Swift + JNI for Kotlin) paired with SwiftUI + `AVSampleBufferDisplayLayer` (iOS/iPadOS) and Jetpack Compose + `MediaCodec` (Android).
 
@@ -90,13 +93,14 @@ The windowless background `fastdesk-sidecar` daemon exposes a local HTTP/1.1 Axu
 - `crates/workspace-kdf` — Shared v1 and v2 workspace key derivation, cache and compatibility fixtures
 - `crates/p2p` — Key derivation, encrypted LAN beacon, blinded rendezvous client, `iroh` QUIC tunnel
 - `crates/transport` — Peer discovery, link classification, and deduplication
-- `crates/input-map` — 2×2 cross-OS shortcut matrix (`Cmd ↔ Ctrl`, terminal `Ctrl` passthrough, local `Cmd+Q/H/Tab` guards)
+- `crates/input-map` — Cross-OS shortcut matrix for Linux, macOS and Windows clients (`Cmd ↔ Ctrl`, terminal `Ctrl` passthrough, local `Cmd+Q/H/Tab` guards)
 - `crates/clipboard` — Cross-device clipboard history and deduplicated sync
 - `crates/sidecar` — Background host control daemon (`:27995`)
 - `crates/moonlight-sys` & `crates/moonlight-client` — `moonlight-common-c` FFI and HTTPS/RTSP session negotiation
 - `crates/core-proto` — FastDesk Core v1 single-QUIC framing, interleaved XOR-FEC, jitter-aware ABR, `LocalDecoderCaps` negotiation, and concurrent primary + auxiliary display sessions
 - `crates/host-win` & `crates/host-mac` — Native Windows (`DXGI → NVENC/MF`, single-pass packed 24-bit RGB + 3-slot `STAGING` DMA for hybrid Optimus laptops, `SudoVDA` single 120Hz Super Screen + `WDA_EXCLUDEFROMCAPTURE` privacy curtain + `QueryDisplayConfig` per-display ON/OFF toggles + `~0.7 s` Session 0 Win11 unlock) and macOS (`ScreenCaptureKit → VideoToolbox` + `CGGetActiveDisplayList`) host backends
 - `crates/render-api` defines `NativeStreamHandle` and `NativeAuxStreamHandle` for window control. Each backend supplies a concrete feeder before the desktop stores its handle as a trait object. Video and audio go directly to native decoders without locking the desktop window slot or crossing the WebView.
+- `crates/render-linux` implements the same window, auxiliary handle and feeder traits for the standalone Linux controller prototype. It keeps a bounded compressed queue and independent pressed-key state for each window.
 - `crates/render-mac` and `crates/render-win` implement these traits for primary and independent auxiliary GPU streaming windows. The desktop binds platform constructors and OS window addresses in `native_stream.rs`. Each window has its own input queue. A local reset expands to individual releases for that window, and the desktop waits for the input write before switching displays or closing the connection. Delayed close callbacks must match the window instance as well as the display ID.
 - `crates/relay-server` — Optional self-hosted blinded rendezvous + `iroh` relay server
 - `apps/desktop` — Tauri v2 + React console, overlay bar, and SHA-256 in-app updater

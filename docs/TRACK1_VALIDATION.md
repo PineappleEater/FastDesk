@@ -2,6 +2,16 @@
 
 本页记录 [Track 1](./DEVELOPMENT_GUIDE_NEXT_GEN.md) 的开发选择和待复测项，供后续联调与主线审核使用。T1-1 与 T1-2 的结果保留在下文。
 
+## T1-4 Linux 主控端
+
+[D5 决策、原型运行方法与实测记录](./research/results/t1-4/report.md)。原型和正式版都用串流窗内 GPU 顶栏。Linux 控制台只创建不透明主窗口。当前播放入口是独立原生程序。没有更改 D1–D4 或 D6。
+
+| 负责人 | 待复测项 |
+| --- | --- |
+| CHEN | NVIDIA 真机上的 Linux 驱动、NVDEC 直接导出与 EGL 导入、实际回退和性能。Windows NVIDIA 测试机可验证被控端 NVENC，不能代替 Linux 主控端显卡验证。 |
+| xuange（main） | macOS 主机实测 Linux 快捷键、真实输入释放和画面协商。macOS、iOS 原生构建和设备回归继续由 xuange 跟进。 |
+| Linux 联调 | Intel、AMD、NVIDIA × GNOME Wayland、KDE Wayland、X11，覆盖 4:4:4 及 4:2:0、DPI 125% 和 150%、相对锁鼠、快捷键抑制、中文 IME、纯 Wayland 剪贴板与 XWayland。验证主辅窗、音频、控制台接入、托盘、安装包与深度链接。 |
+
 ## T1-3 光标形态同步
 
 [Windows 采集、跨端协议及实测报告](./research/results/t1-3/report.md) 记录四组握手、降级与迁移测试、光标回环数据及原型边界。当前普通客户端沿用主机内嵌光标。没有更改 D1–D6 的方案或开启全端本地绘制。

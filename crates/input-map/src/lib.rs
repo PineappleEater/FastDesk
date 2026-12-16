@@ -23,7 +23,7 @@ pub enum KeyAction {
     },
 }
 
-/// Core 2x2 shortcut mapper (Mac<->Win, Mac<->Mac, Win<->Win).
+/// Maps desktop controller shortcuts for macOS and Windows hosts.
 pub struct ShortcutMapper {
     pub client_os: OsKind,
     pub host_os: OsKind,
@@ -66,83 +66,56 @@ impl ShortcutMapper {
             };
         }
 
-        // App-switcher guard (Cmd+Tab on Mac / Alt+Tab on Win) unless explicitly forwarding
+        // Keep local app switching unless explicitly forwarding it.
         if !self.forward_app_switch && k == "TAB" {
             if self.client_os == OsKind::MacOS && mods.meta_or_cmd {
                 return KeyAction::LocalGuard {
                     reason: "本机 Cmd+Tab 保持切换".into(),
                 };
             }
-            if self.client_os == OsKind::Windows && mods.alt_or_opt {
+            if matches!(self.client_os, OsKind::Windows | OsKind::Linux) && mods.alt_or_opt {
                 return KeyAction::LocalGuard {
                     reason: "本机 Alt+Tab 保持切换".into(),
                 };
             }
         }
 
-        if self.client_os == self.host_os {
-            return KeyAction::Forward {
-                key: k.clone(),
-                modifiers: mods,
-                label: format_combo(&k, mods, self.host_os),
-            };
-        }
+        let mapped = match (self.client_os, self.host_os) {
+            // Mac -> Windows: translate Cmd for office shortcuts and keep physical Ctrl.
+            (OsKind::MacOS, OsKind::Windows)
+                if mods.meta_or_cmd && !mods.ctrl && is_office_shortcut(&k) =>
+            {
+                Modifiers {
+                    ctrl: true,
+                    meta_or_cmd: false,
+                    ..mods
+                }
+            }
+            // Windows/Linux -> Mac: translate Ctrl for office shortcuts.
+            (OsKind::Windows | OsKind::Linux, OsKind::MacOS)
+                if mods.ctrl && !mods.meta_or_cmd && is_office_shortcut(&k) =>
+            {
+                Modifiers {
+                    ctrl: false,
+                    meta_or_cmd: true,
+                    ..mods
+                }
+            }
+            // This includes Linux -> Windows, where Ctrl stays Ctrl and Super acts as Win.
+            _ => mods,
+        };
 
-        match (self.client_os, self.host_os) {
-            // Mac -> Windows:
-            // - Cmd + office shortcuts => Ctrl + key
-            // - Physical Ctrl stays Ctrl (so Ctrl+C in Windows Terminal / WSL works natively!)
-            (OsKind::MacOS, OsKind::Windows) => {
-                if mods.meta_or_cmd && !mods.ctrl && is_office_shortcut(&k) {
-                    let out = Modifiers {
-                        shift: mods.shift,
-                        ctrl: true,
-                        alt_or_opt: mods.alt_or_opt,
-                        meta_or_cmd: false,
-                    };
-                    let src = format_combo(&k, mods, OsKind::MacOS);
-                    let dst = format_combo(&k, out, OsKind::Windows);
-                    return KeyAction::Forward {
-                        key: k,
-                        modifiers: out,
-                        label: format!("{src} -> {dst}"),
-                    };
-                }
-                KeyAction::Forward {
-                    key: k.clone(),
-                    modifiers: mods,
-                    label: format_combo(&k, mods, OsKind::Windows),
-                }
-            }
-            // Windows -> Mac:
-            // - Ctrl + office shortcuts => Cmd + key
-            (OsKind::Windows, OsKind::MacOS) => {
-                if mods.ctrl && !mods.meta_or_cmd && is_office_shortcut(&k) {
-                    let out = Modifiers {
-                        shift: mods.shift,
-                        ctrl: false,
-                        alt_or_opt: mods.alt_or_opt,
-                        meta_or_cmd: true,
-                    };
-                    let src = format_combo(&k, mods, OsKind::Windows);
-                    let dst = format_combo(&k, out, OsKind::MacOS);
-                    return KeyAction::Forward {
-                        key: k,
-                        modifiers: out,
-                        label: format!("{src} -> {dst}"),
-                    };
-                }
-                KeyAction::Forward {
-                    key: k.clone(),
-                    modifiers: mods,
-                    label: format_combo(&k, mods, OsKind::MacOS),
-                }
-            }
-            _ => KeyAction::Forward {
-                key: k.clone(),
-                modifiers: mods,
-                label: format_combo(&k, mods, self.host_os),
-            },
+        let destination = format_combo(&k, mapped, self.host_os);
+        let label = if mapped == mods {
+            destination
+        } else {
+            let source = format_combo(&k, mods, self.client_os);
+            format!("{source} -> {destination}")
+        };
+        KeyAction::Forward {
+            key: k,
+            modifiers: mapped,
+            label,
         }
     }
 }
@@ -246,7 +219,9 @@ mod tests {
             },
         );
         match cmd_c {
-            KeyAction::Forward { modifiers, label, .. } => {
+            KeyAction::Forward {
+                modifiers, label, ..
+            } => {
                 assert!(modifiers.ctrl && !modifiers.meta_or_cmd);
                 assert_eq!(label, "Cmd+C -> Ctrl+C");
             }
@@ -262,7 +237,9 @@ mod tests {
             },
         );
         match ctrl_c {
-            KeyAction::Forward { modifiers, label, .. } => {
+            KeyAction::Forward {
+                modifiers, label, ..
+            } => {
                 assert!(modifiers.ctrl && !modifiers.meta_or_cmd);
                 assert_eq!(label, "Ctrl+C");
             }
@@ -291,7 +268,9 @@ mod tests {
             },
         );
         match res {
-            KeyAction::Forward { modifiers, label, .. } => {
+            KeyAction::Forward {
+                modifiers, label, ..
+            } => {
                 assert!(modifiers.meta_or_cmd && !modifiers.ctrl);
                 assert_eq!(label, "Ctrl+V -> Cmd+V");
             }
@@ -310,11 +289,144 @@ mod tests {
             },
         );
         match res {
-            KeyAction::Forward { modifiers, label, .. } => {
+            KeyAction::Forward {
+                modifiers, label, ..
+            } => {
                 assert!(modifiers.meta_or_cmd && !modifiers.ctrl);
                 assert_eq!(label, "Cmd+C");
             }
             _ => panic!("expected Forward"),
         }
+    }
+
+    #[test]
+    fn linux_to_mac_maps_office_shortcuts_and_preserves_other_modifiers() {
+        let mapper = ShortcutMapper::new(OsKind::Linux, OsKind::MacOS, KeymapMode::OfficeSmart);
+        let mods = Modifiers {
+            ctrl: true,
+            alt_or_opt: true,
+            shift: true,
+            ..Default::default()
+        };
+        for key in ["v", "[", "Enter", "Backspace"] {
+            let uppercase = key.to_ascii_uppercase();
+            assert_eq!(
+                mapper.map_key(key, mods),
+                KeyAction::Forward {
+                    key: uppercase.clone(),
+                    modifiers: Modifiers {
+                        ctrl: false,
+                        meta_or_cmd: true,
+                        ..mods
+                    },
+                    label: format!("Ctrl+Alt+Shift+{uppercase} -> Opt+Shift+Cmd+{uppercase}"),
+                }
+            );
+        }
+        assert_eq!(
+            mapper.map_key("F5", mods),
+            KeyAction::Forward {
+                key: "F5".into(),
+                modifiers: mods,
+                label: "Ctrl+Opt+Shift+F5".into(),
+            }
+        );
+        let ctrl_super = Modifiers {
+            ctrl: true,
+            meta_or_cmd: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            mapper.map_key("c", ctrl_super),
+            KeyAction::Forward {
+                key: "C".into(),
+                modifiers: ctrl_super,
+                label: "Ctrl+Cmd+C".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn linux_to_windows_preserves_ctrl_and_super() {
+        let mapper = ShortcutMapper::new(OsKind::Linux, OsKind::Windows, KeymapMode::OfficeSmart);
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            mapper.map_key("c", ctrl),
+            KeyAction::Forward {
+                key: "C".into(),
+                modifiers: ctrl,
+                label: "Ctrl+C".into(),
+            }
+        );
+        let super_key = Modifiers {
+            meta_or_cmd: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            mapper.map_key("e", super_key),
+            KeyAction::Forward {
+                key: "E".into(),
+                modifiers: super_key,
+                label: "Win+E".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn linux_alt_tab_stays_local_until_forwarding_is_enabled() {
+        let alt = Modifiers {
+            alt_or_opt: true,
+            ..Default::default()
+        };
+        for (host, target_modifier) in [(OsKind::MacOS, "Opt"), (OsKind::Windows, "Alt")] {
+            let mut mapper = ShortcutMapper::new(OsKind::Linux, host, KeymapMode::OfficeSmart);
+            for (mods, suffix) in [
+                (alt, "TAB"),
+                (Modifiers { shift: true, ..alt }, "Shift+TAB"),
+            ] {
+                assert!(matches!(
+                    mapper.map_key("Tab", mods),
+                    KeyAction::LocalGuard { .. }
+                ));
+                let forwarded = KeyAction::Forward {
+                    key: "TAB".into(),
+                    modifiers: mods,
+                    label: format!("{target_modifier}+{suffix}"),
+                };
+                mapper.forward_app_switch = true;
+                assert_eq!(mapper.map_key("Tab", mods), forwarded);
+                mapper.forward_app_switch = false;
+                let passthrough = ShortcutMapper::new(OsKind::Linux, host, KeymapMode::Passthrough);
+                assert_eq!(passthrough.map_key("Tab", mods), forwarded);
+            }
+            assert_eq!(
+                mapper.map_key("Tab", Modifiers::default()),
+                KeyAction::Forward {
+                    key: "TAB".into(),
+                    modifiers: Modifiers::default(),
+                    label: "TAB".into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn linux_passthrough_preserves_terminal_ctrl_c_on_mac() {
+        let mapper = ShortcutMapper::new(OsKind::Linux, OsKind::MacOS, KeymapMode::Passthrough);
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            mapper.map_key("c", ctrl),
+            KeyAction::Forward {
+                key: "C".into(),
+                modifiers: ctrl,
+                label: "Ctrl+C".into(),
+            }
+        );
     }
 }
