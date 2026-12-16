@@ -26,12 +26,14 @@ D3 至 D6 分别涉及驱动分发、macOS 手柄、Linux 窗口和主机 AI 接
 | --- | --- | --- |
 | Windows 根工作区 | `cargo test --locked --offline --workspace --exclude fastdesk-render-mac --no-fail-fast -- --test-threads=1` | 197 通过，0 失败，8 项带 `#[ignore]` 的在线或硬件用例未运行。包含两个工作区版本的测试向量、解锁密码重加密和后台服务保存失败回归。 |
 | 移动端独立工作区 | 在 `apps/mobile/rust-core` 以 `RUSTFLAGS="-D warnings"` 运行 `cargo test --locked --offline --all-targets --no-fail-fast -- --test-threads=1` | Windows 上 50 通过，0 失败，0 忽略。 |
-| Android 17 ARM64 真机 | 通过 ADB 运行交叉编译的同一组 Rust 单元测试，另用 `app_process` 加载 JNI 动态库 | 50 项 Rust 测试、33 项密钥检查、22 项二维码检查全部通过。66 个 JNI 接口声明和导出匹配。未安装应用，临时文件已清理。 |
+| Android 17 ARM64 真机 | 通过 ADB 运行交叉编译的同一组 Rust 单元测试，另用 `app_process` 加载 JNI 动态库 | 50 项 Rust 测试、33 项密钥检查、22 项二维码检查全部通过。66 个 JNI 接口声明和导出匹配。使用 NDK Clang 检查头文件的 C、C++ 语法，75 个 C 声明在 ARM64 库中都有对应导出。未安装应用，临时文件已清理。 |
 | Android 构建 | `testDebugUnitTest`、`compileReleaseKotlin`、`assembleDebug` | 4 项 JVM 测试通过，编译、打包成功。调试包内 ARM64 库与真机检查副本一致。未构建其他 ABI 或执行相机扫码与本机应用升级。 |
 | 桌面前端 | 在 `apps/desktop` 运行 `npm run build` | TypeScript 与 Vite 构建通过。Vite 提示主包超过 500 kB。 |
-| 多路径 | `cargo test --locked --offline -p fastdesk-core-proto --example multipath_lab -- --test-threads=1` | 9 通过，0 失败。另有 5 个种子的双连接回环与 600 组虚拟时钟仿真。详见量化报告。 |
+| 多路径 | `cargo test --locked --offline -p fastdesk-core-proto --example multipath_lab -- --test-threads=1` | 9 通过，0 失败。另有 5 个种子的双连接回环与 600 组虚拟时钟仿真。合并后的实验程序复跑 432,000 帧，逐行对比 600 组结果，全部字段一致。详见量化报告。 |
 
-首次单独运行核心协议测试时，`direct_datagram_sink_sustains_high_fps_without_timer_sleep` 用时 538.4471 ms，超过 500 ms 要求，60 帧无丢失或回退。后续 Windows 工作区回归通过，未调整该测试及其阈值。开发中曾出现移动端格式串和后台服务测试编译错误，已修复后重跑。新增 Rust 文件通过格式检查，存量文件仍有既有的 `rustfmt` 差异。
+合并后重复执行 Windows 工作区测试，首次解析新增的实验依赖时去掉了 `--locked`，保留 `--offline`。移动端以相同命令复测，实验例程用 `cargo test --locked --offline --workspace --exclude fastdesk-render-mac --example multipath_lab -- --test-threads=1` 单独复测。三组通过、失败、忽略数量均与表内一致。
+
+首次单独运行核心协议测试时，`direct_datagram_sink_sustains_high_fps_without_timer_sleep` 用时 538.4471 ms，超过 500 ms 要求，60 帧无丢失或回退。随后在独立分支复跑核心协议 46 项测试全部通过，Windows 工作区回归也通过了该项，未调整测试及其阈值。开发中曾出现移动端格式串和后台服务测试编译错误，已修复后重跑。新增 Rust 文件通过格式检查，存量文件仍有既有的 `rustfmt` 差异。
 
 8 项外部用例中，除下表涉及的 5 项，还有 GitHub 发布源、公共中继单路连通和 Intel 隐私遮罩实测。本轮未重跑这些外部用例。离线回环无法证明真实公网、异机配对或硬件编解码效果。
 
