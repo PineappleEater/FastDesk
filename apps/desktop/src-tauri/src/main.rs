@@ -7,6 +7,8 @@ mod sidecar_client;
 mod stream_input;
 mod updater;
 mod video_queue;
+#[cfg(target_os = "windows")]
+mod win_lab_cursor_report;
 
 use base64::Engine;
 use fastdesk_moonlight_client::{
@@ -56,6 +58,8 @@ use native_stream::{get_main_screen_pixels, native_send_special_combo};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use native_stream::{probe_local_decoder_caps, stop_moonlight_sync, StreamWindow};
 use stream_input::{InputQueue, WindowInput};
+#[cfg(target_os = "windows")]
+use win_lab_cursor_report::{record as cursor_event, Event as CursorLabEvent};
 
 type PendingDisplayReply = (
     u32,
@@ -796,7 +800,22 @@ impl Drop for AppState {
     }
 }
 
+#[cfg(all(target_os = "windows", debug_assertions))]
+fn windows_lab_role() -> Option<String> {
+    std::env::var("FASTDESK_WIN_LAB")
+        .ok()
+        .filter(|role| matches!(role.as_str(), "host" | "client"))
+}
+
 fn workspace_config_path() -> PathBuf {
+    // The Windows two-PC diagnostic build must never replace a paired workspace.
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if windows_lab_role().is_some() {
+        return dirs::config_dir()
+            .expect("missing Windows profile for FastDesk lab")
+            .join("FastDesk-WinLab")
+            .join("workspace.json");
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("FastDesk")
@@ -829,11 +848,20 @@ fn load_workspace_config() -> WorkspaceConfig {
     let mut cfg = WorkspaceConfig::default();
     cfg.passphrase = generate_random_passphrase();
     cfg.host_mode_enabled = true;
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if let Some(role) = windows_lab_role() {
+        cfg.host_mode_enabled = role == "host";
+        cfg.chroma_profile = "420_8".into();
+    }
     let _ = persist_workspace_config(&cfg);
     cfg
 }
 
 fn default_sidecar_config_path() -> PathBuf {
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if windows_lab_role().is_some() {
+        return workspace_config_path().with_file_name("sidecar.json");
+    }
     if let Ok(p) = std::env::var("FASTDESK_SIDECAR_CONFIG") {
         return PathBuf::from(p);
     }
@@ -2424,7 +2452,7 @@ async fn get_local_host_status(state: State<'_, AppState>) -> Result<Value, Stri
     let endpoint_id = rt_opt.as_ref().map(|rt| rt.canonical_host_endpoint_id());
     let direct_addrs = rt_opt
         .as_ref()
-        .map(|rt| rt.node.direct_addrs())
+        .map(|rt| rt.canonical_direct_addrs())
         .unwrap_or_default();
 
     let health = sidecar_client::fetch_sidecar_health("127.0.0.1", 27995).await;
@@ -2983,7 +3011,7 @@ async fn get_p2p_status(state: State<'_, AppState>) -> Result<Value, String> {
     let (endpoint_id, direct_addrs, relay_url) = if let Some(rt) = rt_opt {
         (
             Some(rt.canonical_host_endpoint_id()),
-            rt.node.direct_addrs(),
+            rt.canonical_direct_addrs(),
             rt.node.relay_url.as_ref().map(|u| u.to_string()),
         )
     } else {
@@ -3546,7 +3574,10 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
 
     if !list.iter().any(|d| d.is_self) {
         let (local_ep, local_direct_addrs) = if let Some(rt) = state.p2p.lock().await.clone() {
-            (Some(rt.canonical_host_endpoint_id()), rt.node.direct_addrs())
+            (
+                Some(rt.canonical_host_endpoint_id()),
+                rt.canonical_direct_addrs(),
+            )
         } else {
             (None, Vec::new())
         };
@@ -6780,6 +6811,8 @@ async fn open_stream_window(
     state: State<'_, AppState>,
     mut config: StreamConfig,
 ) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    cursor_event(CursorLabEvent::StreamAttempt);
     let target_ip = config.host_ip.trim();
     let is_loopback_target_addr = is_loopback_target(target_ip);
     let is_local_ep = state
@@ -6796,6 +6829,8 @@ async fn open_stream_window(
         .map(|cat| cat.values().any(|d| d.is_self && d.ip == target_ip))
         .unwrap_or(false);
     if is_loopback_target_addr || is_local_ep || catalog_is_self {
+        #[cfg(target_os = "windows")]
+        cursor_event(CursorLabEvent::SelfTarget);
         return Err("当前为本机，无需远控连接自身".to_string());
     }
 
@@ -6959,6 +6994,8 @@ async fn open_stream_window(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if !ready {
+                        #[cfg(target_os = "windows")]
+                        cursor_event(CursorLabEvent::HostNotReady);
                         let remote_os = h
                             .get("os")
                             .and_then(|v| v.as_str())
@@ -7085,6 +7122,8 @@ async fn open_stream_window(
                         } else {
                             None
                         };
+                        #[cfg(target_os = "windows")]
+                        cursor_event(CursorLabEvent::CoreDial);
                         if let Ok(dialed) = rt
                             .connect_core_for_peer_via_relay(
                                 &peer_ep_id,
@@ -7189,7 +7228,30 @@ async fn open_stream_window(
                                 } else {
                                     None
                                 };
-                            match fastdesk_core_proto::session::CoreClientSession::attach_with_unlock(
+                            // Opt in only for the primary Windows Core window. The ordinary
+                            // launcher, auxiliary windows and relative mode keep video cursors.
+                            #[cfg(target_os = "windows")]
+                            let (cursor_target, cursor_rx) = {
+                                use fastdesk_core_proto::cursor_stream::CursorTarget;
+
+                                let enabled =
+                                    std::env::var("FASTDESK_CURSOR_SYNC").as_deref() == Ok("1");
+                                let absolute = config.mouse_mode == MouseMode::FreeAbsolute;
+                                cursor_event(if !enabled {
+                                    CursorLabEvent::OptInDisabled
+                                } else if !absolute {
+                                    CursorLabEvent::OptInWrongMouseMode
+                                } else {
+                                    CursorLabEvent::OptInOffered
+                                });
+                                cursor_event(CursorLabEvent::CoreHandshake);
+                                (enabled && absolute)
+                                    .then(CursorTarget::free_absolute_window)
+                                    .unzip()
+                            };
+                            #[cfg(not(target_os = "windows"))]
+                            let cursor_target = None;
+                            match fastdesk_core_proto::session::CoreClientSession::attach_with_cursor(
                                 conn,
                                 *rt.node.endpoint_id().as_bytes(),
                                 keys.auth_key,
@@ -7197,10 +7259,17 @@ async fn open_stream_window(
                                 P2pRuntime::local_os(),
                                 req_spec.clone(),
                                 resolved_unlock_pw.clone(),
+                                cursor_target,
                             )
                             .await
                             {
                                 Ok((client, mut streams)) => {
+                                    #[cfg(target_os = "windows")]
+                                    cursor_event(if client.server_hello.capabilities.extensions.supports_cursor_sync {
+                                        CursorLabEvent::Negotiated
+                                    } else {
+                                        CursorLabEvent::NotNegotiated
+                                    });
                                     let mut neg = client.server_hello.negotiated.clone();
                                     let mut init_displays = client.server_hello.displays.clone();
                                     let mut init_active_display_id =
@@ -7498,7 +7567,11 @@ async fn open_stream_window(
                                             engine: "core",
                                             launch: None,
                                         }
-                                        .open(&app, &state, &config)?;
+                                        .open(&app, &state, &config)
+                                        .inspect_err(|_| {
+                                            #[cfg(target_os = "windows")]
+                                            cursor_event(CursorLabEvent::CoreWindowUnavailable);
+                                        })?;
                                         handle.set_core_color_full_range(neg.color_full_range);
                                         handle.set_display_shortcut_hook(display_shortcut_hook(
                                             app.clone(),
@@ -7514,11 +7587,40 @@ async fn open_stream_window(
                                             neg.ten_bit,
                                             active_core.input.callback(),
                                         );
+                                        #[cfg(target_os = "windows")]
+                                        if let Some(rx) = cursor_rx {
+                                            let accepted = client_arc.server_hello.capabilities.extensions.supports_cursor_sync;
+                                            #[cfg(debug_assertions)]
+                                            let report_active = win_lab_cursor_report::active();
+                                            #[cfg(not(debug_assertions))]
+                                            let report_active = false;
+                                            if !report_active {
+                                                eprintln!("[FastDesk Cursor] negotiated={accepted}");
+                                            }
+                                            if accepted {
+                                                #[cfg(debug_assertions)]
+                                                if report_active {
+                                                    handle.attach_cursor_with_report(
+                                                        rx,
+                                                        win_lab_cursor_report::record_window,
+                                                    );
+                                                } else {
+                                                    handle.attach_cursor(rx);
+                                                }
+                                                #[cfg(not(debug_assertions))]
+                                                handle.attach_cursor(rx);
+                                            }
+                                        }
                                         if let Some(r) = path_st.rtt_ms {
                                             handle.update_core_rtt(r);
                                         }
                                         let feeder = handle.core_feeder();
-                                        state.install_stream(&app, seq, Box::new(handle))?;
+                                        state
+                                            .install_stream(&app, seq, Box::new(handle))
+                                            .inspect_err(|_| {
+                                                #[cfg(target_os = "windows")]
+                                                cursor_event(CursorLabEvent::CoreWindowUnavailable);
+                                            })?;
                                         feeder
                                     };
 
@@ -8151,9 +8253,13 @@ async fn open_stream_window(
                                         "FastDesk Core 画面已就绪，正在打开窗口...".into(),
                                         &steps,
                                     );
+                                    #[cfg(target_os = "windows")]
+                                    cursor_event(CursorLabEvent::CoreReady);
                                     return Ok("live_stream_core".into());
                                 }
                                 Err(e) => {
+                                    #[cfg(target_os = "windows")]
+                                    cursor_event(CursorLabEvent::CoreHandshakeFailed);
                                     eprintln!("[FastDesk Core] fallback to legacy engine: {e}");
                                     if let Some(ep) = owned_relay_ep {
                                         ep.close().await;
@@ -8170,6 +8276,8 @@ async fn open_stream_window(
                                 }
                             }
                         } else {
+                            #[cfg(target_os = "windows")]
+                            cursor_event(CursorLabEvent::CoreDialFailed);
                             emit_stage(
                                 1,
                                 "running",
@@ -8180,10 +8288,24 @@ async fn open_stream_window(
                                 &steps,
                             );
                         }
+                    } else {
+                        #[cfg(target_os = "windows")]
+                        cursor_event(CursorLabEvent::CoreWorkspaceUnavailable);
                     }
+                } else {
+                    #[cfg(target_os = "windows")]
+                    cursor_event(CursorLabEvent::CoreRuntimeUnavailable);
                 }
+            } else {
+                #[cfg(target_os = "windows")]
+                cursor_event(CursorLabEvent::CoreEndpointMissing);
             }
+        } else {
+            #[cfg(target_os = "windows")]
+            cursor_event(CursorLabEvent::CoreDisabled);
         }
+        #[cfg(target_os = "windows")]
+        cursor_event(CursorLabEvent::CompatibilityPath);
         let resolved = match resolve_route_for_session(
             &state,
             &config.host_name,
@@ -11582,8 +11704,14 @@ async fn quit_app_completely(app: AppHandle) {
 }
 
 fn main() {
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if windows_lab_role().as_deref() == Some("client") {
+        win_lab_cursor_report::start();
+    }
     let start_bg = std::env::args().any(|a| a == "--background" || a == "--autostart");
     if try_wake_existing_instance(start_bg) {
+        #[cfg(target_os = "windows")]
+        cursor_event(CursorLabEvent::ExistingInstance);
         return;
     }
     let wake_listener = bind_single_instance_listener();
@@ -11771,6 +11899,8 @@ fn main() {
                     }
                 }
             });
+            #[cfg(target_os = "windows")]
+            cursor_event(CursorLabEvent::AppReady);
             Ok(())
         })
         .on_window_event(|window, event| {

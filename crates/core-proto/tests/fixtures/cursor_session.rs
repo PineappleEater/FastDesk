@@ -14,8 +14,16 @@ async fn cursor_requires_both_peers_and_malformed_stream_is_isolated() {
             .await
             .unwrap();
         let client = Endpoint::builder(Minimal).bind().await.unwrap();
-        for (offer, support) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (offer, support, native) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
             let (target, mut rx) = CursorTarget::free_absolute();
+            let (window, mut window_rx) = CursorTarget::free_absolute_window();
+            let target = if native { window } else { target };
             let addr = host.addr();
             let connect = async {
                 let conn = client.connect(addr, alpn).await.unwrap();
@@ -91,8 +99,21 @@ async fn cursor_requires_both_peers_and_malformed_stream_is_isolated() {
             data.extend(encoder.encode(&CursorShape::Standard(2)).unwrap().unwrap());
             stream.write_all(&data).await.unwrap();
             if offer && support {
-                rx.changed().await.unwrap();
-                assert_eq!(*rx.borrow_and_update(), Some(CursorShape::Standard(2)));
+                if native {
+                    window_rx.changed().await.unwrap();
+                    let update = window_rx.borrow_and_update().clone().unwrap();
+                    assert_eq!(update.shape, CursorShape::Standard(2));
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(50), conn.accept_uni())
+                            .await
+                            .is_err(),
+                        "host must keep embedding until the window has prepared the shape"
+                    );
+                    update.prepared();
+                } else {
+                    rx.changed().await.unwrap();
+                    assert_eq!(*rx.borrow_and_update(), Some(CursorShape::Standard(2)));
+                }
                 let mut receipt = conn.accept_uni().await.unwrap();
                 assert_eq!(
                     receipt.read_to_end(5).await.unwrap(),
@@ -100,7 +121,12 @@ async fn cursor_requires_both_peers_and_malformed_stream_is_isolated() {
                 );
                 // An unknown record must clear local state and stop just the cursor stream.
                 stream.write_all(&[0xff, 0, 0, 0, 1]).await.unwrap();
-                rx.changed().await.unwrap();
+                if native {
+                    window_rx.changed().await.unwrap();
+                    assert!(window_rx.borrow().is_none());
+                } else {
+                    rx.changed().await.unwrap();
+                }
             }
             assert!(stream.stopped().await.unwrap().is_some());
             assert_eq!(*rx.borrow(), None);
