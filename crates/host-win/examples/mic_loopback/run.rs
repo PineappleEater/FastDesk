@@ -3,18 +3,16 @@ mod capture;
 #[path = "codec.rs"]
 mod codec;
 
-use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
-use fastdesk_core_proto::mic::{
-    MicClock, MicJitterBuffer, MicPacket, Playout, DTX, FRAME_SAMPLES, FRAME_US,
-};
-use fastdesk_core_proto::session::{
-    CoreClientSession, CoreEncoderSession, CoreFrameSink, CoreHostConfig, CoreHostServer,
-    CoreMediaBackend,
-};
+#[path = "qa_host.rs"]
+mod qa_host;
+use fastdesk_core_proto::control::StreamSpec;
+use fastdesk_core_proto::mic::{MicClock, MicJitterBuffer, Playout, DTX, FRAME_SAMPLES, FRAME_US};
+use fastdesk_core_proto::session::{CoreClientSession, CoreHostConfig, CoreHostServer};
 use fastdesk_core_proto::CORE_ALPN;
-use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
+use fastdesk_proto::OsKind;
 use iroh::endpoint::{presets, BindOpts, NetReportConfig, PortmapperConfig};
 use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
+use qa_host::Host;
 use std::{
     io::Write,
     net::Ipv4Addr,
@@ -24,64 +22,20 @@ use std::{
 use tokio::sync::mpsc;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-struct NoVideo;
-impl CoreEncoderSession for NoVideo {
-    fn set_bitrate(&self, _: u32) -> std::result::Result<(), String> {
-        Ok(())
-    }
-    fn force_idr(&self) {}
-    fn set_display(
-        &self,
-        _: u32,
-        _: u32,
-        _: u32,
-        _: DisplayMode,
-        _: Option<u32>,
-        _: Option<String>,
-    ) -> std::result::Result<
-        (
-            u32,
-            u32,
-            u32,
-            DisplayMode,
-            Option<u32>,
-            String,
-            Vec<RemoteDisplayInfo>,
-        ),
-        String,
-    > {
-        Err("audio-only test".into())
-    }
-    fn set_privacy_screen(&self, _: bool) -> std::result::Result<(), String> {
-        Err("audio-only test".into())
-    }
-    fn stop(&self) {}
+const FRAME_PERIOD: Duration = Duration::from_micros(FRAME_US as u64);
+const PLAYOUT_DELAY: Duration = Duration::from_millis(5);
+const PCM_TARGET_US: u64 = 40_000;
+
+fn playout_deadline(source_ready: Instant, buffered: bool) -> Instant {
+    source_ready + FRAME_PERIOD * u32::from(buffered) + PLAYOUT_DELAY
 }
-struct Host(mpsc::Sender<MicPacket>);
-impl CoreMediaBackend for Host {
-    fn host_name(&self) -> String {
-        "mic-loopback".into()
+
+fn sleep_until(deadline: Instant) {
+    if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        std::thread::sleep(remaining);
     }
-    fn host_os(&self) -> OsKind {
-        OsKind::Windows
-    }
-    fn capabilities(&self) -> HostCapabilities {
-        let mut caps = HostCapabilities::default();
-        caps.extensions.supports_mic_passthrough = true;
-        caps
-    }
-    fn open_mic_sink(&self) -> Option<mpsc::Sender<MicPacket>> {
-        Some(self.0.clone())
-    }
-    fn start_session(
-        &self,
-        spec: StreamSpec,
-        _: CoreFrameSink,
-    ) -> std::result::Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
-        Ok((spec, Box::new(NoVideo)))
-    }
-    fn handle_input(&self, _: CoreInputEvent) {}
 }
+
 async fn bind() -> Result<Endpoint> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_address_lookup()
@@ -252,6 +206,7 @@ pub async fn run() -> Result<()> {
     let mut max_sample_error = 0;
     let mut clipped = 0usize;
     let mut transmitted_losses = 0;
+    let mut expired_before_send = 0;
     if let Some(path) = output_path {
         out = Some(std::io::BufWriter::new(std::fs::File::create_new(path)?));
     }
@@ -274,14 +229,13 @@ pub async fn run() -> Result<()> {
     };
     let loss_mask = losses(eligible, loss);
     let start = Instant::now();
-    let period = Duration::from_micros(FRAME_US.into());
     let mut feed = |samples: Option<&[i16; FRAME_SAMPLES]>| -> std::result::Result<(), String> {
         let ready = if live {
             Instant::now()
         } else {
-            start + period * (frames + 1)
+            start + FRAME_PERIOD * (frames + 1)
         };
-        std::thread::sleep(ready.saturating_duration_since(Instant::now()));
+        sleep_until(ready);
         if let Some(samples) = samples {
             let packet = enc.packet(samples, frames as u16, frames.wrapping_mul(FRAME_US))?;
             let transmit = dtx.send(frames, packet.flags == DTX);
@@ -289,10 +243,15 @@ pub async fn run() -> Result<()> {
                 dropped += 1;
             } else if loss != 0
                 && *loss_mask
-                    .get(sent as usize + transmitted_losses)
+                    .get(sent as usize + transmitted_losses + expired_before_send)
                     .ok_or("DTX schedule changed")?
             {
                 transmitted_losses += 1;
+            } else if !live && Instant::now() >= playout_deadline(ready, buffered) {
+                // A scheduling stall can leave many frames overdue. Preserve
+                // encoder state, and render and measure every slot, but keep
+                // stale packets out of the bounded receiver queue.
+                expired_before_send += 1;
             } else {
                 bytes += packet.encode()?.len();
                 session.send_mic(&packet)?;
@@ -304,8 +263,8 @@ pub async fn run() -> Result<()> {
             return Ok(());
         }
         let slot = frames - 1 - u32::from(buffered);
-        let deadline = ready + Duration::from_millis(5);
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let source_ready = ready - FRAME_PERIOD * u32::from(buffered);
+        sleep_until(playout_deadline(source_ready, buffered));
         while let Ok(p) = rx.try_recv() {
             received += 1;
             if !jitter.push(p) {
@@ -333,25 +292,33 @@ pub async fn run() -> Result<()> {
         };
         let len = clock.output_len(source_ts, host_us);
         let mut output = [0; FRAME_SAMPLES + 1];
-        MicClock::resample(&decoded, &mut output[..len]);
+        let output = if len == FRAME_SAMPLES {
+            &decoded[..]
+        } else {
+            MicClock::resample(&decoded, &mut output[..len]);
+            &output[..len]
+        };
         rendered += len as u64;
         let target = (i64::from(slot) + 1) * 960 + drift_us * 48 / 1000;
         max_sample_error = max_sample_error.max(rendered.abs_diff(target as u64));
-        clipped += output[..len]
+        clipped += output
             .iter()
             .filter(|&&s| s == i16::MIN || s == i16::MAX)
             .count();
-        let us = ready.elapsed().as_micros() as u64
-            + 20_000 * (1 + u64::from(buffered))
+        let us = source_ready.elapsed().as_micros() as u64
+            + u64::from(FRAME_US)
             + u64::from(lookahead) * 1_000_000 / 48000;
         latencies.push(us);
         if direct {
             direct_us.push(us);
         }
         if let Some(out) = out.as_mut() {
-            for x in &output[..len] {
-                out.write_all(&x.to_le_bytes()).map_err(|e| e.to_string())?;
+            let mut bytes = [0; (FRAME_SAMPLES + 1) * 2];
+            for (x, pair) in output.iter().zip(bytes.chunks_exact_mut(2)) {
+                pair.copy_from_slice(&x.to_le_bytes());
             }
+            out.write_all(&bytes[..len * 2])
+                .map_err(|e| e.to_string())?;
         }
         if frames % 3000 == 0 {
             println!("MIC_PROGRESS elapsed_ms={} slots={frames} sent={sent} rx={received} queue_peak={peak} samples={rendered}",start.elapsed().as_millis());
@@ -362,11 +329,10 @@ pub async fn run() -> Result<()> {
         capture::capture(seconds, |frame| feed(Some(frame)))?;
     } else {
         let mut samples = [0; FRAME_SAMPLES];
-        for i in 0..seconds as usize * 50 {
+        let mut input = pcm.iter().copied().cycle();
+        for _ in 0..seconds * 50 {
             if !pcm.is_empty() {
-                for (j, x) in samples.iter_mut().enumerate() {
-                    *x = pcm[(i * FRAME_SAMPLES + j) % pcm.len()];
-                }
+                samples.fill_with(|| input.next().unwrap());
             }
             feed(Some(&samples))?;
         }
@@ -374,6 +340,7 @@ pub async fn run() -> Result<()> {
             feed(None)?;
         }
     }
+    let wall_elapsed_ms = start.elapsed().as_millis();
     session.stop_mic();
     session.close(false).await;
     task.abort();
@@ -384,22 +351,60 @@ pub async fn run() -> Result<()> {
     }
     latencies.sort_unstable();
     let n = latencies.len();
-    if n == 0 || received == 0 {
-        return Err("no microphone data received".into());
+    if n == 0 {
+        return Err("no microphone slots measured".into());
     }
     direct_us.sort_unstable();
     let m = direct_us.len();
+    let direct_metric = |index| {
+        direct_us
+            .get(index)
+            .map_or_else(|| "none".to_owned(), u64::to_string)
+    };
+    let missing_at_stop = sent - received;
+    let slots_at_or_over_40ms = n - latencies.partition_point(|&us| us < PCM_TARGET_US);
+    println!(
+        "MIC_RESULT slots={n} loss_pct={loss} buffered={buffered} lookahead={lookahead} \
+         sent={sent} rx={received} suppressed={dropped} dropped_packets={transmitted_losses} \
+         late={late} fec_attempts={fec} plc={plc} queue_peak={peak} samples={rendered} \
+         host_ppm={host_ppm} max_sample_error={max_sample_error} clipped={clipped} bps={} \
+         direct_frames={m} pcm_p50_us={} pcm_p95_us={} pcm_p99_us={} pcm_max_us={} \
+         all_slots_p95_us={} all_slots_p99_us={} all_slots_max_us={} \
+         slots_at_or_over_40ms={slots_at_or_over_40ms} expired_before_send={expired_before_send} \
+         missing_at_stop={missing_at_stop} wall_elapsed_ms={wall_elapsed_ms}",
+        bytes * 400 / n,
+        direct_metric(m / 2),
+        direct_metric(m * 95 / 100),
+        direct_metric(m * 99 / 100),
+        direct_metric(m.saturating_sub(1)),
+        latencies[n * 95 / 100],
+        latencies[n * 99 / 100],
+        latencies[n - 1],
+    );
     if m == 0 {
         return Err("no microphone frames decoded".into());
     }
-    println!("MIC_RESULT slots={n} loss_pct={loss} buffered={buffered} lookahead={lookahead} sent={sent} rx={received} suppressed={dropped} dropped_packets={transmitted_losses} late={late} fec_attempts={fec} plc={plc} queue_peak={peak} samples={rendered} host_ppm={host_ppm} max_sample_error={max_sample_error} clipped={clipped} bps={} direct_frames={m} pcm_p50_us={} pcm_p95_us={} pcm_p99_us={} pcm_max_us={} all_slots_p95_us={}",bytes*400/n,direct_us[m/2],direct_us[m*95/100],direct_us[m*99/100],direct_us[m-1],latencies[n*95/100]);
     if !live && max_sample_error > u64::from(host_ppm != 0) {
         return Err("unexpected residual drift".into());
     }
-    if loss != 0 && sent as usize + transmitted_losses != eligible {
+    if loss != 0 && sent as usize + transmitted_losses + expired_before_send != eligible {
         return Err("DTX schedule changed".into());
     }
     Ok(())
+}
+
+#[test]
+fn playout_deadlines_track_original_source_slots() {
+    let start = Instant::now();
+    let ready = start + FRAME_PERIOD * 65_536;
+    assert_eq!(
+        playout_deadline(ready, false),
+        ready + Duration::from_millis(5)
+    );
+    assert_eq!(
+        playout_deadline(ready, true),
+        playout_deadline(ready + FRAME_PERIOD, false)
+    );
 }
 
 #[test]
