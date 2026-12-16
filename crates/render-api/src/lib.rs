@@ -5,8 +5,7 @@ use fastdesk_moonlight_client::LaunchSessionInfo;
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, StreamTelemetry};
 use std::sync::Arc;
 
-mod input;
-pub use input::HeldInput;
+pub use fastdesk_core_proto::held_input::HeldInput;
 
 pub trait NativeVideoFeeder: Clone + Send + Sync + 'static {
     /// Return true if the decoder needs a keyframe.

@@ -5,6 +5,7 @@ use crate::control::{
     CoreInputEvent, DesktopState, ExtensionCapabilities, ExtensionStats, HostCapabilities,
     ServerHello, StreamSpec,
 };
+use crate::held_input::HeldInput;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
@@ -557,12 +558,40 @@ struct ActiveHostSession {
     sink: CoreFrameSink,
     encoder: Arc<Box<dyn CoreEncoderSession>>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
-    input_deduper: Arc<Mutex<HostInputDeduper>>,
+    input: Arc<Mutex<HostWindowInput>>,
     active_conn: Arc<RwLock<Connection>>,
     clip_echo: Arc<Mutex<HostClipboardEchoState>>,
     clip_op_lock: Arc<AsyncMutex<()>>,
     clip_sync_hint: Arc<Notify>,
     clip_stop: Arc<AtomicBool>,
+}
+
+// Input uni-streams and the disconnect control frame can arrive in either order.
+// Serialize injection and teardown, including readers already spawned before close.
+#[derive(Default)]
+struct HostWindowInput {
+    deduper: HostInputDeduper,
+    held: HeldInput,
+    closed: bool,
+}
+
+impl ActiveHostSession {
+    fn stop(self, backend: &impl CoreMediaBackend) {
+        self.clip_stop.store(true, Ordering::Release);
+        self.clip_sync_hint.notify_one();
+        let releases = {
+            let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            input.closed = true;
+            input.held.take_releases()
+        };
+        // An auxiliary window must not reset keys belonging to the primary.
+        for event in releases {
+            if !self.encoder.handle_input(event) {
+                backend.handle_input(event);
+            }
+        }
+        self.encoder.stop();
+    }
 }
 
 /// Native FastDesk Core host session manager.
@@ -611,16 +640,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         {
             let mut aux = self.aux_sessions.lock().await;
             for (_, sess) in aux.drain() {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
             }
         }
         let mut g = self.active.lock().await;
         if let Some(sess) = g.take() {
-            sess.clip_stop.store(true, Ordering::Release);
-            sess.clip_sync_hint.notify_one();
-            sess.encoder.stop();
+            sess.stop(self.backend.as_ref());
         }
     }
 
@@ -764,7 +789,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             prev_conn_to_close,
             pre_unlock_attempted,
             pre_unlock_ok,
-            input_deduper,
+            window_input,
             active_conn_arc,
             clip_echo,
             clip_op_lock,
@@ -786,7 +811,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     let enc_idr = Arc::clone(&enc_arc);
                     sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                     let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
-                    let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                    let input = Arc::new(Mutex::new(HostWindowInput::default()));
                     let conn_arc = Arc::new(RwLock::new(conn.clone()));
                     let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
                     let op_lock = Arc::new(AsyncMutex::new(()));
@@ -801,7 +826,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
-                            input_deduper: Arc::clone(&deduper),
+                            input: Arc::clone(&input),
                             active_conn: Arc::clone(&conn_arc),
                             clip_echo: Arc::clone(&echo),
                             clip_op_lock: Arc::clone(&op_lock),
@@ -810,7 +835,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         },
                     );
                     (
-                        sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false, deduper,
+                        sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false, input,
                         conn_arc, echo, op_lock, hint, cstop,
                     )
                 }
@@ -871,7 +896,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     Some(old_conn),
                     false,
                     false,
-                    Arc::clone(&sess.input_deduper),
+                    Arc::clone(&sess.input),
                     Arc::clone(&sess.active_conn),
                     Arc::clone(&sess.clip_echo),
                     Arc::clone(&sess.clip_op_lock),
@@ -883,15 +908,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 {
                     let mut aux = self.aux_sessions.lock().await;
                     for (_, s) in aux.drain() {
-                        s.clip_stop.store(true, Ordering::Release);
-                        s.clip_sync_hint.notify_one();
-                        s.encoder.stop();
+                        s.stop(self.backend.as_ref());
                     }
                 }
                 if let Some(old) = active_guard.take() {
-                    old.clip_stop.store(true, Ordering::Release);
-                    old.clip_sync_hint.notify_one();
-                    old.encoder.stop();
+                    old.stop(self.backend.as_ref());
                 }
                 let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
                 let sink = CoreFrameSink::new(conn.clone(), hello.requested.fec_group_size);
@@ -926,7 +947,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         let enc_idr = Arc::clone(&enc_arc);
                         sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                         let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
-                        let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                        let input = Arc::new(Mutex::new(HostWindowInput::default()));
                         let conn_arc = Arc::new(RwLock::new(conn.clone()));
                         let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
                         let op_lock = Arc::new(AsyncMutex::new(()));
@@ -939,7 +960,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
-                            input_deduper: Arc::clone(&deduper),
+                            input: Arc::clone(&input),
                             active_conn: Arc::clone(&conn_arc),
                             clip_echo: Arc::clone(&echo),
                             clip_op_lock: Arc::clone(&op_lock),
@@ -956,7 +977,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             None,
                             pre_attempted,
                             pre_ok,
-                            deduper,
+                            input,
                             conn_arc,
                             echo,
                             op_lock,
@@ -1048,7 +1069,6 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let backend_in = Arc::clone(&self.backend);
         let enc_in = Arc::clone(&encoder);
         let conn_in = conn.clone();
-        let deduper_in = Arc::clone(&input_deduper);
         let clip_echo_in = Arc::clone(&clip_echo);
         let clip_op_in = Arc::clone(&clip_op_lock);
         let ctrl_ack_base = Arc::clone(&ctrl_send_arc);
@@ -1078,7 +1098,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
                 let backend_c = Arc::clone(&backend_in);
                 let enc_c = Arc::clone(&enc_in);
-                let deduper_c = Arc::clone(&deduper_in);
+                let input_c = Arc::clone(&window_input);
                 let clip_echo_c = Arc::clone(&clip_echo_in);
                 let clip_op_c = Arc::clone(&clip_op_in);
                 let ctrl_clip_c = Arc::clone(&ctrl_ack_base);
@@ -1146,11 +1166,14 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         else {
                             break;
                         };
-                        let accept = deduper_c
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .accept(seq_opt);
-                        if accept {
+                        let mut input = input_c.lock().unwrap_or_else(|e| e.into_inner());
+                        if input.closed {
+                            break;
+                        }
+                        if input.deduper.accept(seq_opt) {
+                            if is_secondary {
+                                input.held.record(ev);
+                            }
                             if !enc_c.handle_input(ev) {
                                 backend_c.handle_input(ev);
                             }
@@ -1549,9 +1572,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
             if let Some(sess) = aux.remove(&session_id) {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
             }
             conn.close(0u32.into(), b"aux_session_ended");
             return;
@@ -1574,16 +1595,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .collect();
                 for vid in victim_ids {
                     if let Some(aux_sess) = aux.remove(&vid) {
-                        aux_sess.clip_stop.store(true, Ordering::Release);
-                        aux_sess.clip_sync_hint.notify_one();
-                        aux_sess.encoder.stop();
+                        aux_sess.stop(self.backend.as_ref());
                     }
                 }
             }
             if let Some(sess) = active_guard.take() {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
                 self.backend.handle_input(CoreInputEvent::ResetInput);
                 if disconnect_requested && lock_on_disconnect {
                     self.backend.lock_host_screen();
@@ -3074,11 +3091,51 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 2);
         assert_ne!(primary.server_hello.session_id, aux.server_hello.session_id);
 
-        // Closing auxiliary window must leave primary session alive!
+        // Simulate losing the aux window before it can write key/button ups.
+        // The host must clean up only that window's applied inputs.
+        let key = |down| CoreInputEvent::Key {
+            vk: 0xa2,
+            scancode: 0x1d,
+            down,
+            mods: if down { 2 } else { 0 },
+        };
+        let button = |down| CoreInputEvent::MouseButton { button: 1, down };
+        let wait_for_inputs = |count: usize| {
+            let inputs = Arc::clone(&backend.inputs);
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while inputs.lock().unwrap().len() < count {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("host input delivery");
+            }
+        };
+        let primary_button = CoreInputEvent::MouseButton {
+            button: 2,
+            down: true,
+        };
+        primary.send_input(primary_button).await.unwrap();
+        wait_for_inputs(1).await;
+        aux.send_input_batch(&[key(true), button(true)])
+            .await
+            .unwrap();
+        wait_for_inputs(3).await;
         aux.close(false).await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        wait_for_inputs(5).await;
         assert!(server.active.lock().await.is_some());
         assert!(server.aux_sessions.lock().await.is_empty());
+        assert_eq!(
+            *backend.inputs.lock().unwrap(),
+            [
+                primary_button,
+                key(true),
+                button(true),
+                button(false),
+                key(false)
+            ]
+        );
 
         primary.close(false).await;
         accept_task.abort();

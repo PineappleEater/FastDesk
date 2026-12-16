@@ -5,6 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+const CLOSE_RELEASE_TIMEOUT: Duration = Duration::from_millis(400);
+// A display update can queue behind a paste, which waits up to 360 ms for the
+// clipboard lock and another 350 ms for its ACK, plus local and network I/O.
+const DISPLAY_RELEASE_TIMEOUT: Duration = Duration::from_millis(1_200);
+
 enum Pending {
     Event(CoreInputEvent),
     Release {
@@ -48,7 +53,12 @@ impl WindowInput {
         self.0
             .send(Pending::Release { finish, ack })
             .map_err(|_| "输入窗口已关闭")?;
-        tokio::time::timeout(Duration::from_millis(400), rx)
+        let timeout = if finish {
+            CLOSE_RELEASE_TIMEOUT
+        } else {
+            DISPLAY_RELEASE_TIMEOUT
+        };
+        tokio::time::timeout(timeout, rx)
             .await
             .map_err(|_| "等待输入释放超时")?
             .map_err(|_| "输入转发已停止")?
@@ -86,7 +96,7 @@ impl InputQueue {
                     self.held.record(event);
                     batch.push(event);
                 }
-                Pending::Release { finish, ack } => {
+                Pending::Release { finish, ack } if finish || !ack.is_closed() => {
                     batch.extend(self.held.take_releases());
                     if finish {
                         self.rx.close();
@@ -96,6 +106,9 @@ impl InputQueue {
                         ack: Some(ack),
                     });
                 }
+                // A display update can time out before its marker reaches the
+                // input pump. Preserve input for the still-active display.
+                Pending::Release { .. } => {}
             }
             if batch.len() >= 128 || index == 127 {
                 break;
@@ -191,5 +204,71 @@ mod tests {
         });
         result.unwrap();
         assert!(!finished);
+    }
+
+    #[tokio::test]
+    async fn switch_waits_behind_a_delayed_paste() {
+        let (window, mut input) = WindowInput::channel();
+        let paste = CoreInputEvent::Key {
+            vk: 0x56,
+            scancode: 0,
+            down: true,
+            mods: 0x02,
+        };
+        window.callback()(paste);
+        let mut batch = vec![];
+        let paste_end = input.next_batch(&mut batch).await.unwrap();
+        assert_eq!(batch, [paste]);
+
+        let (result, finished) = tokio::join!(window.release(false), async {
+            // Simulate the input pump waiting for the clipboard lock and ACK.
+            tokio::time::sleep(Duration::from_millis(710)).await;
+            assert!(!paste_end.complete(Ok(())));
+            let end = input.next_batch(&mut batch).await.unwrap();
+            assert_eq!(
+                batch,
+                [CoreInputEvent::Key {
+                    vk: 0x56,
+                    scancode: 0,
+                    down: false,
+                    mods: 0,
+                }]
+            );
+            end.complete(Ok(()))
+        });
+        result.unwrap();
+        assert!(!finished);
+    }
+
+    #[tokio::test]
+    async fn timed_out_switch_does_not_later_release_input() {
+        let (window, mut input) = WindowInput::channel();
+        let send = window.callback();
+        send(button(true));
+        assert_eq!(window.release(false).await, Err("等待输入释放超时".into()));
+
+        let mut batch = vec![];
+        let end = input.next_batch(&mut batch).await.unwrap();
+        assert_eq!(batch, [button(true)]);
+        assert!(!end.complete(Ok(())));
+        send(button(false));
+        let end = input.next_batch(&mut batch).await.unwrap();
+        assert_eq!(batch, [button(false)]);
+        assert!(!end.complete(Ok(())));
+    }
+
+    #[tokio::test]
+    async fn timed_out_close_still_stops_input_when_the_pump_resumes() {
+        let (window, mut input) = WindowInput::channel();
+        let send = window.callback();
+        send(button(true));
+        assert_eq!(window.release(true).await, Err("等待输入释放超时".into()));
+
+        let mut batch = vec![];
+        let end = input.next_batch(&mut batch).await.unwrap();
+        assert_eq!(batch, [button(true), button(false)]);
+        assert!(end.complete(Ok(())));
+        send(button(true));
+        assert!(input.next_batch(&mut batch).await.is_none());
     }
 }

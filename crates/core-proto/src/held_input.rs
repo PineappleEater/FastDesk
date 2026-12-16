@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use fastdesk_core_proto::control::CoreInputEvent;
+use crate::control::CoreInputEvent;
 
-/// Tracks the keys and buttons forwarded from one native stream window.
+/// Tracks the keys and buttons forwarded for a single stream window.
 #[derive(Default)]
 pub struct HeldInput {
     mouse_buttons: BTreeSet<u8>,
