@@ -10,6 +10,8 @@ pub mod cursor_stream;
 pub mod ffi;
 pub mod jni_bridge;
 pub mod lan_mdns;
+#[path = "../../../../crates/core-proto/src/mic.rs"]
+pub mod mic;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;

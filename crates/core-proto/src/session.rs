@@ -9,13 +9,14 @@ use crate::cursor::MAGIC_CURSOR_STREAM;
 use crate::cursor_stream::CursorTarget;
 use crate::held_input::HeldInput;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
+use crate::mic::{MicPacket, DGRAM_KIND_MIC_OPUS};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
     encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
     encode_video_nack_datagram, packetize_video_frame, parse_media_datagram_with_stats,
     read_clipboard_stream_after_magic, video_shard_capacity, AudioPacket, CoreClipboardPacket,
     ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler, DGRAM_KIND_VIDEO_DATA,
-    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
+    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_MEDIA_DGRAM, MAGIC_UNI_VIDEO,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
@@ -33,6 +34,10 @@ static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 #[path = "../tests/fixtures/cursor_session.rs"]
 mod cursor_session_tests;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/mic_session.rs"]
+mod mic_session_tests;
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -138,6 +143,12 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     fn host_name(&self) -> String;
     fn host_os(&self) -> OsKind;
     fn capabilities(&self) -> HostCapabilities;
+
+    /// Supply a fresh bounded receive queue for one primary connection.
+    /// Runs only on an authenticated opt-in connection. Keep setup nonblocking.
+    fn open_mic_sink(&self) -> Option<mpsc::Sender<MicPacket>> {
+        None
+    }
 
     /// Enumerate all active physical and virtual displays on the host.
     fn list_displays(&self) -> Vec<RemoteDisplayInfo> {
@@ -1061,6 +1072,16 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         } else {
             encoder.has_deferred_display()
         };
+        let mut capabilities = capabilities_for(hello.extensions);
+        // An unsuccessful resume is a new session and requires a fresh opt-in.
+        let mic_sink = (capabilities.extensions.supports_mic_passthrough
+            && !is_secondary
+            && !negotiated.secondary_display
+            && (hello.resume_session_id.is_none() || resumed))
+            .then(|| self.backend.open_mic_sink())
+            .flatten()
+            .filter(|tx| !tx.is_closed());
+        capabilities.extensions.supports_mic_passthrough = mic_sink.is_some();
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -1068,7 +1089,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             resumed,
             host_name: self.backend.host_name(),
             host_os: self.backend.host_os(),
-            capabilities: capabilities_for(hello.extensions),
+            capabilities,
             negotiated,
             displays,
             active_display_id,
@@ -1147,6 +1168,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             .extensions
             .supports_cursor_sync
             .then(|| (sink.inner.cursor.clone(), conn.stable_id()));
+        let mic_window = Arc::clone(&window_input);
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
                 let cursor = cursor_receipt.clone();
@@ -1260,8 +1282,27 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let conn_nack = conn.clone();
         let sink_nack = sink.clone();
         let dg_stats = Arc::clone(&self.extension_stats);
+        let mic_conn = Arc::clone(&active_conn_arc);
         let nack_task = tokio::spawn(async move {
             while let Ok(raw) = conn_nack.read_datagram().await {
+                if raw.starts_with(&[MAGIC_MEDIA_DGRAM, DGRAM_KIND_MIC_OPUS]) {
+                    if let Some((tx, packet)) = mic_sink
+                        .as_ref()
+                        .and_then(|tx| MicPacket::decode(raw).map(|packet| (tx, packet)))
+                    {
+                        let Ok(window) = mic_window.try_lock() else {
+                            continue;
+                        };
+                        let Ok(active) = mic_conn.try_read() else {
+                            continue;
+                        };
+                        if !window.closed && active.stable_id() == conn_nack.stable_id() {
+                            // Never stall NACK handling or catch up by queueing stale audio.
+                            let _ = tx.try_send(packet);
+                        }
+                    }
+                    continue;
+                }
                 if let Some(ParsedMediaDatagram::VideoNack(nack)) =
                     parse_media_datagram_with_stats(raw, Some(&dg_stats))
                 {
@@ -1816,10 +1857,16 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     }
 }
 
+struct MicSendState {
+    opted_in: bool,
+    negotiated: bool,
+}
+
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
     cursor_target: Option<CursorTarget>,
+    mic: Mutex<MicSendState>,
     /// Retained across connection migrations within this session.
     pub extension_stats: Arc<ExtensionStats>,
     session_id: AtomicU64,
@@ -1829,7 +1876,8 @@ pub struct CoreClientSession {
     client_os: OsKind,
     conn: Arc<RwLock<Connection>>,
     conn_gen: Arc<AtomicU64>,
-    conn_broken: Arc<AtomicBool>,
+    /// Highest generation whose reader observed terminal failure.
+    failed_conn_gen: Arc<AtomicU64>,
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
@@ -1912,6 +1960,57 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         cursor_target: Option<CursorTarget>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            cursor_target,
+            false,
+        )
+        .await
+    }
+
+    /// Explicitly opt in to microphone uplink for this primary session.
+    /// A peer without the capability still connects with microphone sending disabled.
+    pub async fn attach_with_mic(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_with_extensions(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+        mic_opt_in: bool,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        let mic_opt_in = mic_opt_in && !requested.secondary_display;
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -1921,7 +2020,11 @@ impl CoreClientSession {
             None,
             requested,
             unlock_password,
-            cursor_target.as_ref().is_some_and(CursorTarget::available),
+            ExtensionCapabilities {
+                supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_mic_passthrough: mic_opt_in,
+                ..Default::default()
+            },
         )
         .await?;
 
@@ -1933,10 +2036,18 @@ impl CoreClientSession {
         let supports_input_seq = server_hello.capabilities.supports_input_seq;
         let supports_clipboard = server_hello.capabilities.supports_clipboard;
         let init_session_id = server_hello.session_id;
+        let mic = Mutex::new(MicSendState {
+            opted_in: mic_opt_in,
+            negotiated: server_hello
+                .capabilities
+                .extensions
+                .supports_mic_passthrough,
+        });
 
         let sess = Self {
             server_hello,
             cursor_target,
+            mic,
             extension_stats: Arc::new(ExtensionStats::default()),
             session_id: AtomicU64::new(init_session_id),
             auth_key,
@@ -1944,8 +2055,8 @@ impl CoreClientSession {
             client_name,
             client_os,
             conn: Arc::new(RwLock::new(conn.clone())),
-            conn_gen: Arc::new(AtomicU64::new(0)),
-            conn_broken: Arc::new(AtomicBool::new(false)),
+            conn_gen: Arc::new(AtomicU64::new(1)),
+            failed_conn_gen: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
@@ -1969,7 +2080,7 @@ impl CoreClientSession {
             .capabilities
             .extensions
             .supports_cursor_sync;
-        sess.spawn_connection_readers(conn, ctrl_recv, cursor_sync);
+        sess.spawn_connection_readers(conn, ctrl_recv, cursor_sync, 1);
 
         Ok((
             sess,
@@ -1992,8 +2103,9 @@ impl CoreClientSession {
         resume_session_id: Option<u64>,
         requested: StreamSpec,
         unlock_password: Option<String>,
-        supports_cursor_sync: bool,
+        mut extensions: ExtensionCapabilities,
     ) -> Result<(ServerHello, SendStream, RecvStream, SendStream), String> {
+        extensions.supports_mic_passthrough &= !requested.secondary_display;
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         let hmac_tag = compute_tunnel_hmac(auth_key, &client_ep_bytes, host_ep.as_bytes(), now);
@@ -2005,10 +2117,7 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
         let _ = ctrl_send.set_priority(8);
         let hello = ClientHello {
-            extensions: ExtensionCapabilities {
-                supports_cursor_sync,
-                ..Default::default()
-            },
+            extensions,
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: client_name.to_string(),
             client_os,
@@ -2044,6 +2153,10 @@ impl CoreClientSession {
         server_hello.capabilities.extensions = hello
             .extensions
             .intersection(server_hello.capabilities.extensions);
+        server_hello
+            .capabilities
+            .extensions
+            .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
 
         let input_send = conn
             .open_uni()
@@ -2059,14 +2172,14 @@ impl CoreClientSession {
         conn: Connection,
         mut ctrl_recv: RecvStream,
         cursor_sync: bool,
+        my_gen: u64,
     ) {
         let cursor_route = self
             .cursor_target
             .as_ref()
             .and_then(|t| t.bind(cursor_sync));
-        let my_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let gen_arc_ctrl = Arc::clone(&self.conn_gen);
-        let broken_ctrl = Arc::clone(&self.conn_broken);
+        let broken_ctrl = Arc::clone(&self.failed_conn_gen);
         let started_at_ctrl = self.started_at;
         let last_ctrl_rx = Arc::clone(&self.last_control_rx_ms);
         let ctrl_tx = self.control_tx.clone();
@@ -2108,13 +2221,13 @@ impl CoreClientSession {
                 }
             }
             if gen_arc_ctrl.load(Ordering::Acquire) == my_gen {
-                broken_ctrl.store(true, Ordering::Release);
+                broken_ctrl.fetch_max(my_gen, Ordering::Release);
             }
         });
 
         let conn_dg = conn.clone();
         let gen_arc_dg = Arc::clone(&self.conn_gen);
-        let broken_dg = Arc::clone(&self.conn_broken);
+        let broken_dg = Arc::clone(&self.failed_conn_gen);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
         let v_tx = self.video_tx.clone();
@@ -2160,7 +2273,7 @@ impl CoreClientSession {
                     dg_res = conn_dg.read_datagram() => {
                         let Ok(raw) = dg_res else {
                             if gen_arc_dg.load(Ordering::Acquire) == my_gen {
-                                broken_dg.store(true, Ordering::Release);
+                                broken_dg.fetch_max(my_gen, Ordering::Release);
                             }
                             break;
                         };
@@ -2221,7 +2334,7 @@ impl CoreClientSession {
 
         let conn_uni = conn;
         let gen_arc_uni = Arc::clone(&self.conn_gen);
-        let broken_uni = Arc::clone(&self.conn_broken);
+        let broken_uni = Arc::clone(&self.failed_conn_gen);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
         let v_tx_uni = self.video_tx.clone();
@@ -2340,7 +2453,7 @@ impl CoreClientSession {
                 });
             }
             if gen_arc_uni.load(Ordering::Acquire) == my_gen {
-                broken_uni.store(true, Ordering::Release);
+                broken_uni.fetch_max(my_gen, Ordering::Release);
             }
         });
 
@@ -2359,7 +2472,12 @@ impl CoreClientSession {
     }
 
     pub fn is_connection_broken(&self) -> bool {
-        self.conn_broken.load(Ordering::Acquire) || self.current_connection().close_reason().is_some()
+        let conn = self.conn.read().unwrap_or_else(|e| e.into_inner());
+        self.current_generation_failed() || conn.close_reason().is_some()
+    }
+
+    fn current_generation_failed(&self) -> bool {
+        self.failed_conn_gen.load(Ordering::Acquire) == self.conn_gen.load(Ordering::Acquire)
     }
 
     pub fn ms_since_last_control(&self) -> u64 {
@@ -2383,7 +2501,9 @@ impl CoreClientSession {
         updated_spec: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<ServerHello, String> {
-        let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
+        let mic_opt_in = self.mic.lock().unwrap_or_else(|e| e.into_inner()).opted_in
+            && new_conn.remote_id() == self.current_connection().remote_id();
+        let (mut new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
             Self::handshake_on_conn(
                 &new_conn,
                 self.client_ep_bytes,
@@ -2393,9 +2513,14 @@ impl CoreClientSession {
                 Some(self.current_session_id()),
                 updated_spec,
                 unlock_password,
-                self.cursor_target
-                    .as_ref()
-                    .is_some_and(CursorTarget::available),
+                ExtensionCapabilities {
+                    supports_cursor_sync: self
+                        .cursor_target
+                        .as_ref()
+                        .is_some_and(CursorTarget::available),
+                    supports_mic_passthrough: mic_opt_in,
+                    ..Default::default()
+                },
             )
             .await?;
 
@@ -2426,23 +2551,32 @@ impl CoreClientSession {
             }
         }
 
-        let old_conn = {
+        let mut ctrl_guard = self.ctrl_send.lock().await;
+        let (old_conn, new_gen) = {
+            // Pair the new transport with its negotiated gate before a sender can use it.
+            let mut mic = self.mic.lock().unwrap_or_else(|e| e.into_inner());
+            mic.opted_in &=
+                mic_opt_in && new_hello.resumed && !new_hello.negotiated.secondary_display;
+            new_hello.capabilities.extensions.supports_mic_passthrough &= mic.opted_in;
+            mic.negotiated = new_hello.capabilities.extensions.supports_mic_passthrough;
             let mut g = self.conn.write().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *g, new_conn.clone())
+            let generation = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            (std::mem::replace(&mut *g, new_conn.clone()), generation)
         };
-        *self.ctrl_send.lock().await = new_ctrl_send;
+        *ctrl_guard = new_ctrl_send;
         *input_guard = new_input_send;
-        drop(input_guard);
 
         let now_ms = self.started_at.elapsed().as_millis() as u64;
         self.last_control_rx_ms.store(now_ms, Ordering::Relaxed);
         self.last_video_rx_ms.store(now_ms, Ordering::Relaxed);
-        self.conn_broken.store(false, Ordering::Release);
         self.spawn_connection_readers(
             new_conn,
             new_ctrl_recv,
             new_hello.capabilities.extensions.supports_cursor_sync,
+            new_gen,
         );
+        drop(ctrl_guard);
+        drop(input_guard);
 
         tokio::spawn(async move {
             old_conn.close(0u32.into(), b"client_hot_switched");
@@ -2466,6 +2600,30 @@ impl CoreClientSession {
 
     pub fn current_connection(&self) -> Connection {
         self.conn.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Queue an unreliable microphone packet on the current negotiated connection.
+    /// Callers may drop packets when switching paths or when the transport rejects a datagram.
+    pub fn send_mic(&self, packet: &MicPacket) -> Result<(), String> {
+        let mic = self
+            .mic
+            .try_lock()
+            .map_err(|_| "Microphone route is changing")?;
+        if !mic.negotiated || self.current_generation_failed() {
+            return Err("Microphone uplink is inactive".into());
+        }
+        self.conn
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_datagram(packet.encode()?)
+            .map_err(|e| format!("send microphone datagram: {e}"))
+    }
+
+    /// Stop local microphone sending and withdraw the offer from future handshakes.
+    pub fn stop_mic(&self) {
+        let mut mic = self.mic.lock().unwrap_or_else(|e| e.into_inner());
+        mic.opted_in = false;
+        mic.negotiated = false;
     }
 
     pub fn unacked_input_count(&self) -> usize {
@@ -2644,6 +2802,7 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        self.stop_mic();
         if let Some(target) = &self.cursor_target {
             target.clear();
         }
@@ -2831,6 +2990,182 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    struct MicTestBackend {
+        media: MockBackend,
+        allow_mic: AtomicBool,
+        routes: mpsc::Sender<mpsc::Receiver<MicPacket>>,
+    }
+
+    impl CoreMediaBackend for MicTestBackend {
+        fn host_name(&self) -> String {
+            self.media.host_name()
+        }
+
+        fn host_os(&self) -> OsKind {
+            self.media.host_os()
+        }
+
+        fn capabilities(&self) -> HostCapabilities {
+            let mut caps = self.media.capabilities();
+            caps.extensions.supports_mic_passthrough = true;
+            caps
+        }
+
+        fn open_mic_sink(&self) -> Option<mpsc::Sender<MicPacket>> {
+            if !self.allow_mic.load(Ordering::Acquire) {
+                return None;
+            }
+            let (tx, rx) = mpsc::channel(1);
+            self.routes.try_send(rx).ok()?;
+            Some(tx)
+        }
+
+        fn start_session(
+            &self,
+            spec: StreamSpec,
+            sink: CoreFrameSink,
+        ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+            self.media.start_session(spec, sink)
+        }
+
+        fn handle_input(&self, event: CoreInputEvent) {
+            self.media.handle_input(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn mic_host_drops_overflow_and_isolates_migration() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+            let client = bind_local_endpoint(None).await;
+            let (route_tx, mut routes) = mpsc::channel(4);
+            let backend = Arc::new(MicTestBackend {
+                media: MockBackend::default(),
+                allow_mic: AtomicBool::new(false),
+                routes: route_tx,
+            });
+            let auth_key = [32; 32];
+            let server = CoreHostServer::new(
+                Arc::clone(&backend),
+                CoreHostConfig {
+                    auth_key,
+                    allowed_clients: None,
+                },
+            );
+            let accept = host.clone();
+            let server_accept = Arc::clone(&server);
+            let accept_task = tokio::spawn(async move {
+                while let Some(incoming) = accept.accept().await {
+                    let conn = incoming.await.unwrap();
+                    tokio::spawn(
+                        Arc::clone(&server_accept).handle_connection(conn, *accept.id().as_bytes()),
+                    );
+                }
+            });
+            let attach = || async {
+                CoreClientSession::attach_with_mic(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    *client.id().as_bytes(),
+                    auth_key,
+                    "mic-test".into(),
+                    OsKind::Windows,
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap()
+            };
+            let packet = MicPacket {
+                seq: 1,
+                capture_ts_us: 20_000,
+                flags: 0,
+                opus_payload: Bytes::from_static(&[0x98, 0xaa]),
+            };
+            let (without_sink, _streams) = attach().await;
+            assert!(
+                !without_sink
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_mic_passthrough
+            );
+            assert!(without_sink.send_mic(&packet).is_err());
+            assert!(routes.try_recv().is_err());
+            without_sink.close(false).await;
+            backend.allow_mic.store(true, Ordering::Release);
+
+            let (session, _streams) = attach().await;
+            let mut old_route = routes.recv().await.unwrap();
+            let old_conn = session.current_connection();
+            let old_gen = session.conn_gen.load(Ordering::Acquire);
+            // This recognizable but truncated datagram must not reach an opted-in backend.
+            old_conn
+                .send_datagram(Bytes::from_static(&[0xfd, 0x05]))
+                .unwrap();
+            session.send_mic(&packet).unwrap();
+            while old_route.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            session
+                .send_mic(&MicPacket {
+                    seq: 2,
+                    ..packet.clone()
+                })
+                .unwrap();
+            // Unknown media is counted by the same task. Seeing the marker while
+            // the receive queue remains full proves the mic packet did not block it.
+            let marker = Bytes::from_static(&[0xfd, 0xfa, 0]);
+            while server.extension_stats.unknown_datagrams() == 0 {
+                old_conn.send_datagram(marker.clone()).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(old_route.recv().await, Some(packet.clone()));
+            assert!(old_route.try_recv().is_err());
+
+            let resumed = session
+                .hot_switch_connection(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap();
+            assert!(resumed.resumed && resumed.capabilities.extensions.supports_mic_passthrough);
+            let mut new_route = routes.recv().await.unwrap();
+            // An old reader can observe failure before cutover and publish its
+            // notification after the new generation is already active.
+            session
+                .failed_conn_gen
+                .fetch_max(old_gen, Ordering::Release);
+            assert!(!session.is_connection_broken());
+            let _ = old_conn.send_datagram(packet.encode().unwrap());
+            let after_switch = MicPacket {
+                seq: 3,
+                ..packet.clone()
+            };
+            session.send_mic(&after_switch).unwrap();
+            assert_eq!(new_route.recv().await, Some(after_switch));
+            assert_eq!(old_route.recv().await, None);
+
+            session.stop_mic();
+            let resumed = session
+                .hot_switch_connection(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap();
+            assert!(resumed.resumed && !resumed.capabilities.extensions.supports_mic_passthrough);
+            assert!(session.send_mic(&packet).is_err());
+            assert!(routes.try_recv().is_err());
+            assert_eq!(new_route.recv().await, None);
+            session.close(false).await;
+            client.close().await;
+            host.close().await;
+            accept_task.abort();
+        })
+        .await
+        .expect("microphone host loopback timed out");
     }
 
     #[tokio::test]
