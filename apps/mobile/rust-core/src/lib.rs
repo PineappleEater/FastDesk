@@ -126,7 +126,6 @@ mod tests {
         // Cross-check independently against raw PBKDF2-HMAC-SHA256 + BLAKE3
         let mut expected_master = [0u8; 64];
         pbkdf2_hmac::<Sha256>(pass.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut expected_master);
-        assert_eq!(keys.master_key_for_test(), &expected_master);
 
         let expected_ns = blake3::derive_key(CTX_NAMESPACE, &expected_master);
         let expected_meta = blake3::derive_key(CTX_META, &expected_master);
@@ -199,6 +198,7 @@ mod tests {
     #[test]
     fn test_qr_uri_roundtrip_and_validation() {
         let payload = QrPairingPayload {
+            kdf_v: None,
             v: 1,
             passphrase: "maple-ridge-topaz-glade-88".into(),
             rendezvous_url: "https://rv.fastdesk.example".into(),
@@ -862,6 +862,41 @@ mod tests {
     }
 
     #[test]
+    fn v2_invitation_survives_the_native_abi_without_changing_v1() {
+        fn take(ptr: *mut std::ffi::c_char) -> Value {
+            let value = serde_json::from_slice(unsafe { CStr::from_ptr(ptr) }.to_bytes()).unwrap();
+            ffi::fastdesk_mobile_free_string(ptr);
+            value
+        }
+        let pass = CString::new("synthetic-手机-🔑").unwrap();
+        let payload =
+            CString::new(json!({"v":2,"passphrase":pass.to_str().unwrap()}).to_string()).unwrap();
+        let built = take(ffi::fastdesk_mobile_build_qr_uri(payload.as_ptr()));
+        let uri = CString::new(built["uri"].as_str().unwrap()).unwrap();
+        let parsed = take(ffi::fastdesk_mobile_parse_qr_uri(uri.as_ptr()));
+        assert_eq!(parsed["v"], 2);
+        assert_eq!(parse_qr_uri(uri.to_str().unwrap()).unwrap().kdf_v, Some(2));
+        let v1 = take(ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr()));
+        let derive = |v| {
+            take(ffi::fastdesk_mobile_derive_workspace_json_with_kdf(
+                pass.as_ptr(),
+                v,
+            ))
+        };
+        let v2 = derive(2);
+        assert_eq!(v1["namespace_id"], derive(1)["namespace_id"]);
+        assert_eq!(
+            v2["namespace_id"],
+            crate::crypto::derive_workspace_keys_v2(pass.to_str().unwrap())
+                .unwrap()
+                .namespace_id()
+        );
+        assert_ne!(v1["namespace_id"], v2["namespace_id"]);
+        assert_eq!(derive(258)["ok"], false);
+        assert_eq!(derive(0)["ok"], false);
+    }
+
+    #[test]
     fn test_c_abi_ffi_smoke() {
         let pass = CString::new("c-abi-passphrase").unwrap();
         let ws_ptr = ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr());
@@ -1309,6 +1344,15 @@ mod tests {
 
     #[test]
     fn test_core_client_e2e_loopback_streaming_controls_and_fallback() {
+        check_core_workspace_loopback(1);
+    }
+
+    #[test]
+    fn core_client_loopback_uses_v2_workspace_authentication() {
+        check_core_workspace_loopback(2);
+    }
+
+    fn check_core_workspace_loopback(kdf_version: u8) {
         let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::core_client::{
             connect_core, core_force_idr, core_get_displays, core_push_clipboard_text,
@@ -1339,7 +1383,11 @@ mod tests {
             let clipboard_host_received = Arc::clone(&clipboard_received);
             let clipboard_host_ack_ready = Arc::clone(&clipboard_ack_ready);
             const CLIPBOARD_TEXT: &str = "Clipboard \u{4f60}\u{597d} \u{1f680}\nsecond line";
-            let keys = crate::crypto::derive_workspace_keys(pass).unwrap();
+            let keys = match kdf_version {
+                1 => crate::crypto::derive_workspace_keys(pass),
+                2 => crate::crypto::derive_workspace_keys_v2(pass),
+                _ => unreachable!(),
+            }.unwrap();
 
             // Mock native FastDesk Core host on loopback iroh endpoint
             let host_ep = Endpoint::builder(presets::Minimal)
@@ -1614,6 +1662,7 @@ mod tests {
 
             // 1. Connect cleanly with valid passphrase
             let req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: host_id.to_string(),
                 direct_addrs: host_addrs.clone(),
@@ -1789,6 +1838,7 @@ mod tests {
                 })
                 .collect();
             let legacy_req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: legacy_ep.id().to_string(),
                 direct_addrs: legacy_addrs,

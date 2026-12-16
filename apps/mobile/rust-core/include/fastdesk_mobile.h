@@ -29,6 +29,7 @@ void fastdesk_mobile_free_bytes(FdByteBuffer buf);
 /* Derives workspace keys via PBKDF2-HMAC-SHA256 + BLAKE3.
  * Returns JSON: {"ok":true,"namespace_id":"<64-hex>","meta_key_hex":"...","auth_key_hex":"..."} */
 char *fastdesk_mobile_derive_workspace_json(const char *passphrase);
+char *fastdesk_mobile_derive_workspace_json_with_kdf(const char *passphrase, int32_t kdf_version);
 
 /* Generates a high-entropy readable workspace passphrase. */
 char *fastdesk_mobile_generate_passphrase(void);
@@ -49,11 +50,21 @@ char *fastdesk_mobile_encrypt_announcement(
     const char *passphrase,
     const char *announcement_json
 );
+char *fastdesk_mobile_encrypt_announcement_with_kdf(
+    const char *passphrase,
+    const char *announcement_json,
+    int32_t kdf_version
+);
 
 /* Decrypts base64 ciphertext into DeviceAnnouncement JSON. */
 char *fastdesk_mobile_decrypt_announcement(
     const char *passphrase,
     const char *ciphertext_b64
+);
+char *fastdesk_mobile_decrypt_announcement_with_kdf(
+    const char *passphrase,
+    const char *ciphertext_b64,
+    int32_t kdf_version
 );
 
 /* =========================================================================
@@ -67,12 +78,27 @@ char *fastdesk_mobile_rendezvous_announce(
     const char *announcement_json,
     uint64_t ttl_secs
 );
+char *fastdesk_mobile_rendezvous_announce_with_kdf(
+    const char *rendezvous_url,
+    const char *invite_code,
+    const char *passphrase,
+    const char *announcement_json,
+    uint64_t ttl_secs,
+    int32_t kdf_version
+);
 
 char *fastdesk_mobile_rendezvous_peers(
     const char *rendezvous_url,
     const char *invite_code,
     const char *passphrase,
     const char *self_device_id
+);
+char *fastdesk_mobile_rendezvous_peers_with_kdf(
+    const char *rendezvous_url,
+    const char *invite_code,
+    const char *passphrase,
+    const char *self_device_id,
+    int32_t kdf_version
 );
 
 /* =========================================================================
@@ -84,6 +110,11 @@ char *fastdesk_mobile_rendezvous_peers(
 char *fastdesk_mobile_connect_peer(
     const char *passphrase,
     const char *peer_json
+);
+char *fastdesk_mobile_connect_peer_with_kdf(
+    const char *passphrase,
+    const char *peer_json,
+    int32_t kdf_version
 );
 
 /* Returns live TunnelStatus JSON (link_mode, rtt_ms, tx_bytes, rx_bytes, ports). */
@@ -430,6 +461,12 @@ char *fastdesk_mobile_discover_lan_peers(
     const char *passphrase,
     const char *self_device_id,
     uint64_t timeout_ms
+);
+char *fastdesk_mobile_discover_lan_peers_with_kdf(
+    const char *passphrase,
+    const char *self_device_id,
+    uint64_t timeout_ms,
+    int32_t kdf_version
 );
 
 /* Broadcasts a 102-byte Wake-on-LAN UDP magic packet.

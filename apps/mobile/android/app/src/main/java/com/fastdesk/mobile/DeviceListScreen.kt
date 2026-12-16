@@ -74,7 +74,7 @@ fun DeviceListScreen(
     val latestKnownPeers by rememberUpdatedState(knownPeers)
 
     val discoveryKey = Triple(namespaceId, config.rendezvousUrl, config.inviteCode)
-    val discoveryScope = remember(discoveryKey, config.passphrase) { DiscoveryRefreshState() }
+    val discoveryScope = remember(discoveryKey, config.passphrase, config.kdfVersion) { DiscoveryRefreshState() }
     var peers by remember(discoveryScope) {
         mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
     }
@@ -117,16 +117,17 @@ fun DeviceListScreen(
                 val (lanResp, rvResp) = coroutineScope {
                     val lanDeferred = async(Dispatchers.IO) {
                         runCatching {
-                            discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
+                            discoverLanWithMulticastLock(context, config, selfDeviceId, 1600L)
                         }.getOrNull()
                     }
                     val rvDeferred = async(Dispatchers.IO) {
                         runCatching {
-                            val raw = NativeCore.rendezvousPeers(
+                            val raw = NativeCore.rendezvousPeersWithKdf(
                                 config.rendezvousUrl,
                                 config.inviteCode,
                                 config.passphrase,
-                                selfDeviceId
+                                selfDeviceId,
+                                config.kdfVersion
                             )
                             NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
                         }.getOrNull()
@@ -429,7 +430,7 @@ fun DeviceListScreen(
                                 ConnectPeerEnvelopeDto.from(peer, config)
                             )
                             val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeer(config.passphrase, envJson)
+                                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                             }
                             val res = runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
@@ -466,7 +467,7 @@ fun DeviceListScreen(
                                 ConnectPeerEnvelopeDto.from(peer, config)
                             )
                             val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeer(config.passphrase, envJson)
+                                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                             }
                             val res = runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
@@ -551,7 +552,7 @@ fun DeviceListScreen(
                                             ConnectPeerEnvelopeDto.serializer(),
                                             ConnectPeerEnvelopeDto.from(helper, activeConfig)
                                         )
-                                        val connRaw = NativeCore.connectPeer(activeConfig.passphrase, envJson)
+                                        val connRaw = NativeCore.connectPeerWithKdf(activeConfig.passphrase, envJson, activeConfig.kdfVersion)
                                         val tun = runCatching {
                                             NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                         }.getOrNull()?.takeIf { it.ok } ?: return@withContext false
@@ -627,7 +628,7 @@ fun DeviceListScreen(
                                 )
                                 val bmp = withContext(Dispatchers.IO) {
                                     val tun = reused ?: run {
-                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                                        val connRaw = NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                                         runCatching {
                                             NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                         }.getOrNull()?.takeIf { it.ok }
@@ -703,7 +704,7 @@ fun DeviceListScreen(
                     )
                     val res = withContext(Dispatchers.IO) {
                         val tun = reused ?: run {
-                            val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                            val connRaw = NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                             runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                             }.getOrNull()?.takeIf { it.ok }
@@ -790,7 +791,7 @@ private val PeerDevice.discoveryId: String
 
 private fun discoverLanWithMulticastLock(
     context: Context,
-    passphrase: String,
+    config: WorkspaceConfig,
     selfDeviceId: String,
     timeoutMs: Long
 ): PeersResp? {
@@ -802,7 +803,7 @@ private fun discoverLanWithMulticastLock(
         }
     }.getOrNull()
     return try {
-        val raw = NativeCore.discoverLanPeers(passphrase, selfDeviceId, timeoutMs)
+        val raw = NativeCore.discoverLanPeersWithKdf(config.passphrase, selfDeviceId, timeoutMs, config.kdfVersion)
         runCatching {
             NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
         }.getOrNull()
@@ -997,7 +998,7 @@ private suspend fun ensureUtilityTunnel(
         ConnectPeerEnvelopeDto.from(peer, config)
     )
     val raw = withContext(Dispatchers.IO) {
-        NativeCore.connectPeer(config.passphrase, envJson)
+        NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
     }
     return runCatching {
         NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)

@@ -29,7 +29,12 @@ The five reserved flags are `supports_cursor_sync`, `supports_multipath_attach`,
 
 After the handshake, readers skip unknown control tags and media datagram kinds. `extension_stats` counts them separately per client session and across authenticated connections on the host. Invalid frame lengths and malformed known control messages still fail the control stream. Desktop and mobile run the same [v1 handshake fixtures](../crates/core-proto/tests/fixtures/core_v1_handshake.json).
 
-### Key Derivation & Domain Separation (`crates/p2p/src/crypto.rs`)
+### Key Derivation & Domain Separation (`crates/workspace-kdf`)
+
+The desktop and the independent mobile workspace use the same local KDF crate.
+Phase A keeps version 1 as the default for stored and newly created workspaces.
+The version is selected **before** discovery using local configuration or a
+pairing invitation. It never changes during a transport handshake.
 
 1. Each workspace starts from a locally generated 125-bit Base32 random key (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).
 2. `PBKDF2-HMAC-SHA256` (`100,000` iterations, salt `fastdesk-zk-workspace-v1`) stretches the key into a 64-byte master secret.
@@ -37,6 +42,13 @@ After the handshake, readers skip unknown control tags and media datagram kinds.
    - `namespace_id = hex(blake3::derive_key("fastdesk/v1/namespace", master))` — 64-char blinded discovery bucket ID.
    - `meta_key = blake3::derive_key("fastdesk/v1/meta", master)` — `ChaCha20Poly1305` AEAD key (`[12B nonce || ciphertext+tag]`) encrypting device announcements (`hostname`, OS, `endpoint_id`, `direct_addrs`, ports).
    - `auth_key = blake3::derive_key("fastdesk/v1/tunnel-auth", master)` — `HMAC-SHA256` authentication key.
+
+Explicit version 2 invitations use `v=2` and `kdf_v=2`. The receiver rejects
+contradictory or unknown versions. Version 2 uses Argon2id v0x13 with 32 MiB,
+three passes, one lane, salt `fastdesk-zk-workspace-v2`, a 64-byte master, and
+the corresponding `fastdesk/v2/` domains. The two namespaces remain separate.
+The desktop checks local Windows service support before saving a v2 workspace.
+See [Track 1 validation](TRACK1_VALIDATION.md) for rollout and device checks.
 
 ### Concurrent Route Discovery & Tunnel Framing (`crates/p2p/src/tunnel.rs`)
 
@@ -67,6 +79,7 @@ The windowless background `fastdesk-sidecar` daemon exposes a local HTTP/1.1 Axu
 ## 5. Workspace Crate Map
 
 - `crates/proto` — Shared data types, stream presets, telemetry, and workspace schema
+- `crates/workspace-kdf` — Shared v1 and v2 workspace key derivation, cache and compatibility fixtures
 - `crates/p2p` — Key derivation, encrypted LAN beacon, blinded rendezvous client, `iroh` QUIC tunnel
 - `crates/transport` — Peer discovery, link classification, and deduplication
 - `crates/input-map` — 2×2 cross-OS shortcut matrix (`Cmd ↔ Ctrl`, terminal `Ctrl` passthrough, local `Cmd+Q/H/Tab` guards)

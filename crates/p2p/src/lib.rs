@@ -1,4 +1,4 @@
-use crate::crypto::{derive_workspace_keys, WorkspaceKeys};
+use crate::crypto::{workspace_keys, WorkspaceKeys};
 use crate::lan::LanBeacon;
 use crate::punch::PunchContext;
 use crate::rendezvous::{announce_self_via, fetch_workspace_peers_via};
@@ -297,7 +297,7 @@ impl P2pRuntime {
         if changed {
             let cfg = self.cfg.lock().await.clone();
             if cfg.enable_lan_mdns && cfg.host_mode_enabled && !cfg.passphrase.trim().is_empty() {
-                if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
+                if let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await {
                     let mut beacon_guard = self.lan_beacon.lock().await;
                     if beacon_guard.is_some() {
                         // Drop old beacon first so mDNS goodbye precedes updated TXT record
@@ -416,6 +416,15 @@ impl P2pRuntime {
     }
 
     pub async fn apply_config(&self, cfg: WorkspaceConfig) -> Result<(), String> {
+        // Reject unknown versions before replacing a live workspace or its auth slots.
+        if !matches!(cfg.kdf_version, 1 | 2) {
+            return Err("unsupported workspace KDF version".into());
+        }
+        let credentials = if cfg.passphrase.trim().is_empty() {
+            None
+        } else {
+            Some(workspace_keys(&cfg.passphrase, cfg.kdf_version).await?)
+        };
         *self.cfg.lock().await = cfg.clone();
         self.close_all_tunnels().await;
 
@@ -426,8 +435,10 @@ impl P2pRuntime {
         // can authenticate against revoked credentials/allowlist during the reload window.
         // When Windows FastDeskService owns the canonical host identity, desktop UI stays client-only.
         let delegated_to_service = self.host_endpoint_id_override.is_some();
-        if !delegated_to_service && cfg.host_mode_enabled && !cfg.passphrase.trim().is_empty() {
-            let keys = derive_workspace_keys(&cfg.passphrase)?;
+        if let Some(keys) = credentials
+            .as_ref()
+            .filter(|_| !delegated_to_service && cfg.host_mode_enabled)
+        {
             let allowed_ids: Option<HashSet<String>> = if cfg.strict_peer_allowlist {
                 Some(cfg.trusted_endpoint_ids.iter().cloned().collect())
             } else {
@@ -457,8 +468,8 @@ impl P2pRuntime {
         let mut beacon_guard = self.lan_beacon.lock().await;
         *beacon_guard = None;
         *self.last_announced_media.lock().await = (media_ready, media_port);
-        if cfg.enable_lan_mdns && !cfg.passphrase.trim().is_empty() {
-            if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
+        if cfg.enable_lan_mdns {
+            if let Some(keys) = credentials {
                 let self_ann = if !delegated_to_service && cfg.host_mode_enabled {
                     Some(self.build_announcement(&cfg, media_ready, media_engine, media_port))
                 } else {
@@ -485,7 +496,7 @@ impl P2pRuntime {
             && !cfg.passphrase.trim().is_empty()
         {
             *beacon_guard = None;
-            if let Ok(keys) = derive_workspace_keys(&cfg.passphrase) {
+            if let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await {
                 let self_ann = if !delegated_to_service && cfg.host_mode_enabled {
                     Some(self.build_announcement(&cfg, media_ready, media_engine, media_port))
                 } else {
@@ -514,8 +525,11 @@ impl P2pRuntime {
     }
 
     pub async fn workspace_keys(&self) -> Option<WorkspaceKeys> {
-        let cfg = self.cfg.lock().await;
-        derive_workspace_keys(&cfg.passphrase).ok()
+        let (passphrase, version) = {
+            let cfg = self.cfg.lock().await;
+            (cfg.passphrase.clone(), cfg.kdf_version)
+        };
+        workspace_keys(&passphrase, version).await.ok()
     }
 
     /// Keep host-mode standby relay acceptors synchronized with all enabled relays so incoming
@@ -647,7 +661,7 @@ impl P2pRuntime {
 
     pub async fn discover_workspace_peers(&self) -> Vec<PeerDevice> {
         let cfg = self.cfg.lock().await.clone();
-        let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+        let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await else {
             return Vec::new();
         };
 
@@ -1277,7 +1291,7 @@ impl P2pRuntime {
         }
 
         let cfg = self.cfg.lock().await.clone();
-        let keys = derive_workspace_keys(&cfg.passphrase)?;
+        let keys = workspace_keys(&cfg.passphrase, cfg.kdf_version).await?;
         let (direct_addrs, hint_relay, candidate_relays) = self.peer_dial_hints_full(&ep_clean).await;
         if let Some(ref exp_relay) = explicit_relay {
             return TunnelBridge::prewarm_connect(
@@ -1368,7 +1382,7 @@ impl P2pRuntime {
         }
 
         let cfg = self.cfg.lock().await.clone();
-        let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+        let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await else {
             return None;
         };
         let (direct_addrs, relay_url) = self.peer_dial_hints(&ep_clean).await;
@@ -1648,7 +1662,7 @@ impl P2pRuntime {
         if !cfg.host_mode_enabled {
             return Ok(());
         }
-        let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+        let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await else {
             return Ok(());
         };
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;

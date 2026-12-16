@@ -15,8 +15,8 @@ use fastdesk_moonlight_client::{
     resume_or_launch_desktop_session_with_https, HostServerInfo,
 };
 use fastdesk_p2p::crypto::{
-    assess_passphrase_strength, decrypt_meta, derive_workspace_keys, encrypt_meta,
-    generate_hex_secret, generate_random_passphrase, PassphraseStrength, QrPairingPayload,
+    assess_passphrase_strength, decrypt_meta, encrypt_meta, generate_hex_secret,
+    generate_random_passphrase, workspace_keys, PassphraseStrength, QrPairingPayload,
     RelayConfigPayload,
 };
 use fastdesk_p2p::rendezvous::verify_invite_and_quota_via;
@@ -1215,7 +1215,6 @@ async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String>
 #[cfg(target_os = "macos")]
 async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &WorkspaceConfig) {
     use fastdesk_core_proto::session::{CoreHostConfig, CoreHostServer};
-    use fastdesk_p2p::crypto::derive_workspace_keys;
     use fastdesk_p2p::tunnel::CoreConnDispatcher;
 
     if !cfg.host_mode_enabled || cfg.passphrase.trim().is_empty() {
@@ -1228,7 +1227,7 @@ async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &Workspace
         return;
     }
 
-    let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
+    let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await else {
         rt.set_core_dispatcher(None);
         return;
     };
@@ -1510,13 +1509,42 @@ async fn resolve_peer_endpoint(
     Ok((local_ip, eff_sport, eff_mport, link_mode, Some(bridge)))
 }
 
-fn derive_unlock_vault_key(cfg: &WorkspaceConfig) -> Result<[u8; 32], String> {
+async fn derive_unlock_vault_key(
+    cfg: &WorkspaceConfig,
+) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
     let seed = if !cfg.passphrase.trim().is_empty() {
         cfg.passphrase.trim().to_string()
     } else {
         format!("fastdesk-local-unlock:{}", cfg.device_name)
     };
-    derive_workspace_keys(&seed).map(|k| k.meta_key)
+    workspace_keys(&seed, cfg.kdf_version)
+        .await
+        .map(|k| zeroize::Zeroizing::new(k.meta_key))
+}
+
+// Rewrap only on explicit version changes for the same credential. Never
+// transfer unlock passwords to an unrelated workspace supplied by a QR.
+async fn prepare_unlock_vault(
+    current: &WorkspaceConfig,
+    next: &WorkspaceConfig,
+) -> Result<HashMap<String, String>, String> {
+    if current.kdf_version == next.kdf_version
+        || current.passphrase.trim() != next.passphrase.trim()
+        || current.peer_unlock_secrets.is_empty()
+    {
+        return Ok(current.peer_unlock_secrets.clone());
+    }
+    let old_key = derive_unlock_vault_key(current).await?;
+    let new_key = derive_unlock_vault_key(next).await?;
+    let mut updated = HashMap::new();
+    for (id, ciphertext) in &current.peer_unlock_secrets {
+        let password = zeroize::Zeroizing::new(
+            decrypt_meta::<String>(&old_key, ciphertext)
+                .map_err(|_| "无法读取已保存的解锁密码，已保留原工作区")?,
+        );
+        updated.insert(id.clone(), encrypt_meta(&new_key, &*password)?);
+    }
+    Ok(updated)
 }
 
 fn redact_workspace_config(mut cfg: WorkspaceConfig) -> WorkspaceConfig {
@@ -1529,11 +1557,11 @@ fn redact_workspace_config(mut cfg: WorkspaceConfig) -> WorkspaceConfig {
     cfg
 }
 
-fn resolve_peer_unlock_password(
+async fn resolve_peer_unlock_password(
     cfg: &WorkspaceConfig,
     candidates: &[&str],
 ) -> Option<String> {
-    let key = derive_unlock_vault_key(cfg).ok()?;
+    let key = derive_unlock_vault_key(cfg).await.ok()?;
     for raw in candidates {
         let norm = raw.trim().to_ascii_lowercase();
         if norm.is_empty() {
@@ -1560,6 +1588,9 @@ async fn save_workspace_config(
     state: State<'_, AppState>,
     mut config: WorkspaceConfig,
 ) -> Result<WorkspaceConfig, String> {
+    if !matches!(config.kdf_version, 1 | 2) {
+        return Err("请更新应用后再加入此工作区".into());
+    }
     // Validate custom relay_url & relay_servers syntax BEFORE persisting or tearing down the live P2P runtime!
     let relay_trim = config.relay_url.trim();
     if !relay_trim.is_empty() {
@@ -1654,8 +1685,26 @@ async fn save_workspace_config(
     config.surface_color = normalize_surface_color(&config.surface_color);
     config.language = normalize_language(&config.language);
     config.ui_zoom = normalize_ui_zoom(config.ui_zoom);
+    let current = state
+        .workspace_cfg
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    // Old Windows services also read workspace.json on startup. Do not write
+    // a v2 credential that a legacy service could republish in a v1 room.
+    #[cfg(target_os = "windows")]
+    if config.kdf_version == 2 && !sidecar_client::supports_workspace_v2().await {
+        return Err("请先更新并启动本机 FastDesk 后台服务，再加入此工作区".into());
+    }
+    config.peer_unlock_secrets = prepare_unlock_vault(&current, &config).await?;
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        if cfg_guard.kdf_version != current.kdf_version
+            || cfg_guard.passphrase != current.passphrase
+            || cfg_guard.peer_unlock_secrets != current.peer_unlock_secrets
+        {
+            return Err("工作区或解锁密码已变更，请重新保存".into());
+        }
         let prev_relay = cfg_guard.relay_url.trim().to_string();
         let next_relay = config.relay_url.trim().to_string();
         if prev_relay != next_relay {
@@ -1670,8 +1719,6 @@ async fn save_workspace_config(
                 }
             }
         }
-        // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
-        config.peer_unlock_secrets = cfg_guard.peer_unlock_secrets.clone();
         persist_workspace_config(&config)?;
         *cfg_guard = config.clone();
     }
@@ -1728,7 +1775,11 @@ async fn save_workspace_config(
     }
     #[cfg(target_os = "windows")]
     if let Some(ref ctrl_tok) = ctrl_tok_opt {
-        let _ = sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await;
+        if !sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await
+            && (config.kdf_version == 2 || current.kdf_version == 2)
+        {
+            return Err("已保存工作区，但本机后台服务同步失败，请重启服务后再试".into());
+        }
     }
 
     Ok(redact_workspace_config(config))
@@ -1744,21 +1795,23 @@ async fn save_peer_unlock_secret(
     if norm.is_empty() {
         return Err("无效的设备标识".into());
     }
-    // Offload PBKDF2-HMAC-SHA256 (100k iters) + encryption to blocking pool so the main UI
-    // thread NEVER stalls and workspace_cfg mutex is never held across KDF work.
+    // Never hold the config lock while the blocking KDF worker is running.
+    let cfg_snap = state
+        .workspace_cfg
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let encrypted_opt = if password.is_empty() {
         None
     } else {
-        let cfg_snap = state.workspace_cfg.lock().map_err(|e| e.to_string())?.clone();
-        let ct = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let vault_key = derive_unlock_vault_key(&cfg_snap)?;
-            encrypt_meta(&vault_key, &password)
-        })
-        .await
-        .map_err(|e| format!("加密任务失败: {e}"))??;
-        Some(ct)
+        let vault_key = derive_unlock_vault_key(&cfg_snap).await?;
+        Some(encrypt_meta(&vault_key, &password)?)
     };
     let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+    if cfg_guard.kdf_version != cfg_snap.kdf_version || cfg_guard.passphrase != cfg_snap.passphrase
+    {
+        return Err("工作区已切换，请重新保存".into());
+    }
     match encrypted_opt {
         None => {
             cfg_guard.peer_unlock_secrets.remove(&norm);
@@ -1802,7 +1855,10 @@ async fn unlock_remote_desktop(
             candidates.push(raw_target.as_str());
             candidates.push(peer_name.as_str());
             resolve_peer_unlock_password(&cfg_snap, &candidates)
-                .ok_or_else(|| "尚未为此 Windows 设备保存免密解锁密码，请在设备页或此处输入密码".to_string())?
+                .await
+                .ok_or_else(|| {
+                    "尚未为此 Windows 设备保存免密解锁密码，请在设备页或此处输入密码".to_string()
+                })?
         }
     };
 
@@ -1869,7 +1925,8 @@ async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> 
         };
 
     let payload = QrPairingPayload {
-        v: 1,
+        v: cfg.kdf_version,
+        kdf_v: (cfg.kdf_version == 2).then_some(2),
         passphrase: cfg.passphrase,
         rendezvous_url: cfg.rendezvous_url,
         relay_url: cfg.relay_url,
@@ -1903,6 +1960,7 @@ async fn import_workspace_qr(
     };
     let parsed = QrPairingPayload::decode_uri_or_json(&extracted)?;
     let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    cfg.kdf_version = parsed.kdf_version()?;
     cfg.passphrase = parsed.passphrase;
     if !parsed.rendezvous_url.trim().is_empty() {
         cfg.rendezvous_url = parsed.rendezvous_url;
@@ -6977,7 +7035,7 @@ async fn open_stream_window(
                             RouteKind::Auto => TunnelDialMode::Auto,
                         };
                         // Pre-resolve saved Windows auto-unlock password in parallel with QUIC dial
-                        // & Core handshake so PBKDF2 adds 0ms once the session attaches!
+                        // and Core handshake, using the same versioned workspace cache.
                         let pre_unlock_task = {
                             let snap = state.workspace_cfg.lock().ok().and_then(|c| {
                                 if c.auto_unlock_on_connect && !c.peer_unlock_secrets.is_empty() {
@@ -6994,9 +7052,9 @@ async fn open_stream_window(
                                 }
                             });
                             snap.map(|(cfg_u, cands)| {
-                                tokio::task::spawn_blocking(move || {
+                                tokio::spawn(async move {
                                     let refs: Vec<&str> = cands.iter().map(|s| s.as_str()).collect();
-                                    resolve_peer_unlock_password(&cfg_u, &refs)
+                                    resolve_peer_unlock_password(&cfg_u, &refs).await
                                 })
                             })
                         };
@@ -8610,16 +8668,21 @@ async fn open_stream_window(
             }
             // Start sidecar clipboard sync asynchronously (guarded by stop_flag)
             let legacy_auto_unlock_pw: Option<String> = if config.host_os == OsKind::Windows {
-                state.workspace_cfg.lock().ok().and_then(|c| {
-                    if c.auto_unlock_on_connect {
-                        resolve_peer_unlock_password(
-                            &c,
-                            &[raw_target.as_str(), config.host_name.as_str()],
-                        )
-                    } else {
-                        None
-                    }
-                })
+                let cfg = state
+                    .workspace_cfg
+                    .lock()
+                    .ok()
+                    .filter(|c| c.auto_unlock_on_connect)
+                    .map(|c| c.clone());
+                if let Some(cfg) = cfg {
+                    resolve_peer_unlock_password(
+                        &cfg,
+                        &[raw_target.as_str(), config.host_name.as_str()],
+                    )
+                    .await
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -11840,6 +11903,32 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn version_change_rewraps_existing_unlock_secrets_or_aborts() {
+        let mut old = super::WorkspaceConfig {
+            passphrase: "synthetic-vault".into(),
+            ..Default::default()
+        };
+        let old_key = super::derive_unlock_vault_key(&old).await.unwrap();
+        old.peer_unlock_secrets.insert(
+            "peer".into(),
+            super::encrypt_meta(&old_key, &"synthetic-value").unwrap(),
+        );
+        let mut next = old.clone();
+        next.kdf_version = 2;
+        next.peer_unlock_secrets = super::prepare_unlock_vault(&old, &next).await.unwrap();
+        assert_ne!(old.peer_unlock_secrets, next.peer_unlock_secrets);
+        assert_eq!(
+            super::resolve_peer_unlock_password(&next, &["peer"])
+                .await
+                .as_deref(),
+            Some("synthetic-value")
+        );
+        old.peer_unlock_secrets
+            .insert("bad".into(), "invalid".into());
+        assert!(super::prepare_unlock_vault(&old, &next).await.is_err());
+    }
+
     use super::*;
 
     #[test]

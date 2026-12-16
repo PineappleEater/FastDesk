@@ -3,7 +3,6 @@ use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hmac::{Hmac, Mac};
-use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -11,8 +10,7 @@ use subtle::ConstantTimeEq;
 use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const KDF_SALT: &[u8] = b"fastdesk-zk-workspace-v1";
-pub const KDF_ITERATIONS: u32 = 100_000;
+pub use fastdesk_workspace_kdf::{KDF_ITERATIONS, KDF_SALT};
 pub const CTX_NAMESPACE: &str = "fastdesk/v1/namespace";
 pub const CTX_META: &str = "fastdesk/v1/meta";
 pub const CTX_TUNNEL_AUTH: &str = "fastdesk/v1/tunnel-auth";
@@ -30,8 +28,6 @@ type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct WorkspaceKeys {
-    master: [u8; 64],
-    #[zeroize(skip)]
     namespace_id: String,
     namespace_bytes: [u8; 32],
     meta_key: [u8; 32],
@@ -48,25 +44,28 @@ impl std::fmt::Debug for WorkspaceKeys {
 
 impl WorkspaceKeys {
     pub fn from_passphrase(passphrase: &str) -> Result<Self, String> {
-        let trimmed = passphrase.trim();
-        if trimmed.is_empty() {
-            return Err("workspace passphrase cannot be empty".into());
+        fastdesk_workspace_kdf::derive_workspace_keys(passphrase).map(Self::from_keys)
+    }
+
+    fn from_keys(keys: fastdesk_workspace_kdf::WorkspaceKeys) -> Self {
+        Self {
+            namespace_id: keys.namespace_id.clone(),
+            namespace_bytes: keys.namespace_bytes,
+            meta_key: keys.meta_key,
+            auth_key: keys.auth_key,
         }
-        let mut master = [0u8; 64];
-        pbkdf2_hmac::<Sha256>(trimmed.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut master);
+    }
 
-        let namespace_bytes = blake3::derive_key(CTX_NAMESPACE, &master);
-        let namespace_id = hex::encode(namespace_bytes);
-        let meta_key = blake3::derive_key(CTX_META, &master);
-        let auth_key = blake3::derive_key(CTX_TUNNEL_AUTH, &master);
+    pub async fn cached(passphrase: &str, version: u8) -> Result<Self, String> {
+        fastdesk_workspace_kdf::workspace_keys(passphrase, version)
+            .await
+            .map(Self::from_keys)
+    }
 
-        Ok(Self {
-            master,
-            namespace_id,
-            namespace_bytes,
-            meta_key,
-            auth_key,
-        })
+    /// Synchronous native ABI. Kotlin/Swift dispatch these calls to a background queue.
+    pub(crate) fn from_native(passphrase: &str, version: i32) -> Result<Self, String> {
+        let version = u8::try_from(version).map_err(|_| "invalid workspace version")?;
+        crate::shared_runtime().block_on(Self::cached(passphrase, version))
     }
 
     pub fn namespace_id(&self) -> &str {
@@ -83,10 +82,6 @@ impl WorkspaceKeys {
 
     pub fn auth_key(&self) -> &[u8; 32] {
         &self.auth_key
-    }
-
-    pub fn master_key_for_test(&self) -> &[u8; 64] {
-        &self.master
     }
 
     pub fn encrypt_announcement(&self, ann: &DeviceAnnouncement) -> Result<String, String> {
@@ -163,6 +158,10 @@ pub fn derive_workspace_keys(passphrase: &str) -> Result<WorkspaceKeys, String> 
     WorkspaceKeys::from_passphrase(passphrase)
 }
 
+pub fn derive_workspace_keys_v2(passphrase: &str) -> Result<WorkspaceKeys, String> {
+    fastdesk_workspace_kdf::derive_workspace_keys_v2(passphrase).map(WorkspaceKeys::from_keys)
+}
+
 fn encrypt_raw_with_nonce(
     meta_key: &[u8; 32],
     plaintext: &[u8],
@@ -214,6 +213,8 @@ pub fn decrypt_announcement_json(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct QrPairingPayload {
     pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_v: Option<u8>,
     pub passphrase: String,
     #[serde(default)]
     pub rendezvous_url: String,
@@ -249,11 +250,14 @@ pub struct RelayConfigPayload {
 
 pub fn build_qr_uri(payload: &QrPairingPayload) -> Result<String, String> {
     let trimmed_pass = payload.passphrase.trim();
-    if trimmed_pass.is_empty() {
+    if trimmed_pass.is_empty() || trimmed_pass.contains('\0') {
         return Err("passphrase cannot be empty".into());
     }
+    let v = if payload.v == 0 { 1 } else { payload.v };
+    fastdesk_workspace_kdf::pairing_version(v, payload.kdf_v)?;
     let normalized = QrPairingPayload {
-        v: if payload.v == 0 { 1 } else { payload.v },
+        v,
+        kdf_v: (v == 2).then_some(2),
         passphrase: trimmed_pass.to_string(),
         rendezvous_url: payload.rendezvous_url.trim().to_string(),
         relay_url: payload.relay_url.trim().to_string(),
@@ -291,10 +295,8 @@ pub fn parse_qr_uri(uri: &str) -> Result<QrPairingPayload, String> {
         .map_err(|e| format!("decode base64url data: {e}"))?;
     let payload: QrPairingPayload =
         serde_json::from_slice(&raw).map_err(|e| format!("parse QR JSON: {e}"))?;
-    if payload.v != 1 {
-        return Err(format!("unsupported QR schema version: {}", payload.v));
-    }
-    if payload.passphrase.trim().is_empty() {
+    fastdesk_workspace_kdf::pairing_version(payload.v, payload.kdf_v)?;
+    if payload.passphrase.trim().is_empty() || payload.passphrase.contains('\0') {
         return Err("QR payload missing passphrase".into());
     }
     Ok(payload)
@@ -415,4 +417,30 @@ pub fn generate_passphrase() -> String {
         .map(|chunk| chunk.iter().collect::<String>())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+#[cfg(test)]
+#[path = "../../../../crates/workspace-kdf/tests/fixtures/conformance.rs"]
+mod conformance;
+
+#[test]
+fn workspace_versions_match_shared_vectors() {
+    conformance::check(
+        |pass, version| {
+            let keys = if version == 1 {
+                derive_workspace_keys(pass)?
+            } else {
+                derive_workspace_keys_v2(pass)?
+            };
+            Ok((
+                keys.namespace_id().into(),
+                *keys.meta_key(),
+                *keys.auth_key(),
+            ))
+        },
+        |uri| {
+            let p = parse_qr_uri(uri)?;
+            fastdesk_workspace_kdf::pairing_version(p.v, p.kdf_v)
+        },
+    );
 }

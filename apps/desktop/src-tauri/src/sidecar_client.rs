@@ -92,6 +92,13 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     }
 }
 
+pub async fn supports_workspace_v2() -> bool {
+    fetch_sidecar_health("127.0.0.1", 27995)
+        .await
+        .and_then(|v| v["supports_workspace_kdf_v2"].as_bool())
+        .unwrap_or(false)
+}
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub async fn sync_local_p2p_config(
     token: &str,
@@ -104,7 +111,11 @@ pub async fn sync_local_p2p_config(
         return false;
     };
     let url = sidecar_url("127.0.0.1", 27995, "/v1/p2p-config");
-    let body = json!({
+    let supports_v2 = supports_workspace_v2().await;
+    if cfg.kdf_version != 1 && (!supports_v2 || cfg.kdf_version != 2) {
+        return false;
+    }
+    let mut body = json!({
         "workspace_passphrase": cfg.passphrase,
         "relay_url": cfg.relay_url,
         "rendezvous_url": cfg.rendezvous_url,
@@ -116,6 +127,9 @@ pub async fn sync_local_p2p_config(
         "relay_selection_mode": cfg.relay_selection_mode,
         "selected_relay_url": cfg.selected_relay_url,
     });
+    if supports_v2 {
+        body["kdf_version"] = json!(cfg.kdf_version);
+    }
     match client
         .post(&url)
         .header("X-FastDesk-Token", token.trim())

@@ -12,6 +12,7 @@ name = "fastdesk_mobile_core"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
+fastdesk-workspace-kdf = { path = "../../../crates/workspace-kdf" }
 aes = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
@@ -47,3 +48,9 @@ jni = "0.21"
 
 [dev-dependencies]
 axum = "0.8"
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.test.package.argon2]
+opt-level = 2

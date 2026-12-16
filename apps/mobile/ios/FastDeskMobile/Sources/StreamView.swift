@@ -2578,6 +2578,7 @@ struct StreamView: View {
         let savedUnlockPw = !automatic && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
         let coreReq = CoreStreamStartRequestModel(
+            kdf_version: config.kdfVersion,
             passphrase: config.passphrase,
             peer_endpoint_id: peer.endpoint_id,
             direct_addrs: peer.direct_addrs,

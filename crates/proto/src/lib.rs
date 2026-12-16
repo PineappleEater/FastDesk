@@ -260,6 +260,9 @@ pub struct RelayServerStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceConfig {
+    /// Local selection made before discovery. Existing and new workspaces stay on v1 in Phase A.
+    #[serde(default = "default_kdf_version")]
+    pub kdf_version: u8,
     pub passphrase: String,
     pub rendezvous_url: String,
     pub relay_url: String,
@@ -343,9 +346,14 @@ pub struct WorkspaceConfig {
     pub peer_relay_prefs: HashMap<String, String>,
 }
 
+pub fn default_kdf_version() -> u8 {
+    1
+}
+
 impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
+            kdf_version: default_kdf_version(),
             passphrase: String::new(),
             rendezvous_url: String::new(),
             relay_url: String::new(),
@@ -1200,4 +1208,14 @@ mod tests {
         .unwrap();
         assert!(ann.relay_urls.is_empty());
     }
+}
+
+#[test]
+fn phase_a_workspaces_keep_v1_unless_explicitly_versioned() {
+    assert_eq!(WorkspaceConfig::default().kdf_version, 1);
+    let old: WorkspaceConfig = serde_json::from_str(r#"{"passphrase":"synthetic"}"#).unwrap();
+    assert_eq!(old.kdf_version, 1);
+    let v2: WorkspaceConfig = serde_json::from_str(r#"{"kdf_version":2}"#).unwrap();
+    assert_eq!(v2.kdf_version, 2);
+    assert_eq!(serde_json::to_value(v2).unwrap()["kdf_version"], 2);
 }

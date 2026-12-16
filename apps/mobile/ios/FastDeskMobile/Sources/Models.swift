@@ -139,6 +139,7 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 }
 
 struct WorkspaceConfig: Codable, Equatable {
+    var kdfVersion: Int = 1
     var passphrase: String
     var rendezvousURL: String
     var relayURL: String
@@ -406,6 +407,7 @@ struct StreamStartRequestModel: Codable {
 }
 
 struct CoreStreamStartRequestModel: Codable {
+    var kdf_version: Int = 1
     var passphrase: String
     var peer_endpoint_id: String
     var direct_addrs: [String]

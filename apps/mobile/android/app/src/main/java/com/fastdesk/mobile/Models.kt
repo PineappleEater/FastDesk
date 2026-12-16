@@ -44,6 +44,7 @@ enum class DisplayModeOption(val wireValue: String, val title: String, val subti
 
 @Serializable
 data class WorkspaceConfig(
+    val kdfVersion: Int = 1,
     val passphrase: String = "",
     val rendezvousUrl: String = "",
     val relayUrl: String = "",
@@ -523,6 +524,7 @@ data class StreamStartRequestDto(
 
 @Serializable
 data class CoreStreamStartRequestDto(
+    val kdf_version: Int = 1,
     val passphrase: String,
     val peer_endpoint_id: String,
     val direct_addrs: List<String> = emptyList(),

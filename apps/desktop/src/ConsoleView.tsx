@@ -1779,6 +1779,9 @@ export default function ConsoleView({
         ...saved,
         device_name: "device_name" in patch ? saved.device_name : cur.device_name,
         passphrase: "passphrase" in patch ? saved.passphrase : cur.passphrase,
+        kdf_version: "passphrase" in patch || "kdf_version" in patch
+          ? saved.kdf_version
+          : cur.kdf_version,
         relay_url: "relay_url" in patch ? saved.relay_url : cur.relay_url,
         rendezvous_url:
           "rendezvous_url" in patch ? saved.rendezvous_url : cur.rendezvous_url,
@@ -6580,7 +6583,7 @@ export default function ConsoleView({
                                   const gen = await invoke<string>(
                                     "generate_workspace_passphrase"
                                   );
-                                  setWsConfig((c) => ({ ...c, passphrase: gen }));
+                                  setWsConfig((c) => ({ ...c, passphrase: gen, kdf_version: 1 }));
                                   setShowPassphrase(true);
                                 }}
                               >

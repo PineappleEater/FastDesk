@@ -12,7 +12,7 @@
 //!   iOS `AVSampleBufferDisplayLayer` (HVCC/AVCC) and Android `MediaCodec` (Annex-B) render
 //!   frames seamlessly with zero decoder changes.
 
-use crate::crypto::{compute_tunnel_hmac, derive_workspace_keys, WorkspaceKeys};
+use crate::crypto::{compute_tunnel_hmac, WorkspaceKeys};
 use crate::shared_runtime;
 use crate::stream_engine::{
     self, StreamStartRequest,
@@ -2058,6 +2058,8 @@ fn fire_idr_throttled(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreStreamStartRequest {
+    #[serde(default = "default_kdf_version")]
+    pub kdf_version: u8,
     pub passphrase: String,
     pub peer_endpoint_id: String,
     #[serde(default)]
@@ -2109,6 +2111,10 @@ pub struct CoreStreamStartRequest {
     /// Optional Moonlight/Apollo fallback config used automatically when the peer rejects `fastdesk-core/1`.
     #[serde(default)]
     pub fallback_moonlight: Option<StreamStartRequest>,
+}
+
+fn default_kdf_version() -> u8 {
+    1
 }
 
 impl CoreStreamStartRequest {
@@ -2345,12 +2351,12 @@ async fn establish_core_session(
     req: &CoreStreamStartRequest,
     my_gen: u64,
 ) -> Result<CoreConnectResult, CoreConnectError> {
-    let keys: WorkspaceKeys = derive_workspace_keys(&req.passphrase).map_err(|e| {
-        CoreConnectError {
+    let keys: WorkspaceKeys = WorkspaceKeys::cached(&req.passphrase, req.kdf_version)
+        .await
+        .map_err(|e| CoreConnectError {
             message: e,
             fallback_recommended: false,
-        }
-    })?;
+        })?;
     let explicit_relay = req
         .relay_url
         .as_deref()
@@ -3193,7 +3199,7 @@ mod clipboard_tests {
         Arc<tokio::sync::Notify>,
         tokio::task::JoinHandle<()>,
     ) {
-        let keys = derive_workspace_keys("clipboard-close-test-pass").unwrap();
+        let keys = crate::crypto::derive_workspace_keys("clipboard-close-test-pass").unwrap();
         let auth_key = *keys.auth_key();
         let host_ep = Endpoint::builder(presets::Minimal)
             .alpns(vec![CORE_ALPN.to_vec()])

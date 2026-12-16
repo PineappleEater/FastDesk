@@ -74,6 +74,7 @@ struct WorkspaceOnboardingView: View {
 
                     HStack {
                         Button {
+                            config.kdfVersion = 1
                             config.passphrase = RustCoreBridge.generatePassphrase()
                             errorMessage = nil
                             importMessage = nil
@@ -164,17 +165,20 @@ struct WorkspaceOnboardingView: View {
             .sheet(isPresented: $showQRGenerator) {
                 QRGeneratorSheet(config: config)
             }
-            .task(id: config.passphrase) {
-                let pass = config.passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !pass.isEmpty else {
+            .task(id: config) {
+                let pass = config.passphrase
+                let version = config.kdfVersion
+                guard !pass.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     derivedNamespacePreview = "未派生"
                     return
                 }
                 try? await Task.sleep(nanoseconds: 160_000_000)
                 guard !Task.isCancelled else { return }
-                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
-                   ns.count >= 16
-                {
+                let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass, kdfVersion: version)
+                guard !Task.isCancelled,
+                      config.kdfVersion == version,
+                      config.passphrase.utf8.elementsEqual(pass.utf8) else { return }
+                if let ns, ns.count >= 16 {
                     derivedNamespacePreview = "\(ns.prefix(8))…\(ns.suffix(6))"
                 } else {
                     derivedNamespacePreview = "未派生"
@@ -203,6 +207,7 @@ struct WorkspaceOnboardingView: View {
                 guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     return "配对链接缺少工作区密语，请让桌面端重新生成。"
                 }
+                config.kdfVersion = parsed.v
                 config.passphrase = parsed.passphrase
                 if !parsed.rendezvous_url.isEmpty {
                     config.rendezvousURL = parsed.rendezvous_url
@@ -230,14 +235,17 @@ struct WorkspaceOnboardingView: View {
     private func joinNow() {
         guard !isJoining else { return }
         isJoining = true
+        let version = config.kdfVersion
         let pass = config.passphrase
         Task { @MainActor in
             defer { isJoining = false }
             do {
-                let ns = try await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass)
+                let ns = try await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass, kdfVersion: version)
+                guard config.kdfVersion == version, config.passphrase.utf8.elementsEqual(pass.utf8) else { return }
                 errorMessage = nil
                 onJoinWorkspace(ns)
             } catch {
+                guard config.kdfVersion == version, config.passphrase.utf8.elementsEqual(pass.utf8) else { return }
                 errorMessage = error.localizedDescription
             }
         }
