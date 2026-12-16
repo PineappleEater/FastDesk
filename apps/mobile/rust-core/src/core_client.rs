@@ -50,6 +50,9 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 mod cursor_session_tests;
 
 #[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/gamepad_session.rs"]
+mod gamepad_session_tests;
+#[cfg(test)]
 #[path = "../../../../crates/core-proto/tests/fixtures/mic_session.rs"]
 mod mic_session_tests;
 
@@ -1639,6 +1642,8 @@ impl Drop for MicUplinkCloseGuard {
 }
 
 pub struct CoreClientSession {
+    gamepad: Mutex<Option<crate::gamepad::GamepadClient>>,
+    gamepad_feedback: Option<crate::gamepad::Feedback>,
     pub server_hello: ServerHello,
     cursor_target: Option<CursorTarget>,
     mic_negotiated: Arc<Mutex<bool>>,
@@ -1699,6 +1704,7 @@ impl CoreClientSession {
             unlock_password,
             cursor_target,
             false,
+            false,
         )
         .await
     }
@@ -1723,8 +1729,41 @@ impl CoreClientSession {
             unlock_password,
             None,
             true,
+            false,
         )
         .await
+    }
+
+    /// Gamepad is explicitly scoped to one primary transport. Hot migration
+    /// retires the handle. A new attachment requires another mutual handshake.
+    pub async fn attach_with_gamepad(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            false,
+            true,
+        )
+        .await
+    }
+
+    pub fn take_gamepad(&self) -> Option<crate::gamepad::GamepadClient> {
+        self.gamepad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1738,6 +1777,7 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         cursor_target: Option<CursorTarget>,
         mic_opt_in: bool,
+        gamepad_opt_in: bool,
     ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -1756,6 +1796,7 @@ impl CoreClientSession {
         let hello = ClientHello {
             extensions: ExtensionCapabilities {
                 supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_gamepad: gamepad_opt_in && !requested.secondary_display,
                 supports_mic_passthrough: mic_opt_in && !requested.secondary_display,
                 ..Default::default()
             },
@@ -1796,6 +1837,12 @@ impl CoreClientSession {
             .capabilities
             .extensions
             .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_gamepad &=
+            !server_hello.negotiated.secondary_display;
+        let (gamepad, gamepad_feedback) = crate::gamepad::GamepadClient::negotiated(
+            conn.clone(),
+            server_hello.capabilities.extensions.supports_gamepad,
+        );
         let mic_negotiated = Arc::new(Mutex::new(
             server_hello
                 .capabilities
@@ -1825,10 +1872,13 @@ impl CoreClientSession {
         let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
         let acks_bg = Arc::clone(&clipboard_acks);
         let acks_close_guard = ClipboardAcksCloseGuard(Arc::clone(&clipboard_acks));
+        let pad_feedback = gamepad_feedback.clone();
+        let pad_guard = pad_feedback.as_ref().map(|p| p.guard());
         let mic_close_guard = MicUplinkCloseGuard(Arc::clone(&mic_negotiated));
         tasks.push(tokio::spawn(async move {
             let _close_guard = acks_close_guard;
             let _mic_close_guard = mic_close_guard;
+            let _pad_guard = pad_guard;
             while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 if let ControlMessage::ClipboardAck { sha256 } = msg {
                     acks_bg
@@ -1850,6 +1900,12 @@ impl CoreClientSession {
         let idr_dg = Arc::clone(&last_idr_req);
         tasks.push(tokio::spawn(async move {
             while let Ok(raw) = conn_dg.read_datagram().await {
+                if raw.starts_with(&[crate::gamepad::MAGIC, crate::gamepad::RUMBLE]) {
+                    if let Some(p) = &pad_feedback {
+                        p.route(&raw);
+                        continue;
+                    }
+                }
                 match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                     Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                         let need_idr_reason: Option<&'static str> = {
@@ -1971,6 +2027,8 @@ impl CoreClientSession {
                 server_hello,
                 cursor_target,
                 mic_negotiated,
+                gamepad: Mutex::new(gamepad),
+                gamepad_feedback,
                 extension_stats,
                 conn,
                 ctrl_send: ctrl_send_arc,
@@ -2064,6 +2122,9 @@ impl CoreClientSession {
 
     pub async fn close(&self, lock_host: bool) {
         self.stop_mic();
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
         if let Some(target) = &self.cursor_target {
             target.clear();
         }

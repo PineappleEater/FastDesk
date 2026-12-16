@@ -15,6 +15,8 @@ pub mod control;
 pub mod cursor;
 mod cursor_host;
 pub mod cursor_stream;
+pub mod gamepad;
+mod gamepad_host;
 pub mod held_input;
 pub mod input_queue;
 pub mod mic;
