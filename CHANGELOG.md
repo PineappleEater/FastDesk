@@ -2,6 +2,30 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [0.3.14] - 2026-12-16
+
+### Added
+- **Mainland China Default Public Relay & Adaptive Multi-Path Relay Dialing (`crates/proto`, `crates/p2p`, `crates/sidecar`, `apps/desktop`, `apps/mobile`)**:
+  - Switched the built-in public blind relay and rendezvous defaults from the retired Hong Kong host to the Mainland China Aliyun Shenzhen 200 Mbps server (`http://39.108.69.118:3340` / `:3341`, pure IP to avoid SNI blocking while keeping end-to-end QUIC TLS 1.3 + AEAD encryption), with automatic migration off retired HK defaults on iOS and Android (#36).
+  - Added adaptive relay transport racing across the physical NIC, default route, and system HTTP `CONNECT` proxy (`crates/p2p/src/relay_proxy.rs`), preventing corporate/campus proxy or VPN TUN paths from stalling relay sessions (#34).
+- **Direct-Path Weak-Network ABR, NACK Burst FEC & Reproducible Benchmark (`crates/core-proto`, `apps/desktop`)**:
+  - Added deterministic, fixed-seed weak-network benchmark profiles covering clean direct, burst-loss direct, congested direct, and congested relay links (`crates/core-proto/src/wire/weak_network.rs`, `docs/WEAK_NETWORK_TESTING.md`) (#26, #31, #37).
+  - Added shallow-queue direct RTT bloat backoff, bounded post-backoff recovery probes, NACK-driven temporary burst FEC (`group=3` for 8 ticks, automatically suppressed on congestion/relay), missing-RTT baseline protection, and decoupled `SetBitrate` / `SetFec` control dispatch (#31, #37).
+- **Mobile Core Clipboard, Route-Change Watch, Video Stall Recovery & Telemetry (`apps/mobile`)**:
+  - Added acknowledged Core text clipboard sync on mobile with ACK TTL, close wakeup, and legacy Sidecar fallback (#18).
+  - Added Android `ConnectivityManager.DefaultRouteCallback` → JNI → `iroh::Endpoint::network_change()` propagation to active Core and tunnel sessions (#28), serialized Android stream lifecycle with focus-change key release (#17), and opt-in Android release signing verification with DER certificate pinning (#22).
+  - Added Core quiet-video health probing (`QUIET=5s / GRACE=3s / RETRY=30s`) with in-session IDR recovery and NAL picture-unit filtering (#30), separated QUIC path RTT from monotonic Ping-Pong RTT with 6s expiry (#27), handled hostless `fastdesk://` links (#21), and hardened narrow-layout / large-text mobile controls (#29).
+- **Release Verification, Loopback Repeatability & KDF Compatibility Tooling (`scripts/`, `docs/`, `crates/p2p`, `apps/mobile`)**:
+  - Added offline Git binary delta reconstruction/fallback verification (`scripts/release_delta.py`) (#24), offline Ed25519 manifest signing & asset verification (`scripts/release_manifest.py`) (#25), 10-round macOS/Windows high-FPS loopback repeatability checks (`.github/workflows/core-loopback.yml`) (#32), and pinned cross-platform workspace KDF v1 vectors (`workspace_kdf_v1`) with upgrade/rollback assessment (#33).
+
+### Fixed
+- **Cross-Border Relay Bufferbloat & Latency (`crates/p2p`, `crates/core-proto`, `crates/relay-server`, `apps/desktop`)**:
+  - Bounded QUIC relay receive/send windows (`1/2/1 MiB`, `512 KiB` relay-only) with `initial_rtt(60ms)`, enforced QUIC stream priority (`input 10 > ctrl 8 > video 4 > clipboard 2`), added `150ms` P-frame write timeout + stale GOP drop, drove relay ABR with real monotonic Ping-Pong RTT, overdue in-flight Ping age, `6 Mbps` conservative Auto Relay startup, `1.5 Mbps` relay floor, and `observed_rx_kbps` idle hold, and scaled relay per-client burst headroom (`max_burst_bytes`), reducing simulated relay congestion P95 from `884.9 ms` to `39.3 ms` (#35, #37).
+- **Windows Intel MF D3D11 Encoding, macOS Display Probing & Desktop Capsule UX (`crates/host-win`, `crates/host-mac`, `apps/desktop`)**:
+  - Enabled same-adapter D3D11 surface submission for Intel Media Foundation encoders with same-codec system-memory fallback, preserved warmup keyframes, and hardened bitrate reconfiguration (#20).
+  - Decoupled macOS virtual display lifecycle probing from physical privacy and hardened teardown/capability reporting (#19).
+  - Kept the fullscreen monitor picker visible, applied confirmed selections immediately, and fixed stuck fullscreen capsule hover and select focus traps (#16).
+
 ## [0.3.13] - 2026-12-14
 
 ### Added
