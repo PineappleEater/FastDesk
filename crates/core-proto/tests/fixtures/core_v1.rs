@@ -27,17 +27,14 @@ fn with_extensions(mut hello: Value, offer: &Value) -> Value {
 }
 
 fn assert_server_wire(server: &ServerHello, mut expected: Value) {
-    let actual = to_value(server).unwrap();
-    // The desktop v1 copy serializes two additional capability fields.
-    for field in ["supports_input_seq", "supports_clipboard"] {
-        if actual["capabilities"].get(field).is_none() {
-            expected["capabilities"]
-                .as_object_mut()
-                .unwrap()
-                .remove(field);
-        }
+    // The mobile v1 copy omits the desktop's input sequencing flag.
+    if !SERIALIZES_INPUT_SEQ_CAPABILITY {
+        expected["capabilities"]
+            .as_object_mut()
+            .unwrap()
+            .remove("supports_input_seq");
     }
-    assert_eq!(actual, expected);
+    assert_eq!(to_value(server).unwrap(), expected);
 }
 
 #[test]
@@ -52,6 +49,17 @@ fn legacy_v1_handshake_preserves_wire_format() {
     assert_eq!(server.capabilities.extensions, NO_EXTENSIONS);
     assert_eq!(to_value(&client).unwrap(), *client_wire);
     assert_server_wire(&server, server_wire.clone());
+}
+
+#[test]
+fn legacy_enabled_capabilities_preserve_wire_format() {
+    let mut server_wire = vectors()["legacy_server_hello"].clone();
+    server_wire["capabilities"]["supports_clipboard"] = Value::Bool(true);
+    server_wire["capabilities"]["supports_input_seq"] = Value::Bool(true);
+    let server: ServerHello = from_value(server_wire.clone()).unwrap();
+
+    assert!(server.capabilities.supports_clipboard);
+    assert_server_wire(&server, server_wire);
 }
 
 #[test]

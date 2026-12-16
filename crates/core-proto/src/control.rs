@@ -11,6 +11,9 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 mod compatibility_tests {
     use super::*;
     use crate::wire::{parse_media_datagram_with_stats, ParsedMediaDatagram};
+
+    const SERIALIZES_INPUT_SEQ_CAPABILITY: bool = true;
+
     include!("../tests/fixtures/core_v1.rs");
 }
 

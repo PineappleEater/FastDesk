@@ -45,6 +45,9 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+
+    const SERIALIZES_INPUT_SEQ_CAPABILITY: bool = false;
+
     include!("../../../../crates/core-proto/tests/fixtures/core_v1.rs");
 }
 
