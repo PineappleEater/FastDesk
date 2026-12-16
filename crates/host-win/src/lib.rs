@@ -156,6 +156,10 @@ extern "C" {
     fn fd_host_win_primary_display_size(out_w: *mut i32, out_h: *mut i32);
     fn fd_host_win_capture_stop(handle: *mut c_void);
     fn fd_host_win_probe_codecs() -> u32;
+    fn fd_host_win_test_nvenc_same_gpu_pattern(
+        callback: extern "C" fn(*mut c_void, *const u8, usize, bool),
+        ctx: *mut c_void,
+    ) -> *const c_char;
 
     fn fd_host_win_vdd_is_available() -> i32;
     fn fd_host_win_vdd_recover_if_needed();
@@ -1986,6 +1990,54 @@ fn check_capture_backend(codec_mode: i32, paths: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Encode eight synthetic 1280×720 BGRA frames on one hardware NVIDIA device in
+/// NVENC HEVC mode 3 (10-bit 4:4:4). The first frame has red, green, blue, and
+/// yellow quadrants in raster order, which rotate each frame. Returns Annex B
+/// access units and their keyframe flags for hardware decoder verification.
+#[cfg(target_os = "windows")]
+pub fn test_nvenc_same_gpu_pattern() -> Result<Vec<(Vec<u8>, bool)>, String> {
+    extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, idr: bool) {
+        // The native probe calls back synchronously while both buffers are live.
+        let frames = unsafe { &mut *ctx.cast::<Vec<(Vec<u8>, bool)>>() };
+        let data = unsafe { std::slice::from_raw_parts(data, len) };
+        frames.push((data.to_vec(), idr));
+    }
+
+    let mut frames: Vec<(Vec<u8>, bool)> = Vec::with_capacity(8);
+    let error = unsafe {
+        fd_host_win_test_nvenc_same_gpu_pattern(on_frame, (&mut frames as *mut Vec<_>).cast())
+    };
+    if !error.is_null() {
+        return Err(unsafe { std::ffi::CStr::from_ptr(error) }
+            .to_string_lossy()
+            .into_owned());
+    }
+    if frames.len() != 8 {
+        return Err(format!(
+            "expected 8 synthetic NVENC frames, got {}",
+            frames.len()
+        ));
+    }
+    let (first, is_idr) = &frames[0];
+    // Unlike the normal transport keyframe flag, accept only literal HEVC IDR
+    // NAL types here, not other intra random-access frame types.
+    let has_idr = first
+        .windows(5)
+        .any(|bytes| bytes[..3] == [0, 0, 1] && matches!((bytes[3] >> 1) & 0x3f, 19 | 20));
+    if !*is_idr || !has_idr {
+        return Err("first synthetic NVENC frame has no HEVC IDR NAL unit".into());
+    }
+    if frames[1..].iter().all(|(_, idr)| *idr) {
+        return Err("expected a non-keyframe after the synthetic NVENC IDR".into());
+    }
+    let keyframes = frames.iter().filter(|(_, idr)| *idr).count();
+    println!(
+        "[WIN_NVENC_PATTERN] source=synthetic_nvidia_d3d11 backend=nvenc_same_gpu mode=3 size=1280x720 frames={} keyframes={keyframes}",
+        frames.len()
+    );
+    Ok(frames)
+}
+
 /// Capture live desktop frames through the native Windows DXGI + NVENC/MF encoder pipeline and
 /// return `(annexb_bytes, is_idr)` frames for cross-crate hardware encoder/decoder verification.
 #[cfg(target_os = "windows")]
@@ -2095,6 +2147,16 @@ mod tests {
 
     static FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
     static IDR_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    #[ignore = "requires a hardware NVIDIA device capable of HEVC 10-bit 4:4:4 encoding"]
+    fn synthetic_nvenc_same_gpu_mode3_produces_idr_and_following_frames() {
+        let frames =
+            test_nvenc_same_gpu_pattern().expect("synthetic NVIDIA same-device encoding failed");
+        assert_eq!(frames.len(), 8);
+        assert!(frames[0].1);
+        assert!(frames[1..].iter().any(|(_, idr)| !idr));
+    }
 
     #[test]
     fn windows_cursor_conversion_and_delivery() {

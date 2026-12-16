@@ -5148,6 +5148,93 @@ void fd_host_win_capture_stop(void *handle) {
     delete sess;
 }
 
+// A synthetic same-device source for hardware tests. No desktop duplication,
+// display configuration or audio capture is involved.
+const char *fd_host_win_test_nvenc_same_gpu_pattern(
+    void (*on_frame)(void *, const uint8_t *, size_t, bool), void *ctx) {
+    if (!on_frame || !ctx) return "missing synthetic NVENC output callback";
+    using Microsoft::WRL::ComPtr;
+    constexpr int width = 1280;
+    constexpr int height = 720;
+    constexpr int fps = 60;
+    constexpr int mode = 3;
+    constexpr int frame_count = 8;
+    constexpr int64_t duration = 10000000 / fps;
+    constexpr float colors[4][4] = {
+        {0.90f, 0.10f, 0.10f, 1.0f},
+        {0.10f, 0.85f, 0.10f, 1.0f},
+        {0.10f, 0.10f, 0.90f, 1.0f},
+        {0.85f, 0.85f, 0.10f, 1.0f},
+    };
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (!create_nvidia_d3d11_device(device.GetAddressOf(), context.GetAddressOf()) ||
+        !context || !is_nvidia_d3d11_device(device.Get())) {
+        return "could not create a hardware NVIDIA D3D11 device";
+    }
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> source;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, source.GetAddressOf()))) {
+        return "could not allocate the synthetic BGRA source texture";
+    }
+
+    desc.Width /= 2;
+    desc.Height /= 2;
+    ComPtr<ID3D11Texture2D> tile;
+    ComPtr<ID3D11RenderTargetView> tile_view;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, tile.GetAddressOf())) ||
+        FAILED(device->CreateRenderTargetView(tile.Get(), nullptr, tile_view.GetAddressOf()))) {
+        return "could not allocate the synthetic BGRA color tile";
+    }
+
+    NvencEncoder encoder;
+    if (!encoder.init(device.Get(), context.Get(), width, height, fps, 20000, mode)) {
+        return "NVIDIA NVENC mode 3 initialization failed";
+    }
+    if (!encoder.same_gpu || encoder.nv_dev != device.Get() || encoder.nv_ctx != context.Get()) {
+        return "NVENC did not bind to the synthetic source device";
+    }
+
+    CursorState cursor;
+    std::vector<uint8_t> annexb;
+    for (int frame = 0; frame < frame_count; ++frame) {
+        for (UINT index = 0; index < 4; ++index) {
+            context->ClearRenderTargetView(tile_view.Get(), colors[(index + static_cast<UINT>(frame)) % 4]);
+            context->CopySubresourceRegion(source.Get(), 0, (index % 2) * desc.Width,
+                                           (index / 2) * desc.Height, 0, tile.Get(), 0, nullptr);
+        }
+        if (!encoder.upload_same_gpu_tex(source.Get(), width, height)) {
+            return "NVIDIA same-device texture upload failed";
+        }
+        const int slot = frame % NvencEncoder::kNumSlots;
+        encoder.compose_for_encode_slot(slot, cursor, width, height, false);
+        if (!encoder.submit_slot(slot, frame * duration, duration, frame == 0, now_us())) {
+            return "NVIDIA mode 3 rejected a synthetic frame";
+        }
+        if (!encoder.is_slot_ready(slot, 2000)) {
+            return "NVIDIA mode 3 timed out encoding a synthetic frame";
+        }
+        annexb.clear();
+        bool is_idr = false;
+        uint64_t submit_us = 0;
+        if (!encoder.finish_slot(slot, annexb, is_idr, submit_us) || annexb.empty()) {
+            return "NVIDIA mode 3 returned no synthetic bitstream";
+        }
+        on_frame(ctx, annexb.data(), annexb.size(), is_idr);
+    }
+    return nullptr;
+}
+
 uint32_t fd_host_win_probe_codecs(void) {
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);

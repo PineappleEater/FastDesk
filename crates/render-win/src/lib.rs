@@ -9,6 +9,8 @@ pub mod state;
 mod wasapi_audio;
 #[cfg(target_os = "windows")]
 mod win32_native;
+#[cfg(all(test, target_os = "windows"))]
+mod win_lab_stream;
 
 use fastdesk_core_proto::control::{CoreInputEvent, LocalDecoderCaps};
 pub use fastdesk_render_api::{
@@ -1091,6 +1093,124 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         report_win_444_readiness();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires NVIDIA NVENC mode 3 and a Windows HEVC decoder with Y410 output"]
+    fn verify_win_nvidia_pattern_y410() {
+        use std::time::Instant;
+
+        const WIDTH: u32 = 1280;
+        const HEIGHT: u32 = 720;
+        const FPS: u32 = 60;
+        // The synthetic source is red, green, blue, yellow in raster order on
+        // the IDR, and cycles those four colors on consecutive frames.
+        const EXPECTED_RGB: [[f64; 3]; 4] = [
+            [230.0, 26.0, 26.0],
+            [26.0, 217.0, 26.0],
+            [26.0, 26.0, 230.0],
+            [217.0, 217.0, 26.0],
+        ];
+
+        let _test_lock = WINDOWS_GPU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let frames = fastdesk_host_win::test_nvenc_same_gpu_pattern()
+            .expect("NVIDIA synthetic same-device encoding failed");
+        let mut decoder = mf_d3d11::D3d11MfDecoder::new_offscreen("nvidia", WIDTH, HEIGHT)
+            .expect("NVIDIA offscreen decoder init failed");
+        decoder
+            .configure(0x0800, WIDTH, HEIGHT, FPS, true)
+            .expect("configure NVIDIA offscreen decoder for HEVC 10-bit 4:4:4");
+
+        let width = WIDTH as usize;
+        let height = HEIGHT as usize;
+        let mut rotations = [false; 4];
+        let mut worst_mean_error = 0.0_f64;
+        let mut worst_channel_error = 0.0_f64;
+        let mut check_output = |decoder: &mf_d3d11::D3d11MfDecoder, output: usize| {
+            assert_eq!(decoder.pixel_fmt(), mf_d3d11::MftPixelFmt::Y410);
+            let bgra = decoder.readback_bgra().expect("NVIDIA Y410 BGRA readback");
+            assert_eq!(bgra.len(), width * height * 4);
+
+            let mut observed = [[0.0; 3]; 4];
+            for (region, rgb) in observed.iter_mut().enumerate() {
+                let center_x = width * (1 + 2 * (region % 2)) / 4;
+                let center_y = height * (1 + 2 * (region / 2)) / 4;
+                let mut samples = 0;
+                // Stay inside the color blocks so the metric excludes their edges.
+                for y in (center_y - 48..center_y + 48).step_by(8) {
+                    for x in (center_x - 64..center_x + 64).step_by(8) {
+                        let index = (y * width + x) * 4;
+                        rgb[0] += f64::from(bgra[index + 2]);
+                        rgb[1] += f64::from(bgra[index + 1]);
+                        rgb[2] += f64::from(bgra[index]);
+                        samples += 1;
+                    }
+                }
+                for channel in rgb {
+                    *channel /= f64::from(samples);
+                }
+            }
+
+            // ProcessOutput may lag ProcessInput. Match colors against the
+            // four valid rotations independent of the submission index.
+            let (rotation, mean_error, channel_error) = (0..4)
+                .map(|rotation| {
+                    let mut total = 0.0;
+                    let mut max_channel = 0.0_f64;
+                    for (region, rgb) in observed.iter().enumerate() {
+                        for (actual, expected) in
+                            rgb.iter().zip(EXPECTED_RGB[(region + rotation) % 4])
+                        {
+                            let delta = (actual - expected).abs();
+                            total += delta;
+                            max_channel = max_channel.max(delta);
+                        }
+                    }
+                    (rotation, total / 12.0, max_channel)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("at least one candidate color rotation");
+            println!(
+                "[WIN_NVENC_PATTERN_Y410] output={output} rotation={rotation} rgb={observed:.1?} mean_error={mean_error:.2} max_channel_error={channel_error:.2}"
+            );
+            assert!(
+                mean_error < 24.0 && channel_error < 42.0,
+                "synthetic Y410 color blocks were outside tolerance"
+            );
+            rotations[rotation] = true;
+            worst_mean_error = worst_mean_error.max(mean_error);
+            worst_channel_error = worst_channel_error.max(channel_error);
+        };
+
+        let started = Instant::now();
+        let mut output_updates = 0;
+        for (index, (annexb, _)) in frames.iter().enumerate() {
+            let pts_us = index as u64 * 1_000_000 / u64::from(FPS);
+            if decoder
+                .submit_annexb(annexb, pts_us)
+                .unwrap_or_else(|e| panic!("submit synthetic NVENC frame {index}: {e}"))
+            {
+                output_updates += 1;
+                check_output(&decoder, output_updates);
+            }
+        }
+        if decoder.drain_remaining() {
+            output_updates += 1;
+            check_output(&decoder, output_updates);
+        }
+        let distinct_rotations = rotations.iter().filter(|rotation| **rotation).count();
+        println!(
+            "[WIN_NVENC_PATTERN_Y410] adapter='{}' fmt={:?} full_range={} encoded={} output_updates={output_updates} distinct_rotations={distinct_rotations} worst_mean_error={worst_mean_error:.2} worst_channel_error={worst_channel_error:.2} decode_readback_ms={:.1}",
+            decoder.adapter_name(),
+            decoder.pixel_fmt(),
+            decoder.stream_full_range(),
+            frames.len(),
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
+        assert!(output_updates >= 2 && distinct_rotations >= 2);
     }
 
     #[cfg(target_os = "windows")]

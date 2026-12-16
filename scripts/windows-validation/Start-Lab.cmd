@@ -34,18 +34,41 @@ if errorlevel 1 goto :busy
 set "FASTDESK_FORCE_MF_ENCODER="
 set "FASTDESK_MF_ENCODER_VENDOR="
 set "FASTDESK_SIDECAR_CONFIG="
-set "REPORT=Cursor-%FASTDESK_WIN_LAB%-%RANDOM%-%RANDOM%.txt"
-> "%REPORT%" echo Windows lab role=%FASTDESK_WIN_LAB% cursor_sync=%FASTDESK_CURSOR_SYNC%
-if exist "BUILD.txt" type "BUILD.txt" >> "%REPORT%"
+set "FASTDESK_WIN_LAB_RUN="
+set "REPORT="
+if "%FASTDESK_WIN_LAB%"=="host" goto :start_app
+set "RANDOM="
+:choose_report
+set "FASTDESK_WIN_LAB_RUN=%RANDOM%-%RANDOM%"
+set "REPORT=Cursor-client-%FASTDESK_WIN_LAB_RUN%.txt"
+if exist "%REPORT%" goto :choose_report
+echo The app writes fixed client status events directly to %REPORT%.
+:start_app
 echo Exit FastDesk from its tray menu when finished. Keep this console open.
-echo Only cursor events are collected. Report: %REPORT%
-".\fastdesk-desktop.exe" 2>&1 | findstr.exe /b /l /c:"[FastDesk Cursor]" >> "%REPORT%"
+start "" /b /wait ".\fastdesk-desktop.exe"
+set "APP_STATUS=%ERRORLEVEL%"
+if not defined REPORT goto :done
+if not exist "%REPORT%" goto :no_report
 echo.
 type "%REPORT%"
 echo.
+findstr /X /C:"stream_attempt" "%REPORT%" >nul
+if errorlevel 1 (
+  echo INCOMPLETE - no stream attempt was recorded. Check that the client connected and the folder is writable.
+  pause
+  exit /b 1
+)
 echo Review the text report before sharing it. Never share a pairing code.
+:done
 pause
-exit /b 0
+exit /b %APP_STATUS%
+:no_report
+echo.
+echo The app did not create the client report.
+echo Run Start-Lab.cmd and choose B or C from the same updated debug ZIP in a writable folder.
+echo Launching fastdesk-desktop.exe directly does not start client reporting.
+pause
+exit /b 1
 :busy
 echo Another FastDesk instance or service may be active. No processes were stopped.
 pause
