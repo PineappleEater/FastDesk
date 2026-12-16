@@ -11,6 +11,9 @@ description = "FastDesk mobile core: FastDesk Core QUIC streaming, zero-knowledg
 name = "fastdesk_mobile_core"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+android-mic-qa = []
+
 [dependencies]
 fastdesk-workspace-kdf = { path = "../../../crates/workspace-kdf" }
 aes = "0.8"

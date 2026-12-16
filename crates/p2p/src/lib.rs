@@ -258,6 +258,16 @@ impl P2pRuntime {
             .unwrap_or_else(|| self.node.endpoint_id().to_string())
     }
 
+    /// The Windows service and the desktop controller use different QUIC keys.
+    /// A controller socket is never a valid route to the delegated host.
+    pub fn canonical_direct_addrs(&self) -> Vec<String> {
+        if self.host_endpoint_id_override.is_some() {
+            Vec::new()
+        } else {
+            self.node.direct_addrs()
+        }
+    }
+
     pub fn is_local_endpoint(&self, ep: &str) -> bool {
         let trimmed = ep.trim();
         if self
@@ -370,7 +380,7 @@ impl P2pRuntime {
             },
             os: Self::local_os(),
             endpoint_id: ep,
-            direct_addrs: self.node.direct_addrs(),
+            direct_addrs: self.canonical_direct_addrs(),
             relay_url: primary_relay,
             relay_urls,
             media_port,
@@ -387,7 +397,20 @@ impl P2pRuntime {
     pub async fn local_announcement(&self) -> DeviceAnnouncement {
         let cfg = self.cfg.lock().await.clone();
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
-        self.build_announcement(&cfg, media_ready, media_engine, media_port)
+        let fallback = self.build_announcement(&cfg, media_ready, media_engine, media_port);
+        #[cfg(target_os = "windows")]
+        if cfg.host_mode_enabled {
+            // The service key may have been created *after* the UI started.
+            if let Some(service_id) = read_windows_service_host_endpoint_id() {
+                let token = self.local_sidecar_token.lock().await.clone();
+                let live = match token.filter(|t| !t.is_empty()) {
+                    Some(token) => local_host_snapshot(&token).await,
+                    None => None,
+                };
+                return pair_service_announcement(fallback, &service_id, live);
+            }
+        }
+        fallback
     }
 
     pub async fn close_all_tunnels(&self) {
@@ -745,13 +768,10 @@ impl P2pRuntime {
                 by_id
                     .entry(ann.device_id.clone())
                     .and_modify(|(existing, label, live)| {
-                        let mut set: HashSet<String> =
-                            existing.direct_addrs.iter().cloned().collect();
-                        for a in ann.direct_addrs.drain(..) {
-                            if set.insert(a.clone()) {
-                                existing.direct_addrs.push(a);
-                            }
+                        if existing.endpoint_id != ann.endpoint_id {
+                            return;
                         }
+                        merge_lan_routes(&mut existing.direct_addrs, *live, &ann.direct_addrs);
                         if existing.hostname.is_empty() {
                             existing.hostname = ann.hostname.clone();
                         }
@@ -1682,10 +1702,117 @@ impl P2pRuntime {
     }
 }
 
+fn merge_lan_routes(existing: &mut Vec<String>, live: bool, announced: &[String]) {
+    // A stale pairing may name the controller socket of a delegated host.
+    // Racing it with a valid route can make TLS fail before the host answers.
+    if !live {
+        let refreshed: HashSet<_> = announced
+            .iter()
+            .filter_map(|s| s.parse::<SocketAddr>().ok())
+            .filter(|addr| addr.port() > 0)
+            .map(|addr| addr.ip())
+            .collect();
+        existing.retain(|s| {
+            !s.parse::<SocketAddr>()
+                .is_ok_and(|addr| refreshed.contains(&addr.ip()))
+        });
+    }
+    for addr in announced {
+        if !existing.contains(addr) {
+            existing.push(addr.clone());
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn local_host_snapshot(token: &str) -> Option<DeviceAnnouncement> {
+    // Never forward local credentials to a proxy or a redirect target.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(800))
+        .build()
+        .ok()?;
+    let response = client
+        .get("http://127.0.0.1:27995/v1/local/host-announcement")
+        .bearer_auth(token)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json().await.ok()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn pair_service_announcement(
+    mut pairing: DeviceAnnouncement,
+    service_id: &str,
+    live: Option<DeviceAnnouncement>,
+) -> DeviceAnnouncement {
+    pairing.device_id = service_id.to_owned();
+    pairing.endpoint_id = service_id.to_owned();
+    // An older service, a key rotation or a paused host leaves discovery
+    // and relay available. Do not fall back to the desktop's live ports.
+    pairing.direct_addrs.clear();
+    if let Some(snapshot) = live.filter(|ann| {
+        ann.endpoint_id == service_id && ann.device_id == service_id && ann.os == OsKind::Windows
+    }) {
+        pairing.direct_addrs = snapshot.direct_addrs;
+        pairing.media_port = snapshot.media_port;
+        pairing.sidecar_port = snapshot.sidecar_port;
+    }
+    pairing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fastdesk_proto::KnownPeer;
+
+    #[test]
+    fn live_lan_announcement_replaces_stale_pairing_but_keeps_other_live_routes() {
+        let mut routes = vec!["127.0.0.1:40000".to_owned()];
+        merge_lan_routes(&mut routes, false, &[]);
+        assert_eq!(routes, ["127.0.0.1:40000"]);
+        merge_lan_routes(&mut routes, false, &["127.0.0.1:40001".to_owned()]);
+        assert_eq!(routes, ["127.0.0.1:40001"]);
+        merge_lan_routes(&mut routes, true, &["127.0.0.1:40002".to_owned()]);
+        assert_eq!(routes, ["127.0.0.1:40001", "127.0.0.1:40002"]);
+    }
+
+    #[test]
+    fn windows_pairing_never_mixes_host_identity_with_controller_sockets() {
+        let make = |id: &str, port: u16| DeviceAnnouncement {
+            device_id: id.into(),
+            endpoint_id: id.into(),
+            hostname: "test".into(),
+            os: OsKind::Windows,
+            direct_addrs: vec![format!("127.0.0.1:{port}")],
+            media_port: port,
+            sidecar_port: 27995,
+            relay_url: None,
+            relay_urls: Vec::new(),
+            codec_summary: String::new(),
+            media_ready: Some(true),
+            media_engine: String::new(),
+            ssh_user: None,
+            mac_addrs: Vec::new(),
+            updated_at: 0,
+        };
+        let controller = make("controller", 40000);
+        for live in [None, Some(make("stale", 40001))] {
+            let pair = pair_service_announcement(controller.clone(), "service", live);
+            assert_eq!(pair.endpoint_id, "service");
+            assert!(pair.direct_addrs.is_empty());
+        }
+        let service = make("service", 40002);
+        let pair = pair_service_announcement(controller, "service", Some(service.clone()));
+        assert_eq!(pair.endpoint_id, service.endpoint_id);
+        assert_eq!(pair.direct_addrs, service.direct_addrs);
+        assert_eq!(pair.media_port, service.media_port);
+    }
 
     #[test]
     fn effective_known_peer_relay_ignores_stale_url_on_default_hk() {

@@ -206,6 +206,8 @@ struct SharedState {
     p2p_cfg_tx: tokio::sync::watch::Sender<SidecarP2pConfig>,
     p2p_cfg_lock: tokio::sync::Mutex<()>,
     #[cfg(target_os = "windows")]
+    local_host_announcement: Arc<Mutex<Option<LocalHostAnnouncement>>>,
+    #[cfg(target_os = "windows")]
     engine_child_pid: Arc<Mutex<Option<u32>>>,
     engine_cookie: tokio::sync::Mutex<Option<String>>,
     last_remote_clip_sha: Mutex<String>,
@@ -219,6 +221,31 @@ struct SharedState {
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
     #[cfg(target_os = "windows")]
     win_host: Option<Arc<fastdesk_host_win::WinHostHandle>>,
+}
+
+#[cfg(target_os = "windows")]
+struct LocalHostAnnouncement {
+    announcement: DeviceAnnouncement,
+    direct_addrs: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    p2p_config: tokio::sync::watch::Receiver<SidecarP2pConfig>,
+    host_control: tokio::sync::watch::Receiver<bool>,
+}
+
+#[cfg(target_os = "windows")]
+struct LocalHostAnnouncementPublisher(Arc<Mutex<Option<LocalHostAnnouncement>>>);
+
+#[cfg(target_os = "windows")]
+impl LocalHostAnnouncementPublisher {
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for LocalHostAnnouncementPublisher {
+    fn drop(&mut self) {
+        self.clear();
+    }
 }
 
 async fn engine_login(st: &SharedState) -> Result<String, String> {
@@ -783,6 +810,56 @@ fn check_local_direct_only(
         ));
     }
     Ok(())
+}
+
+async fn get_local_host_announcement(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers).map_err(|(code, _)| {
+        (
+            code,
+            Json(json!({ "error": "host announcement requires a direct loopback request" })),
+        )
+    })?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    #[cfg(target_os = "windows")]
+    {
+        let current = st
+            .local_host_announcement
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let announcement = current
+            .as_ref()
+            .filter(|current| {
+                !st.host_paused.load(Ordering::Acquire)
+                    && matches!(current.p2p_config.has_changed(), Ok(false))
+                    && matches!(current.host_control.has_changed(), Ok(false))
+            })
+            .ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": "local host P2P is not active" })),
+                )
+            })?;
+        let mut live = announcement.announcement.clone();
+        // This reads the exact node that supplied the endpoint ID, including
+        // its current socket addresses after a network change.
+        live.direct_addrs = (announcement.direct_addrs)();
+        let mut response = Json(live).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok(response)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "local Windows host announcement is unavailable" })),
+        ))
+    }
 }
 
 async fn post_system_self_update(
@@ -3909,6 +3986,10 @@ async fn echo_connection_close(req: Request, next: Next) -> Response {
 fn build_router(state: Arc<SharedState>) -> Router {
     Router::new()
         .route("/v1/health", get(health))
+        .route(
+            "/v1/local/host-announcement",
+            get(get_local_host_announcement),
+        )
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
         .route("/v1/p2p-config", post(update_p2p_config))
@@ -4015,6 +4096,18 @@ async fn async_main() {
             .join("Roaming")
             .join("FastDesk")
             .join("workspace.json");
+        // The portable smoke test uses a paired workspace next to its own
+        // sidecar config. Never import credentials from the installed app.
+        #[cfg(debug_assertions)]
+        let ws_path = if matches!(
+            std::env::var("FASTDESK_WIN_LAB").as_deref(),
+            Ok("host" | "client")
+        ) && std::env::var_os("FASTDESK_SIDECAR_CONFIG").is_some()
+        {
+            path.with_file_name("workspace.json")
+        } else {
+            ws_path
+        };
         if sync_p2p_fields_from_workspace_json(&mut cfg, &path, &ws_path) {
             println!("Synced workspace P2P config from {}", ws_path.display());
         }
@@ -4141,6 +4234,8 @@ async fn async_main() {
         p2p_cfg_tx,
         p2p_cfg_lock: tokio::sync::Mutex::new(()),
         #[cfg(target_os = "windows")]
+        local_host_announcement: Arc::new(Mutex::new(None)),
+        #[cfg(target_os = "windows")]
         engine_child_pid,
         engine_cookie: tokio::sync::Mutex::new(None),
         last_remote_clip_sha: Mutex::new(String::new()),
@@ -4161,6 +4256,8 @@ async fn async_main() {
         Arc::clone(&host_paused),
         host_ctrl_rx,
         p2p_cfg_rx,
+        #[cfg(target_os = "windows")]
+        LocalHostAnnouncementPublisher(Arc::clone(&state.local_host_announcement)),
     ));
 
     let app = build_router(state);
@@ -4179,6 +4276,7 @@ async fn run_sidecar_zk_p2p(
     host_paused: Arc<AtomicBool>,
     mut host_ctrl_rx: tokio::sync::watch::Receiver<bool>,
     mut p2p_cfg_rx: tokio::sync::watch::Receiver<SidecarP2pConfig>,
+    #[cfg(target_os = "windows")] local_host_announcement: LocalHostAnnouncementPublisher,
 ) {
     loop {
         let cfg = p2p_cfg_rx.borrow_and_update().clone();
@@ -4238,6 +4336,8 @@ async fn run_sidecar_zk_p2p(
                 continue;
             }
         };
+        #[cfg(target_os = "windows")]
+        let node = Arc::new(node);
 
         let (media_ready, media_engine, active_media_port) =
             tokio::task::spawn_blocking(detect_local_media_backend)
@@ -4444,6 +4544,8 @@ async fn run_sidecar_zk_p2p(
         loop {
             if host_paused.load(Ordering::Relaxed) {
                 if !was_paused {
+                    #[cfg(target_os = "windows")]
+                    local_host_announcement.clear();
                     was_paused = true;
                     *slot.lock().await = None;
                     *punch_ctx.lock().unwrap() = None;
@@ -4516,6 +4618,19 @@ async fn run_sidecar_zk_p2p(
                 }
             }
             let _ = &beacon;
+            #[cfg(target_os = "windows")]
+            {
+                let node = Arc::clone(&node);
+                *local_host_announcement
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(LocalHostAnnouncement {
+                    announcement: latest.clone(),
+                    direct_addrs: Box::new(move || node.direct_addrs()),
+                    p2p_config: p2p_cfg_rx.clone(),
+                    host_control: host_ctrl_rx.clone(),
+                });
+            }
 
             if let Err(e) = announce_self_via(
                 node.bypass_proxy_url(),
@@ -4546,6 +4661,8 @@ async fn run_sidecar_zk_p2p(
             }
         }
 
+        #[cfg(target_os = "windows")]
+        local_host_announcement.clear();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(ref srv) = core_server {
             srv.set_enabled(false);
@@ -4632,6 +4749,8 @@ mod tests {
             p2p_cfg_tx,
             p2p_cfg_lock: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "windows")]
+            local_host_announcement: Arc::new(Mutex::new(None)),
+            #[cfg(target_os = "windows")]
             engine_child_pid: Arc::new(Mutex::new(None)),
             engine_cookie: tokio::sync::Mutex::new(None),
             last_remote_clip_sha: Mutex::new(String::new()),
@@ -4646,6 +4765,106 @@ mod tests {
             #[cfg(target_os = "windows")]
             win_host: None,
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn local_host_announcement_requires_direct_authenticated_access_and_live_host() {
+        const TOKEN: &str = "test-local-host-token-0123456789";
+        let state = test_shared_state(TOKEN);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let url = format!("http://{addr}/v1/local/host-announcement");
+        let authorized = || state.http.get(&url).header("x-fastdesk-token", TOKEN);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let port = Arc::new(std::sync::atomic::AtomicU16::new(30001));
+        let active_port = Arc::clone(&port);
+        *state.local_host_announcement.lock().unwrap() = Some(LocalHostAnnouncement {
+            announcement: DeviceAnnouncement {
+                device_id: "sidecar-endpoint".into(),
+                hostname: "test-host".into(),
+                os: OsKind::Windows,
+                endpoint_id: "sidecar-endpoint".into(),
+                direct_addrs: vec!["192.0.2.2:30000".into()],
+                relay_url: None,
+                relay_urls: Vec::new(),
+                media_port: 37989,
+                sidecar_port: 27995,
+                codec_summary: String::new(),
+                media_ready: Some(true),
+                media_engine: "fastdesk-host".into(),
+                ssh_user: None,
+                mac_addrs: Vec::new(),
+                updated_at: 0,
+            },
+            direct_addrs: Box::new(move || {
+                vec![format!("192.0.2.2:{}", active_port.load(Ordering::Relaxed))]
+            }),
+            p2p_config: state.p2p_cfg_tx.subscribe(),
+            host_control: state.host_ctrl_tx.subscribe(),
+        });
+        assert_eq!(
+            state.http.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            authorized()
+                .header("x-fastdesk-tunneled", "1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("x-fastdesk-token", HeaderValue::from_static(TOKEN));
+        let result = get_local_host_announcement(
+            ConnectInfo("192.0.2.20:12345".parse().unwrap()),
+            State(Arc::clone(&state)),
+            headers,
+        )
+        .await;
+        assert!(matches!(result, Err((StatusCode::FORBIDDEN, _))));
+
+        let result = authorized().send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(
+            result.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let announcement: DeviceAnnouncement = result.json().await.unwrap();
+        assert_eq!(announcement.endpoint_id, "sidecar-endpoint");
+        assert_eq!(announcement.direct_addrs, ["192.0.2.2:30001"]);
+        port.store(30002, Ordering::Relaxed);
+        let announcement: DeviceAnnouncement =
+            authorized().send().await.unwrap().json().await.unwrap();
+        assert_eq!(announcement.direct_addrs, ["192.0.2.2:30002"]);
+
+        state.host_paused.store(true, Ordering::Release);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        state.host_paused.store(false, Ordering::Release);
+        state.p2p_cfg_tx.send_modify(|cfg| cfg.direct_only = true);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        server_task.abort();
     }
 
     #[tokio::test]

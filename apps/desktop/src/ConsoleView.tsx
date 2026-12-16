@@ -882,7 +882,6 @@ export default function ConsoleView({
   const [unlockPwdInput, setUnlockPwdInput] = useState("");
   const [unlockSaving, setUnlockSaving] = useState(false);
   const [wsSaving, setWsSaving] = useState(false);
-  const [wsQrUri, setWsQrUri] = useState("");
   const [wsQrSvg, setWsQrSvg] = useState("");
   const [wsImportText, setWsImportText] = useState("");
   const [quickJoinText, setQuickJoinText] = useState("");
@@ -1663,7 +1662,6 @@ export default function ConsoleView({
   async function renderWorkspaceQr() {
     try {
       const uri = await invoke<string>("get_workspace_qr");
-      setWsQrUri(uri);
       const svg = await QRCode.toString(uri, {
         type: "svg",
         margin: 1,
@@ -1672,7 +1670,6 @@ export default function ConsoleView({
       });
       setWsQrSvg(svg);
     } catch {
-      setWsQrUri("");
       setWsQrSvg("");
     }
   }
@@ -2429,7 +2426,7 @@ export default function ConsoleView({
 
   async function copyPairLinkFromSelf() {
     try {
-      const uri = wsQrUri || (await invoke<string>("get_workspace_qr"));
+      const uri = await invoke<string>("get_workspace_qr");
       if (!uri) {
         showToast(tr("请先生成或配置工作区密钥", "Generate or configure workspace key first"));
         setDrawer("workspace");
@@ -7074,10 +7071,7 @@ export default function ConsoleView({
                       <button
                         className="fd-btn-primary"
                         style={{ height: 30, fontSize: 12 }}
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(wsQrUri);
-                          showToast(tr("已复制连接码", "Copied pairing link"));
-                        }}
+                        onClick={() => copyPairLinkFromSelf()}
                       >
                         <Copy size={12} />
                         {tr("复制连接码", "Copy Link")}
