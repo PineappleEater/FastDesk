@@ -4015,6 +4015,18 @@ async fn async_main() {
             .join("Roaming")
             .join("FastDesk")
             .join("workspace.json");
+        // The portable smoke test uses a paired workspace next to its own
+        // sidecar config. Never import credentials from the installed app.
+        #[cfg(debug_assertions)]
+        let ws_path = if matches!(
+            std::env::var("FASTDESK_WIN_LAB").as_deref(),
+            Ok("host" | "client")
+        ) && std::env::var_os("FASTDESK_SIDECAR_CONFIG").is_some()
+        {
+            path.with_file_name("workspace.json")
+        } else {
+            ws_path
+        };
         if sync_p2p_fields_from_workspace_json(&mut cfg, &path, &ws_path) {
             println!("Synced workspace P2P config from {}", ws_path.display());
         }

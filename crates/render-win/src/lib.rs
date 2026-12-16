@@ -60,6 +60,15 @@ unsafe impl Send for WinStreamHandle {}
 unsafe impl Sync for WinStreamHandle {}
 
 impl WinStreamHandle {
+    /// Only the primary Core window in free absolute mode owns a shape stream.
+    #[cfg(target_os = "windows")]
+    pub fn attach_cursor(
+        &self,
+        rx: tokio::sync::watch::Receiver<Option<fastdesk_core_proto::cursor_stream::WindowCursor>>,
+    ) {
+        self.native.attach_cursor(rx);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         title: &str,
@@ -258,6 +267,9 @@ impl NativeStreamHandle for WinStreamHandle {
             #[cfg(target_os = "windows")]
             if input_mode_changed {
                 drop(g);
+                if mouse_mode != MouseMode::FreeAbsolute {
+                    self.native.withdraw_cursor();
+                }
                 self.native.reset_core_input();
             }
         }
@@ -316,6 +328,9 @@ impl NativeStreamHandle for WinStreamHandle {
             #[cfg(target_os = "windows")]
             if input_mode_changed {
                 drop(g);
+                if read_only || mini_mode {
+                    self.native.withdraw_cursor();
+                }
                 self.native.reset_core_input();
             }
         }
@@ -991,20 +1006,127 @@ mod tests {
     }
 
     #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "live Windows host test: Intel iGPU MF capture+encode and dual-GPU 10-bit 4:4:4 Y410 decode"]
-    fn verify_win_intel_igpu_encode_and_444_decode() {
-        use std::time::Instant;
+    const NVENC_REXT10_444_MASK: u32 = 0x0010_0000;
 
-        // (a) Verify Intel iGPU MediaFoundation capture + hardware encode (NVENC bypassed)
-        std::env::set_var("FASTDESK_FORCE_MF_ENCODER", "1");
-        std::env::set_var("FASTDESK_MF_ENCODER_VENDOR", "intel");
+    #[cfg(target_os = "windows")]
+    static WINDOWS_GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "windows")]
+    struct Win444Readiness {
+        mft: bool,
+        nvidia_y410: bool,
+        intel_y410: bool,
+        host_mask: u32,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl Win444Readiness {
+        fn nvenc_mode3(&self) -> bool {
+            (self.host_mask & NVENC_REXT10_444_MASK) != 0
+        }
+
+        fn ready(&self) -> bool {
+            self.mft && self.nvidia_y410 && self.intel_y410 && self.nvenc_mode3()
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn report_win_444_readiness() -> Win444Readiness {
+        let readiness = Win444Readiness {
+            mft: mf_d3d11::probe_hevc_decoder_available(),
+            nvidia_y410: mf_d3d11::probe_hevc_444_test_adapter("nvidia"),
+            intel_y410: mf_d3d11::probe_hevc_444_test_adapter("intel"),
+            host_mask: fastdesk_host_win::probe_win_codecs_mask(),
+        };
+        println!(
+            "[WIN_444_GATE] ready={} mft={} nvidia_y410={} intel_y410={} nvenc_mode3={} host_mask=0x{:x}",
+            u8::from(readiness.ready()),
+            u8::from(readiness.mft),
+            u8::from(readiness.nvidia_y410),
+            u8::from(readiness.intel_y410),
+            u8::from(readiness.nvenc_mode3()),
+            readiness.host_mask,
+        );
+        readiness
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win_444_readiness_requires_mft_y410_on_both_adapters_and_nvenc_mode3() {
+        let ready = Win444Readiness {
+            mft: true,
+            nvidia_y410: true,
+            intel_y410: true,
+            host_mask: NVENC_REXT10_444_MASK | 0x0000_0101,
+        };
+        assert!(ready.ready());
+        assert!(!Win444Readiness {
+            mft: false,
+            ..ready
+        }
+        .ready());
+        assert!(!Win444Readiness {
+            nvidia_y410: false,
+            ..ready
+        }
+        .ready());
+        assert!(!Win444Readiness {
+            intel_y410: false,
+            ..ready
+        }
+        .ready());
+        // HEVC Main, Main10, or 8-bit 4:4:4 cannot provide a 10-bit 4:4:4 stream.
+        assert!(!Win444Readiness {
+            host_mask: 0x0008_0301,
+            ..ready
+        }
+        .ready());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "Windows GPU capability probe without desktop capture"]
+    fn probe_win_444_test_readiness() {
+        let _test_lock = WINDOWS_GPU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        report_win_444_readiness();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "live Windows Intel iGPU capture, Media Foundation encode and decode"]
+    fn verify_win_intel_igpu_mf_encode_and_decode() {
+        let _test_lock = WINDOWS_GPU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 2]);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                for (name, previous_value) in &self.0 {
+                    if let Some(value) = previous_value {
+                        std::env::set_var(name, value);
+                    } else {
+                        std::env::remove_var(name);
+                    }
+                }
+            }
+        }
+        let vars = [
+            ("FASTDESK_FORCE_MF_ENCODER", "1"),
+            ("FASTDESK_MF_ENCODER_VENDOR", "intel"),
+        ];
+        let _restore_env = RestoreEnv(vars.map(|(name, _)| (name, std::env::var_os(name))));
+        for (name, value) in vars {
+            std::env::set_var(name, value);
+        }
 
         let mf_mask = fastdesk_host_win::probe_win_codecs_mask();
         println!("[INTEL_MF_PROBE] codec_mask=0x{mf_mask:x}");
         assert_ne!(mf_mask & 0x0000_0001, 0, "expected H.264 support");
         assert_eq!(
-            mf_mask & 0x0010_0000,
+            mf_mask & NVENC_REXT10_444_MASK,
             0,
             "FASTDESK_FORCE_MF_ENCODER=1 must bypass NVENC 4:4:4 probe"
         );
@@ -1057,28 +1179,25 @@ mod tests {
             );
             assert!(decoded >= 1, "Intel iGPU failed to decode Intel MF frames");
         }
+    }
 
-        // Restore normal NVENC path for 10-bit 4:4:4 source frame generation
-        std::env::remove_var("FASTDESK_FORCE_MF_ENCODER");
-        std::env::remove_var("FASTDESK_MF_ENCODER_VENDOR");
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "live Windows NVENC 10-bit 4:4:4 capture and dual-GPU Y410 decode"]
+    fn verify_win_intel_igpu_encode_and_444_decode() {
+        use std::time::Instant;
 
-        // (b) Capture real HEVC 10-bit 4:4:4 frames (RTX 5090 NVENC) and verify Y410 hardware
-        //     decoding + BGRA readback on BOTH Intel iGPU and NVIDIA RTX 5090!
-        let caps = probe_local_decoder_caps();
-        println!("[WIN_444_CAPS] {caps:?}");
+        let _test_lock = WINDOWS_GPU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(
-            caps.hevc_444,
-            "Expected probe_local_decoder_caps().hevc_444 == true on Windows host"
+            report_win_444_readiness().ready(),
+            "Requires a synchronous HEVC MFT, Y410 on both GPU adapters and NVENC mode 3; see [WIN_444_GATE]"
         );
 
         let frames_444 = fastdesk_host_win::test_capture_encoded_frames(
-            1280,
-            720,
-            60,
-            40_000,
-            3, // HEVC 10-bit 4:4:4 (RExt)
-            1800,
-            None,
+            1280, 720, 60, 40_000, 3, // HEVC 10-bit 4:4:4 (RExt)
+            1800, None,
         )
         .expect("NVENC 10-bit 4:4:4 capture+encode failed");
         let first_idr = frames_444

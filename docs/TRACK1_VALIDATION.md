@@ -6,9 +6,17 @@
 
 [Windows 采集、跨端协议及实测报告](./research/results/t1-3/report.md) 记录四组握手、降级与迁移测试、光标回环数据及原型边界。当前普通客户端沿用主机内嵌光标。没有更改 D1–D6 的方案或开启全端本地绘制。
 
+Windows 主窗口新增[双机联调入口](../scripts/windows-validation/README.md)。用 B 模式验证内嵌基线，C 模式仅在双方协商并为首个可见形态准备好原生句柄后回执。回执不代表已完成视频帧与指针呈现的精确对齐。只读、迷你窗或相对模式会撤回接收端，重新开窗才再次协商。
+
+### Windows 显卡复测记录
+
+- 构建 `9420d25` 在 GTX 1650 Ti / Intel UHD 上完成了光标转换和 HEVC 采集。NVIDIA 驱动 517.00 的会话打开返回 `NV_ENC_ERR_INVALID_VERSION`，实际由 Intel MF 交付 5 帧、1 个关键帧。强制 Intel 的独立片段编码 6 帧、2 个关键帧，解出 6 帧 NV12。旧双卡测试随后在本机能力断言处失败，没有运行 Y410 对比。
+- [NVIDIA SDK 12.2 的 Windows 驱动要求](https://docs.nvidia.com/video-technologies/video-codec-sdk/12.2/pdf/Read_Me.pdf#page=4)为 551.76 或更高。新版在打开编码会话前检查运行库上限。采集报告按实际交付帧区分 MF、同卡 NVENC 与异步 NVENC。不要由编码器初始化成功、设备枚举或关键帧数推断实际后端。
+- 本地 Intel Iris Xe 复测中，独立 Intel 测试通过，15 帧 HEVC、2 个关键帧、15 帧 NV12。硬件探测显示 Intel 支持 Y410 和 AYUV，本机没有 NVIDIA。该探测不能代替双卡实解。
+
 | 负责人 | 待复测项 |
 | --- | --- |
-| CHEN | NVIDIA 电脑开机后验证 NVENC 同步、异步路径及混合显卡。用真实应用切换箭头、工字、手型、自定义和隐藏状态，检查副屏、DPI 变化、相对锁鼠、切换桌面及回退时是否出现双光标或残影。另在授权 Windows 测试环境核验真实 UAC 和锁屏切换。 |
+| CHEN | 更新驱动后验证 NVENC 同卡、跨卡路径。用真实应用切换箭头、工字、手型、自定义和隐藏状态，检查副屏、DPI 变化、相对锁鼠、切换桌面及回退时是否出现双光标或残影。另在授权 Windows 测试环境核验真实 UAC 和锁屏切换。 |
 | xuange（main） | macOS 验证主机采集与 `showsCursor` 协商、主控端原生光标和 Retina 热点。iOS/iPadOS 验证静态库、Swift、指针与触控板显示及后台切换。 |
 | 后续联调 | 接入各端本地渲染后，用实际新旧版本做四组合录像检查。在客户端呈现视频帧时核对光标归属，包含快速切换、重连和传输受阻的情形。 |
 
@@ -51,7 +59,7 @@ D3 至 D6 分别涉及驱动分发、macOS 手柄、Linux 窗口和主机 AI 接
 
 | 负责人 | 环境 | 复测范围 |
 | --- | --- | --- |
-| 本轮开发者 CHEN | 另一台 Windows NVIDIA 电脑，开机后 | 核对是否同时启用 Intel 核显。双适配器都可见且支持目标格式时，在该机器本地运行 `verify_win_intel_igpu_encode_and_444_decode`，检查 Y410 解码与画面对比。仅有 NVIDIA 时仍需另找双显卡机器完成交叉验证。 |
+| 本轮开发者 CHEN | GTX 1650 Ti 与 Intel UHD 同机 | 更新驱动后运行 `Run-GPU.cmd`。先检查 `probe_win_444_test_readiness` 的两卡 Y410、HEVC MFT 及 NVENC mode 3。就绪才运行严格的 `verify_win_intel_igpu_encode_and_444_decode`，否则记录未验证，并保留 Intel 单卡实测结果。 |
 | CHEN | 两台已授权联网的 Windows 设备 | 用专用测试工作区配对，验证新旧端 v1 保持互通和两端显式 v2 的发现、连接、重新启动与重新分享。再用有受管服务的测试主机执行 `verify_live_autopair_host`、`verify_live_paired_peer_p2p_and_relay` 和 `verify_live_zero_tailscale_direct_p2p`。前者会建立配对并授权，使用指定测试主机的 `FASTDESK_TEST_HOST_IP`。后两项使用当前用户的已配对配置，分别需要可用中继和可直连路径。 |
 | xuange（main） | macOS ARM64 | 按 [CI](../.github/workflows/ci.yml) 的 macOS 作业执行桌面构建、显示器探针、原生窗口与主机回归、共享 KDF 向量和双路例程。与 CHEN 协同，在有 Intel 和 NVIDIA 的 Windows 主控端执行 `verify_win_client_to_mac_core_420_negotiation`，使用已配对且可采集的 Mac。 |
 | xuange（main） | iOS / iPadOS | 验证 Rust 静态库、C 头文件和 Swift 编译链接。真机验证 v1 老码、显式 v2、新旧版本不匹配拒绝、扫码重启后发现与串流、四档耗时和峰值内存。 |

@@ -152,6 +152,7 @@ extern "C" {
     fn fd_host_win_capture_force_idr(handle: *mut c_void);
     fn fd_host_win_capture_set_bitrate(handle: *mut c_void, bitrate_kbps: i32);
     fn fd_host_win_capture_desktop_state(handle: *mut c_void) -> i32;
+    fn fd_host_win_capture_encoder_paths(handle: *mut c_void) -> u32;
     fn fd_host_win_primary_display_size(out_w: *mut i32, out_h: *mut i32);
     fn fd_host_win_capture_stop(handle: *mut c_void);
     fn fd_host_win_probe_codecs() -> u32;
@@ -1956,6 +1957,35 @@ pub fn set_win_privacy_curtain(enabled: bool) {
     }
 }
 
+// These bits are set by WinCaptureSession at frame delivery, not by codec probing.
+#[cfg(target_os = "windows")]
+fn capture_backend(paths: u32) -> &'static str {
+    match paths {
+        0 => "none",
+        1 => "mf",
+        2 => "nvenc_same_gpu",
+        4 => "nvenc_cross_gpu",
+        6 => "nvenc_both",
+        _ => "mixed_or_unknown",
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn check_capture_backend(codec_mode: i32, paths: u32) -> Result<(), String> {
+    println!(
+        "[WIN_CAPTURE] backend={} paths={paths} mode={codec_mode}",
+        capture_backend(paths)
+    );
+    // The MF fallback uses NV12 input even if a 4:4:4 session was requested.
+    if matches!(codec_mode, 3 | 4) && !matches!(paths, 2 | 4 | 6) {
+        return Err(format!(
+            "4:4:4 requires actual NVENC output, got {}",
+            capture_backend(paths)
+        ));
+    }
+    Ok(())
+}
+
 /// Capture live desktop frames through the native Windows DXGI + NVENC/MF encoder pipeline and
 /// return `(annexb_bytes, is_idr)` frames for cross-crate hardware encoder/decoder verification.
 #[cfg(target_os = "windows")]
@@ -2017,7 +2047,9 @@ pub fn test_capture_encoded_frames(
         unsafe { fd_host_win_capture_set_bitrate(h, new_br as i32) };
     }
     std::thread::sleep(std::time::Duration::from_millis(half));
+    let paths = unsafe { fd_host_win_capture_encoder_paths(h) };
     unsafe { fd_host_win_capture_stop(h) };
+    check_capture_backend(codec_mode, paths)?;
 
     let frames = col
         .frames
@@ -2094,6 +2126,21 @@ mod tests {
     extern "C" fn test_audio_cb(_ctx: *mut c_void, _data: *const u8, _len: usize) {}
 
     #[test]
+    fn capture_evidence_distinguishes_fallback_from_nvenc() {
+        for paths in [0, 1, 3, 5, 7, 8] {
+            assert!(check_capture_backend(3, paths).is_err());
+            assert!(check_capture_backend(4, paths).is_err());
+        }
+        for paths in [2, 4, 6] {
+            assert!(check_capture_backend(3, paths).is_ok());
+        }
+        assert_eq!(capture_backend(1), "mf");
+        assert!(check_capture_backend(1, 1).is_ok());
+        assert_eq!(capture_backend(2), "nvenc_same_gpu");
+        assert_eq!(capture_backend(4), "nvenc_cross_gpu");
+    }
+
+    #[test]
     fn windows_native_capture_and_hw_encode_produces_real_idr_frames() {
         let mask = unsafe { fd_host_win_probe_codecs() };
         println!("windows host hardware codec mask: 0x{mask:x}");
@@ -2128,11 +2175,20 @@ mod tests {
         let ds = unsafe { fd_host_win_capture_desktop_state(h) };
         println!("live desktop_state={ds}");
         std::thread::sleep(std::time::Duration::from_millis(600));
+        // Driver initialization can exceed 1.2 s on a cold start. Bound the
+        // extra wait and sample the live handle before stop destroys it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while IDR_COUNT.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let paths = unsafe { fd_host_win_capture_encoder_paths(h) };
         unsafe { fd_host_win_capture_stop(h) };
 
         let frames = FRAME_COUNT.load(Ordering::Relaxed);
         let idrs = IDR_COUNT.load(Ordering::Relaxed);
         println!("captured+encoded frames={frames}, idrs={idrs}");
+        check_capture_backend(mode, paths).expect("wrong 4:4:4 encoder");
+        assert_ne!(paths, 0, "no live encoder delivery was observed");
         assert!(frames >= 1, "expected >=1 encoded frame from DXGI/GDI + MF encoder");
         assert!(idrs >= 1, "expected >=1 IDR keyframe");
     }

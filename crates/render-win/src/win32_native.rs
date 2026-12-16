@@ -1,9 +1,13 @@
+mod cursor_inbox;
+mod synced_cursor;
+
 use crate::keymap::{map_win_key, pressed_modifier_release_plan, ALL_MODIFIER_RELEASE_VKS};
 use crate::mf_d3d11::{
     probe_hevc_444_decoder_available, probe_hevc_decoder_available, D3d11MfDecoder,
 };
 use crate::state::{compute_video_rect, WinSharedState};
 use crate::wasapi_audio::WasapiOut;
+use cursor_inbox::CursorInbox;
 use fastdesk_core_proto::control::CoreInputEvent;
 use fastdesk_input_map::{
     display::{DisplayShortcutStep, DisplayShortcuts},
@@ -714,6 +718,8 @@ struct WindowLayoutState {
 }
 
 struct WindowCtx {
+    cursor_inbox: Arc<Mutex<CursorInbox>>,
+    cursor: std::cell::RefCell<synced_cursor::SyncedCursor>,
     shared: Arc<Mutex<WinSharedState>>,
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     orb_hwnd: HWND,
@@ -732,6 +738,7 @@ fn opens_orb_panel(previous_height: i32, height: i32) -> bool {
 
 pub struct NativeWinHost {
     hwnd_raw: usize,
+    cursor_inbox: Arc<Mutex<CursorInbox>>,
     shared: Arc<Mutex<WinSharedState>>,
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     audio: Arc<Mutex<Option<WasapiOut>>>,
@@ -820,6 +827,8 @@ impl NativeWinHost {
         let audio = Arc::new(Mutex::new(None));
         let dec_clone = Arc::clone(&decoder);
         let shared_wnd = Arc::clone(&shared);
+        let cursor_inbox = Arc::new(Mutex::new(CursorInbox::default()));
+        let window_inbox = Arc::clone(&cursor_inbox);
         let initial_gen = ML_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let session_gen = Arc::new(AtomicU64::new(initial_gen));
         let session_gen_wnd = Arc::clone(&session_gen);
@@ -849,6 +858,8 @@ impl NativeWinHost {
             let wide_title: Vec<u16> = title_owned.encode_utf16().chain(Some(0)).collect();
             let ctx_freed = Arc::new(AtomicBool::new(false));
             let ctx = Box::into_raw(Box::new(WindowCtx {
+                cursor_inbox: window_inbox,
+                cursor: Default::default(),
                 shared: shared_wnd,
                 decoder: Arc::clone(&dec_clone),
                 orb_hwnd: HWND(orb_addr as *mut c_void),
@@ -943,6 +954,7 @@ impl NativeWinHost {
         let hwnd_raw = rx.recv().unwrap_or(0);
         let host = Self {
             hwnd_raw,
+            cursor_inbox,
             shared: Arc::clone(&shared),
             decoder,
             audio,
@@ -1553,9 +1565,16 @@ unsafe fn update_cursor_for_client_point(hwnd: HWND, ctx: &WindowCtx, pt: POINT)
         && pt.y >= top_inset + vr.y
         && pt.y < top_inset + vr.y + vr.height;
 
-    if hide_cursor && !ro && inside_video {
-        SetCursor(None);
-    } else if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+    if !ro && inside_video {
+        if ctx.cursor.borrow().apply() {
+            return;
+        }
+        if hide_cursor {
+            SetCursor(None);
+            return;
+        }
+    }
+    if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
         SetCursor(Some(arrow));
     }
 }
@@ -2012,6 +2031,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             ctx.closing.store(true, Ordering::SeqCst);
+            ctx.cursor_inbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .withdraw();
             let _ = KillTimer(Some(hwnd), TIMER_ELAPSED);
             let _ = KillTimer(Some(hwnd), TIMER_ORB_DEBOUNCE);
             let _ = KillTimer(Some(hwnd), TIMER_ORB_HIDE_DELAY);
@@ -2023,6 +2046,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_SETCURSOR => {
             let hit = (lparam.0 & 0xFFFF) as u32;
             if hit == HTCLIENT {
+                ctx.consume_cursor();
                 let mut pt = POINT::default();
                 if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
                     update_cursor_for_client_point(hwnd, ctx, pt);
@@ -2032,8 +2056,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_FD_REFRESH_CURSOR => {
+            ctx.consume_cursor();
             let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
+            if GetCursorPos(&mut pt).is_ok()
+                && windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) == hwnd
+                && ScreenToClient(hwnd, &mut pt).as_bool()
+            {
                 let mut cr = RECT::default();
                 let _ = GetClientRect(hwnd, &mut cr);
                 if pt.x >= cr.left && pt.x < cr.right && pt.y >= cr.top && pt.y < cr.bottom {
@@ -2267,6 +2295,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_TIMER => {
             match wparam.0 {
                 TIMER_ELAPSED => {
+                    // A full message queue can reject the cursor wakeup. Recover
+                    // even when the mouse remains stationary on a static desktop.
+                    if ctx
+                        .cursor_inbox
+                        .lock()
+                        .is_ok_and(|inbox| inbox.has_pending())
+                    {
+                        let _ =
+                            PostMessageW(Some(hwnd), WM_FD_REFRESH_CURSOR, WPARAM(0), LPARAM(0));
+                    }
                     if let Ok(mut g) = ctx.shared.lock() {
                         g.elapsed_secs = ctx.started_at.elapsed().as_secs();
                     }

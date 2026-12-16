@@ -1228,6 +1228,52 @@ struct MfEncoder {
 // with <2ms encode latency directly from DXGI BGRA surfaces on NVIDIA GeForce/RTX GPUs.
 typedef NVENCSTATUS (NVENCAPI *PFN_NvEncodeAPICreateInstance)(NV_ENCODE_API_FUNCTION_LIST *);
 
+static HMODULE load_system_nvenc() {
+    constexpr wchar_t dll_name[] = L"\\nvEncodeAPI64.dll";
+    wchar_t path[MAX_PATH];
+    const UINT length = GetSystemDirectoryW(path, ARRAYSIZE(path));
+    if (length == 0 || length > ARRAYSIZE(path) - ARRAYSIZE(dll_name)) return nullptr;
+    std::wmemcpy(path + length, dll_name, ARRAYSIZE(dll_name));
+    return LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+// NvEncodeAPIGetMaxSupportedVersion packs the minor version in the low four bits.
+static constexpr uint32_t nvenc_driver_version(uint32_t major, uint32_t minor) {
+    return (major << 4) | minor;
+}
+
+static constexpr uint32_t kRequiredNvencVersion =
+    nvenc_driver_version(NVENCAPI_MAJOR_VERSION, NVENCAPI_MINOR_VERSION);
+
+static constexpr bool nvenc_version_supported(uint32_t available) {
+    return available >= kRequiredNvencVersion;
+}
+
+static_assert(nvenc_driver_version(12, 2) == 0xc2u);
+static_assert(!nvenc_version_supported(kRequiredNvencVersion - 1));
+static_assert(nvenc_version_supported(kRequiredNvencVersion));
+static_assert(nvenc_version_supported(kRequiredNvencVersion + 1));
+
+static bool check_nvenc_driver_version(HMODULE dll) {
+    const auto get_max_version = reinterpret_cast<decltype(&NvEncodeAPIGetMaxSupportedVersion)>(
+        GetProcAddress(dll, "NvEncodeAPIGetMaxSupportedVersion"));
+    uint32_t available = 0;
+    const bool version_known = get_max_version && get_max_version(&available) == NV_ENC_SUCCESS;
+    if (version_known && nvenc_version_supported(available)) return true;
+
+    static std::once_flag report_version_failure;
+    std::call_once(report_version_failure, [version_known, available]() {
+        char available_text[32] = "unknown (version query failed)";
+        if (version_known) {
+            std::snprintf(available_text, sizeof(available_text), "%u.%u", available >> 4, available & 0xfu);
+        }
+        fprintf(stderr, "[FastDesk NVENC] API unavailable (required=%u.%u, available=%s). "
+                        "Falling back to Media Foundation. Update the NVIDIA display driver and restart FastDesk.\n",
+                kRequiredNvencVersion >> 4, kRequiredNvencVersion & 0xfu, available_text);
+    });
+    return false;
+}
+
 static void set_realtime_gpu_priority(ID3D11Device *dev) {
     if (!dev) return;
     IDXGIDevice *ddev = nullptr;
@@ -1915,8 +1961,12 @@ struct NvencEncoder {
         height = h;
         int fps = (fps_in >= 15 && fps_in <= 240) ? fps_in : 60;
 
-        dll = LoadLibraryA("nvEncodeAPI64.dll");
+        dll = load_system_nvenc();
         if (!dll) return false;
+        if (!check_nvenc_driver_version(dll)) {
+            shutdown();
+            return false;
+        }
         auto create_fn = (PFN_NvEncodeAPICreateInstance)GetProcAddress(dll, "NvEncodeAPICreateInstance");
         if (!create_fn) {
             shutdown();
@@ -3139,6 +3189,12 @@ struct CrossAdapterBridge {
     }
 };
 
+enum class CaptureEncoderPath : uint32_t {
+    MediaFoundation = 1u,
+    NvencSameGpu = 2u,
+    NvencCrossGpu = 4u,
+};
+
 struct WinCaptureSession {
     int width;
     int height;
@@ -3163,8 +3219,19 @@ struct WinCaptureSession {
     std::atomic<bool> force_idr{true};
     std::atomic<int> pending_bitrate_kbps{0};
     std::atomic<int> desktop_state{0};
+    std::atomic<uint32_t> encoder_paths{0};
     std::thread video_thread;
     std::thread audio_thread;
+
+    void deliver_video(CaptureEncoderPath path, const std::vector<uint8_t> &annexb,
+                       bool is_idr, uint32_t pts90, uint16_t enc_tenths) {
+        if (!video_cb || annexb.empty()) return;
+        const auto bit = static_cast<uint32_t>(path);
+        if ((encoder_paths.load(std::memory_order_relaxed) & bit) == 0) {
+            encoder_paths.fetch_or(bit, std::memory_order_relaxed);
+        }
+        video_cb(ctx, annexb.data(), annexb.size(), is_idr, pts90, enc_tenths);
+    }
 
     void run_video_loop() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -3823,9 +3890,7 @@ struct WinCaptureSession {
                             p_win = te1;
                             p_frames = 0; p_pix = 0; p_cur = 0; p_up_us = 0; p_enc_us = 0; p_max_gap_us = 0;
                         }
-                        if (video_cb) {
-                            video_cb(ctx, enc_annexb.data(), enc_annexb.size(), is_idr, pts90, enc_tenths);
-                        }
+                        deliver_video(CaptureEncoderPath::NvencCrossGpu, enc_annexb, is_idr, pts90, enc_tenths);
                     }
                 };
 
@@ -4282,9 +4347,7 @@ struct WinCaptureSession {
                     perf_sg_to = 0;
                     sg_max_gap_us = 0;
                 }
-                if (video_cb) {
-                    video_cb(ctx, annexb.data(), annexb.size(), is_idr, pts90, enc_tenths);
-                }
+                deliver_video(CaptureEncoderPath::NvencSameGpu, annexb, is_idr, pts90, enc_tenths);
             }
         };
 
@@ -4819,9 +4882,7 @@ struct WinCaptureSession {
                             advance_phase_deadline(next_pix_deadline_us, t0);
                         }
                         frame_seq++;
-                        if (video_cb) {
-                            video_cb(ctx, annexb.data(), annexb.size(), is_idr, pts90, enc_tenths);
-                        }
+                        deliver_video(CaptureEncoderPath::MediaFoundation, annexb, is_idr, pts90, enc_tenths);
                     }
                 }
             } else if (!async_nvenc && use_nvenc && sg_q_count > 0) {
@@ -5055,6 +5116,12 @@ int fd_host_win_capture_desktop_state(void *handle) {
     if (!handle) return 0;
     auto *sess = (WinCaptureSession *)handle;
     return sess->desktop_state.load(std::memory_order_relaxed);
+}
+
+uint32_t fd_host_win_capture_encoder_paths(void *handle) {
+    if (!handle) return 0;
+    const auto *sess = static_cast<const WinCaptureSession *>(handle);
+    return sess->encoder_paths.load(std::memory_order_relaxed);
 }
 
 void fd_host_win_primary_display_size(int *out_w, int *out_h) {

@@ -796,7 +796,22 @@ impl Drop for AppState {
     }
 }
 
+#[cfg(all(target_os = "windows", debug_assertions))]
+fn windows_lab_role() -> Option<String> {
+    std::env::var("FASTDESK_WIN_LAB")
+        .ok()
+        .filter(|role| matches!(role.as_str(), "host" | "client"))
+}
+
 fn workspace_config_path() -> PathBuf {
+    // The Windows two-PC diagnostic build must never replace a paired workspace.
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if windows_lab_role().is_some() {
+        return dirs::config_dir()
+            .expect("missing Windows profile for FastDesk lab")
+            .join("FastDesk-WinLab")
+            .join("workspace.json");
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("FastDesk")
@@ -829,11 +844,20 @@ fn load_workspace_config() -> WorkspaceConfig {
     let mut cfg = WorkspaceConfig::default();
     cfg.passphrase = generate_random_passphrase();
     cfg.host_mode_enabled = true;
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if let Some(role) = windows_lab_role() {
+        cfg.host_mode_enabled = role == "host";
+        cfg.chroma_profile = "420_8".into();
+    }
     let _ = persist_workspace_config(&cfg);
     cfg
 }
 
 fn default_sidecar_config_path() -> PathBuf {
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if windows_lab_role().is_some() {
+        return workspace_config_path().with_file_name("sidecar.json");
+    }
     if let Ok(p) = std::env::var("FASTDESK_SIDECAR_CONFIG") {
         return PathBuf::from(p);
     }
@@ -7189,7 +7213,17 @@ async fn open_stream_window(
                                 } else {
                                     None
                                 };
-                            match fastdesk_core_proto::session::CoreClientSession::attach_with_unlock(
+                            // Opt in only for the primary Windows Core window. The ordinary
+                            // launcher, auxiliary windows and relative mode keep video cursors.
+                            #[cfg(target_os = "windows")]
+                            let (cursor_target, cursor_rx) = (config.mouse_mode
+                                == fastdesk_proto::MouseMode::FreeAbsolute
+                                && std::env::var("FASTDESK_CURSOR_SYNC").as_deref() == Ok("1"))
+                                .then(fastdesk_core_proto::cursor_stream::CursorTarget::free_absolute_window)
+                                .unzip();
+                            #[cfg(not(target_os = "windows"))]
+                            let cursor_target = None;
+                            match fastdesk_core_proto::session::CoreClientSession::attach_with_cursor(
                                 conn,
                                 *rt.node.endpoint_id().as_bytes(),
                                 keys.auth_key,
@@ -7197,6 +7231,7 @@ async fn open_stream_window(
                                 P2pRuntime::local_os(),
                                 req_spec.clone(),
                                 resolved_unlock_pw.clone(),
+                                cursor_target,
                             )
                             .await
                             {
@@ -7514,6 +7549,14 @@ async fn open_stream_window(
                                             neg.ten_bit,
                                             active_core.input.callback(),
                                         );
+                                        #[cfg(target_os = "windows")]
+                                        if let Some(rx) = cursor_rx {
+                                            let accepted = client_arc.server_hello.capabilities.extensions.supports_cursor_sync;
+                                            eprintln!("[FastDesk Cursor] negotiated={accepted}");
+                                            if accepted {
+                                                handle.attach_cursor(rx);
+                                            }
+                                        }
                                         if let Some(r) = path_st.rtt_ms {
                                             handle.update_core_rtt(r);
                                         }
