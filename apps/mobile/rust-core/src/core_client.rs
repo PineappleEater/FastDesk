@@ -2563,11 +2563,11 @@ async fn establish_core_session(
                     }
                     ds.displays = displays;
                 }
-                ControlMessage::Pong { client_ts_us, .. } => {
-                    let now_us = now_unix_us();
-                    let rtt = (now_us.saturating_sub(client_ts_us) / 1000).max(1) as u32;
-                    let (lm, _) = classify_connection_path(h_ctrl.session.connection());
-                    stream_engine::update_core_metrics(my_gen, Some(&lm), Some(rtt), None);
+                ControlMessage::Pong { seq, .. } => {
+                    stream_engine::update_core_metrics(
+                        my_gen,
+                        stream_engine::CoreMetric::Pong(seq),
+                    );
                 }
                 ControlMessage::EncoderStats {
                     width,
@@ -2588,9 +2588,7 @@ async fn establish_core_session(
                     }
                     stream_engine::update_core_metrics(
                         my_gen,
-                        None,
-                        None,
-                        Some(desktop_state.as_str()),
+                        stream_engine::CoreMetric::DesktopState(desktop_state.as_str()),
                     );
                 }
                 ControlMessage::UnlockResult { ok, message } => {
@@ -2648,6 +2646,11 @@ async fn establish_core_session(
                 break;
             }
             let s = seq.fetch_add(1, Ordering::Relaxed);
+            let (mode, ms) = classify_connection_path(sess_ping.connection());
+            stream_engine::update_core_metrics(
+                my_gen,
+                stream_engine::CoreMetric::Probe(s, mode, ms),
+            );
             if sess_ping
                 .send_control(ControlMessage::Ping {
                     seq: s,
@@ -2658,8 +2661,6 @@ async fn establish_core_session(
             {
                 break;
             }
-            let (lm, path_rtt) = classify_connection_path(sess_ping.connection());
-            stream_engine::update_core_metrics(my_gen, Some(&lm), Some(path_rtt), None);
         }
     });
 

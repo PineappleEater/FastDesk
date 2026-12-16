@@ -172,36 +172,60 @@ pub fn build_endpoint_addr(
 
 pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
     let paths = conn.paths();
-    if let Some(p) = paths.iter().find(|p| p.is_selected()) {
-        let rtt_ms = p.rtt().as_millis().max(1) as u32;
-        if p.is_relay() {
-            return ("relay".into(), rtt_ms);
+    let selected = paths.iter().find(|p| p.is_selected()).map(|p| {
+        let ip = match p.remote_addr() {
+            TransportAddr::Ip(sa) => Some(sa.ip()),
+            _ => None,
+        };
+        (p.is_relay(), ip, p.rtt())
+    });
+    classify_selected(selected)
+}
+
+// Both mobile clients fall back to existing route information on an empty mode.
+// Any unrecognized nonempty label would be rendered as P2P. Zero means no RTT.
+fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String, u32) {
+    let Some((relay, ip, rtt)) = path else {
+        return (String::new(), 0);
+    };
+    let ms = if rtt.is_zero() {
+        0
+    } else {
+        rtt.as_millis().clamp(1, u32::MAX as u128) as u32
+    };
+    let mode = match ip {
+        _ if relay => "relay",
+        Some(IpAddr::V4(v4))
+            if (v4.is_private() || v4.is_loopback() || v4.is_link_local())
+                && (1..=25).contains(&ms) =>
+        {
+            "lan"
         }
-        if let TransportAddr::Ip(sa) = p.remote_addr() {
-            match sa.ip() {
-                IpAddr::V4(v4) => {
-                    let o = v4.octets();
-                    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
-                    let is_bench = o[0] == 198 && (o[1] == 18 || o[1] == 19);
-                    if !is_cgnat
-                        && !is_bench
-                        && (v4.is_private() || v4.is_loopback() || v4.is_link_local())
-                        && rtt_ms <= 25
-                    {
-                        return ("lan".into(), rtt_ms);
-                    }
-                }
-                IpAddr::V6(v6) => {
-                    if v6.is_loopback() {
-                        return ("lan".into(), rtt_ms);
-                    }
-                }
-            }
-            return ("direct".into(), rtt_ms);
-        }
-        return ("direct".into(), rtt_ms);
+        Some(IpAddr::V6(v6)) if v6.is_loopback() => "lan",
+        Some(_) => "direct",
+        None => "",
+    };
+    (mode.into(), ms)
+}
+
+#[cfg(test)]
+#[test]
+fn selected_path_does_not_invent_a_measurement() {
+    let lan = Some("192.168.1.2".parse().unwrap());
+    assert_eq!(classify_selected(None), (String::new(), 0));
+    let sample = |relay, ip, rtt| classify_selected(Some((relay, ip, rtt)));
+    assert_eq!(sample(true, None, Duration::ZERO), ("relay".into(), 0));
+    assert_eq!(sample(false, lan, Duration::ZERO), ("direct".into(), 0));
+    assert_eq!(
+        sample(false, lan, Duration::from_micros(4)),
+        ("lan".into(), 1)
+    );
+    for ip in ["100.64.1.1", "198.18.0.1", "192.0.2.10"] {
+        assert_eq!(
+            sample(false, Some(ip.parse().unwrap()), Duration::from_millis(5)).0,
+            "direct"
+        );
     }
-    ("direct".into(), 1)
 }
 
 fn unix_secs_now() -> u64 {
