@@ -1,0 +1,24 @@
+[package]
+name = "fastdesk-render-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fastdesk-core-proto = { path = "../core-proto" }
+fastdesk-input-map = { path = "../input-map" }
+fastdesk-moonlight-client = { path = "../moonlight-client" }
+fastdesk-proto = { path = "../proto" }
+fastdesk-render-api = { path = "../render-api" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = "0.30"
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+fastdesk-p2p = { path = "../p2p" }
+iroh = "1.6.0"
+serde_json.workspace = true
+tokio = { version = "1", features = ["full"] }

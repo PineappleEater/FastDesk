@@ -16,6 +16,7 @@ members = [
     "crates/moonlight-sys",
     "crates/moonlight-client",
     "crates/render-api",
+    "crates/render-linux",
     "crates/render-mac",
     "crates/render-win",
     "apps/desktop/src-tauri",
