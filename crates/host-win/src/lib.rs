@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub mod gamepad;
+
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};

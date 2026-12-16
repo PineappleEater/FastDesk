@@ -2,6 +2,10 @@
 
 本页记录 [Track 1](./DEVELOPMENT_GUIDE_NEXT_GEN.md) 的开发选择和待复测项，供后续联调与主线审核使用。T1-1 与 T1-2 的结果保留在下文。
 
+## T1-6 手柄透传
+
+[测试记录与复现命令](./research/results/t1-6/report.md) 覆盖 120 / 250 Hz、可靠按键边沿、模拟震动和拔出。Windows 内存后端没有创建设备。
+
 ## T1-5 麦克风回传
 
 [原型边界、复测命令和测量记录](./research/results/t1-5/report.md) 覆盖 Windows WASAPI、Opus、Core 主会话、Android 前台探针和桌面与移动共享测试。正式连接默认不发送麦克风数据。
@@ -57,7 +61,8 @@ Windows 主窗口新增[双机联调入口](../scripts/windows-validation/README
 | --- | --- | --- |
 | D1 多路径 | 按路线 A 研究应用层双连接，优先考虑私有链路。本轮只验证回环和离线模型。 | 生产连接仍为单路，`supports_multipath_attach` 保持关闭。与 xuange 核验量化报告后再决定是否接入。公共中继是否允许副路、带宽上限和配额如何扣减均待确认。 |
 | D2 工作区 | Phase A 的 v2 互通候选固定为 Argon2id 32 MiB、t=3、p=1。保留 v1 默认。 | 未设 Phase B 日期。核验低端手机性能、iOS 互通与更新覆盖率后，另行选择只改新工作区默认值或增加主动升级向导。未启用双端口令回退或双命名空间广播。 |
-| D3 Windows 虚拟麦克风 | 正式版采用 SYSVAD WaveRT 和微软签名。本轮完成用户态原型。 | 未采购证书、安装驱动或决定手柄驱动路线。 |
+| D3 Windows 虚拟麦克风 | 正式版采用 SYSVAD WaveRT 和微软签名。本轮完成用户态原型。 | 未采购证书或安装驱动。 |
+| D3 手柄与 D4 macOS | Windows 正式版采用 WinUHid 和微软签名。过渡期仅检测已安装的 ViGEmBus。macOS 首期仅作主控端。 | Windows 真实驱动、物理震动和 macOS 主控实机待验。 |
 
 D4、D5、D6 沿用各自任务的决策记录。macOS 与 iOS 测试交由 main 负责人 xuange。
 

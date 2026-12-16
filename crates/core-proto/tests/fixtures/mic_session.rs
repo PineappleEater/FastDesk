@@ -67,6 +67,7 @@ async fn mic_requires_explicit_primary_opt_in_and_mutual_handshake() {
                     None,
                     None,
                     opt_in,
+                    false,
                 )
                 .await
             };
