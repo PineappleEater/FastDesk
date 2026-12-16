@@ -1540,9 +1540,9 @@ mod tests {
         upsert_route(
             &mut routes,
             RouteCandidate {
-                id: "p2p_relay:https://relay.alex-liang.com".into(),
+                id: "p2p_relay:http://39.108.69.118:3340".into(),
                 kind: RouteKind::P2pRelay,
-                label: "香港 · 阿里云".into(),
+                label: "深圳 · 阿里云".into(),
                 target: "ep-1".into(),
                 detail: "经中继转发".into(),
                 link_mode: "relay".into(),
@@ -1550,8 +1550,8 @@ mod tests {
                 rtt_ms: Some(38),
                 media_port: 37989,
                 sidecar_port: 27995,
-                relay_url: Some("https://relay.alex-liang.com".into()),
-                relay_region: "香港".into(),
+                relay_url: Some("http://39.108.69.118:3340".into()),
+                relay_region: "深圳".into(),
                 direct_addrs: Vec::new(),
             },
         );
@@ -1579,16 +1579,16 @@ mod tests {
         let fastest = select_best_route_with_relay(&routes, RouteKind::P2pRelay, None).unwrap();
         assert_eq!(fastest.relay_url.as_deref(), Some("https://sh.example.com"));
 
-        // Manual relay URL picks explicit HK relay even when slower
+        // Manual relay URL picks explicit default relay even when slower
         let manual = select_best_route_with_relay(
             &routes,
             RouteKind::P2pRelay,
-            Some("HTTPS://Relay.Alex-Liang.com/"),
+            Some("HTTP://39.108.69.118:3340/"),
         )
         .unwrap();
         assert_eq!(
             manual.relay_url.as_deref(),
-            Some("https://relay.alex-liang.com")
+            Some("http://39.108.69.118:3340")
         );
     }
 }

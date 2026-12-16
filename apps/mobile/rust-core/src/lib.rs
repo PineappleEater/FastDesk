@@ -17,8 +17,8 @@ use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 use tunnel::TunnelRegistry;
 
-pub const DEFAULT_PUBLIC_RELAY_URL: &str = "https://relay.alex-liang.com";
-pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "https://rv.alex-liang.com";
+pub const DEFAULT_PUBLIC_RELAY_URL: &str = "http://39.108.69.118:3340";
+pub const DEFAULT_PUBLIC_RENDEZVOUS_URL: &str = "http://39.108.69.118:3341";
 
 pub fn addrs_are_loopback_only(addrs: &[String]) -> bool {
     !addrs.is_empty()

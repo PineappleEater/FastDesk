@@ -5119,7 +5119,7 @@ mod tests {
                 "passphrase": "PASS-1",
                 "relay_selection_mode": "manual",
                 "selected_relay_url": "https://sh.example.com/",
-                "disabled_builtin_relays": ["https://relay.alex-liang.com/"],
+                "disabled_builtin_relays": [format!("{}/", fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL)],
                 "relay_servers": [{
                     "id": "sh-1",
                     "label": "上海电信",

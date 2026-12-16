@@ -1505,7 +1505,7 @@ async fn resolve_peer_endpoint(
         if has_custom_relay {
             "custom-relay"
         } else {
-            "hk-aliyun"
+            "cn-shenzhen"
         }
     } else {
         "p2p-direct"
@@ -4096,7 +4096,7 @@ async fn probe_peer_routes_inner(
             } else if eff_rtt.is_none() {
                 format!("中继响应超时 · 可尝试切换 ({norm})")
             } else if entry.builtin && norm == normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL) {
-                "经 FastDesk 香港默认中继（端到端加密）".into()
+                "经 FastDesk 深圳默认中继（端到端加密）".into()
             } else {
                 format!("经中继节点 {norm}")
             };
@@ -12418,7 +12418,7 @@ mod tests {
                 Some(DEFAULT_PUBLIC_RELAY_URL),
                 ""
             ),
-            "中继 · 香港 · 阿里云"
+            "中继 · 深圳 · 阿里云"
         );
 
         ws.peer_relay_prefs
