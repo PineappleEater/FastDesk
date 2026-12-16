@@ -1,6 +1,12 @@
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
+// The independent mobile workspace uses exactly the same bounded wire parser
+// and per-connection cursor state machine as the desktop client.
+#[path = "../../../../crates/core-proto/src/cursor.rs"]
+pub mod cursor;
+#[path = "../../../../crates/core-proto/src/cursor_stream.rs"]
+pub mod cursor_stream;
 pub mod ffi;
 pub mod jni_bridge;
 pub mod lan_mdns;

@@ -5,6 +5,8 @@ use crate::control::{
     CoreInputEvent, DesktopState, ExtensionCapabilities, ExtensionStats, HostCapabilities,
     ServerHello, StreamSpec,
 };
+use crate::cursor::MAGIC_CURSOR_STREAM;
+use crate::cursor_stream::CursorTarget;
 use crate::held_input::HeldInput;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
@@ -27,6 +29,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+#[path = "../tests/fixtures/cursor_session.rs"]
+mod cursor_session_tests;
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -191,6 +197,7 @@ pub struct CoreFrameSink {
 }
 
 struct CoreFrameSinkInner {
+    cursor: Arc<crate::cursor_host::CursorPublisher>,
     conn: RwLock<Connection>,
     conn_gen: AtomicU32,
     rt: tokio::runtime::Handle,
@@ -223,6 +230,7 @@ impl CoreFrameSink {
         let rt = tokio::runtime::Handle::current();
         let (tx_queue, mut rx_queue) = mpsc::channel::<(VideoFrameMeta, Bytes)>(12);
         let inner = Arc::new(CoreFrameSinkInner {
+            cursor: Arc::default(),
             conn: RwLock::new(conn),
             conn_gen: AtomicU32::new(1),
             rt: rt.clone(),
@@ -407,11 +415,41 @@ impl CoreFrameSink {
         }
     }
 
+    /// Zero means that capture must keep its legacy embedded pointer. A new
+    /// epoch requests a full snapshot, even when the shape has not changed.
+    pub fn cursor_sync_epoch(&self) -> u64 {
+        self.inner.cursor.epoch()
+    }
+
+    pub fn cursor_sync_enabled(&self) -> bool {
+        self.cursor_sync_epoch() != 0
+    }
+
+    /// Capture may relinquish the embedded cursor after the first receipt.
+    pub fn cursor_client_ready(&self) -> bool {
+        self.inner.cursor.confirmed()
+    }
+
+    pub fn submit_cursor(&self, shape: crate::cursor::CursorShape) -> bool {
+        self.inner.cursor.submit(shape)
+    }
+
+    fn activate_cursor(&self, conn: &Connection) {
+        let current = self.inner.conn.read().unwrap_or_else(|e| e.into_inner());
+        if current.stable_id() == conn.stable_id() {
+            self.inner.cursor.enable(
+                conn.clone(),
+                u64::from(self.inner.conn_gen.load(Ordering::Acquire)) + 1,
+            );
+        }
+    }
+
     /// Atomically swap the active QUIC connection for <50ms hot path migration.
     /// Marks `awaiting_clean_idr` so stale pre-switch P-frames are skipped and the new
     /// path's persistent GOP stream opens directly on the freshly forced IDR keyframe.
     pub fn swap_connection(&self, new_conn: Connection) -> Connection {
         let mut g = self.inner.conn.write().unwrap_or_else(|e| e.into_inner());
+        self.inner.cursor.disable();
         let old = std::mem::replace(&mut *g, new_conn);
         self.inner.awaiting_clean_idr.store(true, Ordering::Release);
         self.inner.conn_gen.fetch_add(1, Ordering::Release);
@@ -590,6 +628,7 @@ impl ActiveHostSession {
                 backend.handle_input(event);
             }
         }
+        self.sink.inner.cursor.disable();
         self.encoder.stop();
     }
 }
@@ -1046,6 +1085,15 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        // The optional stream may only be opened after an accepted, authenticated
+        // ServerHello has been written on this exact connection.
+        if reply.capabilities.extensions.supports_cursor_sync {
+            let input = window_input.lock().unwrap_or_else(|e| e.into_inner());
+            if !input.closed {
+                sink.activate_cursor(&conn);
+            }
+        }
+
         // Close evicted connection asynchronously AFTER ServerHello & IDR are in flight!
         if let Some(old_conn) = prev_conn_to_close {
             tokio::spawn(async move {
@@ -1094,8 +1142,14 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 }
             }
         });
+        let cursor_receipt = reply
+            .capabilities
+            .extensions
+            .supports_cursor_sync
+            .then(|| (sink.inner.cursor.clone(), conn.stable_id()));
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
+                let cursor = cursor_receipt.clone();
                 let backend_c = Arc::clone(&backend_in);
                 let enc_c = Arc::clone(&enc_in);
                 let input_c = Arc::clone(&window_input);
@@ -1107,6 +1161,21 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv_uni.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((publisher, connection)) = cursor {
+                            if let Ok(Ok(bytes)) = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                recv_uni.read_to_end(4),
+                            )
+                            .await
+                            {
+                                if let Ok(raw) = <[u8; 4]>::try_from(bytes) {
+                                    publisher.acknowledge(connection, u32::from_be_bytes(raw));
+                                }
+                            }
+                        }
                         return;
                     }
                     if magic[0] == MAGIC_CLIPBOARD_STREAM {
@@ -1750,6 +1819,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
+    cursor_target: Option<CursorTarget>,
     /// Retained across connection migrations within this session.
     pub extension_stats: Arc<ExtensionStats>,
     session_id: AtomicU64,
@@ -1816,6 +1886,32 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_cursor(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+        )
+        .await
+    }
+
+    /// A caller must supply a live absolute-pointer consumer to opt in.
+    /// Legacy, view-only and locked-relative clients keep the original attach API.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_with_cursor(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+    ) -> Result<(Self, CoreClientStreams), String> {
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -1825,6 +1921,7 @@ impl CoreClientSession {
             None,
             requested,
             unlock_password,
+            cursor_target.as_ref().is_some_and(CursorTarget::available),
         )
         .await?;
 
@@ -1839,6 +1936,7 @@ impl CoreClientSession {
 
         let sess = Self {
             server_hello,
+            cursor_target,
             extension_stats: Arc::new(ExtensionStats::default()),
             session_id: AtomicU64::new(init_session_id),
             auth_key,
@@ -1866,7 +1964,12 @@ impl CoreClientSession {
             reassembler,
             last_idr_req: Arc::new(Mutex::new(None)),
         };
-        sess.spawn_connection_readers(conn, ctrl_recv);
+        let cursor_sync = sess
+            .server_hello
+            .capabilities
+            .extensions
+            .supports_cursor_sync;
+        sess.spawn_connection_readers(conn, ctrl_recv, cursor_sync);
 
         Ok((
             sess,
@@ -1889,6 +1992,7 @@ impl CoreClientSession {
         resume_session_id: Option<u64>,
         requested: StreamSpec,
         unlock_password: Option<String>,
+        supports_cursor_sync: bool,
     ) -> Result<(ServerHello, SendStream, RecvStream, SendStream), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -1901,7 +2005,10 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
         let _ = ctrl_send.set_priority(8);
         let hello = ClientHello {
-            extensions: Default::default(),
+            extensions: ExtensionCapabilities {
+                supports_cursor_sync,
+                ..Default::default()
+            },
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: client_name.to_string(),
             client_os,
@@ -1947,7 +2054,16 @@ impl CoreClientSession {
         Ok((server_hello, ctrl_send, ctrl_recv, input_send))
     }
 
-    fn spawn_connection_readers(&self, conn: Connection, mut ctrl_recv: RecvStream) {
+    fn spawn_connection_readers(
+        &self,
+        conn: Connection,
+        mut ctrl_recv: RecvStream,
+        cursor_sync: bool,
+    ) {
+        let cursor_route = self
+            .cursor_target
+            .as_ref()
+            .and_then(|t| t.bind(cursor_sync));
         let my_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let gen_arc_ctrl = Arc::clone(&self.conn_gen);
         let broken_ctrl = Arc::clone(&self.conn_broken);
@@ -2115,6 +2231,9 @@ impl CoreClientSession {
         let clip_tx_uni = self.clipboard_tx.clone();
         let t_uni = tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
+                let cursor = cursor_route
+                    .as_ref()
+                    .map(|route| (route.clone(), conn_uni.clone()));
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_send_uni);
@@ -2124,6 +2243,14 @@ impl CoreClientSession {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((cursor, conn)) = cursor {
+                            cursor.receive(recv, conn).await;
+                        } else {
+                            let _ = recv.stop(1u32.into());
+                        }
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
@@ -2266,6 +2393,9 @@ impl CoreClientSession {
                 Some(self.current_session_id()),
                 updated_spec,
                 unlock_password,
+                self.cursor_target
+                    .as_ref()
+                    .is_some_and(CursorTarget::available),
             )
             .await?;
 
@@ -2308,7 +2438,11 @@ impl CoreClientSession {
         self.last_control_rx_ms.store(now_ms, Ordering::Relaxed);
         self.last_video_rx_ms.store(now_ms, Ordering::Relaxed);
         self.conn_broken.store(false, Ordering::Release);
-        self.spawn_connection_readers(new_conn, new_ctrl_recv);
+        self.spawn_connection_readers(
+            new_conn,
+            new_ctrl_recv,
+            new_hello.capabilities.extensions.supports_cursor_sync,
+        );
 
         tokio::spawn(async move {
             old_conn.close(0u32.into(), b"client_hot_switched");
@@ -2510,6 +2644,9 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        if let Some(target) = &self.cursor_target {
+            target.clear();
+        }
         let _ = self
             .send_control(ControlMessage::Disconnect { lock_host })
             .await;
@@ -2694,6 +2831,120 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    #[tokio::test]
+    async fn cursor_publisher_reseeds_after_migration_and_stops_on_consumer_loss() {
+        use crate::cursor::{CursorBitmap, CursorShape};
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+            let client = bind_local_endpoint(None).await;
+            let backend = Arc::new(MockBackend::default());
+            let auth_key = [23; 32];
+            let server = CoreHostServer::new(
+                backend.clone(),
+                CoreHostConfig {
+                    auth_key,
+                    allowed_clients: None,
+                },
+            );
+            let accept = host.clone();
+            let task = tokio::spawn(async move {
+                while let Some(inc) = accept.accept().await {
+                    let conn = inc.await.unwrap();
+                    tokio::spawn(
+                        server
+                            .clone()
+                            .handle_connection(conn, *accept.id().as_bytes()),
+                    );
+                }
+            });
+            let (target, mut rx) = CursorTarget::free_absolute();
+            let (session, _streams) = CoreClientSession::attach_with_cursor(
+                client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                *client.id().as_bytes(),
+                auth_key,
+                "absolute".into(),
+                OsKind::Windows,
+                StreamSpec::default(),
+                None,
+                Some(target),
+            )
+            .await
+            .unwrap();
+            assert!(
+                session
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_cursor_sync
+            );
+            let sink = backend.last_sink.lock().unwrap().clone().unwrap();
+            let bitmap = CursorShape::Custom(Arc::new(CursorBitmap {
+                width: 32,
+                height: 32,
+                hot_x: 16,
+                hot_y: 7,
+                dpi: 144,
+                rgba: vec![127; 32 * 32 * 4],
+            }));
+            let mut epoch = 0;
+            for path in 0..2 {
+                if path > 0 {
+                    let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+                    let reply = session
+                        .hot_switch_connection(conn, StreamSpec::default())
+                        .await
+                        .unwrap();
+                    assert!(reply.resumed && reply.capabilities.extensions.supports_cursor_sync);
+                    assert!(rx.borrow_and_update().is_none());
+                }
+                while !sink.cursor_sync_enabled() || sink.cursor_sync_epoch() == epoch {
+                    tokio::task::yield_now().await;
+                }
+                epoch = sink.cursor_sync_epoch();
+                assert!(!sink.cursor_client_ready());
+                assert!(!sink.submit_cursor(CursorShape::Standard(255)));
+                assert!(sink.submit_cursor(CursorShape::Hidden));
+                rx.changed().await.unwrap();
+                assert_eq!(*rx.borrow_and_update(), Some(CursorShape::Hidden));
+                assert!(!sink.cursor_client_ready());
+                // A bitmap must be sent in full again on the next path. A reference
+                // to the old connection's LRU would make the fresh decoder fail.
+                for shape in [
+                    bitmap.clone(),
+                    CursorShape::Standard(2),
+                    bitmap.clone(),
+                    CursorShape::Hidden,
+                ] {
+                    assert!(sink.submit_cursor(shape.clone()));
+                    rx.changed().await.unwrap();
+                    assert_eq!(*rx.borrow_and_update(), Some(shape));
+                    while !sink.cursor_client_ready() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+            drop(rx);
+            while sink.cursor_sync_enabled() {
+                tokio::task::yield_now().await;
+            }
+            assert!(!sink.submit_cursor(CursorShape::Standard(1)));
+            let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+            let reply = session
+                .hot_switch_connection(conn, StreamSpec::default())
+                .await
+                .unwrap();
+            assert!(reply.resumed && !reply.capabilities.extensions.supports_cursor_sync);
+            assert_eq!(sink.cursor_sync_epoch(), 0);
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+            session.close(false).await;
+            task.abort();
+            client.close().await;
+            host.close().await;
+        })
+        .await
+        .expect("cursor hot migration stalled");
     }
 
     #[tokio::test]

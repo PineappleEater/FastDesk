@@ -1,6 +1,9 @@
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
+#[cfg(target_os = "windows")]
+use fastdesk_core_proto::cursor::CursorBitmap;
+use fastdesk_core_proto::cursor::CursorShape;
 use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
 use fastdesk_core_proto::wire::VideoCodec;
 #[cfg(target_os = "windows")]
@@ -26,6 +29,52 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 pub const DEFAULT_WIN_HOST_PORT: u16 = fastdesk_host_proto::DEFAULT_NATIVE_HOST_PORT;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct FdWinCursorShape {
+    rgba: *const u8,
+    rgba_len: usize,
+    width: u16,
+    height: u16,
+    hot_x: u16,
+    hot_y: u16,
+    dpi: u16,
+    id: u8,
+}
+
+#[cfg(target_os = "windows")]
+type FdWinCursorCallback = extern "C" fn(*mut c_void, *const FdWinCursorShape) -> bool;
+
+#[cfg(target_os = "windows")]
+impl FdWinCursorShape {
+    // C++ owns the pixel memory for the duration of the native cursor callback.
+    unsafe fn to_owned_shape(&self) -> Option<CursorShape> {
+        match self.id {
+            0 => Some(CursorShape::Hidden),
+            id @ 1..=14 => Some(CursorShape::Standard(id)),
+            255 if (1..=256).contains(&self.width)
+                && (1..=256).contains(&self.height)
+                && self.hot_x < self.width
+                && self.hot_y < self.height
+                && (48..=960).contains(&self.dpi)
+                && self.rgba_len == usize::from(self.width) * usize::from(self.height) * 4
+                && !self.rgba.is_null() =>
+            {
+                let rgba = unsafe { std::slice::from_raw_parts(self.rgba, self.rgba_len) }.to_vec();
+                Some(CursorShape::Custom(Arc::new(CursorBitmap {
+                    width: self.width,
+                    height: self.height,
+                    hot_x: self.hot_x,
+                    hot_y: self.hot_y,
+                    dpi: self.dpi,
+                    rgba,
+                })))
+            }
+            _ => None,
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -82,8 +131,17 @@ extern "C" {
         target_device_utf8: *const c_char,
         video_cb: extern "C" fn(*mut c_void, *const u8, usize, bool, u32, u16),
         audio_cb: Option<extern "C" fn(*mut c_void, *const u8, usize)>,
+        cursor_cb: Option<FdWinCursorCallback>,
+        cursor_epoch_cb: Option<extern "C" fn(*mut c_void, *mut bool) -> u64>,
         ctx: *mut c_void,
     ) -> *mut c_void;
+    fn fd_host_win_probe_cursor(
+        standard_id: u8,
+        callback: FdWinCursorCallback,
+        ctx: *mut c_void,
+    ) -> bool;
+    #[cfg(test)]
+    fn fd_host_win_check_cursor_logic() -> *const c_char;
     fn fd_host_win_capture_reconfigure_display(
         handle: *mut c_void,
         width: i32,
@@ -562,6 +620,58 @@ struct CoreWinCallbackCtx {
     sink: CoreFrameSink,
     codec: VideoCodec,
     base_flags: u8,
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_cursor_epoch(ctx: *mut c_void, client_ready: *mut bool) -> u64 {
+    let cb = unsafe { (ctx as *const CoreWinCallbackCtx).as_ref() };
+    cb.map_or(0, |cb| {
+        let epoch = cb.sink.cursor_sync_epoch();
+        if let Some(client_ready) = unsafe { client_ready.as_mut() } {
+            *client_ready = epoch != 0 && cb.sink.cursor_client_ready();
+        }
+        epoch
+    })
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_cursor_shape(ctx: *mut c_void, shape: *const FdWinCursorShape) -> bool {
+    let cb = unsafe { (ctx as *const CoreWinCallbackCtx).as_ref() };
+    let shape = unsafe { shape.as_ref().and_then(|shape| shape.to_owned_shape()) };
+    match (cb, shape) {
+        (Some(cb), Some(shape)) => cb.sink.submit_cursor(shape),
+        _ => false,
+    }
+}
+
+/// Read the current Windows cursor, or classify an explicitly selected stock system cursor.
+pub fn probe_cursor(standard_id: Option<u8>) -> Result<CursorShape, String> {
+    #[cfg(target_os = "windows")]
+    {
+        extern "C" fn collect(ctx: *mut c_void, shape: *const FdWinCursorShape) -> bool {
+            let result = unsafe { &mut *(ctx as *mut Option<CursorShape>) };
+            *result = unsafe { shape.as_ref().and_then(|shape| shape.to_owned_shape()) };
+            result.is_some()
+        }
+
+        if standard_id.is_some_and(|id| !(1..=14).contains(&id)) {
+            return Err("Windows standard cursor ID must be 1 through 14".into());
+        }
+        let mut result: Option<CursorShape> = None;
+        unsafe {
+            fd_host_win_probe_cursor(
+                standard_id.unwrap_or(0),
+                collect,
+                std::ptr::from_mut(&mut result).cast(),
+            );
+        }
+        result.ok_or_else(|| "Could not read a supported Windows cursor shape".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = standard_id;
+        Err("Windows cursor capture is only available on Windows".into())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1468,7 +1578,10 @@ impl CoreMediaBackend for WinCoreBackend {
         }
         codecs.push(VideoCodec::H264);
         HostCapabilities {
-            extensions: Default::default(),
+            extensions: fastdesk_core_proto::control::ExtensionCapabilities {
+                supports_cursor_sync: cfg!(target_os = "windows"),
+                ..Default::default()
+            },
             codecs,
             supports_444: (self.codec_mask & (SCM_HEVC_REXT10_444 | SCM_HEVC_REXT8_444)) != 0,
             supports_10bit: (self.codec_mask & (SCM_HEVC_MAIN10 | SCM_HEVC_REXT10_444)) != 0,
@@ -1606,6 +1719,8 @@ impl CoreMediaBackend for WinCoreBackend {
                         dev_ptr,
                         on_core_video_frame,
                         None, // No duplicate audio on secondary monitor window!
+                        Some(on_core_cursor_shape),
+                        Some(on_core_cursor_epoch),
                         Arc::as_ptr(&ctx) as *mut c_void,
                     )
                 };
@@ -1734,6 +1849,8 @@ impl CoreMediaBackend for WinCoreBackend {
                     dev_ptr,
                     on_core_video_frame,
                     Some(on_core_audio_frame),
+                    Some(on_core_cursor_shape),
+                    Some(on_core_cursor_epoch),
                     Arc::as_ptr(&ctx) as *mut c_void,
                 )
             };
@@ -1946,6 +2063,17 @@ mod tests {
 
     static FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
     static IDR_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn windows_cursor_conversion_and_delivery() {
+        let error = unsafe { fd_host_win_check_cursor_logic() };
+        if !error.is_null() {
+            panic!(
+                "{}",
+                unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy()
+            );
+        }
+    }
 
     extern "C" fn test_video_cb(
         _ctx: *mut c_void,

@@ -13,6 +13,8 @@
 //!   frames seamlessly with zero decoder changes.
 
 use crate::crypto::{compute_tunnel_hmac, WorkspaceKeys};
+use crate::cursor::MAGIC_CURSOR_STREAM;
+use crate::cursor_stream::CursorTarget;
 use crate::shared_runtime;
 use crate::stream_engine::{
     self, StreamStartRequest,
@@ -41,6 +43,10 @@ pub const CORE_PROTOCOL_VERSION: u16 = 1;
 
 /// Maximum JSON control frame size (256 KiB, matches `crates/core-proto::control::MAX_CONTROL_FRAME_BYTES`).
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
+
+#[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/cursor_session.rs"]
+mod cursor_session_tests;
 
 #[cfg(test)]
 mod compatibility_tests {
@@ -1621,6 +1627,7 @@ impl Drop for PendingHeaderGuard {
 
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
+    cursor_target: Option<CursorTarget>,
     pub extension_stats: Arc<ExtensionStats>,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
@@ -1642,6 +1649,32 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_cursor(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+        )
+        .await
+    }
+
+    /// A caller must supply a live absolute-pointer consumer to opt in.
+    /// Legacy, view-only and locked-relative clients keep the original attach API.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_with_cursor(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+    ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         // CRITICAL: mobile crypto::compute_tunnel_hmac takes minute_bucket = unix_secs / 60!
@@ -1657,7 +1690,10 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
 
         let hello = ClientHello {
-            extensions: Default::default(),
+            extensions: ExtensionCapabilities {
+                supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                ..Default::default()
+            },
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name,
             client_os,
@@ -1768,6 +1804,10 @@ impl CoreClientSession {
             }
         }));
 
+        let cursor_route = cursor_target
+            .as_ref()
+            .and_then(|t| t.bind(server_hello.capabilities.extensions.supports_cursor_sync));
+
         // Uni-stream reader task (persistent GOP stream 0xFB + one-shot giant IDR 0xFE)
         let conn_uni = conn.clone();
         let v_tx_uni = video_tx;
@@ -1776,6 +1816,9 @@ impl CoreClientSession {
         let idr_uni = Arc::clone(&last_idr_req);
         tasks.push(tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
+                let cursor = cursor_route
+                    .as_ref()
+                    .map(|route| (route.clone(), conn_uni.clone()));
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_uni);
@@ -1783,6 +1826,14 @@ impl CoreClientSession {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((cursor, conn)) = cursor {
+                            cursor.receive(recv, conn).await;
+                        } else {
+                            let _ = recv.stop(1u32.into());
+                        }
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
@@ -1841,6 +1892,7 @@ impl CoreClientSession {
         Ok((
             Self {
                 server_hello,
+                cursor_target,
                 extension_stats,
                 conn,
                 ctrl_send: ctrl_send_arc,
@@ -1911,6 +1963,9 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        if let Some(target) = &self.cursor_target {
+            target.clear();
+        }
         self.clipboard_acks
             .lock()
             .unwrap_or_else(|e| e.into_inner())

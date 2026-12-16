@@ -12,5 +12,10 @@ fastdesk-host-proto = { path = "../host-proto" }
 fastdesk-moonlight-sys = { path = "../moonlight-sys" }
 fastdesk-proto = { path = "../proto" }
 
+[target.'cfg(windows)'.dev-dependencies]
+iroh = "1.6.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [build-dependencies]
 cc = "1"

@@ -25,9 +25,17 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 
 `ClientHello` offers optional features as top-level booleans. On an accepted connection, the host returns only mutually supported extensions in `ServerHello.capabilities`. The client intersects the reply with its own offer on every handshake, including path migration. Missing flags mean `false`. Disabled flags are omitted from the wire.
 
-The five reserved flags are `supports_cursor_sync`, `supports_multipath_attach`, `supports_mic_passthrough`, `supports_gamepad` and `supports_agent_focus`. All are disabled until the corresponding handlers are available. Send an extension message or datagram only after its flag has been negotiated on that connection.
+Windows hosts implement `supports_cursor_sync`. The other four flags, `supports_multipath_attach`, `supports_mic_passthrough`, `supports_gamepad` and `supports_agent_focus`, remain reserved. Send an extension message or datagram only after its flag has been negotiated on that connection.
 
 After the handshake, readers skip unknown control tags and media datagram kinds. `extension_stats` counts them separately per client session and across authenticated connections on the host. Invalid frame lengths and malformed known control messages still fail the control stream. Desktop and mobile run the same [v1 handshake fixtures](../crates/core-proto/tests/fixtures/core_v1_handshake.json).
+
+### Cursor shape prototype
+
+The existing desktop and mobile app entry points keep the pointer in the host video. Only an explicit free-absolute consumer using `CursorTarget::free_absolute()` and `CoreClientSession::attach_with_cursor` offers the extension. Never offer it for relative capture. Drop the receiver on mode change and keep the existing input-release sequence. A new connection must negotiate again.
+
+After an accepted mutual handshake, the host opens a reliable ordered QUIC unidirectional stream starting with `0xFA`. It sends only changed snapshots. The [shared binary codec](../crates/core-proto/src/cursor.rs) defines hidden, standard, custom bitmap and reference records. Bitmap dimensions are capped at 256 by 256. Hotspots, DPI and straight RGBA pixels contribute to the hash. Each connection owns a fresh pair of 64-entry caches. Intermediate changes may be coalesced before encoding.
+
+The first visible shape decoded and published to the receiving window's channel triggers a five-byte receipt on a separate client-to-host unidirectional stream (`0xFA` and the big-endian sequence). The host keeps embedding until that receipt matches the current connection. No receipt is sent for an unnegotiated stream. Receiver withdrawal, invalid data and partial-record timeouts stop the extension independently of video and input. The receipt confirms decoding. Synchronized presentation with the decoded video frame still requires renderer integration and visual verification. See the [T1-3 measurements and remaining work](research/results/t1-3/report.md).
 
 ### Key Derivation & Domain Separation (`crates/workspace-kdf`)
 

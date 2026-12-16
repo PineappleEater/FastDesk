@@ -1,0 +1,20 @@
+Windows cursor capture to decode callback, iroh QUIC UniStream over 127.0.0.1
+Frame counts include cursor protocol framing and exclude the one-time stream marker and QUIC/UDP/IP overhead.
+Current GetCursorInfo shape (standard ID 2) (1 callbacks): latency ms p50=0.393 p95=0.393 p99=0.393 mean=0.393 max=0.393
+  Frames mean=6.0 B max=6 B, standard=1/1 (100.0%), standard or LRU=1/1 (100.0%)
+  LRU references=0 (no custom frames)
+14 Windows system HCURSORs cycled as fast as callbacks permit (280 callbacks): latency ms p50=0.377 p95=0.591 p99=0.697 mean=0.388 max=0.848
+  Frames mean=6.0 B max=6 B, standard=280/280 (100.0%), standard or LRU=280/280 (100.0%)
+  LRU references=0 (no custom frames)
+Fixed office replay (16 Windows standard shapes, 4 synthetic custom events) (20 callbacks): latency ms p50=0.699 p95=1.241 p99=2.016 mean=0.808 max=2.016
+  Frames mean=17.1 B max=110 B, standard=16/20 (80.0%), standard or LRU=18/20 (90.0%)
+  LRU references=2/4 custom frames (50.0%)
+  Replay over 8.006 s at 2.498 events/s: 341 B, mean=42.6 B/s, peak sliding 1 s=225 B
+  Model at 2.5 events/s: 42.6 B/s from the measured mean frame size
+CPU (GetProcessTimes kernel + user, percent of one logical CPU, three paired 2 s windows per mode)
+  Connected baseline, connected cursor stream parked with zero source events, and active probing at nominal 120 Hz.
+  Active probing measures this harness's sampling cost. It is separate from the parked stream.
+  Pair 1: baseline=0.000% (0.000 ms CPU/2.008 s), parked=0.000% (+0.000 pp, 0.000 ms CPU/2.013 s), polling=1.556% (+1.556 pp, 31.250 ms CPU/2.008 s, 163 probes, 0 updates)
+  Pair 2: baseline=0.000% (0.000 ms CPU/2.010 s), parked=0.000% (+0.000 pp, 0.000 ms CPU/2.016 s), polling=3.112% (+3.112 pp, 62.500 ms CPU/2.009 s, 144 probes, 0 updates)
+  Pair 3: baseline=0.000% (0.000 ms CPU/2.015 s), parked=0.778% (+0.778 pp, 15.625 ms CPU/2.008 s), polling=0.000% (+0.000 pp, 0.000 ms CPU/2.008 s, 135 probes, 0 updates)
+  A zero CPU delta is below the resolution of this run.

@@ -23,6 +23,7 @@ hex = "0.4"
 hmac = "0.12"
 iroh = "1.6.0"
 mdns-sd = "0.22"
+miniz_oxide = "0.8.9"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 pem = "3"
 rand = "0.8"
