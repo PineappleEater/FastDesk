@@ -139,7 +139,7 @@ export interface DocsContent {
 
 export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   zh: {
-    versionLabel: "v0.3.13",
+    versionLabel: "v0.3.14",
     searchPlaceholder: "搜索权限、超级屏、快捷键或中继...",
     searchHint: "/",
     searchNoResults: "没有找到相关说明，试试输入 macOS、超级屏、快捷键、4:4:4 或中继。",
@@ -433,7 +433,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
       disclosure: {
         tone: "info",
         title: "设备发现与中继转发分别设置",
-        body: "FastDesk 优先直连。默认通过 rv.alex-liang.com 发现设备，并启用香港公共中继 relay.alex-liang.com。仅停用香港节点后，若没有可选节点或自动探测全部失败，仍可能使用 iroh 默认公共中继。桌面端的「仅点对点直连」关闭中继转发，设备发现与 STUN 探测仍可访问公共服务。",
+        body: "FastDesk 优先直连。默认通过 http://39.108.69.118:3341 进行盲化设备发现，并启用深圳公共盲中继 http://39.108.69.118:3340。仅停用默认公共节点后，若没有可选节点或自动探测全部失败，仍可能使用 iroh 默认公共中继。桌面端的「仅点对点直连」关闭中继转发，设备发现与 STUN 探测仍可访问公共服务。",
       },
       labTitle: "现场生成并体验本地配对口令",
       labDesc: "这组长口令只留在你自己的电脑和手机之间；向外发送连接请求前，会在本地被转换为一串无法反推出真实口令的匿名房间标识。",
@@ -592,7 +592,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
   },
 
   en: {
-    versionLabel: "v0.3.13",
+    versionLabel: "v0.3.14",
     searchPlaceholder: "Search setup, Super Screen, shortcuts...",
     searchHint: "/",
     searchNoResults: "No matching guide found. Try macOS, Super Screen, shortcuts, 4:4:4, or relay.",
@@ -886,7 +886,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
       disclosure: {
         tone: "info",
         title: "Device discovery and relay forwarding have separate settings",
-        body: "FastDesk prefers direct connections. It uses rv.alex-liang.com for discovery and enables the Hong Kong public relay relay.alex-liang.com by default. If no candidates remain or all automatic probes fail, the desktop client can use iroh public relays. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public servers.",
+        body: "FastDesk prefers direct connections. It uses http://39.108.69.118:3341 for blinded discovery and enables the Shenzhen public relay http://39.108.69.118:3340 by default. If no candidates remain or all automatic probes fail, the desktop client can use iroh public relays. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public servers.",
       },
       labTitle: "Try Generating a Local Pairing Secret",
       labDesc: "This secret stays strictly on your own devices. Before announcing on the network, it is transformed locally into an anonymous room ID that reveals nothing about your passphrase.",

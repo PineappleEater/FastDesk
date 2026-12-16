@@ -5,6 +5,9 @@
 //! - iOS (`AVSampleBufferDisplayLayer`): `WIRE_HVCC_AVCC = 0` via push C callback (or poll)
 //! - Android (`MediaCodec`): `WIRE_ANNEX_B = 1` via bounded binary condvar frame queue
 
+mod video_health;
+use video_health::VideoHealth;
+
 use crate::audio_stream::{
     is_moonlight_stereo_opus, AudioQueue, AudioState, MAX_MOONLIGHT_OPUS_BYTES,
 };
@@ -22,6 +25,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+
+mod network_stats;
+use network_stats::NetworkStats;
 
 pub const WIRE_HVCC_AVCC: u8 = 0;
 pub const WIRE_ANNEX_B: u8 = 1;
@@ -165,6 +171,12 @@ pub struct StreamStatusSnapshot {
     pub live_fps: f32,
     pub bitrate_mbps: f32,
     pub rtt_ms: u32,
+    #[serde(default)]
+    pub rtt_source: String,
+    #[serde(default)]
+    pub path_rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub ping_rtt_ms: Option<u32>,
     pub frames_received: u64,
     pub idr_frames: u64,
     #[serde(default)]
@@ -179,6 +191,11 @@ pub struct StreamStatusSnapshot {
     pub desktop_state: String,
     #[serde(default)]
     pub core_fallback_recommended: bool,
+    /// Core video ingress only. Decoder presentation is outside this layer.
+    #[serde(default)]
+    pub video_health: String,
+    #[serde(default)]
+    pub last_video_frame_age_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,15 +277,23 @@ struct StatusState {
     target_fps: u32,
     live_fps: f32,
     bitrate_mbps: f32,
-    core_rtt_ms: u32,
+    network: NetworkStats,
     frames_received: u64,
     idr_frames: u64,
     engine: String,
-    link_mode: String,
     display_mode: String,
     active_display_id: String,
     desktop_state: String,
     core_fallback_recommended: bool,
+    video: Option<VideoHealth>,
+}
+
+impl StatusState {
+    fn active_video(&self, running: bool, connected: bool, backend: u8) -> Option<&VideoHealth> {
+        self.video
+            .as_ref()
+            .filter(|_| running && connected && backend == BACKEND_CORE)
+    }
 }
 
 impl Default for StatusState {
@@ -284,15 +309,15 @@ impl Default for StatusState {
             target_fps: 60,
             live_fps: 0.0,
             bitrate_mbps: 0.0,
-            core_rtt_ms: 0,
+            network: NetworkStats::default(),
             frames_received: 0,
             idr_frames: 0,
             engine: String::new(),
-            link_mode: String::new(),
             display_mode: String::new(),
             active_display_id: String::new(),
             desktop_state: "normal".into(),
             core_fallback_recommended: false,
+            video: None,
         }
     }
 }
@@ -659,7 +684,16 @@ fn process_decode_unit_inner(
         return Err(());
     }
 
-    let slice_frame = if !slice_nals.is_empty() {
+    // Keep supplemental data alongside slices, but do not count a standalone
+    // SEI or filler unit as a video picture.
+    let has_picture = slice_nals.iter().any(|nal| {
+        if parser.is_hevc {
+            (nal[0] >> 1) & 0x3f <= 31
+        } else {
+            matches!(nal[0] & 0x1f, 1..=5 | 19..=21)
+        }
+    });
+    let slice_frame = if has_picture {
         let payload = encode_access_unit(&slice_nals, wire_format);
         let flags = codec_flag | if is_idr { FRAME_FLAG_IDR } else { 0 };
         Some(EncodedVideoFrame {
@@ -948,9 +982,16 @@ pub fn stream_status() -> StreamStatusSnapshot {
         }
     }
     let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
-    if backend == BACKEND_CORE {
-        rtt_ms = st.core_rtt_ms;
-    }
+    let core = if connected && backend == BACKEND_CORE {
+        st.network.readings(Instant::now())
+    } else {
+        Default::default()
+    };
+    let (rtt_ms, source) = if rtt_ms > 0 {
+        (rtt_ms, "enet")
+    } else {
+        core.primary()
+    };
     StreamStatusSnapshot {
         running,
         connected,
@@ -965,14 +1006,24 @@ pub fn stream_status() -> StreamStatusSnapshot {
         live_fps: st.live_fps,
         bitrate_mbps: st.bitrate_mbps,
         rtt_ms,
+        rtt_source: source.into(),
+        path_rtt_ms: core.path_ms,
+        ping_rtt_ms: core.ping_ms,
         frames_received: st.frames_received,
         idr_frames: st.idr_frames,
         engine: st.engine.clone(),
-        link_mode: st.link_mode.clone(),
+        link_mode: core.mode.into(),
         display_mode: st.display_mode.clone(),
         active_display_id: st.active_display_id.clone(),
         desktop_state: st.desktop_state.clone(),
         core_fallback_recommended: st.core_fallback_recommended,
+        video_health: st
+            .active_video(running, connected, backend)
+            .map_or("inactive", |v| v.state(Instant::now()))
+            .into(),
+        last_video_frame_age_ms: st
+            .active_video(running, connected, backend)
+            .and_then(|v| v.age_ms(Instant::now())),
     }
 }
 
@@ -1100,11 +1151,10 @@ pub(crate) fn begin_core_session(
         st.target_fps = fps;
         st.live_fps = 0.0;
         st.bitrate_mbps = 0.0;
-        st.core_rtt_ms = 0;
+        st.network = NetworkStats::default();
         st.frames_received = 0;
         st.idr_frames = 0;
         st.engine = "core".into();
-        st.link_mode.clear();
         st.display_mode.clear();
         st.active_display_id.clear();
         st.desktop_state = "normal".into();
@@ -1163,15 +1213,15 @@ pub(crate) fn set_core_connected(
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.stage = "streaming".into();
         st.status_text = "FastDesk Core 已连接，等待关键帧...".into();
+        st.video = Some(VideoHealth::new(Instant::now()));
         st.last_error = None;
         st.codec = codec_label.to_string();
         st.is_hevc = is_hevc;
         st.width = width;
         st.height = height;
         st.target_fps = fps;
-        st.core_rtt_ms = rtt_ms;
+        st.network.observe(link_mode.into(), rtt_ms, Instant::now());
         st.engine = "core".into();
-        st.link_mode = link_mode.to_string();
         st.display_mode = display_mode.to_string();
         st.active_display_id = active_display_id.to_string();
         st.core_fallback_recommended = false;
@@ -1217,25 +1267,25 @@ pub(crate) fn update_core_display(
     }
 }
 
-pub(crate) fn update_core_metrics(
-    my_gen: u64,
-    link_mode: Option<&str>,
-    rtt_ms: Option<u32>,
-    desktop_state: Option<&str>,
-) {
+pub(crate) enum CoreMetric<'a> {
+    Probe(u64, String, u32),
+    Pong(u64),
+    DesktopState(&'a str),
+}
+
+pub(crate) fn update_core_metrics(my_gen: u64, metric: CoreMetric<'_>) {
     let eng = engine();
-    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen
+        || eng.active_backend.load(Ordering::SeqCst) != BACKEND_CORE
+        || !eng.connected.load(Ordering::SeqCst)
+    {
         return;
     }
-    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(lm) = link_mode {
-        st.link_mode = lm.to_string();
-    }
-    if let Some(rtt) = rtt_ms {
-        st.core_rtt_ms = rtt;
-    }
-    if let Some(ds) = desktop_state {
-        st.desktop_state = ds.to_string();
+    match metric {
+        CoreMetric::Probe(seq, mode, ms) => st.network.probe(seq, mode, ms, Instant::now()),
+        CoreMetric::Pong(seq) => st.network.pong(seq, Instant::now()),
+        CoreMetric::DesktopState(ds) => st.desktop_state = ds.to_string(),
     }
 }
 
@@ -1265,6 +1315,19 @@ pub(crate) fn set_core_stopped(my_gen: u64, reason: &str) {
     eng.running.store(false, Ordering::SeqCst);
     eng.reset_queue(my_gen, true);
     eng.set_stage("stopped", reason, None);
+}
+
+pub(crate) fn core_video_probe_due(my_gen: u64) -> bool {
+    let eng = engine();
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    eng.session_gen.load(Ordering::SeqCst) == my_gen
+        && eng.active_backend.load(Ordering::SeqCst) == BACKEND_CORE
+        && eng.connected.load(Ordering::SeqCst)
+        && eng.running.load(Ordering::SeqCst)
+        && st
+            .video
+            .as_mut()
+            .is_some_and(|v| v.probe_due(Instant::now()))
 }
 
 /// Push a reassembled Annex-B HEVC/H.264 video frame from `core_client` through the exact same
@@ -1307,7 +1370,7 @@ pub(crate) fn push_core_annexb_frame(
             return false;
         };
 
-        p.stat_frames += 1;
+        p.stat_frames += u32::from(frm.is_some());
         p.stat_bytes += annexb.len() as u64;
         let elapsed = p.stat_win_start.elapsed().as_secs_f32();
         let update = if elapsed >= 0.5 {
@@ -1323,8 +1386,17 @@ pub(crate) fn push_core_annexb_frame(
         (cfg, frm, update)
     };
 
-    {
+    if frame_opt.is_some() {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        if eng.session_gen.load(Ordering::SeqCst) != my_gen
+            || !eng.connected.load(Ordering::SeqCst)
+            || eng.active_backend.load(Ordering::SeqCst) != BACKEND_CORE
+        {
+            return true;
+        }
+        if let Some(video) = st.video.as_mut() {
+            video.frame(Instant::now());
+        }
         st.frames_received += 1;
         if is_idr {
             st.idr_frames += 1;
@@ -1397,7 +1469,7 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
         st.target_fps = req.fps;
         st.live_fps = 0.0;
         st.bitrate_mbps = 0.0;
-        st.core_rtt_ms = 0;
+        st.network = NetworkStats::default();
         st.frames_received = 0;
         st.idr_frames = 0;
         st.engine = "moonlight".into();
@@ -1624,6 +1696,25 @@ pub fn stop_stream() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_and_supplemental_data_are_not_video_progress() {
+        let mut p = VideoParserState {
+            is_hevc: false,
+            ..Default::default()
+        };
+        let config = [0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2];
+        let (cfg, picture) =
+            process_decode_unit_inner(&mut p, &config, true, 0, WIRE_ANNEX_B).unwrap();
+        assert!(cfg.is_some() && picture.is_none());
+        let sei = [0, 0, 1, 6, 1];
+        let (_, picture) = process_decode_unit_inner(&mut p, &sei, false, 1, WIRE_ANNEX_B).unwrap();
+        assert!(picture.is_none());
+        let slice = [0, 0, 1, 0x65, 1];
+        let (_, picture) =
+            process_decode_unit_inner(&mut p, &slice, true, 2, WIRE_ANNEX_B).unwrap();
+        assert!(picture.is_some());
+    }
 
     #[test]
     fn test_hevc_annexb_to_hvcc_and_annexb_wire_formats() {

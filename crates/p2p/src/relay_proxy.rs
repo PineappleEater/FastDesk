@@ -447,6 +447,171 @@ pub async fn start_physical_bypass_proxy(nic: PhysicalNic) -> Option<PhysicalByp
     Some(PhysicalBypassProxy { url, accept_task })
 }
 
+pub fn normalize_http_proxy_url(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = Url::parse(&candidate).ok()?;
+    let scheme = parsed.scheme();
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    parsed.host_str()?;
+    parsed.port_or_known_default()?;
+    Some(parsed)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_scutil_proxy_output(output: &str) -> Option<Url> {
+    let mut http_enabled = false;
+    let mut http_host: Option<String> = None;
+    let mut http_port: Option<u16> = None;
+    let mut https_enabled = false;
+    let mut https_host: Option<String> = None;
+    let mut https_port: Option<u16> = None;
+
+    for line in output.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "HTTPEnable" => http_enabled = val == "1",
+            "HTTPProxy" if !val.is_empty() => http_host = Some(val.to_string()),
+            "HTTPPort" => http_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+            "HTTPSEnable" => https_enabled = val == "1",
+            "HTTPSProxy" if !val.is_empty() => https_host = Some(val.to_string()),
+            "HTTPSPort" => https_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+            _ => {}
+        }
+    }
+
+    if https_enabled {
+        if let (Some(h), Some(p)) = (https_host.as_deref(), https_port) {
+            if let Some(u) = normalize_http_proxy_url(&format!("http://{h}:{p}")) {
+                return Some(u);
+            }
+        }
+    }
+    if http_enabled {
+        if let (Some(h), Some(p)) = (http_host.as_deref(), http_port) {
+            if let Some(u) = normalize_http_proxy_url(&format!("http://{h}:{p}")) {
+                return Some(u);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_proxy_server(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return normalize_http_proxy_url(trimmed);
+    }
+    let mut https_val: Option<&str> = None;
+    let mut http_val: Option<&str> = None;
+    for part in trimmed.split(';') {
+        let Some((scheme, addr)) = part.split_once('=') else {
+            continue;
+        };
+        let s = scheme.trim();
+        let a = addr.trim();
+        if s.eq_ignore_ascii_case("https") && !a.is_empty() {
+            https_val = Some(a);
+        } else if s.eq_ignore_ascii_case("http") && !a.is_empty() {
+            http_val = Some(a);
+        }
+    }
+    https_val
+        .and_then(normalize_http_proxy_url)
+        .or_else(|| http_val.and_then(normalize_http_proxy_url))
+}
+
+/// Detect an HTTP CONNECT proxy from environment variables or OS system proxy settings
+/// (macOS `scutil --proxy`, Windows `Internet Settings`). Used as a relay transport candidate
+/// when direct physical-NIC access is degraded or blocked.
+pub fn detect_system_http_proxy() -> Option<Url> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(u) = normalize_http_proxy_url(&val) {
+                return Some(u);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(u) = parse_scutil_proxy_output(&text) {
+                    return Some(u);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        let enabled = std::process::Command::new("reg")
+            .args(["query", key, "/v", "ProxyEnable"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                s.contains("0x1") || s.split_whitespace().last() == Some("1")
+            })
+            .unwrap_or(false);
+        if enabled {
+            if let Ok(out) = std::process::Command::new("reg")
+                .args(["query", key, "/v", "ProxyServer"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout);
+                    for line in s.lines() {
+                        if let Some(idx) = line.find("REG_SZ") {
+                            let val = line[idx + "REG_SZ".len()..].trim();
+                            if let Some(u) = parse_windows_proxy_server(val) {
+                                return Some(u);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,5 +706,64 @@ mod tests {
         }
 
         echo_task.abort();
+    }
+
+    #[test]
+    fn normalize_http_proxy_url_handles_schemes_and_rejects_socks() {
+        assert_eq!(
+            normalize_http_proxy_url("127.0.0.1:7890")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/"
+        );
+        assert_eq!(
+            normalize_http_proxy_url("http://127.0.0.1:7890")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/"
+        );
+        assert!(normalize_http_proxy_url("socks5://127.0.0.1:7891").is_none());
+        assert!(normalize_http_proxy_url("   ").is_none());
+    }
+
+    #[test]
+    fn parse_scutil_proxy_output_prefers_https_then_http() {
+        let sample = r#"
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7891
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7892
+  SOCKSProxy : 127.0.0.1
+}
+"#;
+        assert_eq!(
+            parse_scutil_proxy_output(sample).unwrap().as_str(),
+            "http://127.0.0.1:7891/"
+        );
+
+        let disabled = "HTTPEnable : 0\nHTTPSEnable : 0\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n";
+        assert!(parse_scutil_proxy_output(disabled).is_none());
+    }
+
+    #[test]
+    fn parse_windows_proxy_server_handles_plain_and_scoped_values() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7890")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/"
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:8443/"
+        );
+        assert!(parse_windows_proxy_server("socks=127.0.0.1:1080").is_none());
     }
 }
