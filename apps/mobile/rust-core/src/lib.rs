@@ -14,6 +14,8 @@ pub mod jni_bridge;
 pub mod lan_mdns;
 #[path = "../../../../crates/core-proto/src/mic.rs"]
 pub mod mic;
+#[cfg(all(target_os = "android", feature = "android-mic-qa"))]
+mod mic_qa;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;

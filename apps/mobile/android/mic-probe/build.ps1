@@ -1,7 +1,10 @@
 param(
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$AndroidSdk = "$env:LOCALAPPDATA/Android/Sdk",
-    [string]$BuildTools = '35.0.1'
+    [string]$BuildTools = '35.0.1',
+    [string]$NativeCore,
+    [switch]$CorePrepare,
+    [string]$SigningKey
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +32,10 @@ $required = @(
     (Join-Path $tools 'aapt2.exe'), (Join-Path $tools 'd8.bat'),
     (Join-Path $tools 'zipalign.exe'), (Join-Path $tools 'apksigner.bat')
 )
+if ($NativeCore) {
+    $NativeCore = (Resolve-Path -LiteralPath $NativeCore).Path
+    $required += $NativeCore
+}
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required tool missing at $path" }
 }
@@ -38,10 +45,20 @@ $classes = Join-Path $out 'classes'
 $dex = Join-Path $out 'dex'
 $manifest = Join-Path $PSScriptRoot 'AndroidManifest.xml'
 $source = Join-Path $PSScriptRoot 'MicProbeActivity.java'
+$apkName = 'fastdesk-mic-probe.apk'
+if ($NativeCore -or $CorePrepare) {
+    $manifest = Join-Path $PSScriptRoot 'CoreAndroidManifest.xml'
+    $source = Join-Path $PSScriptRoot 'CoreMicProbeActivity.java'
+    $apkName = 'fastdesk-core-mic-qa.apk'
+}
 $unsigned = Join-Path $out 'unsigned.apk'
 $aligned = Join-Path $out 'aligned.apk'
-$keystore = Join-Path $out 'probe-signing.p12'
-$apk = Join-Path $out 'fastdesk-mic-probe.apk'
+$keystore = if ($SigningKey) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SigningKey)
+} else {
+    Join-Path $out 'probe-signing.p12'
+}
+$apk = Join-Path $out $apkName
 $oldJavaHome = $env:JAVA_HOME
 
 try {
@@ -57,11 +74,18 @@ try {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive, (Join-Path $dex 'classes.dex'), 'classes.dex'
         ) | Out-Null
+        if ($NativeCore) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $NativeCore, 'lib/arm64-v8a/libfastdesk_mobile_core.so'
+            ) | Out-Null
+        }
     } finally {
         $archive.Dispose()
     }
     Invoke-BuildStep (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
-    Invoke-BuildStep (Join-Path $javaBin 'keytool.exe') @('-genkeypair', '-keystore', $keystore, '-storepass', 'android', '-alias', 'micprobe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '7', '-dname', 'CN=FastDesk Local Mic Probe')
+    if (-not (Test-Path -LiteralPath $keystore -PathType Leaf)) {
+        Invoke-BuildStep (Join-Path $javaBin 'keytool.exe') @('-genkeypair', '-keystore', $keystore, '-storepass', 'android', '-alias', 'micprobe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '7', '-dname', 'CN=FastDesk Local Mic Probe')
+    }
     Invoke-BuildStep (Join-Path $tools 'apksigner.bat') @('sign', '--ks', $keystore, '--ks-pass', 'pass:android', '--out', $apk, $aligned)
     Invoke-BuildStep (Join-Path $tools 'apksigner.bat') @('verify', $apk)
     Write-Output $apk

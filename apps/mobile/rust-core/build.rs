@@ -111,6 +111,20 @@ fn main() {
         println!("cargo:rustc-link-lib=ws2_32");
         println!("cargo:rustc-link-lib=winmm");
     } else if target_os == "android" {
+        if env::var_os("CARGO_FEATURE_ANDROID_MIC_QA").is_some() {
+            println!("cargo:rerun-if-env-changed=FASTDESK_ANDROID_OPUS_LIB_DIR");
+            let opus_dir = PathBuf::from(
+                env::var_os("FASTDESK_ANDROID_OPUS_LIB_DIR")
+                    .expect("set FASTDESK_ANDROID_OPUS_LIB_DIR to the Android libopus.a directory"),
+            );
+            println!(
+                "cargo:rerun-if-changed={}",
+                opus_dir.join("libopus.a").display()
+            );
+            println!("cargo:rustc-link-search=native={}", opus_dir.display());
+            println!("cargo:rustc-link-lib=m");
+            println!("cargo:rustc-cdylib-link-arg=-Wl,-z,max-page-size=16384");
+        }
         // Avoid R_X86_64_PC32 relocation errors against compiler-rt __cpu_features2 on Android x86_64 cdylib
         println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
     }

@@ -5,12 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-arboard = { version = "3", features = ["image-data"] }
 base64 = "0.22"
 hex = "0.4"
 png = "0.17"
 serde.workspace = true
 sha2 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = { version = "3", features = ["image-data"] }
 
 [build-dependencies]
 cc = "1"

@@ -97,6 +97,28 @@ fn retry_clipboard_op<T>(
     }
 }
 
+fn write_with_arboard(
+    operation: &str,
+    write: impl FnMut(&mut Clipboard) -> Result<(), arboard::Error>,
+) -> Result<(), String> {
+    let mut clipboard = open_clipboard_with_retry()?;
+    retry_clipboard_op(&mut clipboard, write).map_err(|err| format!("{operation}: {err}"))?;
+
+    #[cfg(target_os = "linux")]
+    {
+        // The last X11 handle serves paste requests, including on XWayland.
+        // Release the previous handle outside the mutex because its drop can do X11 I/O.
+        static OWNER: std::sync::Mutex<Option<Clipboard>> = std::sync::Mutex::new(None);
+        let previous = OWNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(clipboard);
+        drop(previous);
+    }
+
+    Ok(())
+}
+
 fn open_clipboard_with_retry() -> Result<Clipboard, String> {
     const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 120];
     let mut last_err = String::new();
@@ -538,9 +560,7 @@ fn write_clipboard_raw_direct(kind: u8, bytes: &[u8]) -> Result<ClipboardWriteRe
             }
             let txt = String::from_utf8(bytes.to_vec())
                 .map_err(|e| format!("clipboard text utf-8 invalid: {e}"))?;
-            let mut cb = open_clipboard_with_retry()?;
-            retry_clipboard_op(&mut cb, |c| c.set_text(txt.clone()))
-                .map_err(|e| format!("set_text: {e}"))?;
+            write_with_arboard("set_text", |c| c.set_text(txt.clone()))?;
             Ok(ClipboardWriteReceipt {
                 sha256: sha_hex,
                 sha256_bytes: digest,
@@ -552,15 +572,13 @@ fn write_clipboard_raw_direct(kind: u8, bytes: &[u8]) -> Result<ClipboardWriteRe
                 return Err(format!("clipboard png too large ({} bytes)", bytes.len()));
             }
             let (w, h, rgba) = decode_png_to_rgba(bytes)?;
-            let mut cb = open_clipboard_with_retry()?;
-            retry_clipboard_op(&mut cb, |c| {
+            write_with_arboard("set_image", |c| {
                 c.set_image(ImageData {
                     width: w,
                     height: h,
                     bytes: Cow::Owned(rgba.clone()),
                 })
-            })
-            .map_err(|e| format!("set_image: {e}"))?;
+            })?;
             let canonical_sha = canonical_png_digest(w, h, &rgba, digest);
             Ok(ClipboardWriteReceipt {
                 sha256: hex::encode(canonical_sha),
