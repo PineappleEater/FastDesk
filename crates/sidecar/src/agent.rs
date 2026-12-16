@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::{Duration, Instant},
 };
 
@@ -31,6 +34,11 @@ struct Plan {
     steps: VecDeque<Step>,
 }
 
+enum Review {
+    Step(Step),
+    Task,
+}
+
 #[derive(Default)]
 struct Job {
     id: String,
@@ -39,7 +47,8 @@ struct Job {
     intent: Value,
     focus: Option<Value>,
     steps: VecDeque<Step>,
-    pending: Option<Step>,
+    pending: Option<Review>,
+    task_granted: bool,
     presenting: Option<Instant>,
     busy: bool,
     external: bool,
@@ -57,10 +66,41 @@ impl Job {
         if let Some(focus) = &self.focus {
             v["focus"] = focus.clone();
         }
-        if let Some(step) = &self.pending {
-            v["confirmation"] = Value::String(tools::explain(step));
+        if let Some(review) = &self.pending {
+            v["confirmation"] = Value::String(match review {
+                Review::Step(step) => tools::explain(step),
+                Review::Task => {
+                    let scope = if self.external {
+                        "本次任务由电脑助手决定点击和输入，可多次运行 cargo test 或 cargo check。"
+                            .to_owned()
+                    } else {
+                        // Only describe host-validated actions. Never put a model's
+                        // labels or arbitrary text into the permission summary.
+                        let count =
+                            |name: &str| self.steps.iter().filter(|s| s.name == name).count();
+                        let commands = |command: &str| {
+                            self.steps
+                                .iter()
+                                .filter(|s| {
+                                    s.name == "run_terminal" && s.arguments["command"] == command
+                                })
+                                .count()
+                        };
+                        format!("本次计划含 {} 步。点击 {} 次，输入 {} 次，cargo test {} 次，cargo check {} 次。", self.steps.len(), count("click"), count("type_text"), commands("cargo test"), commands("cargo check"))
+                    };
+                    format!("{scope}可能发送消息、删除或覆盖内容、执行项目代码。授权后不再逐项询问。触屏即暂停并撤销授权。")
+                }
+            });
         }
         v
+    }
+
+    fn review(&mut self, review: Review) {
+        self.id = new_id();
+        self.approval_deadline = Some(Instant::now() + Duration::from_secs(30));
+        self.pending = Some(review);
+        self.state = "confirm";
+        self.message = "请核对授权范围".into();
     }
 
     fn pause(&mut self) {
@@ -68,8 +108,14 @@ impl Job {
         self.busy = false;
         self.approval_deadline = None;
         self.target = None;
-        if let Some(step) = self.pending.take() {
+        self.task_granted = false;
+        if let Some(Review::Step(step)) = self.pending.take() {
             self.steps.push_front(step);
+        }
+        if self.external {
+            // An MCP call queued before takeover must not run on resume.
+            self.steps.clear();
+            self.task = new_id();
         }
         self.presenting = None;
         self.state = "paused";
@@ -88,13 +134,15 @@ impl Job {
 
 struct Phone {
     live: Live,
+    revoked: AtomicBool,
+    task_review: bool,
     job: Mutex<Job>,
 }
 
 struct Session(Arc<Phone>);
 impl Drop for Session {
     fn drop(&mut self) {
-        self.0.lock().pause();
+        self.0.revoke();
     }
 }
 
@@ -115,22 +163,34 @@ pub(super) fn open(peer: &str, live: Live) -> Option<Box<dyn AgentSession>> {
     }
     let phone = Arc::new(Phone {
         live,
+        revoked: AtomicBool::new(false),
+        // A remote caller or planner cannot change the host's review policy.
+        task_review: std::env::var("FASTDESK_AGENT_REVIEW").as_deref() == Ok("task"),
         job: Mutex::default(),
     });
     let mut active = ACTIVE.lock().ok()?;
     if let Some(old) = active.as_ref().and_then(Weak::upgrade) {
-        old.lock().pause();
+        old.revoke();
     }
     *active = Some(Arc::downgrade(&phone));
     Some(Box::new(Session(phone)))
 }
 
 impl Phone {
+    fn connected(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire) && (self.live)()
+    }
+
+    fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+        self.lock().pause();
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Job> {
         self.job.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn active(&self, generation: u64) -> bool {
-        (self.live)() && self.lock().current(generation)
+        self.connected() && self.lock().current(generation)
     }
 
     fn begin(self: &Arc<Self>, request: Value) -> Value {
@@ -163,7 +223,7 @@ impl Phone {
         if let Some(executable) = cli {
             let phone = Arc::clone(self);
             std::thread::spawn(move || {
-                let valid = || (phone.live)() && phone.lock().generation == generation;
+                let valid = || phone.connected() && phone.lock().generation == generation;
                 let result = tools::plan(executable, intent, valid);
                 let mut job = phone.lock();
                 if job.generation != generation {
@@ -218,6 +278,7 @@ impl Phone {
                         .take(1024)
                         .collect();
                     if !job.external && job.steps.is_empty() {
+                        job.task_granted = false;
                         job.state = "done";
                     }
                 }
@@ -237,12 +298,19 @@ impl Phone {
         }
         let Some(step) = job.steps.front() else {
             if !job.external {
+                job.task_granted = false;
                 job.state = "done";
             }
             return;
         };
         if job.presenting.is_none() {
-            job.focus = Some(tools::focus(step));
+            let mut focus = tools::focus(step);
+            if tools::confirm(step) {
+                // Bind the target at presentation, including for a batch grant.
+                job.target = tools::target(step);
+                focus["requires_confirm"] = json!(!job.task_granted);
+            }
+            job.focus = Some(focus);
             job.presenting = Some(Instant::now());
             return;
         }
@@ -254,13 +322,8 @@ impl Phone {
         }
         job.presenting = None;
         let step = job.steps.pop_front().unwrap();
-        if tools::confirm(&step) {
-            job.id = new_id();
-            job.approval_deadline = Some(Instant::now() + Duration::from_secs(30));
-            job.target = tools::target(&step);
-            job.pending = Some(step);
-            job.state = "confirm";
-            job.message = "请核对这一步".into();
+        if tools::confirm(&step) && !job.task_granted {
+            job.review(Review::Step(step));
         } else {
             self.execute(job, step);
         }
@@ -282,7 +345,7 @@ impl AgentSession for Session {
     }
     fn dispatch(&self, request: Value) -> Value {
         let phone = &self.0;
-        if !(phone.live)() {
+        if !phone.connected() {
             return json!({"error":"连接已结束"});
         }
         let action = request["action"].as_str().unwrap_or("");
@@ -307,7 +370,10 @@ impl AgentSession for Session {
         if seq > 0 && seq <= job.last_stop && matches!(action, "start" | "allow") {
             return job.snapshot();
         }
-        if job.state == "confirm" && job.approval_deadline.is_none_or(|t| Instant::now() > t) {
+        if job.state == "confirm"
+            && !matches!(action, "cancel" | "manual")
+            && job.approval_deadline.is_none_or(|t| Instant::now() > t)
+        {
             job.pause();
             job.message = "确认已过期，请重新开始".into();
             return job.snapshot();
@@ -316,6 +382,7 @@ impl AgentSession for Session {
             return json!({"error":"操作已过期"});
         }
         if job.state == "running"
+            && !matches!(action, "cancel" | "manual")
             && job
                 .last_poll
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
@@ -337,23 +404,35 @@ impl AgentSession for Session {
                 .into();
             }
             "start" if matches!(job.state, "ready" | "paused") => {
-                job.state = "running";
-                job.last_poll = Some(Instant::now());
-                phone.advance(&mut job);
+                if phone.task_review && (job.external || job.steps.iter().any(tools::confirm)) {
+                    job.review(Review::Task);
+                } else {
+                    job.state = "running";
+                    job.last_poll = Some(Instant::now());
+                    phone.advance(&mut job);
+                }
             }
             "poll" => {
                 job.last_poll = Some(Instant::now());
                 phone.advance(&mut job);
             }
             "allow" if job.state == "confirm" => {
-                let Some(step) = job.pending.take() else {
+                let Some(review) = job.pending.take() else {
                     return json!({"error":"操作已过期"});
                 };
                 job.id = new_id();
                 job.approval_deadline = None;
                 job.last_poll = Some(Instant::now());
                 job.focus = None;
-                phone.execute(&mut job, step);
+                match review {
+                    Review::Step(step) => phone.execute(&mut job, step),
+                    Review::Task => {
+                        job.task_granted = true;
+                        job.state = "running";
+                        job.message = "正在执行，触屏可接管".into();
+                        phone.advance(&mut job);
+                    }
+                }
             }
             _ => return json!({"error":"当前无法执行这一步"}),
         }
@@ -366,8 +445,14 @@ mod tests {
     use super::*;
 
     fn session() -> Session {
+        session_with_review(false)
+    }
+
+    fn session_with_review(task_review: bool) -> Session {
         let phone = Arc::new(Phone {
             live: Arc::new(|| true),
+            revoked: AtomicBool::new(false),
+            task_review,
             job: Mutex::default(),
         });
         *phone.lock() = Job {
@@ -384,6 +469,112 @@ mod tests {
             name: name.into(),
             arguments: args,
         }
+    }
+
+    #[test]
+    fn one_task_decision_covers_the_plan_and_is_revoked_on_takeover() {
+        let s = session_with_review(true);
+        let id = s.0.lock().id.clone();
+        s.0.lock().steps.extend([
+            step("click", json!({"x":0.5,"y":0.25})),
+            step("type_text", json!({"text":"test"})),
+            step("run_terminal", json!({"command":"cargo test"})),
+        ]);
+        let card = s.dispatch(json!({"id":id,"action":"start"}));
+        assert_eq!(card["state"], "confirm");
+        assert!(card["confirmation"].as_str().unwrap().contains("3 步"));
+        assert_ne!(card["id"], id);
+        assert!(s.dispatch(json!({"id":id,"action":"allow"}))["error"].is_string());
+        let started = s.dispatch(json!({"id":card["id"],"action":"allow"}));
+        assert_eq!(started["state"], "running");
+        assert_eq!(started["focus"]["requires_confirm"], false);
+        assert!(s.0.lock().task_granted);
+        assert!(s.dispatch(json!({"id":card["id"],"action":"allow"}))["error"].is_string());
+        // Pause before executing any real input.
+        let paused = s.dispatch(json!({"action":"pause"}));
+        assert!(!s.0.lock().task_granted);
+        let next = s.dispatch(json!({"action":"start","id":paused["id"]}));
+        assert_eq!(next["state"], "confirm");
+        s.0.lock().approval_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(
+            s.dispatch(json!({"id":next["id"],"action":"allow"}))["state"],
+            "paused"
+        );
+        assert!(!s.0.lock().task_granted);
+    }
+
+    #[test]
+    fn cancellation_remains_final_after_a_review_expires() {
+        for action in ["manual", "cancel"] {
+            let s = session_with_review(true);
+            let id = s.0.lock().id.clone();
+            s.0.lock()
+                .steps
+                .push_back(step("run_terminal", json!({"command":"cargo check"})));
+            let card = s.dispatch(json!({"id":id,"action":"start"}));
+            assert!(card["confirmation"]
+                .as_str()
+                .unwrap()
+                .contains("cargo check 1 次"));
+            s.0.lock().approval_deadline = Some(Instant::now() - Duration::from_secs(1));
+            assert_eq!(
+                s.dispatch(json!({"id":card["id"],"action":action}))["state"],
+                "done"
+            );
+            assert!(s.0.lock().steps.is_empty());
+            assert!(!s.0.lock().task_granted);
+        }
+    }
+
+    #[test]
+    fn task_review_does_not_prompt_for_a_read_only_plan() {
+        let s = session_with_review(true);
+        let id = s.0.lock().id.clone();
+        s.0.lock().steps.push_back(step("list_windows", json!({})));
+        let start = s.dispatch(json!({"id":id,"action":"start"}));
+        assert_eq!(start["state"], "running");
+        assert!(!s.0.lock().task_granted);
+        assert!(start.get("confirmation").is_none());
+    }
+
+    #[test]
+    fn task_mcp_cannot_replay_queued_inputs_or_resume_a_replaced_connection() {
+        let s = session_with_review(true);
+        let id = s.0.lock().id.clone();
+        {
+            let mut job = s.0.lock();
+            job.external = true;
+            job.task = new_id();
+        }
+        let request = || mcp::invoke_on(&s.0, step("phone_task", json!({})));
+        let card = s.dispatch(json!({"id":id,"action":"start"}));
+        assert_eq!(card["state"], "confirm");
+        assert!(request().is_err());
+        let started = s.dispatch(json!({"action":"allow","id":card["id"]}));
+        let token = request().unwrap()["task"].clone();
+        let command = || {
+            step(
+                "run_terminal",
+                json!({"command":"cargo check","task":token}),
+            )
+        };
+        let queued = mcp::invoke_on(&s.0, command()).unwrap();
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["completed"], false);
+        let focus = s.dispatch(json!({"id":started["id"],"action":"poll"}));
+        assert_eq!(focus["focus"]["requires_confirm"], false);
+        s.interrupt(10);
+        assert!(s.0.lock().steps.is_empty());
+        assert!(request().is_err());
+        let paused = s.dispatch(json!({"action":"pause","_seq":10}));
+        let again = s.dispatch(json!({"action":"start","id":paused["id"],"_seq":11}));
+        s.dispatch(json!({"action":"allow","id":again["id"],"_seq":12}));
+        assert_ne!(token, request().unwrap()["task"]);
+        assert!(mcp::invoke_on(&s.0, command()).is_err());
+        s.0.revoke();
+        assert!(!s.0.lock().task_granted);
+        assert!(request().is_err());
+        assert!(s.dispatch(json!({"action":"ask","text":"again"}))["error"].is_string());
     }
 
     #[test]
@@ -447,7 +638,10 @@ mod tests {
             let mut j = s.0.lock();
             j.state = "confirm";
             j.approval_deadline = Some(Instant::now() - Duration::from_secs(1));
-            j.pending = Some(step("run_terminal", json!({"command":"cargo test"})));
+            j.pending = Some(Review::Step(step(
+                "run_terminal",
+                json!({"command":"cargo test"}),
+            )));
         }
         assert_eq!(
             s.dispatch(json!({"action":"allow","id":paused["id"],"_seq":6}))["state"],

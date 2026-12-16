@@ -49,7 +49,11 @@ fn invoke(step: Step) -> Result<Value, String> {
         .ok()
         .and_then(|a| a.as_ref().and_then(Weak::upgrade))
         .ok_or("未连接已授权的手机")?;
-    if !(phone.live)() {
+    invoke_on(&phone, step)
+}
+
+pub(super) fn invoke_on(phone: &super::Phone, step: Step) -> Result<Value, String> {
+    if !phone.connected() {
         return Err("连接已结束".into());
     }
     let mut job = phone.lock();
@@ -75,6 +79,7 @@ fn invoke(step: Step) -> Result<Value, String> {
             .take(4096)
             .collect();
         job.state = "done";
+        job.task_granted = false;
         job.intent = Value::Null;
         job.focus = None;
         return Ok(json!({"ok":true}));
@@ -82,7 +87,12 @@ fn invoke(step: Step) -> Result<Value, String> {
     tools::validate(&step)?;
     if tools::confirm(&step) {
         job.steps.push_back(step);
-        return Ok(json!({"status":"queued_for_phone_review","completed":false}));
+        let status = if job.task_granted {
+            "queued"
+        } else {
+            "queued_for_phone_review"
+        };
+        return Ok(json!({"status":status,"completed":false}));
     }
     job.focus = Some(tools::focus(&step));
     let generation = job.generation;
