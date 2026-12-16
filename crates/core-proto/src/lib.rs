@@ -17,6 +17,7 @@ mod cursor_host;
 pub mod cursor_stream;
 pub mod held_input;
 pub mod input_queue;
+pub mod mic;
 pub mod session;
 pub mod wire;
 

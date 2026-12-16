@@ -15,6 +15,7 @@
 use crate::crypto::{compute_tunnel_hmac, WorkspaceKeys};
 use crate::cursor::MAGIC_CURSOR_STREAM;
 use crate::cursor_stream::CursorTarget;
+use crate::mic::MicPacket;
 use crate::shared_runtime;
 use crate::stream_engine::{
     self, StreamStartRequest,
@@ -47,6 +48,10 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 #[cfg(test)]
 #[path = "../../../../crates/core-proto/tests/fixtures/cursor_session.rs"]
 mod cursor_session_tests;
+
+#[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/mic_session.rs"]
+mod mic_session_tests;
 
 #[cfg(test)]
 mod compatibility_tests {
@@ -1625,9 +1630,18 @@ impl Drop for PendingHeaderGuard {
     }
 }
 
+struct MicUplinkCloseGuard(Arc<Mutex<bool>>);
+
+impl Drop for MicUplinkCloseGuard {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+}
+
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
     cursor_target: Option<CursorTarget>,
+    mic_negotiated: Arc<Mutex<bool>>,
     pub extension_stats: Arc<ExtensionStats>,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
@@ -1675,6 +1689,56 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         cursor_target: Option<CursorTarget>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            cursor_target,
+            false,
+        )
+        .await
+    }
+
+    /// Explicit microphone opt-in. Existing mobile entry points continue to use attach.
+    pub async fn attach_with_mic(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_with_extensions(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+        mic_opt_in: bool,
+    ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         // CRITICAL: mobile crypto::compute_tunnel_hmac takes minute_bucket = unix_secs / 60!
@@ -1692,6 +1756,7 @@ impl CoreClientSession {
         let hello = ClientHello {
             extensions: ExtensionCapabilities {
                 supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_mic_passthrough: mic_opt_in && !requested.secondary_display,
                 ..Default::default()
             },
             protocol_version: CORE_PROTOCOL_VERSION,
@@ -1727,6 +1792,16 @@ impl CoreClientSession {
         server_hello.capabilities.extensions = hello
             .extensions
             .intersection(server_hello.capabilities.extensions);
+        server_hello
+            .capabilities
+            .extensions
+            .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        let mic_negotiated = Arc::new(Mutex::new(
+            server_hello
+                .capabilities
+                .extensions
+                .supports_mic_passthrough,
+        ));
 
         let input_send = conn
             .open_uni()
@@ -1750,8 +1825,10 @@ impl CoreClientSession {
         let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
         let acks_bg = Arc::clone(&clipboard_acks);
         let acks_close_guard = ClipboardAcksCloseGuard(Arc::clone(&clipboard_acks));
+        let mic_close_guard = MicUplinkCloseGuard(Arc::clone(&mic_negotiated));
         tasks.push(tokio::spawn(async move {
             let _close_guard = acks_close_guard;
+            let _mic_close_guard = mic_close_guard;
             while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 if let ControlMessage::ClipboardAck { sha256 } = msg {
                     acks_bg
@@ -1893,6 +1970,7 @@ impl CoreClientSession {
             Self {
                 server_hello,
                 cursor_target,
+                mic_negotiated,
                 extension_stats,
                 conn,
                 ctrl_send: ctrl_send_arc,
@@ -1913,6 +1991,28 @@ impl CoreClientSession {
 
     pub fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Queue an unreliable microphone packet on this negotiated connection.
+    pub fn send_mic(&self, packet: &MicPacket) -> Result<(), String> {
+        let negotiated = self
+            .mic_negotiated
+            .try_lock()
+            .map_err(|_| "Microphone route is changing")?;
+        if !*negotiated {
+            return Err("Microphone uplink is inactive".into());
+        }
+        self.conn
+            .send_datagram(packet.encode()?)
+            .map_err(|e| format!("send microphone datagram: {e}"))
+    }
+
+    /// Revoke the local send gate for the lifetime of this connection.
+    pub fn stop_mic(&self) {
+        *self
+            .mic_negotiated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
     }
 
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
@@ -1963,6 +2063,7 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        self.stop_mic();
         if let Some(target) = &self.cursor_target {
             target.clear();
         }

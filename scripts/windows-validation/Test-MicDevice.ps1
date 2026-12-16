@@ -1,0 +1,91 @@
+#Requires -Version 7.0
+# One foreground QA run. The default sends only a synthetic tone.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Receiver,
+    [ValidateSet('synthetic','mic','mic_raw')][string]$Mode = 'synthetic',
+    [string]$Apk,
+    [switch]$PrioritizeUsbForwarder,
+    [string]$Adb = 'adb',
+    [ipaddress]$Address = '127.0.0.1'
+)
+$ErrorActionPreference = 'Stop'
+$package = 'com.fastdesk.qa.coremicprobe'
+$activity = "$package/com.fastdesk.qa.micprobe.CoreMicProbeActivity"
+$ticket = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+$ports = @(27997)
+if ($Address.Equals([ipaddress]::Loopback)) { $ports += 27998 }
+$owned = @()
+$process = $null
+$boosted = $null
+
+function Invoke-ProbeAdb {
+    param([string[]]$Arguments)
+    # Never echo am start arguments or the one-time approval.
+    & $Adb @Arguments | Out-Null
+    if ($LASTEXITCODE) { throw "ADB step failed ($($Arguments[0]))" }
+}
+
+try {
+    $exe = (Resolve-Path -LiteralPath $Receiver).Path
+    Invoke-ProbeAdb @('get-state')
+    if ($Apk) { Invoke-ProbeAdb @('install','--no-incremental','-r','-t',(Resolve-Path -LiteralPath $Apk).Path) }
+    foreach ($port in $ports) {
+        Invoke-ProbeAdb @('reverse','--no-rebind',"tcp:$port","tcp:$port")
+        $owned += $port
+    }
+    if ($PrioritizeUsbForwarder) {
+        if (!$Address.Equals([ipaddress]::Loopback)) { throw 'PrioritizeUsbForwarder requires USB mode' }
+        $adbPath = [IO.Path]::GetFullPath((Get-Command $Adb -CommandType Application).Source)
+        $server = @(Get-Process -Name adb | Where-Object { $_.Path -eq $adbPath })
+        if ($server.Count -ne 1) { throw 'Expected one ADB server for the selected SDK' }
+        if ($server[0].PriorityClass -eq 'Normal') {
+            $boosted = $server[0]
+            $boosted.PriorityClass = 'AboveNormal'
+        }
+    }
+    $info = [Diagnostics.ProcessStartInfo]::new($exe)
+    $info.ArgumentList.Add($Address.ToString())
+    $info.Environment['FASTDESK_QA_TICKET'] = $ticket
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($info)
+    $ready = $process.StandardOutput.ReadLineAsync()
+    if (!$ready.Wait(10000) -or $ready.Result -ne 'MIC_QA waiting for foreground probe') {
+        throw 'Receiver did not start'
+    }
+    Invoke-ProbeAdb @('shell',"run-as $package sh -c 'mkdir -p files && echo $Mode $ticket > files/qa-approval'")
+    Invoke-ProbeAdb @('shell','am','start','-S','-n',$activity,'--es','mode',$Mode,'--es','ticket',$ticket)
+    if (!$process.WaitForExit(65000)) { throw 'Receiver timeout' }
+    $result = $process.StandardOutput.ReadToEnd()
+    Write-Output $result.Trim()
+    $pidText = (& $Adb shell pidof $package | Out-String).Trim()
+    if ($pidText -notmatch '^\d+$') { throw 'Probe stopped' }
+    $stats = & $Adb logcat -d --pid=$pidText -s FastDeskCoreMicQA:I |
+        Where-Object { $_ -match 'status=(pass|inconclusive|cancelled|failed) ' } | Select-Object -Last 1
+    Write-Output $stats
+    $expectedMode = if ($Mode -eq 'mic') { 'microphone' } else { $Mode }
+    if ($process.ExitCode -ne 0 -or $stats -notmatch "status=pass mode=$expectedMode " -or $result -notmatch 'decoded=[1-9]') {
+        throw 'Missing phone or receiver confirmation. Check foreground and microphone permission.'
+    }
+    if ($stats -notmatch 'packets_queued=(\d+)') { throw 'Missing send count' }
+    $sent = [int]$Matches[1]
+    if ($result -notmatch 'rx=(\d+) decoded=(\d+)') { throw 'Missing receiver counters' }
+    if ([int]$Matches[1] -ne $sent -or [int]$Matches[2] -ne $sent) {
+        throw 'Some queued packets were lost or missed playout. Inspect both counters.'
+    }
+}
+finally {
+    if ($boosted -and !$boosted.HasExited) {
+        try {
+            $boosted.Refresh()
+            if ($boosted.PriorityClass -eq 'AboveNormal') { $boosted.PriorityClass = 'Normal' }
+        } catch { Write-Warning 'Unable to restore the QA ADB process priority' }
+    }
+    if ($process) {
+        if (!$process.HasExited) { $process.Kill($true) }
+        $process.Dispose()
+    }
+    foreach ($port in $owned) { & $Adb reverse --remove "tcp:$port" | Out-Null }
+}

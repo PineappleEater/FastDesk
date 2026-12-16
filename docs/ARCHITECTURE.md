@@ -28,7 +28,7 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 
 `ClientHello` offers optional features as top-level booleans. On an accepted connection, the host returns only mutually supported extensions in `ServerHello.capabilities`. The client intersects the reply with its own offer on every handshake, including path migration. Missing flags mean `false`. Disabled flags are omitted from the wire.
 
-Windows hosts implement `supports_cursor_sync`. The other four flags, `supports_multipath_attach`, `supports_mic_passthrough`, `supports_gamepad` and `supports_agent_focus`, remain reserved. Send an extension message or datagram only after its flag has been negotiated on that connection.
+Windows hosts implement `supports_cursor_sync`. The microphone QA endpoints implement `supports_mic_passthrough` on an explicitly opted-in primary session. The other flags, `supports_multipath_attach`, `supports_gamepad` and `supports_agent_focus`, remain reserved. Send an extension message or datagram only after its flag has been negotiated on that connection.
 
 After the handshake, readers skip unknown control tags and media datagram kinds. `extension_stats` counts them separately per client session and across authenticated connections on the host. Invalid frame lengths and malformed known control messages still fail the control stream. Desktop and mobile run the same [v1 handshake fixtures](../crates/core-proto/tests/fixtures/core_v1_handshake.json).
 
