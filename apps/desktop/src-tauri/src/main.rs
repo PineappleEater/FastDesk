@@ -7800,6 +7800,11 @@ async fn open_stream_window(
                                         let fallback_unlock_sleep =
                                             tokio::time::sleep(Duration::from_millis(220));
                                         tokio::pin!(fallback_unlock_sleep);
+                                        let ping_epoch = Instant::now();
+                                        let mut last_abr_tick = Instant::now();
+                                        let mut pending_ping: Option<(u64, Instant)> = None;
+                                        let mut last_app_rtt_ms: Option<u32> = None;
+                                        let mut last_pong_at: Option<Instant> = None;
                                         let mut ping_seq = 1u64;
                                         let mut health_notified_disconnected = false;
                                         let mut tick =
@@ -7833,8 +7838,14 @@ async fn open_stream_window(
                                                     if stop_c.load(Ordering::Relaxed) {
                                                         break;
                                                     }
+                                                    let tick_dt_ms = last_abr_tick.elapsed().as_millis().max(1) as u64;
+                                                    last_abr_tick = Instant::now();
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
                                                         abr.reset_client_queue_streak();
+                                                        let _ = cli_c.take_video_rx_bytes();
+                                                        pending_ping = None;
+                                                        last_app_rtt_ms = None;
+                                                        last_pong_at = None;
                                                         continue;
                                                     }
                                                     if !cli_c.is_connection_broken()
@@ -7842,20 +7853,32 @@ async fn open_stream_window(
                                                     {
                                                         health_notified_disconnected = false;
                                                     }
+                                                    let inflight_ping_ms = pending_ping
+                                                        .map(|(_, sent_at)| sent_at.elapsed().as_millis().min(10_000) as u32)
+                                                        .unwrap_or(0);
+                                                    let cur_ping_seq = ping_seq;
+                                                    let ping_ts_us = ping_epoch.elapsed().as_micros().max(1) as u64;
                                                     let ping_res = cli_c
                                                         .send_control(
                                                             fastdesk_core_proto::control::ControlMessage::Ping {
-                                                                seq: ping_seq,
-                                                                client_ts_us: 0,
+                                                                seq: cur_ping_seq,
+                                                                client_ts_us: ping_ts_us,
                                                             },
                                                         )
                                                         .await;
                                                     ping_seq = ping_seq.wrapping_add(1);
+                                                    if ping_res.is_ok() && pending_ping.is_none() {
+                                                        pending_ping = Some((cur_ping_seq, Instant::now()));
+                                                    }
                                                     let conn_dead = cli_c.is_connection_broken() || ping_res.is_err();
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
                                                         abr.reset_client_queue_streak();
+                                                        let _ = cli_c.take_video_rx_bytes();
+                                                        pending_ping = None;
+                                                        last_app_rtt_ms = None;
+                                                        last_pong_at = None;
                                                         let st = app_c.state::<AppState>();
                                                         match reconnect_active_core_session(&app_c, &st, core_session_id).await {
                                                             Ok(()) => {
@@ -7880,8 +7903,23 @@ async fn open_stream_window(
                                                     let path = fastdesk_p2p::tunnel::inspect_connection_path(
                                                         &cli_c.current_connection(),
                                                     );
-                                                    let rtt = path.rtt_ms.unwrap_or(20);
+                                                    let quic_rtt = path.rtt_ms.unwrap_or(20);
+                                                    let fresh_app_rtt = last_pong_at
+                                                        .filter(|t| t.elapsed() <= Duration::from_secs(3))
+                                                        .and_then(|_| last_app_rtt_ms)
+                                                        .unwrap_or(0);
+                                                    // Combine QUIC path RTT with real end-to-end control Ping-Pong
+                                                    // RTT (and overdue in-flight Ping age) so video queue bloat on
+                                                    // TCP-backed relays triggers immediate ABR backoff!
+                                                    let rtt = quic_rtt
+                                                        .max(fresh_app_rtt)
+                                                        .max(if inflight_ping_ms >= 150 { inflight_ping_ms } else { 0 });
                                                     let real_loss_ppm = cli_c.take_loss_ppm();
+                                                    let rx_bytes = cli_c.take_video_rx_bytes();
+                                                    let observed_rx_kbps = Some(
+                                                        ((rx_bytes.saturating_mul(8)) / tick_dt_ms).min(u32::MAX as u64) as u32,
+                                                    );
+                                                    let display_rtt_opt = Some(rtt);
                                                     let st = app_c.state::<AppState>();
                                                     if let Ok(slot) = st.stream.lock() {
                                                         if let Some(h) = slot.as_ref() {
@@ -7890,7 +7928,7 @@ async fn open_stream_window(
                                                     }
                                                     if path.link_mode != last_link_mode
                                                         || path.is_relay != last_is_relay
-                                                        || path.rtt_ms != last_reported_rtt
+                                                        || display_rtt_opt != last_reported_rtt
                                                     {
                                                         let upgraded_to_direct =
                                                             last_is_relay && !path.is_relay;
@@ -7939,7 +7977,7 @@ async fn open_stream_window(
                                                                 m.active_route_kind = actual_kind;
                                                                 m.active_route_label =
                                                                     new_label.clone();
-                                                                m.active_rtt_ms = path.rtt_ms;
+                                                                m.active_rtt_ms = display_rtt_opt;
                                                                 if path_relay.is_some() || !path.is_relay {
                                                                     m.active_relay_url = path_relay.clone();
                                                                 }
@@ -7959,7 +7997,7 @@ async fn open_stream_window(
                                                                         region.clone(),
                                                                         actual_kind.as_str().into(),
                                                                         new_label.clone(),
-                                                                        path.rtt_ms,
+                                                                        display_rtt_opt,
                                                                     );
                                                                 }
                                                             }
@@ -8035,7 +8073,7 @@ async fn open_stream_window(
                                                             }
                                                             last_link_mode = path.link_mode.clone();
                                                             last_is_relay = path.is_relay;
-                                                            last_reported_rtt = path.rtt_ms;
+                                                            last_reported_rtt = display_rtt_opt;
                                                         }
                                                     }
                                                     if auto_br {
@@ -8045,6 +8083,7 @@ async fn open_stream_window(
                                                                 loss_ppm: real_loss_ppm,
                                                                 is_relay: path.is_relay,
                                                                 client_queue_frames: active_core_c.decode_queue_frames(),
+                                                                observed_rx_kbps,
                                                             },
                                                         );
                                                         if dec.changed {
@@ -8218,6 +8257,24 @@ async fn open_stream_window(
                                                                     }
                                                                 }
                                                                 _ => {}
+                                                            }
+                                                        }
+                                                        fastdesk_core_proto::control::ControlMessage::Pong {
+                                                            seq,
+                                                            client_ts_us,
+                                                            ..
+                                                        } => {
+                                                            if client_ts_us > 0 {
+                                                                let now_us = ping_epoch.elapsed().as_micros() as u64;
+                                                                if now_us >= client_ts_us {
+                                                                    let app_rtt = (((now_us - client_ts_us) / 1000) as u32)
+                                                                        .clamp(1, 10_000);
+                                                                    last_app_rtt_ms = Some(app_rtt);
+                                                                    last_pong_at = Some(Instant::now());
+                                                                }
+                                                            }
+                                                            if pending_ping.is_some_and(|(pseq, _)| seq >= pseq) {
+                                                                pending_ping = None;
                                                             }
                                                         }
                                                         _ => {}

@@ -7,6 +7,9 @@ pub struct NetworkSample {
     pub is_relay: bool,
     /// Complete frames waiting to enter the native decoder, when sampled.
     pub client_queue_frames: Option<usize>,
+    /// Actual received video bitrate (kbps) over the last sampling window, when available.
+    /// Used on Relay to prevent false ramp-ups during static/app-limited desktop periods.
+    pub observed_rx_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,10 +19,16 @@ pub struct AbrDecision {
     pub changed: bool,
 }
 
+const RELAY_AUTO_INITIAL_KBPS: u32 = 6_000;
+const RELAY_MIN_KBPS: u32 = 1_500;
+const DIRECT_MIN_KBPS: u32 = 4_000;
+
 pub struct AdaptiveBitrateController {
-    min_kbps: u32,
+    min_direct_kbps: u32,
+    min_relay_kbps: u32,
     max_direct_kbps: u32,
     max_relay_kbps: u32,
+    auto_mode: bool,
     current_kbps: u32,
     fec_group_size: u8,
     baseline_rtt_ms: Option<u32>,
@@ -33,31 +42,40 @@ pub struct AdaptiveBitrateController {
 
 impl AdaptiveBitrateController {
     pub fn new(configured_cap_kbps: u32, chroma444: bool, initial_is_relay: bool) -> Self {
+        let auto_mode = configured_cap_kbps == 0;
         let max_direct = if configured_cap_kbps > 0 {
-            configured_cap_kbps.clamp(4_000, 250_000)
+            configured_cap_kbps.clamp(DIRECT_MIN_KBPS, 250_000)
         } else if chroma444 {
             80_000
         } else {
             50_000
         };
         let max_relay = if configured_cap_kbps > 0 {
-            configured_cap_kbps.min(20_000).max(4_000)
+            configured_cap_kbps.clamp(RELAY_MIN_KBPS, 20_000)
         } else {
             16_000
         };
         // Start Direct near steady-state (65% of cap, e.g. 52 Mbps for 4:4:4) so ABR does not
         // spam nvEncReconfigureEncoder every second during startup while keeping bursts safe.
+        // Start Auto Relay conservatively at 6 Mbps so cross-border / VPN-tunneled relays do
+        // not trigger multi-second TCP/QUIC bufferbloat on second 0, then probe up smoothly.
         let initial = if initial_is_relay {
-            max_relay
+            if auto_mode {
+                RELAY_AUTO_INITIAL_KBPS.min(max_relay)
+            } else {
+                max_relay
+            }
         } else if configured_cap_kbps > 0 {
             max_direct
         } else {
             ((max_direct * 65) / 100).max(32_000)
         };
         Self {
-            min_kbps: 4_000,
+            min_direct_kbps: DIRECT_MIN_KBPS,
+            min_relay_kbps: RELAY_MIN_KBPS,
             max_direct_kbps: max_direct,
             max_relay_kbps: max_relay,
+            auto_mode,
             current_kbps: initial,
             fec_group_size: 4,
             baseline_rtt_ms: None,
@@ -87,10 +105,10 @@ impl AdaptiveBitrateController {
         let prev_kbps = self.current_kbps;
         let prev_fec = self.fec_group_size;
 
-        let cap = if sample.is_relay {
-            self.max_relay_kbps
+        let (min_floor, cap) = if sample.is_relay {
+            (self.min_relay_kbps, self.max_relay_kbps)
         } else {
-            self.max_direct_kbps
+            (self.min_direct_kbps, self.max_direct_kbps)
         };
 
         // Track clean baseline RTT (reset baseline on Relay <-> Direct migration)
@@ -107,8 +125,13 @@ impl AdaptiveBitrateController {
                 self.current_kbps = self.current_kbps.max((cap * 65) / 100).min(cap);
                 self.fec_group_size = 4;
             } else {
-                // Direct -> Relay downgrade: clamp immediately to Relay cap
-                self.current_kbps = self.current_kbps.min(cap);
+                // Direct -> Relay downgrade: clamp safely to Relay startup ceiling in auto mode
+                let relay_entry_cap = if self.auto_mode {
+                    RELAY_AUTO_INITIAL_KBPS.min(cap)
+                } else {
+                    cap
+                };
+                self.current_kbps = self.current_kbps.min(relay_entry_cap).max(min_floor);
                 self.fec_group_size = 4;
             }
             self.was_relay = sample.is_relay;
@@ -128,7 +151,6 @@ impl AdaptiveBitrateController {
 
         let base_rtt = match self.baseline_rtt_ms {
             Some(b) => {
-                // Slowly allow baseline to relax if path shifted slightly
                 let next = if cur_rtt < b { cur_rtt } else { b };
                 self.baseline_rtt_ms = Some(next);
                 next
@@ -143,7 +165,6 @@ impl AdaptiveBitrateController {
 
         let severe_loss = sample.loss_ppm >= 20_000; // >= 2.0%
         let moderate_loss = sample.loss_ppm >= 5_000; // >= 0.5%
-        let rtt_bloat = (ema as u32) > base_rtt.saturating_mul(2).saturating_add(30);
         let queue_backed_up = sample.client_queue_frames.is_some_and(|depth| depth >= 4);
         if queue_backed_up {
             self.consec_queue_backed_up = self.consec_queue_backed_up.saturating_add(1);
@@ -153,10 +174,82 @@ impl AdaptiveBitrateController {
         let queue_backoff =
             self.consec_queue_backed_up >= 2 && self.ticks_since_bitrate_change >= 3;
 
+        if sample.is_relay {
+            // Relay runs video over a reliable TCP-backed QUIC stream, so frame-loss ppm stays 0
+            // while queueing delay shows up directly in RTT / Ping-Pong bloat.
+            let ema_u32 = ema as u32;
+            let relay_emergency_bloat = cur_rtt >= base_rtt.saturating_add(180);
+            let relay_severe_bloat = cur_rtt >= base_rtt.saturating_add(120)
+                || ema_u32 > base_rtt.saturating_add(base_rtt / 2).saturating_add(55);
+            let relay_moderate_bloat =
+                ema_u32 > base_rtt.saturating_add(base_rtt / 3).saturating_add(25);
+
+            if severe_loss || queue_backoff || (relay_emergency_bloat && self.ticks_since_bitrate_change >= 1) {
+                self.clean_ticks = 0;
+                self.consec_congested = self.consec_congested.saturating_add(1);
+                self.current_kbps = ((self.current_kbps as u64 * 72) / 100)
+                    .clamp(min_floor as u64, cap as u64) as u32;
+                self.fec_group_size = 4;
+                self.ticks_since_bitrate_change = 0;
+            } else if relay_severe_bloat {
+                self.clean_ticks = 0;
+                self.consec_congested = self.consec_congested.saturating_add(1);
+                if self.ticks_since_bitrate_change >= 2 {
+                    self.current_kbps = ((self.current_kbps as u64 * 75) / 100)
+                        .clamp(min_floor as u64, cap as u64) as u32;
+                    self.fec_group_size = 4;
+                    self.ticks_since_bitrate_change = 0;
+                }
+            } else if moderate_loss || relay_moderate_bloat {
+                self.clean_ticks = 0;
+                self.consec_congested = self.consec_congested.saturating_add(1);
+                if self.consec_congested >= 2 && self.ticks_since_bitrate_change >= 2 {
+                    self.current_kbps = ((self.current_kbps as u64 * 84) / 100)
+                        .clamp(min_floor as u64, cap as u64) as u32;
+                    self.fec_group_size = 4;
+                    self.ticks_since_bitrate_change = 0;
+                }
+            } else if queue_backed_up {
+                self.clean_ticks = 0;
+                self.consec_congested = 0;
+            } else {
+                self.consec_congested = 0;
+                self.clean_ticks = self.clean_ticks.saturating_add(1);
+                // Probe upward conservatively on Relay: never jump +8 Mbps in one cliff step,
+                // and do not probe higher while the screen is static (app-limited).
+                let app_limited = sample
+                    .observed_rx_kbps
+                    .is_some_and(|rx| rx < (self.current_kbps.saturating_mul(55)) / 100);
+                let rtt_calm = ema_u32 <= base_rtt.saturating_add(25);
+                if !app_limited
+                    && rtt_calm
+                    && self.current_kbps < cap
+                    && self.ticks_since_bitrate_change >= 8
+                    && self.clean_ticks >= 8
+                {
+                    let step = ((self.current_kbps as u64 * 20) / 100).clamp(1_000, 2_000) as u32;
+                    let candidate = self.current_kbps.saturating_add(step).min(cap);
+                    if candidate > self.current_kbps {
+                        self.current_kbps = candidate;
+                        self.ticks_since_bitrate_change = 0;
+                    }
+                }
+                self.fec_group_size = 4;
+            }
+
+            return AbrDecision {
+                target_bitrate_kbps: self.current_kbps,
+                fec_group_size: self.fec_group_size,
+                changed: self.current_kbps != prev_kbps || self.fec_group_size != prev_fec,
+            };
+        }
+
+        let rtt_bloat = (ema as u32) > base_rtt.saturating_mul(2).saturating_add(30);
+
         if severe_loss || queue_backoff {
             self.clean_ticks = 0;
             self.current_kbps = ((self.current_kbps as u64 * 75) / 100)
-                .clamp(self.min_kbps as u64, cap as u64) as u32;
+                .clamp(min_floor as u64, cap as u64) as u32;
             if severe_loss {
                 self.consec_congested = self.consec_congested.saturating_add(1);
                 self.fec_group_size = 4;
@@ -171,7 +264,7 @@ impl AdaptiveBitrateController {
             // so NVENC doesn't repeatedly flush its async pipeline on campus Wi-Fi jitter!
             if self.consec_congested >= 2 && self.ticks_since_bitrate_change >= 3 {
                 self.current_kbps = ((self.current_kbps as u64 * 86) / 100)
-                    .clamp(self.min_kbps as u64, cap as u64) as u32;
+                    .clamp(min_floor as u64, cap as u64) as u32;
                 self.fec_group_size = 4;
                 self.ticks_since_bitrate_change = 0;
             }
@@ -220,7 +313,8 @@ mod tests {
     #[test]
     fn relay_to_direct_steps_up_smoothly_and_loss_backs_off() {
         let mut abr = AdaptiveBitrateController::new(0, true, true);
-        assert_eq!(abr.current_bitrate_kbps(), 16_000);
+        // Auto Relay starts safely at 6 Mbps to avoid second-0 bufferbloat on congested WAN relays.
+        assert_eq!(abr.current_bitrate_kbps(), 6_000);
         assert_eq!(abr.current_fec_group_size(), 4);
 
         // Relay -> Direct (2ms LAN): immediate smooth promotion without stalling
@@ -229,6 +323,7 @@ mod tests {
             loss_ppm: 0,
             is_relay: false,
             client_queue_frames: Some(0),
+            observed_rx_kbps: None,
         });
         assert!(d1.changed);
         assert_eq!(d1.target_bitrate_kbps, 52_000);
@@ -240,6 +335,7 @@ mod tests {
             loss_ppm: 0,
             is_relay: false,
             client_queue_frames: Some(0),
+            observed_rx_kbps: None,
         });
         assert!(!blip.changed, "single RTT blip should not thrash NVENC bitrate");
 
@@ -251,6 +347,7 @@ mod tests {
                 loss_ppm: 0,
                 is_relay: false,
                 client_queue_frames: Some(0),
+                observed_rx_kbps: None,
             });
         }
         assert!(last.target_bitrate_kbps > 52_000);
@@ -261,10 +358,91 @@ mod tests {
             loss_ppm: 25_000,
             is_relay: false,
             client_queue_frames: None,
+            observed_rx_kbps: None,
         });
         assert!(d3.changed);
         assert!(d3.target_bitrate_kbps < last.target_bitrate_kbps);
         assert_eq!(d3.fec_group_size, 4);
+    }
+
+    #[test]
+    fn relay_backs_off_fast_on_rtt_bloat_and_allows_low_floor() {
+        let mut abr = AdaptiveBitrateController::new(0, true, true);
+        assert_eq!(abr.current_bitrate_kbps(), 6_000);
+
+        // Establish 60ms baseline RTT on cross-border relay
+        let base = abr.on_sample(NetworkSample {
+            rtt_ms: 60,
+            loss_ppm: 0,
+            is_relay: true,
+            client_queue_frames: Some(0),
+            observed_rx_kbps: Some(5_000),
+        });
+        assert!(!base.changed);
+
+        // Sudden 300ms RTT spike (+240ms queue bloat, 0 loss over TCP-backed relay) cuts immediately
+        let d1 = abr.on_sample(NetworkSample {
+            rtt_ms: 300,
+            loss_ppm: 0,
+            is_relay: true,
+            client_queue_frames: Some(0),
+            observed_rx_kbps: Some(5_800),
+        });
+        assert!(d1.changed);
+        assert_eq!(d1.target_bitrate_kbps, 4_320);
+
+        // Sustained emergency bloat continues stepping cleanly down to the 1.5 Mbps relay floor
+        let mut cur = d1.target_bitrate_kbps;
+        for _ in 0..6 {
+            cur = abr
+                .on_sample(NetworkSample {
+                    rtt_ms: 320,
+                    loss_ppm: 0,
+                    is_relay: true,
+                    client_queue_frames: Some(0),
+                    observed_rx_kbps: Some(cur),
+                })
+                .target_bitrate_kbps;
+        }
+        assert_eq!(cur, 1_500);
+    }
+
+    #[test]
+    fn relay_holds_bitrate_when_idle_and_probes_gently_under_load() {
+        let mut abr = AdaptiveBitrateController::new(0, true, true);
+        assert_eq!(abr.current_bitrate_kbps(), 6_000);
+
+        // 15 clean ticks on a static desktop (1.2 Mbps < 55% of 6 Mbps): must NOT falsely ramp to 16 Mbps!
+        for _ in 0..15 {
+            let d = abr.on_sample(NetworkSample {
+                rtt_ms: 60,
+                loss_ppm: 0,
+                is_relay: true,
+                client_queue_frames: Some(0),
+                observed_rx_kbps: Some(1_200),
+            });
+            assert!(!d.changed, "idle screen must not trigger blind Relay ramp-up");
+        }
+        assert_eq!(abr.current_bitrate_kbps(), 6_000);
+
+        // Active motion using >55% of current budget with flat RTT probes up gently (+20%, max +2 Mbps)
+        let d_up = abr.on_sample(NetworkSample {
+            rtt_ms: 60,
+            loss_ppm: 0,
+            is_relay: true,
+            client_queue_frames: Some(0),
+            observed_rx_kbps: Some(5_200),
+        });
+        assert!(d_up.changed);
+        assert_eq!(d_up.target_bitrate_kbps, 7_200);
+    }
+
+    #[test]
+    fn relay_manual_bitrate_cap_is_honored_at_startup() {
+        let abr = AdaptiveBitrateController::new(12_000, true, true);
+        assert_eq!(abr.current_bitrate_kbps(), 12_000);
+        let abr_high = AdaptiveBitrateController::new(50_000, true, true);
+        assert_eq!(abr_high.current_bitrate_kbps(), 20_000);
     }
 
     #[test]
@@ -275,6 +453,7 @@ mod tests {
             loss_ppm: 0,
             is_relay: false,
             client_queue_frames,
+            observed_rx_kbps: None,
         };
 
         for depth in [Some(4), None, Some(4), Some(0), Some(4)] {
