@@ -28,7 +28,7 @@ use crate::touch::{
 };
 use crate::wol::send_magic_packet;
 use crate::{shared_runtime, tunnel_registry};
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use serde_json::{json, Value};
@@ -54,6 +54,14 @@ fn json_err(env: &mut JNIEnv, err: impl std::fmt::Display) -> jstring {
 
 fn json_ok(env: &mut JNIEnv, val: Value) -> jstring {
     ret_str(env, val.to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_notifyNetworkChange(
+    _env: JNIEnv,
+    _obj: JObject,
+) {
+    crate::route_watch::notify_network_change();
 }
 
 #[no_mangle]

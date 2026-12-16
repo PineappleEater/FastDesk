@@ -7,6 +7,8 @@ pub mod lan_mdns;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
+#[cfg(any(target_os = "android", test))]
+mod route_watch;
 pub mod sidecar;
 pub mod stream_engine;
 pub mod touch;

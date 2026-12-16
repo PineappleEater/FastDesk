@@ -307,6 +307,8 @@ pub struct TunnelSession {
     pub peer_endpoint_id: String,
     pub endpoint: Endpoint,
     pub conn: Connection,
+    #[cfg(target_os = "android")]
+    route_watch: crate::route_watch::RouteWatch,
     pub closed: Arc<AtomicBool>,
     pub shutdown: Arc<Notify>,
     pub tx_bytes: Arc<AtomicU64>,
@@ -348,6 +350,8 @@ impl TunnelSession {
 
     pub async fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "android")]
+        self.route_watch.abort();
         self.shutdown.notify_waiters();
         self.conn.close(0u32.into(), b"client disconnect");
         self.endpoint.close().await;
@@ -777,6 +781,8 @@ impl TunnelRegistry {
         let session = Arc::new(TunnelSession {
             session_id,
             peer_endpoint_id: peer.endpoint_id.clone(),
+            #[cfg(target_os = "android")]
+            route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, &conn),
             endpoint,
             conn,
             closed,
