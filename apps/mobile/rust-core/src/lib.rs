@@ -1150,6 +1150,7 @@ mod tests {
         assert_eq!(hmac_tag.as_slice(), raw_mac.finalize().into_bytes().as_slice());
 
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: "iPhone-16-Pro".into(),
             client_os: OsKind::Unknown,
@@ -1176,6 +1177,7 @@ mod tests {
             host_name: "Studio-Mac".into(),
             host_os: OsKind::MacOS,
             capabilities: HostCapabilities {
+                extensions: Default::default(),
                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 supports_444: true,
                 supports_10bit: true,
@@ -1401,6 +1403,11 @@ mod tests {
                             host_name: "Win11-CoreHost".into(),
                             host_os: OsKind::Windows,
                             capabilities: HostCapabilities {
+                                // Simulate an upgraded host advertising a feature we did not offer.
+                                extensions: crate::core_client::ExtensionCapabilities {
+                                    supports_cursor_sync: true,
+                                    ..Default::default()
+                                },
                                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                                 supports_444: true,
                                 supports_10bit: true,
@@ -1447,6 +1454,17 @@ mod tests {
                             return;
                         }
 
+                        // Inject unsupported extensions before the ordinary media and controls.
+                        write_json_frame(
+                            &mut ctrl_send,
+                            &serde_json::json!({"type":"future_notification","payload":[1, 2]}),
+                        )
+                        .await
+                        .unwrap();
+                        conn.send_datagram(bytes::Bytes::from_static(&[0xfd, 0xf0, 1]))
+                            .unwrap();
+
+                        // Accept Stream 1 binary input uni-stream
                         let ctrl_send = Arc::new(tokio::sync::Mutex::new(ctrl_send));
                         let ctrl_uni = Arc::clone(&ctrl_send);
                         let conn_in = conn.clone();
@@ -1709,6 +1727,14 @@ mod tests {
             assert_eq!(disp.display_mode, DisplayMode::Physical);
             assert_eq!(disp.width, 2560);
             assert_eq!(disp.height, 1600);
+            let session = crate::core_client::active_test_session();
+            assert_eq!(
+                session.server_hello.capabilities.extensions,
+                Default::default()
+            );
+            assert_eq!(session.extension_stats.unknown_controls(), 1);
+            assert_eq!(session.extension_stats.unknown_datagrams(), 1);
+            drop(session);
 
             // Verify host received input and controls
             assert!(received_inputs.lock().unwrap().iter().any(|e| matches!(

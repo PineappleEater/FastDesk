@@ -21,6 +21,14 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 
 ## 3. Transport & Zero-Knowledge Workspace Protocol
 
+### Core v1 extension negotiation
+
+`ClientHello` offers optional features as top-level booleans. On an accepted connection, the host returns only mutually supported extensions in `ServerHello.capabilities`. The client intersects the reply with its own offer on every handshake, including path migration. Missing flags mean `false`. Disabled flags are omitted from the wire.
+
+The five reserved flags are `supports_cursor_sync`, `supports_multipath_attach`, `supports_mic_passthrough`, `supports_gamepad` and `supports_agent_focus`. All are disabled until the corresponding handlers are available. Send an extension message or datagram only after its flag has been negotiated on that connection.
+
+After the handshake, readers skip unknown control tags and media datagram kinds. `extension_stats` counts them separately per client session and across authenticated connections on the host. Invalid frame lengths and malformed known control messages still fail the control stream. Desktop and mobile run the same [v1 handshake fixtures](../crates/core-proto/tests/fixtures/core_v1_handshake.json).
+
 ### Key Derivation & Domain Separation (`crates/p2p/src/crypto.rs`)
 
 1. Each workspace starts from a locally generated 125-bit Base32 random key (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).

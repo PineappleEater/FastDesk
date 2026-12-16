@@ -854,6 +854,7 @@ impl CoreMediaBackend for MacCoreBackend {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
+            extensions: Default::default(),
             codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             supports_444: self.supports_444,
             supports_10bit: true,

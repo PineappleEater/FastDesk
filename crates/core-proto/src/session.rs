@@ -1,14 +1,15 @@
 //! Single-QUIC FastDesk Core host & client session engine with <50ms hot path migration.
 
 use crate::control::{
-    read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
-    HostCapabilities, ServerHello, StreamSpec,
+    read_control_message, read_json_frame, write_json_frame, ClientHello, ControlMessage,
+    CoreInputEvent, DesktopState, ExtensionCapabilities, ExtensionStats, HostCapabilities,
+    ServerHello, StreamSpec,
 };
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
     encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
-    encode_video_nack_datagram, packetize_video_frame, parse_media_datagram,
+    encode_video_nack_datagram, packetize_video_frame, parse_media_datagram_with_stats,
     read_clipboard_stream_after_magic, video_shard_capacity, AudioPacket, CoreClipboardPacket,
     ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler, DGRAM_KIND_VIDEO_DATA,
     MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
@@ -570,6 +571,8 @@ struct ActiveHostSession {
 /// runs the active `CoreMediaBackend`, and supports zero-restart hot path migration whenever
 /// the authenticated client reconnects with its existing `resume_session_id`.
 pub struct CoreHostServer<B: CoreMediaBackend> {
+    /// Aggregated over all authenticated connections handled by this server.
+    pub extension_stats: Arc<ExtensionStats>,
     backend: Arc<B>,
     cfg: Arc<RwLock<CoreHostConfig>>,
     enabled: AtomicBool,
@@ -582,6 +585,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     pub fn new(backend: Arc<B>, cfg: CoreHostConfig) -> Arc<Self> {
         Arc::new(Self {
             backend,
+            extension_stats: Arc::new(ExtensionStats::default()),
             cfg: Arc::new(RwLock::new(cfg)),
             enabled: AtomicBool::new(true),
             active: Arc::new(AsyncMutex::new(None)),
@@ -644,6 +648,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             return;
         };
 
+        let capabilities_for = |offered: ExtensionCapabilities| {
+            let mut caps = self.backend.capabilities();
+            caps.extensions = caps.extensions.intersection(offered);
+            caps
+        };
         if !self.is_enabled() {
             let _ = write_json_frame(
                 &mut ctrl_send,
@@ -654,7 +663,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     resumed: false,
                     host_name: self.backend.host_name(),
                     host_os: self.backend.host_os(),
-                    capabilities: self.backend.capabilities(),
+                    capabilities: capabilities_for(Default::default()),
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
@@ -685,7 +694,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         resumed: false,
                         host_name: self.backend.host_name(),
                         host_os: self.backend.host_os(),
-                        capabilities: self.backend.capabilities(),
+                        capabilities: capabilities_for(Default::default()),
                         negotiated: hello.requested,
                         displays: Vec::new(),
                         active_display_id: String::new(),
@@ -727,7 +736,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     resumed: false,
                     host_name: self.backend.host_name(),
                     host_os: self.backend.host_os(),
-                    capabilities: self.backend.capabilities(),
+                    capabilities: capabilities_for(Default::default()),
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
@@ -815,7 +824,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             resumed: false,
                             host_name: self.backend.host_name(),
                             host_os: self.backend.host_os(),
-                            capabilities: self.backend.capabilities(),
+                            capabilities: capabilities_for(Default::default()),
                             negotiated: hello.requested,
                             displays: Vec::new(),
                             active_display_id: String::new(),
@@ -965,7 +974,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 resumed: false,
                                 host_name: self.backend.host_name(),
                                 host_os: self.backend.host_os(),
-                                capabilities: self.backend.capabilities(),
+                                capabilities: capabilities_for(Default::default()),
                                 negotiated: hello.requested,
                                 displays: Vec::new(),
                                 active_display_id: String::new(),
@@ -999,7 +1008,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             resumed,
             host_name: self.backend.host_name(),
             host_os: self.backend.host_os(),
-            capabilities: self.backend.capabilities(),
+            capabilities: capabilities_for(hello.extensions),
             negotiated,
             displays,
             active_display_id,
@@ -1158,9 +1167,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         // 4b. Spawn fast NACK datagram responder for selective shard recovery
         let conn_nack = conn.clone();
         let sink_nack = sink.clone();
+        let dg_stats = Arc::clone(&self.extension_stats);
         let nack_task = tokio::spawn(async move {
             while let Ok(raw) = conn_nack.read_datagram().await {
-                if let Some(ParsedMediaDatagram::VideoNack(nack)) = parse_media_datagram(raw) {
+                if let Some(ParsedMediaDatagram::VideoNack(nack)) =
+                    parse_media_datagram_with_stats(raw, Some(&dg_stats))
+                {
                     let _ = sink_nack.retransmit_shards(nack.frame_id, &nack.missing_shards);
                 }
             }
@@ -1170,7 +1182,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
         let promote_busy = Arc::new(AtomicBool::new(false));
-        while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+        while let Ok(msg) = read_control_message(&mut ctrl_recv, &self.extension_stats).await {
             match msg {
                 ControlMessage::SetBitrate { bitrate_kbps } => {
                     if encoder.set_bitrate(bitrate_kbps).is_ok() {
@@ -1517,7 +1529,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 ControlMessage::ClipboardSyncHint { .. } => {
                     clip_sync_hint.notify_one();
                 }
-                ControlMessage::ClientTelemetry { .. }
+                ControlMessage::Unknown
+                | ControlMessage::ClientTelemetry { .. }
                 | ControlMessage::InputAck { .. }
                 | ControlMessage::ClipboardAck { .. }
                 | ControlMessage::Pong { .. }
@@ -1720,6 +1733,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
+    /// Retained across connection migrations within this session.
+    pub extension_stats: Arc<ExtensionStats>,
     session_id: AtomicU64,
     auth_key: [u8; 32],
     client_ep_bytes: [u8; 32],
@@ -1807,6 +1822,7 @@ impl CoreClientSession {
 
         let sess = Self {
             server_hello,
+            extension_stats: Arc::new(ExtensionStats::default()),
             session_id: AtomicU64::new(init_session_id),
             auth_key,
             client_ep_bytes,
@@ -1868,6 +1884,7 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
         let _ = ctrl_send.set_priority(8);
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: client_name.to_string(),
             client_os,
@@ -1884,7 +1901,7 @@ impl CoreClientSession {
         } else {
             Duration::from_secs(10)
         };
-        let server_hello: ServerHello = tokio::time::timeout(
+        let mut server_hello: ServerHello = tokio::time::timeout(
             hello_timeout,
             read_json_frame(&mut ctrl_recv),
         )
@@ -1898,6 +1915,11 @@ impl CoreClientSession {
                 server_hello.reject_reason
             });
         }
+
+        // Recompute on every handshake, including hot path migration.
+        server_hello.capabilities.extensions = hello
+            .extensions
+            .intersection(server_hello.capabilities.extensions);
 
         let input_send = conn
             .open_uni()
@@ -1917,8 +1939,9 @@ impl CoreClientSession {
         let ctrl_tx = self.control_tx.clone();
         let journal_ack = Arc::clone(&self.input_journal);
         let clip_acks = Arc::clone(&self.pending_clip_acks);
+        let ctrl_stats = Arc::clone(&self.extension_stats);
         let t_ctrl = tokio::spawn(async move {
-            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+            while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 last_ctrl_rx.store(
                     started_at_ctrl.elapsed().as_millis() as u64,
                     Ordering::Relaxed,
@@ -1994,6 +2017,7 @@ impl CoreClientSession {
                     });
                 }
             };
+        let dg_stats = Arc::clone(&self.extension_stats);
         let t_dg = tokio::spawn(async move {
             let mut nack_tick = tokio::time::interval(Duration::from_millis(2));
             nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2007,7 +2031,7 @@ impl CoreClientSession {
                             }
                             break;
                         };
-                        match parse_media_datagram(raw) {
+                        match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                             Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                                 last_vid_dg.store(
                                     started_at_dg.elapsed().as_millis() as u64,
@@ -2584,6 +2608,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct MockBackend {
         starts: Arc<AtomicU32>,
         bitrate: Arc<AtomicU32>,
@@ -2601,6 +2626,11 @@ mod tests {
         }
         fn capabilities(&self) -> HostCapabilities {
             HostCapabilities {
+                extensions: ExtensionCapabilities {
+                    supports_cursor_sync: true,
+                    supports_multipath_attach: true,
+                    ..Default::default()
+                },
                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 supports_444: true,
                 supports_10bit: true,
@@ -2647,6 +2677,111 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    #[tokio::test]
+    async fn host_replies_with_only_mutual_extensions_and_renegotiates_on_resume() {
+        let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client = bind_local_endpoint(None).await;
+        let auth_key = [42; 32];
+        let server = CoreHostServer::new(
+            Arc::new(MockBackend::default()),
+            CoreHostConfig {
+                auth_key,
+                allowed_clients: None,
+            },
+        );
+        let accept = host.clone();
+        let task = tokio::spawn(async move {
+            while let Some(inc) = accept.accept().await {
+                let conn = inc.await.unwrap();
+                let host_id = *accept.id().as_bytes();
+                tokio::spawn(server.clone().handle_connection(conn, host_id));
+            }
+        });
+
+        // Inspect the actual host reply before a client's own intersection can mask a bug.
+        let mut paths = Vec::new();
+        let mut resume_session_id = None;
+        for offer in [true, false] {
+            let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            let now = now_unix_secs();
+            let tag =
+                compute_tunnel_hmac(&auth_key, client.id().as_bytes(), host.id().as_bytes(), now);
+            let hello = ClientHello {
+                protocol_version: CORE_PROTOCOL_VERSION,
+                client_name: "extension-test".into(),
+                client_os: OsKind::Linux,
+                timestamp_secs: now,
+                hmac_hex: hex::encode(tag),
+                resume_session_id,
+                requested: StreamSpec::default(),
+                unlock_password: None,
+                extensions: ExtensionCapabilities {
+                    supports_cursor_sync: offer,
+                    supports_gamepad: offer,
+                    ..Default::default()
+                },
+            };
+            write_json_frame(&mut send, &hello).await.unwrap();
+            let reply: ServerHello =
+                tokio::time::timeout(Duration::from_secs(3), read_json_frame(&mut recv))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(reply.accepted);
+            assert_eq!(reply.resumed, resume_session_id.is_some());
+            assert_eq!(
+                reply.capabilities.extensions,
+                ExtensionCapabilities {
+                    supports_cursor_sync: offer,
+                    ..Default::default()
+                }
+            );
+            resume_session_id = Some(reply.session_id);
+            paths.push((conn, send, recv));
+        }
+        drop(paths);
+        task.abort();
+        client.close().await;
+        host.close().await;
+    }
+
+    async fn inject_unknown_extensions(
+        server: &CoreHostServer<MockBackend>,
+        client: &CoreClientSession,
+        expected: u64,
+    ) {
+        let (host_ctrl, host_conn) = {
+            let active = server.active.lock().await;
+            let host = active.as_ref().unwrap();
+            (Arc::clone(&host.ctrl_send), Arc::clone(&host.active_conn))
+        };
+        let future = serde_json::json!({"type":"future_notification","payload":[1, 2]});
+        for ctrl in [&client.ctrl_send, &host_ctrl] {
+            write_json_frame(&mut *ctrl.lock().await, &future)
+                .await
+                .unwrap();
+        }
+        let host_conn = host_conn.read().unwrap().clone();
+        for conn in [client.current_connection(), host_conn] {
+            conn.send_datagram(Bytes::from_static(&[0xfd, 0xf0, 1]))
+                .unwrap();
+        }
+        // Datagram and control delivery have no ordering relationship.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for stats in [&server.extension_stats, &client.extension_stats] {
+                while stats.unknown_controls() < expected || stats.unknown_datagrams() < expected {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(stats.unknown_controls(), expected);
+                assert_eq!(stats.unknown_datagrams(), expected);
+            }
+        })
+        .await
+        .expect("both readers should ignore and count extensions");
+        assert!(!client.is_connection_broken());
     }
 
     #[tokio::test]
@@ -2729,6 +2864,7 @@ mod tests {
         assert!(client.server_hello.accepted);
         assert!(!client.server_hello.resumed);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+        inject_unknown_extensions(&server, &client, 1).await;
 
         // 3. Push video frame (datagram), giant IDR frame (uni-stream fallback), audio & input
         let sink = last_sink.lock().unwrap().clone().unwrap();
@@ -2811,6 +2947,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert!(idr_count.load(Ordering::SeqCst) >= 1);
         assert!(cutover_ms < 500, "hot cutover took {cutover_ms}ms");
+        inject_unknown_extensions(&server, &client, 2).await;
 
         // Receive immediate post-switch IDR frame on the EXACT SAME video_rx!
         let rx_after = tokio::time::timeout(Duration::from_secs(3), streams.video_rx.recv())

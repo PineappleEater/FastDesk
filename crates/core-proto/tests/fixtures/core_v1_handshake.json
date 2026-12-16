@@ -1,0 +1,89 @@
+{
+  "legacy_client_hello": {
+    "protocol_version": 1,
+    "client_name": "Golden Client",
+    "client_os": "macos",
+    "timestamp_secs": 1700000000,
+    "hmac_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "resume_session_id": null,
+    "requested": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "bitrate_kbps": 18000,
+      "codec": "H264",
+      "chroma444": false,
+      "ten_bit": false,
+      "color_full_range": true,
+      "virtual_display": false,
+      "privacy_screen": false,
+      "display_mode": "physical",
+      "dpi_percent": null,
+      "target_display_id": null,
+      "secondary_display": false,
+      "vfr_enabled": true,
+      "fec_group_size": 4
+    }
+  },
+  "legacy_server_hello": {
+    "accepted": true,
+    "reject_reason": "",
+    "session_id": 42,
+    "resumed": false,
+    "host_name": "Golden Host",
+    "host_os": "windows",
+    "capabilities": {
+      "codecs": ["Hevc", "H264"],
+      "supports_444": true,
+      "supports_10bit": true,
+      "supports_virtual_display": false,
+      "supports_privacy_screen": false,
+      "supports_dynamic_bitrate": true,
+      "supports_vfr": true,
+      "supports_input_seq": false,
+      "supports_clipboard": false
+    },
+    "negotiated": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "bitrate_kbps": 18000,
+      "codec": "H264",
+      "chroma444": false,
+      "ten_bit": false,
+      "color_full_range": true,
+      "virtual_display": false,
+      "privacy_screen": false,
+      "display_mode": "physical",
+      "dpi_percent": null,
+      "target_display_id": null,
+      "secondary_display": false,
+      "vfr_enabled": true,
+      "fec_group_size": 4
+    },
+    "displays": [],
+    "active_display_id": "primary",
+    "pre_unlock_attempted": false,
+    "pre_unlock_ok": false,
+    "deferred_display_pending": false
+  },
+  "single_extensions": [
+    {"supports_cursor_sync": true},
+    {"supports_multipath_attach": true},
+    {"supports_mic_passthrough": true},
+    {"supports_gamepad": true},
+    {"supports_agent_focus": true}
+  ],
+  "client_offer": {
+    "supports_cursor_sync": true,
+    "supports_multipath_attach": false,
+    "supports_gamepad": true
+  },
+  "host_offer": {
+    "supports_cursor_sync": true,
+    "supports_multipath_attach": true,
+    "supports_gamepad": false,
+    "supports_agent_focus": true
+  },
+  "invalid_extension": {"supports_cursor_sync": "true"}
+}

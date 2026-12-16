@@ -1,3 +1,4 @@
+use crate::control::ExtensionStats;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -268,6 +269,13 @@ pub enum ParsedMediaDatagram {
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
+    parse_media_datagram_with_stats(raw, None)
+}
+
+pub(crate) fn parse_media_datagram_with_stats(
+    raw: Bytes,
+    stats: Option<&ExtensionStats>,
+) -> Option<ParsedMediaDatagram> {
     if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
         return None;
     }
@@ -335,7 +343,12 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
                 missing_shards,
             }))
         }
-        _ => None,
+        _ => {
+            if let Some(stats) = stats {
+                stats.record_unknown_datagram();
+            }
+            None
+        }
     }
 }
 

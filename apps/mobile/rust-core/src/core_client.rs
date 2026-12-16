@@ -42,6 +42,12 @@ pub const CORE_PROTOCOL_VERSION: u16 = 1;
 /// Maximum JSON control frame size (256 KiB, matches `crates/core-proto::control::MAX_CONTROL_FRAME_BYTES`).
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    include!("../../../../crates/core-proto/tests/fixtures/core_v1.rs");
+}
+
 // ================= Wire Constants (exact match with crates/core-proto/src/wire.rs) =================
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
@@ -68,6 +74,8 @@ fn clipboard_ack_timeout(payload_len: usize) -> Duration {
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
 pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
+// Existing v1 upstream kind. Mobile receives only the downstream media.
+const DGRAM_KIND_VIDEO_NACK: u8 = 0x04;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
@@ -313,8 +321,62 @@ impl StreamSpec {
     }
 }
 
+/// Core v1 extensions are opt-in on both ends. Keep the fields flat on the wire
+/// and omit disabled flags so an unextended hello retains its v1 encoding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCapabilities {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_cursor_sync: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_multipath_attach: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_mic_passthrough: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_gamepad: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_focus: bool,
+}
+
+impl ExtensionCapabilities {
+    #[must_use]
+    pub fn intersection(self, peer: Self) -> Self {
+        Self {
+            supports_cursor_sync: self.supports_cursor_sync && peer.supports_cursor_sync,
+            supports_multipath_attach: self.supports_multipath_attach
+                && peer.supports_multipath_attach,
+            supports_mic_passthrough: self.supports_mic_passthrough
+                && peer.supports_mic_passthrough,
+            supports_gamepad: self.supports_gamepad && peer.supports_gamepad,
+            supports_agent_focus: self.supports_agent_focus && peer.supports_agent_focus,
+        }
+    }
+}
+
+/// Counts unknown extensions only. Malformed frames are not extensions.
+#[derive(Default)]
+pub struct ExtensionStats {
+    unknown_controls: AtomicU64,
+    unknown_datagrams: AtomicU64,
+}
+
+impl ExtensionStats {
+    pub fn unknown_controls(&self) -> u64 {
+        self.unknown_controls.load(Ordering::Relaxed)
+    }
+
+    pub fn unknown_datagrams(&self) -> u64 {
+        self.unknown_datagrams.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_unknown_datagram(&self) {
+        self.unknown_datagrams.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCapabilities {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub codecs: Vec<VideoCodec>,
     pub supports_444: bool,
     pub supports_10bit: bool,
@@ -329,6 +391,7 @@ pub struct HostCapabilities {
 impl Default for HostCapabilities {
     fn default() -> Self {
         Self {
+            extensions: ExtensionCapabilities::default(),
             codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             supports_444: false,
             supports_10bit: false,
@@ -364,6 +427,8 @@ impl DesktopState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClientHello {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub protocol_version: u16,
     pub client_name: String,
     pub client_os: OsKind,
@@ -514,6 +579,25 @@ pub enum ControlMessage {
         height: u32,
         desktop_state: DesktopState,
     },
+    /// Receive-only. Never serialize a placeholder back to a v1 peer.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+/// Only the live control stream tolerates future tags. Hello frames, framing
+/// errors and invalid payloads for known tags still fail closed.
+pub(crate) async fn read_control_message<R: AsyncRead + Unpin>(
+    r: &mut R,
+    stats: &ExtensionStats,
+) -> Result<ControlMessage, String> {
+    loop {
+        match read_json_frame(r).await? {
+            ControlMessage::Unknown => {
+                stats.unknown_controls.fetch_add(1, Ordering::Relaxed);
+            }
+            msg => return Ok(msg),
+        }
+    }
 }
 
 pub async fn write_json_frame<W, T>(w: &mut W, msg: &T) -> Result<(), String>
@@ -897,6 +981,13 @@ pub enum ParsedMediaDatagram {
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
+    parse_media_datagram_with_stats(raw, None)
+}
+
+fn parse_media_datagram_with_stats(
+    raw: Bytes,
+    stats: Option<&ExtensionStats>,
+) -> Option<ParsedMediaDatagram> {
     if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
         return None;
     }
@@ -945,7 +1036,13 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
                 opus_payload: raw.slice(AUDIO_DGRAM_HEADER_LEN..),
             }))
         }
-        _ => None,
+        DGRAM_KIND_VIDEO_NACK => None,
+        _ => {
+            if let Some(stats) = stats {
+                stats.record_unknown_datagram();
+            }
+            None
+        }
     }
 }
 
@@ -1521,6 +1618,7 @@ impl Drop for PendingHeaderGuard {
 
 pub struct CoreClientSession {
     pub server_hello: ServerHello,
+    pub extension_stats: Arc<ExtensionStats>,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
@@ -1556,6 +1654,7 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
 
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name,
             client_os,
@@ -1572,7 +1671,7 @@ impl CoreClientSession {
         } else {
             Duration::from_secs(10)
         };
-        let server_hello: ServerHello =
+        let mut server_hello: ServerHello =
             tokio::time::timeout(hello_timeout, read_json_frame(&mut ctrl_recv))
                 .await
                 .map_err(|_| "Core handshake timeout".to_string())??;
@@ -1584,6 +1683,11 @@ impl CoreClientSession {
                 server_hello.reject_reason
             });
         }
+
+        // Never enable unsolicited capabilities, even from a newer host.
+        server_hello.capabilities.extensions = hello
+            .extensions
+            .intersection(server_hello.capabilities.extensions);
 
         let input_send = conn
             .open_uni()
@@ -1598,6 +1702,9 @@ impl CoreClientSession {
         let last_idr_req = Arc::new(Mutex::new(None));
 
         let mut tasks = Vec::new();
+        let extension_stats = Arc::new(ExtensionStats::default());
+        let ctrl_stats = Arc::clone(&extension_stats);
+        let dg_stats = Arc::clone(&extension_stats);
 
         // Control reader task (Stream 0)
         let ctrl_tx_bg = control_tx.clone();
@@ -1606,7 +1713,7 @@ impl CoreClientSession {
         let acks_close_guard = ClipboardAcksCloseGuard(Arc::clone(&clipboard_acks));
         tasks.push(tokio::spawn(async move {
             let _close_guard = acks_close_guard;
-            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+            while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 if let ControlMessage::ClipboardAck { sha256 } = msg {
                     acks_bg
                         .lock()
@@ -1627,7 +1734,7 @@ impl CoreClientSession {
         let idr_dg = Arc::clone(&last_idr_req);
         tasks.push(tokio::spawn(async move {
             while let Ok(raw) = conn_dg.read_datagram().await {
-                match parse_media_datagram(raw) {
+                match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                     Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                         let need_idr_reason: Option<&'static str> = {
                             let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1731,6 +1838,7 @@ impl CoreClientSession {
         Ok((
             Self {
                 server_hello,
+                extension_stats,
                 conn,
                 ctrl_send: ctrl_send_arc,
                 input_send: Arc::new(AsyncMutex::new(input_send)),
@@ -2777,6 +2885,11 @@ fn active_handle() -> Result<Arc<ActiveCoreHandle>, String> {
         return Err("FastDesk Core session is closed".into());
     }
     Ok(Arc::clone(h))
+}
+
+#[cfg(test)]
+pub(crate) fn active_test_session() -> Arc<CoreClientSession> {
+    Arc::clone(&active_handle().unwrap().session)
 }
 
 fn clipboard_handle(session_gen: u64) -> Result<Arc<ActiveCoreHandle>, String> {

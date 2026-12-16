@@ -16,7 +16,7 @@ pub mod input_queue;
 pub mod session;
 pub mod wire;
 
-/// Dedicated QUIC ALPN for FastDesk Core v1, coexisting cleanly alongside legacy `fastdesk-tunnel/1`.
+/// Dedicated QUIC ALPN for FastDesk Core v1, coexisting alongside legacy `fastdesk/tunnel/1`.
 pub const CORE_ALPN: &[u8] = b"fastdesk-core/1";
 
 /// Current FastDesk Core protocol version.

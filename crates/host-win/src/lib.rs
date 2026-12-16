@@ -1468,6 +1468,7 @@ impl CoreMediaBackend for WinCoreBackend {
         }
         codecs.push(VideoCodec::H264);
         HostCapabilities {
+            extensions: Default::default(),
             codecs,
             supports_444: (self.codec_mask & (SCM_HEVC_REXT10_444 | SCM_HEVC_REXT8_444)) != 0,
             supports_10bit: (self.codec_mask & (SCM_HEVC_MAIN10 | SCM_HEVC_REXT10_444)) != 0,
