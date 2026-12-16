@@ -2454,7 +2454,34 @@ async fn establish_core_session(
         let mut last_ts_u32: Option<u32> = None;
         let mut accum_pts_us: u64 = 0;
 
-        while let Some(frame) = video_rx.recv().await {
+        let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+        watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let frame = tokio::select! {
+                frame = video_rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                _ = watchdog.tick() => {
+                    if h_vid.closed.load(Ordering::Relaxed)
+                        || stream_engine::current_session_gen() != my_gen
+                        || sess_vid.connection().close_reason().is_some()
+                    {
+                        break;
+                    }
+                    if stream_engine::core_video_probe_due(my_gen) {
+                        // A quiet desktop may still have a usable reference frame.
+                        // Request a refresh without dropping subsequent delta frames.
+                        fire_idr_throttled(
+                            &sess_vid.ctrl_send,
+                            &sess_vid.last_idr_req,
+                            "mobile_video_quiet",
+                            Duration::from_millis(250),
+                        );
+                    }
+                    continue;
+                }
+            };
             if h_vid.closed.load(Ordering::Relaxed)
                 || stream_engine::current_session_gen() != my_gen
             {
