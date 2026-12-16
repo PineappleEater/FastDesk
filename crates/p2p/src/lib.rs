@@ -59,7 +59,7 @@ fn relay_region_from_cfg(cfg: &WorkspaceConfig) -> String {
     } else if cfg.has_custom_relay() {
         "custom-relay".into()
     } else if cfg.effective_relay_url().is_some() {
-        "hk-aliyun".into()
+        "cn-shenzhen".into()
     } else {
         "p2p-direct".into()
     }
@@ -950,7 +950,7 @@ impl P2pRuntime {
                         format!("对端尚未接入此中继 ({norm})")
                     } else if entry.builtin && norm == normalize_relay_url(DEFAULT_PUBLIC_RELAY_URL)
                     {
-                        "经 FastDesk 香港默认中继（端到端加密）".into()
+                        "经 FastDesk 深圳默认中继（端到端加密）".into()
                     } else {
                         format!("经中继节点 {norm}")
                     };

@@ -56,13 +56,22 @@ class MainActivity : ComponentActivity() {
                 )
             }
             var config by remember {
-                val rawRv = prefs.getString("rendezvous_url", "").orEmpty()
-                val migratedRv = if (rawRv == "https://rv.fastdesk.app") "" else rawRv
+                val rawRv = prefs.getString("rendezvous_url", "").orEmpty().trim()
+                val migratedRv = if (
+                    rawRv == "https://rv.fastdesk.app" ||
+                    rawRv == "https://rv.alex-liang.com" ||
+                    rawRv == "https://rv.alex-liang.com/"
+                ) "" else rawRv
+                val rawRelay = prefs.getString("relay_url", "").orEmpty().trim()
+                val migratedRelay = if (
+                    rawRelay == "https://relay.alex-liang.com" ||
+                    rawRelay == "https://relay.alex-liang.com/"
+                ) "" else rawRelay
                 mutableStateOf(
                     WorkspaceConfig(
                         passphrase = prefs.getString("passphrase", "").orEmpty(),
                         rendezvousUrl = migratedRv,
-                        relayUrl = prefs.getString("relay_url", "").orEmpty(),
+                        relayUrl = migratedRelay,
                         inviteCode = prefs.getString("invite_code", "").orEmpty(),
                         trustToken = prefs.getString("trust_token", "").orEmpty()
                     )

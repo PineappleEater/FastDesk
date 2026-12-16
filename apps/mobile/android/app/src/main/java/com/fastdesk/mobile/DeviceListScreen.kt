@@ -295,7 +295,7 @@ fun DeviceListScreen(
                                 append("局域网 mDNS")
                                 if (lanFoundCount > 0) append(" ($lanFoundCount)")
                                 append(" · ")
-                                append(config.relayUrl.ifBlank { "默认香港中继 (HK)" })
+                                append(config.relayUrl.ifBlank { "默认深圳中继 (SZ)" })
                             }
                             Text(
                                 discoveryHint,

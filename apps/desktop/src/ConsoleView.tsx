@@ -6171,7 +6171,7 @@ export default function ConsoleView({
                                     normalizeRelayUrl(wsConfig.selected_relay_url) ||
                                     relayList.find((s) => s.enabled && s.available)?.url ||
                                     relayList.find((s) => s.enabled)?.url ||
-                                    "https://relay.alex-liang.com";
+                                    "http://39.108.69.118:3340";
                                   void handleSetRelaySelection("manual", pick);
                                 }}
                               >
@@ -6597,7 +6597,7 @@ export default function ConsoleView({
                             onChange={(e) =>
                               setWsConfig((c) => ({ ...c, relay_url: e.target.value }))
                             }
-                            placeholder={tr("留空使用默认 https://relay.alex-liang.com", "Blank = default https://relay.alex-liang.com")}
+                            placeholder={tr("留空使用默认 http://39.108.69.118:3340", "Blank = default http://39.108.69.118:3340")}
                           />
                           <span className="fd-field-label">{tr("信令发现地址", "Rendezvous Discovery URL")}</span>
                           <input
@@ -6609,7 +6609,7 @@ export default function ConsoleView({
                                 rendezvous_url: e.target.value,
                               }))
                             }
-                            placeholder={tr("留空使用默认 https://rv.alex-liang.com", "Blank = default https://rv.alex-liang.com")}
+                            placeholder={tr("留空使用默认 http://39.108.69.118:3341", "Blank = default http://39.108.69.118:3341")}
                           />
                           <span className="fd-field-label">{tr("访问令牌（可选）", "Invite Token (Optional)")}</span>
                           <div style={{ display: "flex", gap: 6 }}>
