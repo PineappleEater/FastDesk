@@ -256,7 +256,7 @@ async fn send_relay_probe_get(client: &reqwest::Client, url: &str) -> Option<u32
 
 pub async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Url>) -> Option<u32> {
     let mut b = reqwest::Client::builder()
-        .timeout(Duration::from_millis(1200))
+        .timeout(Duration::from_millis(2000))
         .danger_accept_invalid_certs(true);
     if let Some(pu) = proxy_url {
         if let Ok(p) = reqwest::Proxy::all(pu.as_str()) {
@@ -279,6 +279,86 @@ pub async fn probe_relay_http_rtt(url: &RelayUrl, proxy_url: Option<&reqwest::Ur
     } else {
         None
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelayTransportChoice {
+    PhysicalBypass,
+    DefaultRoute,
+    SystemProxy,
+}
+
+const PHYSICAL_PREFERENCE_MARGIN_MS: u32 = 30;
+const DEFAULT_OVER_PROXY_MARGIN_MS: u32 = 25;
+
+fn choose_best_relay_route(
+    phys_score: Option<u32>,
+    default_score: Option<u32>,
+    proxy_score: Option<u32>,
+) -> RelayTransportChoice {
+    let best_alt: Option<(RelayTransportChoice, u32)> = match (default_score, proxy_score) {
+        (Some(d), Some(p)) => {
+            if p.saturating_add(DEFAULT_OVER_PROXY_MARGIN_MS) < d {
+                Some((RelayTransportChoice::SystemProxy, p))
+            } else {
+                Some((RelayTransportChoice::DefaultRoute, d))
+            }
+        }
+        (Some(d), None) => Some((RelayTransportChoice::DefaultRoute, d)),
+        (None, Some(p)) => Some((RelayTransportChoice::SystemProxy, p)),
+        (None, None) => None,
+    };
+
+    match (phys_score, best_alt) {
+        (Some(phys), Some((alt_choice, alt_score))) => {
+            if alt_score.saturating_add(PHYSICAL_PREFERENCE_MARGIN_MS) < phys {
+                alt_choice
+            } else {
+                RelayTransportChoice::PhysicalBypass
+            }
+        }
+        (Some(_), None) => RelayTransportChoice::PhysicalBypass,
+        (None, Some((alt_choice, _))) => alt_choice,
+        (None, None) => RelayTransportChoice::DefaultRoute,
+    }
+}
+
+/// Perform a two-shot keep-alive probe (`cold` TCP+TLS setup + `warm` keep-alive RTT)
+/// so high-loss/congested paths are clearly distinguished from clean low-RTT paths.
+async fn probe_relay_path_score(
+    url: &RelayUrl,
+    proxy_url: Option<&reqwest::Url>,
+) -> Option<u32> {
+    let mut b = reqwest::Client::builder()
+        .timeout(Duration::from_millis(2200))
+        .danger_accept_invalid_certs(true);
+    if let Some(pu) = proxy_url {
+        if let Ok(p) = reqwest::Proxy::all(pu.as_str()) {
+            b = b.proxy(p);
+        } else {
+            return None;
+        }
+    } else {
+        b = b.no_proxy();
+    }
+    let client = b.build().ok()?;
+    let base = url.as_str().trim_end_matches('/');
+    let probe_204 = format!("{base}/generate_204");
+    let (target, cold_ms) = if let Some(ms) = send_relay_probe_get(&client, &probe_204).await {
+        (probe_204, ms)
+    } else {
+        let t0 = Instant::now();
+        let resp = client.get(url.as_str()).send().await.ok()?;
+        if resp.status().as_u16() >= 500 {
+            return None;
+        }
+        (url.as_str().to_string(), (t0.elapsed().as_millis() as u32).max(1))
+    };
+
+    let warm_ms = send_relay_probe_get(&client, &target)
+        .await
+        .unwrap_or_else(|| cold_ms.saturating_mul(2));
+    Some(warm_ms.saturating_add(cold_ms / 4).max(1))
 }
 
 pub async fn probe_relay_urls_rtt(
@@ -337,6 +417,7 @@ async fn select_custom_or_default_relay(
     relay_invites: &HashMap<String, String>,
     force_insecure: bool,
     proxy_url: Option<&reqwest::Url>,
+    allow_relay_quic: bool,
 ) -> (RelayMode, Option<RelayUrl>, Option<String>, bool) {
     if candidates.is_empty() {
         return (
@@ -350,7 +431,7 @@ async fn select_custom_or_default_relay(
         || (candidates.len() == 1 && is_loopback_relay_url(&candidates[0]))
     {
         let u = candidates[0].clone();
-        let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
+        let mut rcfg = RelayConfig::new(u.clone(), allow_relay_quic.then(RelayQuicConfig::default));
         if let Some(code) = lookup_relay_invite(&u, relay_invites, invite_code) {
             rcfg = rcfg.with_auth_token(code);
         }
@@ -385,7 +466,7 @@ async fn select_custom_or_default_relay(
     }
 
     if let Some((_, u, rtt)) = best {
-        let mut rcfg = RelayConfig::new(u.clone(), Some(RelayQuicConfig::default()));
+        let mut rcfg = RelayConfig::new(u.clone(), allow_relay_quic.then(RelayQuicConfig::default));
         if let Some(code) = lookup_relay_invite(&u, relay_invites, invite_code) {
             rcfg = rcfg.with_auth_token(code);
         }
@@ -393,7 +474,7 @@ async fn select_custom_or_default_relay(
         let label = Some(format!("{u} ({rtt}ms)"));
         (RelayMode::Custom(rcfg.into()), Some(u), label, insecure)
     } else {
-        tracing::warn!("custom relay candidate(s) unreachable within 1200ms; falling back to default iroh relays");
+        tracing::warn!("custom relay candidate(s) unreachable within 2000ms; falling back to default iroh relays");
         (
             RelayMode::Default,
             None,
@@ -418,7 +499,9 @@ pub struct P2pNode {
     diagnostics: Arc<Mutex<NatRouteDiagnostics>>,
     punch_cooldowns: Arc<AsyncMutex<HashMap<[u8; 32], Instant>>>,
     portmap_leases: Arc<AsyncMutex<Vec<PortMapLease>>>,
-    relay_proxy: Option<crate::relay_proxy::PhysicalBypassProxy>,
+    _relay_proxy: Option<crate::relay_proxy::PhysicalBypassProxy>,
+    relay_proxy_url: Option<reqwest::Url>,
+    allow_relay_quic: bool,
     _watcher_task: Option<WatcherAbortGuard>,
 }
 
@@ -526,26 +609,133 @@ impl P2pNode {
         let all_loopback_relays = !parsed_candidates.is_empty()
             && parsed_candidates.iter().all(is_loopback_relay_url);
 
-        // Bypass active VPN/TUN route hijacking (e.g. CorpLink utun5 / MihomoTun) by:
-        // 1. Starting a local authenticated HTTP CONNECT bypass proxy so iroh-relay HTTPS/WebSocket
-        //    connections & relay probes bypass VPN/Clash TUN.
-        // 2. Probing STUN over the physical NIC before iroh binds so external WAN IP:port is known immediately.
-        // 3. Attaching a physical-NIC CustomTransport (`IP_UNICAST_IF` / `IP_BOUND_IF` / `SO_BINDTODEVICE`)
-        //    plus physical-NIC NAT-PMP / PCP / UPnP port mapping and IPv6 global-unicast preservation.
+        // Adaptively select the fastest healthy transport path to the relay when a VPN/TUN
+        // (e.g. CorpLink / WireGuard) or system HTTP proxy (e.g. Clash) is active:
+        // - In regions where physical NIC direct access is fast (e.g. HK LAN -> HK relay),
+        //   `PhysicalBypassProxy` wins and bypasses VPN/proxy overhead.
+        // - When physical ISP routing is congested/lossy (e.g. Mainland 163 -> HK relay) while
+        //   the VPN default route or system HTTP proxy is cleanly faster, automatically route
+        //   relay & rendezvous traffic over the faster path instead of pinning to the degraded NIC.
         let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
         let mut bound_physical_nic = None;
         let mut bound_physical_ip = None;
 
-        let relay_proxy = if bypass.vpn_active && !opts.direct_only && !all_loopback_relays {
-            if let Some(ref primary) = bypass.primary_nic {
-                crate::relay_proxy::start_physical_bypass_proxy(primary.clone()).await
-            } else {
-                None
-            }
+        let route_override = std::env::var("FASTDESK_RELAY_ROUTE")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let disable_vpn_bypass = std::env::var("FASTDESK_DISABLE_VPN_BYPASS")
+            .ok()
+            .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+
+        let probe_target_url: Option<RelayUrl> = if !opts.direct_only && !all_loopback_relays {
+            parsed_candidates
+                .iter()
+                .find(|u| !is_loopback_relay_url(u))
+                .cloned()
+                .or_else(|| fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL.parse::<RelayUrl>().ok())
         } else {
             None
         };
-        let relay_proxy_url = relay_proxy.as_ref().map(|p| p.url.clone());
+
+        let mut relay_proxy: Option<crate::relay_proxy::PhysicalBypassProxy> = None;
+        let mut relay_proxy_url: Option<reqwest::Url> = None;
+        let mut use_physical_udp_bypass = bypass.vpn_active && !disable_vpn_bypass;
+        let mut allow_relay_quic = true;
+
+        if !opts.direct_only && !all_loopback_relays && !opts.ephemeral_key {
+            let system_proxy = crate::relay_proxy::detect_system_http_proxy();
+            let wants_physical_candidate =
+                bypass.vpn_active && !disable_vpn_bypass && bypass.primary_nic.is_some();
+
+            if wants_physical_candidate || system_proxy.is_some() || route_override.is_some() {
+                let phys_candidate = if wants_physical_candidate
+                    || route_override.as_deref() == Some("physical")
+                {
+                    if let Some(ref primary) = bypass.primary_nic {
+                        crate::relay_proxy::start_physical_bypass_proxy(primary.clone()).await
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let chosen = match route_override.as_deref() {
+                    Some("physical") if phys_candidate.is_some() => {
+                        RelayTransportChoice::PhysicalBypass
+                    }
+                    Some("proxy") if system_proxy.is_some() => RelayTransportChoice::SystemProxy,
+                    Some("default") => RelayTransportChoice::DefaultRoute,
+                    _ => {
+                        if let Some(ref probe_u) = probe_target_url {
+                            let phys_u = phys_candidate.as_ref().map(|p| p.url.clone());
+                            let sys_u = system_proxy.clone();
+                            let (phys_score, default_score, proxy_score) = tokio::join!(
+                                async {
+                                    if let Some(ref pu) = phys_u {
+                                        probe_relay_path_score(probe_u, Some(pu)).await
+                                    } else {
+                                        None
+                                    }
+                                },
+                                async { probe_relay_path_score(probe_u, None).await },
+                                async {
+                                    if let Some(ref su) = sys_u {
+                                        probe_relay_path_score(probe_u, Some(su)).await
+                                    } else {
+                                        None
+                                    }
+                                }
+                            );
+                            let picked =
+                                choose_best_relay_route(phys_score, default_score, proxy_score);
+                            tracing::info!(
+                                relay = %probe_u,
+                                phys_score = ?phys_score,
+                                default_score = ?default_score,
+                                proxy_score = ?proxy_score,
+                                system_proxy = ?system_proxy.as_ref().map(|u| u.as_str()),
+                                vpn_active = bypass.vpn_active,
+                                chosen = ?picked,
+                                "adaptive relay transport path selection complete"
+                            );
+                            picked
+                        } else if phys_candidate.is_some() {
+                            RelayTransportChoice::PhysicalBypass
+                        } else {
+                            RelayTransportChoice::DefaultRoute
+                        }
+                    }
+                };
+
+                match chosen {
+                    RelayTransportChoice::PhysicalBypass => {
+                        if let Some(p) = phys_candidate {
+                            relay_proxy_url = Some(p.url.clone());
+                            relay_proxy = Some(p);
+                            use_physical_udp_bypass = bypass.vpn_active;
+                            allow_relay_quic = true;
+                        }
+                    }
+                    RelayTransportChoice::DefaultRoute => {
+                        drop(phys_candidate);
+                        relay_proxy = None;
+                        relay_proxy_url = None;
+                        use_physical_udp_bypass = false;
+                        allow_relay_quic = true;
+                    }
+                    RelayTransportChoice::SystemProxy => {
+                        drop(phys_candidate);
+                        relay_proxy = None;
+                        relay_proxy_url = system_proxy;
+                        use_physical_udp_bypass = false;
+                        allow_relay_quic = false;
+                    }
+                }
+            }
+        }
 
         let (relay_mode, custom_relay_url, relay_selected_label, use_insecure_relay_tls) =
             if opts.direct_only {
@@ -558,6 +748,7 @@ impl P2pNode {
                     &normalized_invites,
                     opts.insecure_relay_tls,
                     relay_proxy_url.as_ref(),
+                    allow_relay_quic,
                 )
                 .await
             };
@@ -567,7 +758,7 @@ impl P2pNode {
             .map(is_loopback_relay_url)
             .unwrap_or(false);
         let stun_res = if !relay_is_loopback && !opts.ephemeral_key {
-            let (stun_ip, stun_nic) = if bypass.vpn_active {
+            let (stun_ip, stun_nic) = if use_physical_udp_bypass {
                 if let Some(ref primary) = bypass.primary_nic {
                     (primary.ip, Some(primary))
                 } else {
@@ -585,6 +776,7 @@ impl P2pNode {
                     is_symmetric = r.is_symmetric,
                     predicted = ?r.predicted_addrs,
                     vpn_active = bypass.vpn_active,
+                    physical_udp_bypass = use_physical_udp_bypass,
                     "STUN pre-bind probe complete"
                 );
             }
@@ -599,15 +791,16 @@ impl P2pNode {
             .map(|r| r.predicted_addrs.clone())
             .unwrap_or_default();
 
-        let phys_transport = if !opts.ephemeral_key && !relay_is_loopback {
-            bypass
-                .primary_nic
-                .as_ref()
-                .and_then(|nic| FastDeskPhysTransport::bind_on_nic(nic.clone()).ok())
-                .map(Arc::new)
-        } else {
-            None
-        };
+        let phys_transport =
+            if !opts.ephemeral_key && !relay_is_loopback && (use_physical_udp_bypass || !bypass.vpn_active) {
+                bypass
+                    .primary_nic
+                    .as_ref()
+                    .and_then(|nic| FastDeskPhysTransport::bind_on_nic(nic.clone()).ok())
+                    .map(Arc::new)
+            } else {
+                None
+            };
         let memory_lookup = MemoryLookup::with_provenance("fastdesk-punch");
 
         let make_default_builder = || {
@@ -646,7 +839,7 @@ impl P2pNode {
                 b
             };
 
-        let endpoint = if bypass.vpn_active {
+        let endpoint = if use_physical_udp_bypass {
             if let Some(ref primary) = bypass.primary_nic {
                 let build_vpn_bypass = |v4_port: u16,
                                         ext_addr: Option<SocketAddrV4>,
@@ -1264,7 +1457,9 @@ impl P2pNode {
             diagnostics,
             punch_cooldowns: Arc::new(AsyncMutex::new(HashMap::new())),
             portmap_leases,
-            relay_proxy,
+            _relay_proxy: relay_proxy,
+            relay_proxy_url,
+            allow_relay_quic,
             _watcher_task: watcher_task,
         })
     }
@@ -1360,7 +1555,7 @@ impl P2pNode {
     }
 
     pub fn bypass_proxy_url(&self) -> Option<&reqwest::Url> {
-        self.relay_proxy.as_ref().map(|p| &p.url)
+        self.relay_proxy_url.as_ref()
     }
 
     pub fn update_relay_invites(&self, invites: HashMap<String, String>) {
@@ -1443,8 +1638,8 @@ impl P2pNode {
             .map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1")
             .unwrap_or(false);
         if !target_is_loopback {
-            if let Some(ref p) = self.relay_proxy {
-                ep_builder = ep_builder.proxy_url(p.url.clone());
+            if let Some(ref pu) = self.relay_proxy_url {
+                ep_builder = ep_builder.proxy_url(pu.clone());
             }
         }
         let ep = ep_builder
@@ -1466,7 +1661,10 @@ impl P2pNode {
             .trim()
             .parse()
             .map_err(|e| format!("invalid standby relay url {relay_url_str}: {e}"))?;
-        let mut rcfg = RelayConfig::new(url.clone(), Some(RelayQuicConfig::default()));
+        let mut rcfg = RelayConfig::new(
+            url.clone(),
+            self.allow_relay_quic.then(RelayQuicConfig::default),
+        );
         if let Some(code) = self.effective_invite_for_relay(&url, invite_code) {
             rcfg = rcfg.with_auth_token(code);
         }
@@ -1495,8 +1693,8 @@ impl P2pNode {
             ep_builder = ep_builder.ca_tls_config(insecure_qad_tls_config());
         }
         if !is_loopback_relay_url(&url) {
-            if let Some(ref p) = self.relay_proxy {
-                ep_builder = ep_builder.proxy_url(p.url.clone());
+            if let Some(ref pu) = self.relay_proxy_url {
+                ep_builder = ep_builder.proxy_url(pu.clone());
             }
         }
         let ep = ep_builder
@@ -3220,5 +3418,44 @@ mod tests {
         assert!(!is_http_200_health_response(b"HTTP/1.1 403"));
         assert!(!is_http_200_health_response(b""));
         assert!(!is_http_200_health_response(b"garbage"));
+    }
+
+    #[test]
+    fn choose_best_relay_route_prefers_fast_physical_in_hk_and_switches_when_congested() {
+        // HK case: physical en0 (8ms) beats or is within 30ms of VPN/proxy -> keep physical bypass
+        assert_eq!(
+            choose_best_relay_route(Some(8), Some(32), Some(80)),
+            RelayTransportChoice::PhysicalBypass
+        );
+        assert_eq!(
+            choose_best_relay_route(Some(40), Some(20), Some(90)),
+            RelayTransportChoice::PhysicalBypass
+        );
+
+        // Mainland + CorpLink case: physical en0 congested (700ms) while default utun is 65ms
+        assert_eq!(
+            choose_best_relay_route(Some(700), Some(65), Some(150)),
+            RelayTransportChoice::DefaultRoute
+        );
+
+        // Mainland + Clash proxy case: physical en0 & default blocked/slow, HTTP proxy is 120ms
+        assert_eq!(
+            choose_best_relay_route(None, Some(480), Some(120)),
+            RelayTransportChoice::SystemProxy
+        );
+        assert_eq!(
+            choose_best_relay_route(Some(900), None, Some(150)),
+            RelayTransportChoice::SystemProxy
+        );
+
+        // Default route beats proxy on tie or within 25ms margin
+        assert_eq!(
+            choose_best_relay_route(None, Some(90), Some(75)),
+            RelayTransportChoice::DefaultRoute
+        );
+        assert_eq!(
+            choose_best_relay_route(None, None, None),
+            RelayTransportChoice::DefaultRoute
+        );
     }
 }
