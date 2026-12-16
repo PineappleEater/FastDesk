@@ -36,6 +36,9 @@ static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 mod cursor_session_tests;
 
 #[cfg(test)]
+#[path = "../tests/fixtures/gamepad_session.rs"]
+mod gamepad_session_tests;
+#[cfg(test)]
 #[path = "../tests/fixtures/mic_session.rs"]
 mod mic_session_tests;
 
@@ -143,6 +146,10 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     fn host_name(&self) -> String;
     fn host_os(&self) -> OsKind;
     fn capabilities(&self) -> HostCapabilities;
+    /// Provide a fresh device scope only for explicit gamepad consumers.
+    fn open_gamepad_backend(&self) -> Option<Box<dyn crate::gamepad::VirtualGamepadBackend>> {
+        None
+    }
 
     /// Supply a fresh bounded receive queue for one primary connection.
     /// Runs only on an authenticated opt-in connection. Keep setup nonblocking.
@@ -631,17 +638,19 @@ struct HostWindowInput {
     deduper: HostInputDeduper,
     held: HeldInput,
     closed: bool,
+    gamepad: Arc<crate::gamepad_host::WindowGamepads>,
 }
 
 impl ActiveHostSession {
     fn stop(self, backend: &impl CoreMediaBackend) {
         self.clip_stop.store(true, Ordering::Release);
         self.clip_sync_hint.notify_one();
-        let releases = {
+        let (releases, gamepad) = {
             let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
             input.closed = true;
-            input.held.take_releases()
+            (input.held.take_releases(), Arc::clone(&input.gamepad))
         };
+        gamepad.stop();
         // An auxiliary window must not reset keys belonging to the primary.
         for event in releases {
             if !self.encoder.handle_input(event) {
@@ -1091,6 +1100,13 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             .flatten()
             .filter(|tx| !tx.is_closed());
         capabilities.extensions.supports_mic_passthrough = mic_sink.is_some();
+        let pad_backend = (capabilities.extensions.supports_gamepad
+            && !is_secondary
+            && !negotiated.secondary_display
+            && hello.resume_session_id.is_none())
+        .then(|| self.backend.open_gamepad_backend())
+        .flatten();
+        capabilities.extensions.supports_gamepad = pad_backend.is_some();
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -1291,9 +1307,33 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let conn_nack = conn.clone();
         let sink_nack = sink.clone();
         let dg_stats = Arc::clone(&self.extension_stats);
+        let (pad_tx, pad_guard) = pad_backend
+            .map(|backend| {
+                let scope = Arc::clone(
+                    &mic_window
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .gamepad,
+                );
+                crate::gamepad_host::spawn(
+                    backend,
+                    conn.clone(),
+                    Arc::clone(&active_conn_arc),
+                    scope,
+                )
+            })
+            .unzip();
         let mic_conn = Arc::clone(&active_conn_arc);
         let nack_task = tokio::spawn(async move {
             while let Ok(raw) = conn_nack.read_datagram().await {
+                if raw.starts_with(&[MAGIC_MEDIA_DGRAM, crate::gamepad::STATE]) {
+                    if let Some(tx) = &pad_tx {
+                        if let Some(s) = crate::gamepad::GamepadState::from_datagram(&raw) {
+                            let _ = tx.try_send(s);
+                        }
+                        continue;
+                    }
+                }
                 if raw.starts_with(&[MAGIC_MEDIA_DGRAM, DGRAM_KIND_MIC_OPUS]) {
                     if let Some((tx, packet)) = mic_sink
                         .as_ref()
@@ -1686,6 +1726,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 
         input_task.abort();
         input_ack_task.abort();
+        drop(pad_guard);
         nack_task.abort();
 
         if is_secondary {
@@ -1873,6 +1914,8 @@ struct MicSendState {
 
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
+    gamepad: Mutex<Option<crate::gamepad::GamepadClient>>,
+    gamepad_feedback: Option<crate::gamepad::Feedback>,
     pub server_hello: ServerHello,
     cursor_target: Option<CursorTarget>,
     mic: Mutex<MicSendState>,
@@ -1980,6 +2023,7 @@ impl CoreClientSession {
             unlock_password,
             cursor_target,
             false,
+            false,
         )
         .await
     }
@@ -2004,8 +2048,41 @@ impl CoreClientSession {
             None,
             None,
             true,
+            false,
         )
         .await
+    }
+
+    /// Gamepad is explicitly scoped to one primary transport. Hot migration
+    /// retires the handle. A new attachment requires another mutual handshake.
+    pub async fn attach_with_gamepad(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            false,
+            true,
+        )
+        .await
+    }
+
+    pub fn take_gamepad(&self) -> Option<crate::gamepad::GamepadClient> {
+        self.gamepad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2019,8 +2096,10 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         cursor_target: Option<CursorTarget>,
         mic_opt_in: bool,
+        gamepad_opt_in: bool,
     ) -> Result<(Self, CoreClientStreams), String> {
         let mic_opt_in = mic_opt_in && !requested.secondary_display;
+        let gamepad_opt_in = gamepad_opt_in && !requested.secondary_display;
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -2032,6 +2111,7 @@ impl CoreClientSession {
             unlock_password,
             ExtensionCapabilities {
                 supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_gamepad: gamepad_opt_in,
                 supports_mic_passthrough: mic_opt_in,
                 ..Default::default()
             },
@@ -2046,6 +2126,10 @@ impl CoreClientSession {
         let supports_input_seq = server_hello.capabilities.supports_input_seq;
         let supports_clipboard = server_hello.capabilities.supports_clipboard;
         let init_session_id = server_hello.session_id;
+        let (gamepad, gamepad_feedback) = crate::gamepad::GamepadClient::negotiated(
+            conn.clone(),
+            server_hello.capabilities.extensions.supports_gamepad,
+        );
         let mic = Mutex::new(MicSendState {
             opted_in: mic_opt_in,
             negotiated: server_hello
@@ -2058,6 +2142,8 @@ impl CoreClientSession {
             server_hello,
             cursor_target,
             mic,
+            gamepad: Mutex::new(gamepad),
+            gamepad_feedback,
             extension_stats: Arc::new(ExtensionStats::default()),
             session_id: AtomicU64::new(init_session_id),
             auth_key,
@@ -2168,6 +2254,8 @@ impl CoreClientSession {
             .capabilities
             .extensions
             .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_gamepad &=
+            !server_hello.negotiated.secondary_display;
 
         let input_send = conn
             .open_uni()
@@ -2197,7 +2285,10 @@ impl CoreClientSession {
         let journal_ack = Arc::clone(&self.input_journal);
         let clip_acks = Arc::clone(&self.pending_clip_acks);
         let ctrl_stats = Arc::clone(&self.extension_stats);
+        let pad_feedback = self.gamepad_feedback.clone().filter(|_| my_gen == 1);
+        let pad_guard = pad_feedback.as_ref().map(|p| p.guard());
         let t_ctrl = tokio::spawn(async move {
+            let _pad_guard = pad_guard;
             while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 last_ctrl_rx.store(
                     started_at_ctrl.elapsed().as_millis() as u64,
@@ -2289,6 +2380,9 @@ impl CoreClientSession {
                             }
                             break;
                         };
+                        if raw.starts_with(&[crate::gamepad::MAGIC,crate::gamepad::RUMBLE]) {
+                            if let Some(p)=&pad_feedback {p.route(&raw);continue;}
+                        }
                         match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                             Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                                 last_vid_dg.store(
@@ -2575,6 +2669,9 @@ impl CoreClientSession {
         }
 
         let mut ctrl_guard = self.ctrl_send.lock().await;
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
         let (old_conn, new_gen) = {
             // Pair the new transport with its negotiated gate before a sender can use it.
             let mut mic = self.mic.lock().unwrap_or_else(|e| e.into_inner());
@@ -2826,6 +2923,9 @@ impl CoreClientSession {
 
     pub async fn close(&self, lock_host: bool) {
         self.stop_mic();
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
         if let Some(target) = &self.cursor_target {
             target.clear();
         }
@@ -3013,6 +3113,220 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum GamepadTestEvent {
+        Arrived(crate::gamepad::GamepadArrival),
+        State(crate::gamepad::GamepadState),
+        Unplugged(u8),
+    }
+
+    struct GamepadTestBackend {
+        media: MockBackend,
+        events: mpsc::UnboundedSender<GamepadTestEvent>,
+    }
+
+    struct GamepadTestDevice(mpsc::UnboundedSender<GamepadTestEvent>);
+
+    impl crate::gamepad::VirtualGamepadBackend for GamepadTestDevice {
+        fn arrive(&mut self, arrival: crate::gamepad::GamepadArrival) -> Result<(), String> {
+            let _ = self.0.send(GamepadTestEvent::Arrived(arrival));
+            Ok(())
+        }
+
+        fn inject(&mut self, state: crate::gamepad::GamepadState) -> Result<(), String> {
+            let _ = self.0.send(GamepadTestEvent::State(state));
+            Ok(())
+        }
+
+        fn unplug(&mut self, slot: u8) {
+            let _ = self.0.send(GamepadTestEvent::Unplugged(slot));
+        }
+
+        fn poll_rumble(&mut self) -> Option<crate::gamepad::GamepadRumble> {
+            None
+        }
+    }
+
+    impl CoreMediaBackend for GamepadTestBackend {
+        fn host_name(&self) -> String {
+            self.media.host_name()
+        }
+
+        fn host_os(&self) -> OsKind {
+            self.media.host_os()
+        }
+
+        fn capabilities(&self) -> HostCapabilities {
+            let mut caps = self.media.capabilities();
+            caps.extensions.supports_gamepad = true;
+            caps
+        }
+
+        fn open_gamepad_backend(&self) -> Option<Box<dyn crate::gamepad::VirtualGamepadBackend>> {
+            Some(Box::new(GamepadTestDevice(self.events.clone())))
+        }
+
+        fn start_session(
+            &self,
+            spec: StreamSpec,
+            sink: CoreFrameSink,
+        ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+            self.media.start_session(spec, sink)
+        }
+
+        fn handle_input(&self, event: CoreInputEvent) {
+            self.media.handle_input(event);
+        }
+    }
+
+    async fn gamepad_event(
+        events: &mut mpsc::UnboundedReceiver<GamepadTestEvent>,
+        wait: Duration,
+    ) -> GamepadTestEvent {
+        tokio::time::timeout(wait, events.recv())
+            .await
+            .expect("gamepad event timeout")
+            .expect("gamepad event channel closed")
+    }
+
+    async fn gamepad_release(events: &mut mpsc::UnboundedReceiver<GamepadTestEvent>, slot: u8) {
+        use crate::gamepad::GamepadState;
+
+        let GamepadTestEvent::State(state) =
+            gamepad_event(events, Duration::from_millis(500)).await
+        else {
+            panic!("expected a neutral gamepad state");
+        };
+        assert_eq!(
+            state,
+            GamepadState {
+                slot,
+                flags: state.flags,
+                seq: state.seq,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            gamepad_event(events, Duration::from_millis(500)).await,
+            GamepadTestEvent::Unplugged(slot)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gamepad_expired_slot_recovers_and_primary_stop_releases_devices() {
+        use crate::gamepad::{mapping::buttons, GamepadKind, GamepadState, WATCHDOG_MS};
+
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let server = CoreHostServer::new(
+            Arc::new(GamepadTestBackend {
+                media: MockBackend::default(),
+                events: events_tx,
+            }),
+            CoreHostConfig {
+                auth_key: [73; 32],
+                allowed_clients: None,
+            },
+        );
+        let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client = bind_local_endpoint(None).await;
+        let endpoint = host.clone();
+        let server_loop = server.clone();
+        let accept = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let conn = incoming.await.unwrap();
+                let host_id = *endpoint.id().as_bytes();
+                tokio::spawn(server_loop.clone().handle_connection(conn, host_id));
+            }
+        });
+        let attach = |name: &'static str| {
+            let address = host.addr();
+            let client = client.clone();
+            async move {
+                let conn = client.connect(address, crate::CORE_ALPN).await.unwrap();
+                CoreClientSession::attach_with_gamepad(
+                    conn,
+                    *client.id().as_bytes(),
+                    [73; 32],
+                    name.into(),
+                    OsKind::Linux,
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = attach("gamepad-first").await;
+        let mut pad = first.0.take_gamepad().unwrap();
+        pad.arrive(0, GamepadKind::Xbox360, 0).await.unwrap();
+        let wait = Duration::from_secs(3);
+        let GamepadTestEvent::Arrived(first_arrival) = gamepad_event(&mut events, wait).await
+        else {
+            panic!("missing first arrival");
+        };
+        let held = GamepadState {
+            buttons: buttons::A,
+            ..Default::default()
+        };
+        pad.send(held).unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::State(state) if state.buttons == buttons::A
+        ));
+        assert!(matches!(
+            gamepad_event(&mut events, Duration::from_millis(WATCHDOG_MS + 1_000)).await,
+            GamepadTestEvent::State(state) if state.slot == 0 && state.buttons == 0
+        ));
+        assert_eq!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Unplugged(0)
+        );
+
+        pad.arrive(1, GamepadKind::Xbox360, 0).await.unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival) if arrival.slot == 1
+        ));
+        assert!(pad.refresh(0).await.unwrap_err().contains("slot expired"));
+        pad.refresh(1).await.unwrap();
+        pad.arrive(0, GamepadKind::Xbox360, 0).await.unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival)
+                if arrival.slot == 0 && arrival.tag > first_arrival.tag
+        ));
+
+        // A fresh primary takes over without relying on the first client's
+        // transport closing or its watchdog expiring.
+        let second = attach("gamepad-second").await;
+        gamepad_release(&mut events, 0).await;
+        gamepad_release(&mut events, 1).await;
+        assert!(pad.refresh(0).await.is_err());
+
+        let mut replacement = second.0.take_gamepad().unwrap();
+        replacement
+            .arrive(0, GamepadKind::Xbox360, 0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival) if arrival.slot == 0
+        ));
+        replacement.send(held).unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::State(state) if state.buttons == buttons::A
+        ));
+
+        server.stop_active_session().await;
+        gamepad_release(&mut events, 0).await;
+        assert!(replacement.refresh(0).await.is_err());
+        first.0.close(false).await;
+        second.0.close(false).await;
+        accept.abort();
+        client.close().await;
+        host.close().await;
     }
 
     struct MicTestBackend {

@@ -8,6 +8,8 @@ pub mod cursor;
 #[path = "../../../../crates/core-proto/src/cursor_stream.rs"]
 pub mod cursor_stream;
 pub mod ffi;
+#[path = "../../../../crates/core-proto/src/gamepad/mod.rs"]
+pub mod gamepad;
 pub mod jni_bridge;
 pub mod lan_mdns;
 #[path = "../../../../crates/core-proto/src/mic.rs"]
