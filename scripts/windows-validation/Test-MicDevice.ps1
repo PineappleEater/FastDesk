@@ -66,6 +66,12 @@ try {
         Where-Object { $_ -match 'status=(pass|inconclusive|cancelled|failed) ' } | Select-Object -Last 1
     Write-Output $stats
     $expectedMode = if ($Mode -eq 'mic') { 'microphone' } else { $Mode }
+    if ($stats -match "status=inconclusive reason=silent_input mode=$expectedMode ") {
+        throw 'Silent input on the phone. Decoded DTX packets do not verify microphone capture. Compare the mic_raw source.'
+    }
+    if ($stats -match "status=failed mode=$expectedMode .*stage=connect ") {
+        throw 'Core connection failed before capture. Check the selected route and receiver reachability.'
+    }
     if ($process.ExitCode -ne 0 -or $stats -notmatch "status=pass mode=$expectedMode " -or $result -notmatch 'decoded=[1-9]') {
         throw 'Missing phone or receiver confirmation. Check foreground and microphone permission.'
     }

@@ -2258,7 +2258,10 @@ fn fire_idr_throttled(
     };
     if should {
         let ctrl_c = Arc::clone(ctrl_arc);
-        tokio::spawn(async move {
+        // Surface callbacks can arrive on a platform UI thread with no Tokio
+        // context. Dispatch on the mobile runtime so the JNI/C boundary stays
+        // nonblocking when a decoder surface is recreated during a live stream.
+        shared_runtime().spawn(async move {
             let mut w = ctrl_c.lock().await;
             let _ = write_json_frame(
                 &mut *w,
@@ -3442,6 +3445,7 @@ mod clipboard_tests {
     }
 
     async fn attach_loopback_clipboard_session_without_ack(
+        idr_received: Option<Arc<tokio::sync::Notify>>,
     ) -> (
         Endpoint,
         Endpoint,
@@ -3531,10 +3535,14 @@ mod clipboard_tests {
                 }
             });
 
-            while read_json_frame::<_, ControlMessage>(&mut ctrl_recv)
-                .await
-                .is_ok()
-            {}
+            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+                if matches!(msg, ControlMessage::ForceIdr { reason } if reason == "client_request")
+                {
+                    if let Some(notify) = &idr_received {
+                        notify.notify_one();
+                    }
+                }
+            }
             uni_task.abort();
             drop(ctrl_send);
         });
@@ -3565,10 +3573,33 @@ mod clipboard_tests {
     }
 
     #[test]
+    fn surface_rebind_can_request_a_keyframe_from_a_native_ui_thread() {
+        shared_runtime().block_on(async {
+            let received = Arc::new(tokio::sync::Notify::new());
+            let (host, client, session, _streams, _, reader) =
+                attach_loopback_clipboard_session_without_ack(Some(Arc::clone(&received))).await;
+            let callback = Arc::clone(&session);
+            std::thread::spawn(move || {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                callback.request_idr_throttled("client_request");
+            })
+            .join()
+            .expect("native surface callback panicked");
+            tokio::time::timeout(Duration::from_secs(3), received.notified())
+                .await
+                .expect("host did not receive the requested keyframe control");
+            session.close(false).await;
+            reader.abort();
+            client.close().await;
+            host.close().await;
+        });
+    }
+
+    #[test]
     fn session_close_immediately_wakes_pending_clipboard_push() {
         shared_runtime().block_on(async {
             let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
-                attach_loopback_clipboard_session_without_ack().await;
+                attach_loopback_clipboard_session_without_ack(None).await;
 
             let push = session.push_clipboard_text("wake on close");
             tokio::pin!(push);
@@ -3609,7 +3640,7 @@ mod clipboard_tests {
     fn aborting_control_reader_task_wakes_pending_clipboard_push() {
         shared_runtime().block_on(async {
             let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
-                attach_loopback_clipboard_session_without_ack().await;
+                attach_loopback_clipboard_session_without_ack(None).await;
 
             let push = session.push_clipboard_text("wake on reader abort");
             tokio::pin!(push);

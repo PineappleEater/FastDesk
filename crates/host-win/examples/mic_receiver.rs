@@ -1,5 +1,7 @@
 //! One-shot Android QA receiver. No audio sink, recording or desktop capture.
 #[cfg(windows)]
+use fastdesk_core_proto::mic::{MicJitterBuffer, MicPacket, FRAME_US};
+#[cfg(windows)]
 use fastdesk_host_win as _;
 #[cfg(windows)]
 #[allow(dead_code)]
@@ -30,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(windows)]
 async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     use fastdesk_core_proto::{
-        mic::{MicJitterBuffer, Playout, FRAME_SAMPLES},
+        mic::{Playout, FRAME_SAMPLES},
         session::{CoreHostConfig, CoreHostServer},
         CORE_ALPN,
     };
@@ -139,14 +141,19 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .ok_or("no negotiated microphone packet")?;
     let mut jitter = MicJitterBuffer::default();
+    let first_capture_ts = first.capture_ts_us;
+    let mut arrivals = ArrivalStats::default();
+    arrivals.seen.insert(first.seq);
     if !jitter.push(first) {
         return Err("invalid first frame".into());
     }
     let mut decoded = 0;
     let mut received = 1;
-    let mut rejected = 0;
-    let mut concealed = 0;
+    let mut fec_attempts = 0;
+    let mut plc_slots = 0;
+    let mut silence_slots = 0;
     let mut nonzero = 0;
+    let mut pcm_ready_overdue_us = Vec::with_capacity(300);
     let mut decoder = codec::Decoder::new()?;
     let start = Instant::now();
     // The USB bridge adds TCP head-of-line blocking and phone capture bursts.
@@ -154,40 +161,120 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     // bridged playout clock in the native loopback latency measurement.
     let prefill_ms = if ip.is_loopback() { 40 } else { 20 };
     println!("MIC_QA prefill_ms={prefill_ms}");
-    let mut tick = tokio::time::interval_at(
-        start + Duration::from_millis(prefill_ms),
-        Duration::from_millis(20),
-    );
+    let first_playout = start + Duration::from_millis(prefill_ms);
+    let mut tick = tokio::time::interval_at(first_playout, Duration::from_micros(FRAME_US.into()));
     let deadline = start + Duration::from_secs(6);
     loop {
         tokio::select! {
             biased;
             _ = tokio::time::sleep_until(deadline) => break,
-            p = rx.recv(), if received < 250 => {
+            p = rx.recv(), if received < usize::from(PROBE_FRAMES) => {
                 let Some(p) = p else {break;};
                 received += 1;
-                if !jitter.push(p) {rejected += 1;}
+                let after_nominal_deadline = packet_playout_offset_us(&p, first_capture_ts)
+                    .is_some_and(|offset| Instant::now() > first_playout + Duration::from_micros(offset));
+                arrivals.after_nominal_deadline += usize::from(after_nominal_deadline);
+                arrivals.push(&mut jitter, p);
             }
-            _ = tick.tick() => {
-                if jitter.queued() == 0 && (close.close_reason().is_some() || received == 250) { break; }
+            due = tick.tick() => {
+                if jitter.queued() == 0 && (close.close_reason().is_some() || received == usize::from(PROBE_FRAMES)) { break; }
                 let slot = jitter.tick();
-                let direct = matches!(slot,Playout::Frame(_));
+                let direct = matches!(slot, Playout::Frame(_));
+                match &slot {
+                    Playout::Frame(_) => {},
+                    Playout::Fec(_) => fec_attempts += 1,
+                    Playout::Plc => plc_slots += 1,
+                    Playout::Silence => silence_slots += 1,
+                }
                 let pcm = decoder.decode(slot)?;
+                pcm_ready_overdue_us.push(Instant::now().saturating_duration_since(due).as_micros());
                 if direct {
                     decoded += 1;
                     if pcm.iter().any(|&v|v != 0) {nonzero += 1;}
-                } else {concealed += 1;}
+                }
             }
         }
     }
+    let jitter_remaining = jitter.queued();
+    let rx_queue_remaining = rx.len();
     close.close(0u32.into(), b"QA complete");
     task.abort();
     ep.close().await;
-    println!("MIC_QA rx={received} decoded={decoded} samples={} nonzero_frames={nonzero} rejected={rejected} other_slots={concealed}", decoded * FRAME_SAMPLES);
+    let concealed = fec_attempts + plc_slots + silence_slots;
+    println!(
+        "MIC_QA rx={received} decoded={decoded} samples={} nonzero_frames={nonzero} rejected={} other_slots={concealed}",
+        decoded * FRAME_SAMPLES,
+        arrivals.rejected(),
+    );
+    pcm_ready_overdue_us.sort_unstable();
+    let p95 = pcm_ready_overdue_us
+        .get(pcm_ready_overdue_us.len() * 95 / 100)
+        .copied()
+        .unwrap_or_default();
+    let max = pcm_ready_overdue_us.last().copied().unwrap_or_default();
+    let overdue_by_frame = pcm_ready_overdue_us.len()
+        - pcm_ready_overdue_us.partition_point(|&us| us < u128::from(FRAME_US));
+    println!(
+        "MIC_QA_PLAYOUT rejected_late={} rejected_ahead={} rejected_duplicate={} rejected_other={} \
+         rx_after_nominal_deadline={} pcm_ready_p95_overdue_us={p95} pcm_ready_max_overdue_us={max} \
+         pcm_ready_slots_overdue_by_frame={overdue_by_frame} fec_attempts={fec_attempts} plc_slots={plc_slots} \
+         silence_slots={silence_slots} jitter_remaining={jitter_remaining} rx_queue_remaining={rx_queue_remaining}",
+        arrivals.late,
+        arrivals.ahead,
+        arrivals.duplicate,
+        arrivals.other,
+        arrivals.after_nominal_deadline,
+    );
     if decoded == 0 {
         return Err("no direct frames decoded".into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+const PROBE_FRAMES: u16 = 250;
+
+#[cfg(windows)]
+fn packet_playout_offset_us(packet: &MicPacket, first_capture_ts: u32) -> Option<u64> {
+    // Android's one-shot QA sender numbers each 20 ms source frame from zero.
+    // Resolve playout offsets relative to the receiver's first packet, using no shared clock.
+    (packet.seq < PROBE_FRAMES && packet.capture_ts_us == u32::from(packet.seq) * FRAME_US)
+        .then(|| packet.capture_ts_us.checked_sub(first_capture_ts))
+        .flatten()
+        .map(u64::from)
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct ArrivalStats {
+    seen: std::collections::HashSet<u16>,
+    late: usize,
+    ahead: usize,
+    duplicate: usize,
+    other: usize,
+    after_nominal_deadline: usize,
+}
+
+#[cfg(windows)]
+impl ArrivalStats {
+    fn push(&mut self, jitter: &mut MicJitterBuffer, packet: MicPacket) {
+        let next_ts = jitter.capture_timestamp();
+        let repeated = !self.seen.insert(packet.seq);
+        let probe_ts = packet_playout_offset_us(&packet, 0);
+        if jitter.push(packet) {
+            return;
+        }
+        match (repeated, probe_ts, next_ts.map(u64::from)) {
+            (true, _, _) => self.duplicate += 1,
+            (false, Some(ts), Some(next)) if ts < next => self.late += 1,
+            (false, Some(ts), Some(next)) if ts > next => self.ahead += 1,
+            _ => self.other += 1,
+        }
+    }
+
+    fn rejected(&self) -> usize {
+        self.late + self.ahead + self.duplicate + self.other
+    }
 }
 
 #[cfg(any(test, windows))]
@@ -212,4 +299,37 @@ fn qa_fixed_length_fields() {
     ] {
         assert!(!valid_hex(&bad));
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn qa_arrival_rejections_follow_the_playout_position() {
+    let packet = |seq| MicPacket {
+        seq,
+        capture_ts_us: u32::from(seq) * FRAME_US,
+        flags: 0,
+        opus_payload: bytes::Bytes::from_static(&[0x48, 0x00]),
+    };
+    let mut jitter = MicJitterBuffer::default();
+    let mut arrivals = ArrivalStats::default();
+    arrivals.push(&mut jitter, packet(0));
+    jitter.tick();
+    jitter.tick();
+
+    arrivals.push(&mut jitter, packet(1));
+    arrivals.push(&mut jitter, packet(16));
+    arrivals.push(&mut jitter, packet(2));
+    arrivals.push(&mut jitter, packet(2));
+    let mut off_timeline = packet(17);
+    off_timeline.capture_ts_us += 1;
+    arrivals.push(&mut jitter, off_timeline);
+
+    assert_eq!(arrivals.late, 1);
+    assert_eq!(arrivals.ahead, 1);
+    assert_eq!(arrivals.duplicate, 1);
+    assert_eq!(arrivals.other, 1);
+    assert_eq!(arrivals.rejected(), 4);
+    assert_eq!(jitter.queued(), 1);
+    assert_eq!(packet_playout_offset_us(&packet(2), FRAME_US), Some(20_000));
+    assert_eq!(packet_playout_offset_us(&packet(0), FRAME_US), None);
 }
