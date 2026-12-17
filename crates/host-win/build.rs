@@ -6,6 +6,9 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/win_cursor_test.cpp");
     println!("cargo:rerun-if-changed=csrc/win_virtual_display.cpp");
     println!("cargo:rerun-if-changed=csrc/win_desktop_controls.cpp");
+    println!("cargo:rerun-if-changed=csrc/win_ocr.h");
+    println!("cargo:rerun-if-changed=csrc/win_ocr.cpp");
+    println!("cargo:rerun-if-changed=csrc/win_mic_wasapi.cpp");
     println!("cargo:rerun-if-changed=csrc/nvEncodeAPI.h");
     println!("cargo:rerun-if-changed=csrc/win_input.c");
     println!("cargo:rerun-if-changed=csrc/win_service.c");
@@ -21,6 +24,7 @@ fn main() {
         .file("csrc/win_cursor_test.cpp")
         .file("csrc/win_virtual_display.cpp")
         .file("csrc/win_desktop_controls.cpp")
+        .file("csrc/win_mic_wasapi.cpp")
         .flag_if_supported("/EHsc")
         .flag_if_supported("/std:c++17");
 
@@ -40,6 +44,48 @@ fn main() {
     }
     cap.compile("fastdesk_host_win_capture");
 
+    let mut ocr = cc::Build::new();
+    ocr.cpp(true)
+        .file("csrc/win_ocr.cpp")
+        .flag_if_supported("/EHsc")
+        .flag_if_supported("/std:c++17")
+        .flag_if_supported("/bigobj");
+    let mut cppwinrt_dir: Option<PathBuf> = None;
+    if let Some(inc_var) = std::env::var_os("INCLUDE") {
+        for dir in std::env::split_paths(&inc_var) {
+            if dir.join("winrt").join("Windows.Media.Ocr.h").exists() {
+                cppwinrt_dir = Some(dir);
+                break;
+            }
+            if let Some(parent) = dir.parent() {
+                let candidate = parent.join("cppwinrt");
+                if candidate.join("winrt").join("Windows.Media.Ocr.h").exists() {
+                    cppwinrt_dir = Some(candidate);
+                    break;
+                }
+            }
+        }
+    }
+    if cppwinrt_dir.is_none() {
+        if let (Ok(sdk_dir), Ok(sdk_ver)) = (
+            std::env::var("WindowsSdkDir"),
+            std::env::var("WindowsSDKVersion"),
+        ) {
+            let ver = sdk_ver.trim_matches(['\\', '/']);
+            let candidate = PathBuf::from(sdk_dir)
+                .join("Include")
+                .join(ver)
+                .join("cppwinrt");
+            if candidate.join("winrt").join("Windows.Media.Ocr.h").exists() {
+                cppwinrt_dir = Some(candidate);
+            }
+        }
+    }
+    if let Some(dir) = cppwinrt_dir {
+        ocr.include(dir).define("FASTDESK_HAS_WINRT_OCR", "1");
+    }
+    ocr.compile("fastdesk_host_win_ocr");
+
     if let Some(root) = opus_lib_root {
         let lib_dir = root.join("lib");
         if lib_dir.join("opus.lib").exists() {
@@ -54,8 +100,22 @@ fn main() {
         .compile("fastdesk_host_win_input");
 
     for lib in [
-        "d3d11", "dxgi", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "dwmapi", "gdi32",
-        "avrt", "winmm", "advapi32", "wtsapi32", "userenv", "setupapi",
+        "d3d11",
+        "dxgi",
+        "mfplat",
+        "mfuuid",
+        "ole32",
+        "oleaut32",
+        "user32",
+        "dwmapi",
+        "gdi32",
+        "avrt",
+        "winmm",
+        "advapi32",
+        "wtsapi32",
+        "userenv",
+        "setupapi",
+        "runtimeobject",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

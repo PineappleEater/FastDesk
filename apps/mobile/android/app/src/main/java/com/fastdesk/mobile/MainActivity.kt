@@ -3,6 +3,8 @@ package com.fastdesk.mobile
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -343,6 +345,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (CoreGamepadEventBus.dispatchKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (CoreGamepadEventBus.dispatchMotion(ev)) return true
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     private fun handleIntent(intent: Intent?) {

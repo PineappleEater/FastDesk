@@ -17,10 +17,75 @@ pub struct Enrollment {
     pub review: String,
 }
 
+fn valid_codex_exe(path: PathBuf) -> Option<PathBuf> {
+    (path.is_absolute()
+        && path.is_file()
+        && path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("codex.exe")))
+    .then_some(path)
+}
+
+#[cfg(target_os = "windows")]
+fn read_codex_marker(file: &Path) -> Option<PathBuf> {
+    let f = File::open(file).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return None;
+    }
+    let mut raw = String::new();
+    f.take(1025).read_to_string(&mut raw).ok()?;
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    valid_codex_exe(PathBuf::from(trimmed))
+}
+
 pub fn codex_bin() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("FASTDESK_CODEX_BIN")?);
-    (path.is_absolute() && path.is_file() && path.file_name()?.eq_ignore_ascii_case("codex.exe"))
-        .then_some(path)
+    if let Some(env_path) = std::env::var_os("FASTDESK_CODEX_BIN") {
+        return valid_codex_exe(PathBuf::from(env_path));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(dir) = crate::windows_active_user_assistant_dir() {
+            if let Some(bin) = read_codex_marker(&dir.join("codex-path.txt")) {
+                return Some(bin);
+            }
+        }
+        let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+        if let Some(bin) =
+            read_codex_marker(&PathBuf::from(&pd).join("FastDesk").join("codex-path.txt"))
+        {
+            return Some(bin);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if let Some(bin) = read_codex_marker(&dir.join("codex-path.txt")) {
+                    return Some(bin);
+                }
+            }
+        }
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+        let win_apps = PathBuf::from(pf).join("WindowsApps");
+        if let Ok(entries) = fs::read_dir(win_apps) {
+            let mut candidates: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .filter_map(|e| {
+                    let name = e.file_name();
+                    let s = name.to_string_lossy();
+                    (s.starts_with("OpenAI.Codex_") && s.ends_with("__2p2nqsd0c76g0"))
+                        .then(|| e.path().join("app").join("resources").join("codex.exe"))
+                })
+                .filter_map(valid_codex_exe)
+                .collect();
+            candidates.sort();
+            if let Some(latest) = candidates.pop() {
+                return Some(latest);
+            }
+        }
+    }
+    None
 }
 
 impl Enrollment {

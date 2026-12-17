@@ -212,6 +212,28 @@ object NativeCore {
     external fun coreGetDisplays(): String
     external fun coreUnlockDesktop(password: String): String
 
+    // v0.3.14: Low-latency 10ms Opus microphone uplink & gamepad passthrough
+    external fun coreMicHasNativeOpus(): Boolean
+    external fun coreMicSetEnabled(enabled: Boolean): String
+    external fun coreMicPushPcm(samples: ShortArray, count: Int): Int
+    external fun coreMicSendOpus(payload: ByteArray, length: Int, flags: Int, captureTsUs: Int): Int
+    external fun coreGamepadArrive(slot: Int, kind: Int, capabilities: Int): String
+    external fun coreGamepadDisconnect(slot: Int): String
+    external fun coreGamepadRefresh(slot: Int): Int
+    external fun coreGamepadSendState(
+        slot: Int,
+        seq: Int,
+        buttons: Int,
+        lt: Int,
+        rt: Int,
+        lx: Int,
+        ly: Int,
+        rx: Int,
+        ry: Int,
+        tsMs: Long
+    ): Int
+    external fun coreGamepadPollRumble(): String
+
     // v0.3.0: Encrypted LAN mDNS discovery & Wake-on-LAN
     external fun discoverLanPeers(
         passphrase: String,

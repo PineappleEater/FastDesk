@@ -584,6 +584,8 @@ data class CoreStreamStartRequestDto(
     val fec_group_size: Int = 4,
     val unlock_password: String? = null,
     val wire_format: Int = 1,
+    val mic_opt_in: Boolean = true,
+    val gamepad_opt_in: Boolean = true,
     val fallback_moonlight: StreamStartRequestDto? = null
 )
 

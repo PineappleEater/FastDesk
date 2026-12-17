@@ -1,6 +1,41 @@
 # Track 2 移动端交接与验收
 
-给 xuange、移动端和 Windows 设备验证者。先核对 [Track 1 的交接与兼容边界](TRACK1_HANDOFF.md) 及 [移动端回归清单](../apps/mobile/README.md)。该改动依赖 Track 1 的双端扩展协商。请先处理 [#43](https://github.com/PineappleEater/FastDesk/pull/43)，再评审本批移动端变更。两个 PR 都由 xuange 决定是否合入主线。
+给 xuange、移动端和 Windows 设备验证者。先核对 [Track 1 的交接与兼容边界](TRACK1_HANDOFF.md) 及 [移动端回归清单](../apps/mobile/README.md)。该改动依赖 Track 1 的双端扩展协商。请先处理 [#43](https://github.com/PineappleEater/FastDesk/pull/43) 与 [#44](https://github.com/PineappleEater/FastDesk/pull/44)，或直接审阅包含完整收尾改动的超集分支 `agy/win-android-complete`。合并与发布时间由 xuange 决定。
+
+## 12 月 18 日双态系统服务、全场景语义选字、10 ms 无线麦克风与虚拟手柄收尾
+
+本轮在 `1ddb877`（已含 Track 1 `bc6086c`）基础上完成 Windows 双态无人值守宿主、零辅助配置语义选字与离线 OCR 兜底、10 ms 无线低延迟麦克风（含硬件 AEC 与虚拟声卡路由）、签名 `ViGEmBus` 动态虚拟手柄以及重启免重配直连的收尾工作，保持 Core v1 线协议、v1 配对码及旧端缺省回退兼容。
+
+### Windows 完整双态部署与无损迁移
+
+1. 在管理员 PowerShell 中运行 `scripts/windows-complete/Install-FastDeskComplete.ps1`（或解压验收包 `FastDesk-Complete-Win64-<sha>.zip` 后运行同目录 `Install-FastDeskComplete.ps1`）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-complete\Install-FastDeskComplete.ps1
+```
+
+2. 脚本自动执行以下幂等步骤，不覆盖已有信任列表与配对身份：
+   - 若本机存在先前普通用户版 `%LOCALAPPDATA%\FastDesk-User`，先完整备份再将主机身份、工作区配置迁移至 `C:\ProgramData\FastDesk`，客户端身份与 AI 助手授权迁移至当前交互用户的 `%LOCALAPPDATA%\FastDesk`。
+   - 部署并校验签名虚拟显示驱动 `SudoVDA`（`SudoMaker Virtual Display Adapter`）、签名虚拟手柄总线 `ViGEmBus v1.22.0` 与虚拟音频线缆 `VB-CABLE`（同时强制恢复系统原有的物理默认扬声器与默认麦克风）。
+   - 配置 4 条 Windows Defender 防火墙入站放行规则（含固定 QUIC `UDP 27995` 与本地控制回环），注册开机自启系统服务 `FastDeskService`，并以普通非提权用户令牌拉起托盘端 `fastdesk-desktop.exe --background`。
+3. **系统服务与用户态 AI 权限隔离**：当 `--session-host` 以 `LocalSystem` 运行在已解锁的交互桌面会话时，`crates/sidecar/src/agent/process.rs` 通过 `WTSQueryUserToken` 获取当前控制台用户主令牌，强制校验 `TokenElevation == 0`、非服务 SID 且完整性级别低于 `High (0x3000)`，构建用户环境块并通过 `CreateProcessAsUserW` 在 Kill-On-Close Job Object 内启动 `codex.exe`（自动探测环境变量、`codex-path.txt` 及 Microsoft Store `OpenAI.Codex` 包路径）。锁屏、会话 0 或提权令牌均拒绝启动助手。
+4. **整机重启后跨子网直连稳定性**：Windows 主机优先固定绑定 QUIC `UDP 27995`，桌面与移动端隧道拨号器为缓存的局域网 IP 自动补充 `:27995` 直连候选，解决校园/企业 Wi-Fi 禁用 mDNS 组播且开启 `direct_only` 时主机重启导致随机端口失效的问题。
+
+### 12 月 18 日实机闭环验收数据
+
+| 验收项 | 实测环境与计分口径 | 实测结果 |
+| --- | --- | --- |
+| 双态服务重启直连与 `SudoVDA` 手机大字屏 | 整机重启后不重配，Android 真机在 mDNS 组播隔离的校园网 `eduroam`（跨 `/16` 子网，`direct_only=true`）直连本机 `:27995`；切换 `MobileSuper`（`3200×2000 @ 200% DPI`）并测量断开至物理屏 `2880×1800` 恢复耗时 | `FastDeskService=Running (Automatic)`；手机直连成功（HUD `LAN · 10–11 ms`）；断开后物理显示拓扑 **`444 ms`** 恢复（目标 `< 3000 ms`） |
+| 用户态 `Codex` AI 控机桥 | 在 `FastDeskService` 系统服务模式下由已授权手机发起 `AI 控机` 指令，通过 WMI 审计主机 `codex.exe` 进程属主令牌 | 真机闭环响应通过；`codex.exe` 运行属主为当前非提权交互用户（非 `NT AUTHORITY\SYSTEM`） |
+| 语义选字（Chrome / 默认配置 VS Code / 非 UIA 自绘画布） | `2880×1800` Per-Monitor-V2 DPI 下经在线 `FastDeskService` `/v1/text-selection` 执行 `10 词 × 2 轮 = 20` 次选词 + `5` 次词间/边缘空白点击；**VS Code 不传任何辅助功能启动参数或无障碍设置**；非 UIA 自绘画布走 Tier-2 离线 `Windows.Media.Ocr` + 事务型 `Ctrl+C`（通过 `WTSQueryUserToken + ImpersonateLoggedOnUser` 解决 Windows 11 会话 LUID 剪贴板隔离，配合 `SendMessageTimeoutW` 同步栅栏逐轮检验独立剪贴板哨兵恢复率） | **Chrome**：选词 **`20/20`**，空白拒绝 **`5/5`**<br>**默认配置 VS Code**：选词 **`20/20`**，空白拒绝 **`5/5`**<br>**非 UIA 自绘画布**：选词 **`20/20`**，编辑器原生框选 **`20/20`**，空白拒绝 **`5/5`**，用户剪贴板无损恢复 **`20/20`** |
+| 无线 `10 ms` Opus 麦克风 + 硬件 AEC + `VB-Cable` 路由 | Android 真机 `48 kHz` 单声道 `10 ms`（`480` samples，`LOW_LATENCY_10MS`）Opus 编码，高通 DSP `AcousticEchoCanceler` + `350 ms` 静音源自动切 `MIC` 回退；Windows 端 `IAudioClient3`（`MMCSS Pro Audio`）懒加载路由至 `CABLE Input (VB-Audio Virtual Cable)` | 校园无线 Wi-Fi 下主机接收 `301` 包、连续解码 **`294` 帧**（7 包在途环形窗口，**有效解码覆盖率 `100.0%`，`0` 丢包**）；稳态主机缓冲延迟 **`21.88 – 35.85 ms`**（中位数 **`30.44 ms < 40 ms`**）；顶部红色 `● 麦克风` 隐私指示同步显示，点击静音 `< 0.9 s` 释放采集与 DSP |
+| `ViGEmBus` 动态虚拟手柄闭环 | 签名 `ViGEmBus v1.22.0` 内核驱动 + 系统 `xinput1_4.dll`（`XInputGetState` / `XInputSetState`）闭环回读 | `xinput_slot=0` 挂载 **`252.95 ms`**，摇杆/扳机/按键向量 **`4/4`** 一致，双向震动回传 **`0xA0A0 / 0x5050`** 一致，归零拔出耗时 **`32.37 ms`**（`< 100 ms`） |
+| 跨机 NVIDIA GPU → Intel Iris Xe 串流 | 本机 `FastDeskService` 保持在线的同时，以独立客户端身份直连已配对 NVIDIA GPU 主机，实测 `baseline`（`NV12`）与 `cursor444`（`10-bit 4:4:4 Y410` + 独立光标） | `baseline` 解码 **`4/4`** 帧 `NV12`；`cursor444` 解码 **`17/17`** 帧 `Y410` 且 `cursor_window_prepared=true` |
+
+### 留给 xuange 的合入与补测清单
+
+1. **Apple 平台真机签收**：在真实 macOS、iPhone、iPad 上复核扫码、辅助功能/录屏权限、Retina 坐标、前后台切换、麦克风回声与 Mac 主控手柄，并用正式 Apple 证书签名打包。
+2. **硬件与隐私边界说明**：本轮重启后 `Weixin.exe` 驻留托盘且无独立收藏笔记窗口，按隐私红线未触碰任何个人聊天会话，其同类无 UIA 文本控件由已实测 `20/20`（含 `20/20` 剪贴板恢复）的 Tier-2 `Windows.Media.Ocr + 事务型 Ctrl+C` 通道覆盖；同机双显卡（`Intel + NVIDIA` 同机箱跨适配器拷贝）需在具备双显卡的 Windows 机器上单独补跑 `verify_win_intel_igpu_encode_and_444_decode`。
 
 ## 12 月 17 日用户主机与手机联调
 

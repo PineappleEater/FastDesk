@@ -22,8 +22,8 @@ const STUN_SERVERS: &[&str] = &[
 ];
 
 const STUN_FALLBACK_ADDRS: &[SocketAddrV4] = &[
-    SocketAddrV4::new(Ipv4Addr::new(162, 159, 207, 0), 3478),   // stun.cloudflare.com
-    SocketAddrV4::new(Ipv4Addr::new(111, 206, 174, 2), 3478),   // stun.miwifi.com
+    SocketAddrV4::new(Ipv4Addr::new(162, 159, 207, 0), 3478), // stun.cloudflare.com
+    SocketAddrV4::new(Ipv4Addr::new(111, 206, 174, 2), 3478), // stun.miwifi.com
     SocketAddrV4::new(Ipv4Addr::new(74, 125, 250, 129), 19302), // stun.l.google.com
 ];
 
@@ -68,8 +68,7 @@ pub fn is_routable_public_ipv4(ip: Ipv4Addr) -> bool {
         return false;
     }
     // Exclude Tailscale CGNAT (100.64.0.0/10) and Clash/Mihomo fake-IP (198.18.0.0/15)
-    if (o[0] == 100 && (64..=127).contains(&o[1])) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-    {
+    if (o[0] == 100 && (64..=127).contains(&o[1])) || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) {
         return false;
     }
     true
@@ -201,11 +200,9 @@ pub async fn resolve_stun_targets() -> Vec<SocketAddrV4> {
     let mut set = tokio::task::JoinSet::new();
     for &srv in STUN_SERVERS {
         set.spawn(async move {
-            let Ok(Ok(addrs)) = tokio::time::timeout(
-                Duration::from_millis(350),
-                tokio::net::lookup_host(srv),
-            )
-            .await
+            let Ok(Ok(addrs)) =
+                tokio::time::timeout(Duration::from_millis(350), tokio::net::lookup_host(srv))
+                    .await
             else {
                 return None;
             };
@@ -245,7 +242,8 @@ pub async fn probe_stun_on_socket(sock: &tokio::net::UdpSocket) -> Option<StunPr
     }
 
     let mut tx_to_target: HashMap<[u8; 12], SocketAddrV4> = HashMap::new();
-    let mut target_reqs: Vec<(SocketAddrV4, [u8; 12], [u8; 20])> = Vec::with_capacity(targets.len());
+    let mut target_reqs: Vec<(SocketAddrV4, [u8; 12], [u8; 20])> =
+        Vec::with_capacity(targets.len());
     for target in &targets {
         let tx: [u8; 12] = rand::random();
         let pkt = build_binding_request(tx);
@@ -347,7 +345,30 @@ pub async fn probe_stun_for_bind(
     bind_ip: Ipv4Addr,
     nic: Option<&PhysicalNic>,
 ) -> Option<StunPrebindResult> {
-    let std_sock = bind_udp_with_physical_bypass(bind_ip, nic).ok()?;
+    probe_stun_for_bind_port(bind_ip, 0, nic).await
+}
+
+pub async fn probe_stun_for_bind_port(
+    bind_ip: Ipv4Addr,
+    preferred_port: u16,
+    nic: Option<&PhysicalNic>,
+) -> Option<StunPrebindResult> {
+    let std_sock = if preferred_port != 0 {
+        let target_ip = if bind_ip.is_unspecified() {
+            nic.map_or(bind_ip, |n| n.ip)
+        } else {
+            bind_ip
+        };
+        std::net::UdpSocket::bind((target_ip, preferred_port))
+            .and_then(|s| {
+                s.set_nonblocking(true)?;
+                Ok(s)
+            })
+            .or_else(|_| bind_udp_with_physical_bypass(bind_ip, nic))
+            .ok()?
+    } else {
+        bind_udp_with_physical_bypass(bind_ip, nic).ok()?
+    };
     let sock = tokio::net::UdpSocket::from_std(std_sock).ok()?;
     probe_stun_on_socket(&sock).await
 }

@@ -96,7 +96,8 @@ pub(super) fn plan(bin: OsString, intent: Value, live: impl Fn() -> bool) -> Res
         .file_stem()
         .is_some_and(|f| f.eq_ignore_ascii_case("codex"));
     if codex {
-        let dir = std::env::temp_dir().join(format!("fastdesk-plan-{}", super::new_id()));
+        let dir =
+            super::process::scratch_parent_dir().join(format!("fastdesk-plan-{}", super::new_id()));
         std::fs::create_dir(&dir).map_err(|_| "无法准备隔离的分析目录")?;
         cmd.current_dir(&dir).args([
             "exec",

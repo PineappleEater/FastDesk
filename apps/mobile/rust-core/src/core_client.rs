@@ -17,12 +17,8 @@ use crate::cursor::MAGIC_CURSOR_STREAM;
 use crate::cursor_stream::CursorTarget;
 use crate::mic::MicPacket;
 use crate::shared_runtime;
-use crate::stream_engine::{
-    self, StreamStartRequest,
-};
-use crate::touch::{
-    MoonlightInputEvent, BUTTON_ACTION_PRESS,
-};
+use crate::stream_engine::{self, StreamStartRequest};
+use crate::touch::{MoonlightInputEvent, BUTTON_ACTION_PRESS};
 use crate::tunnel::{build_endpoint_addr, classify_connection_path, parse_relay_url};
 use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection, SendStream};
@@ -1619,10 +1615,7 @@ struct ClipboardAcksCloseGuard(Arc<Mutex<ClipboardAcks>>);
 
 impl Drop for ClipboardAcksCloseGuard {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .close();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).close();
     }
 }
 
@@ -1834,7 +1827,8 @@ impl CoreClientSession {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         // CRITICAL: mobile crypto::compute_tunnel_hmac takes minute_bucket = unix_secs / 60!
-        let hmac_tag = compute_tunnel_hmac(&auth_key, &client_ep_bytes, host_ep.as_bytes(), now / 60);
+        let hmac_tag =
+            compute_tunnel_hmac(&auth_key, &client_ep_bytes, host_ep.as_bytes(), now / 60);
         let has_unlock = unlock_password
             .as_deref()
             .map(|s| !s.is_empty())
@@ -2015,7 +2009,12 @@ impl CoreClientSession {
                             reason
                         };
                         if let Some(reason) = need_idr_reason {
-                            fire_idr_throttled(&ctrl_dg, &idr_dg, reason, Duration::from_millis(65));
+                            fire_idr_throttled(
+                                &ctrl_dg,
+                                &idr_dg,
+                                reason,
+                                Duration::from_millis(65),
+                            );
                         }
                     }
                     Some(ParsedMediaDatagram::Audio(pkt)) => {
@@ -2092,7 +2091,12 @@ impl CoreClientSession {
                                 recovered_via_fec: false,
                             };
                             if let Some(reason) = push_frame(frame) {
-                                fire_idr_throttled(&ctrl_c, &idr_c, reason, Duration::from_millis(65));
+                                fire_idr_throttled(
+                                    &ctrl_c,
+                                    &idr_c,
+                                    reason,
+                                    Duration::from_millis(65),
+                                );
                             }
                         }
                     } else if magic[0] == MAGIC_UNI_VIDEO {
@@ -2102,7 +2106,12 @@ impl CoreClientSession {
                             full.extend_from_slice(&rest);
                             if let Some(frame) = decode_uni_video_frame(Bytes::from(full)) {
                                 if let Some(reason) = push_frame(frame) {
-                                    fire_idr_throttled(&ctrl_c, &idr_c, reason, Duration::from_millis(65));
+                                    fire_idr_throttled(
+                                        &ctrl_c,
+                                        &idr_c,
+                                        reason,
+                                        Duration::from_millis(65),
+                                    );
                                 }
                             }
                         }
@@ -2374,8 +2383,7 @@ impl CoreClientSession {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
                 return Err(
-                    "FastDesk Core control stream closed before clipboard confirmation"
-                        .to_string(),
+                    "FastDesk Core control stream closed before clipboard confirmation".to_string(),
                 );
             }
             Err(_) => {
@@ -2481,6 +2489,10 @@ pub struct CoreStreamStartRequest {
     pub unlock_password: Option<String>,
     #[serde(default)]
     pub wire_format: u8,
+    #[serde(default)]
+    pub mic_opt_in: bool,
+    #[serde(default)]
+    pub gamepad_opt_in: bool,
     /// Optional Moonlight/Apollo fallback config used automatically when the peer rejects `fastdesk-core/1`.
     #[serde(default)]
     pub fallback_moonlight: Option<StreamStartRequest>,
@@ -2562,6 +2574,10 @@ pub struct CoreDisplaysSnapshot {
     pub privacy_screen: bool,
     pub supports_virtual_display: bool,
     pub supports_privacy_screen: bool,
+    #[serde(default)]
+    pub supports_mic_passthrough: bool,
+    #[serde(default)]
+    pub supports_gamepad: bool,
     pub desktop_state: String,
     pub last_unlock_ok: Option<bool>,
     pub last_unlock_message: Option<String>,
@@ -2586,6 +2602,8 @@ impl Default for CoreDisplaysSnapshot {
             privacy_screen: false,
             supports_virtual_display: false,
             supports_privacy_screen: false,
+            supports_mic_passthrough: false,
+            supports_gamepad: false,
             desktop_state: DesktopState::Normal.as_str().into(),
             last_unlock_ok: None,
             last_unlock_message: None,
@@ -2611,6 +2629,10 @@ pub struct CoreConnectResult {
     pub displays: Vec<RemoteDisplayInfo>,
     pub supports_virtual_display: bool,
     pub supports_privacy_screen: bool,
+    #[serde(default)]
+    pub supports_mic_passthrough: bool,
+    #[serde(default)]
+    pub supports_gamepad: bool,
     pub pre_unlock_attempted: bool,
     pub pre_unlock_ok: bool,
     pub deferred_display_pending: bool,
@@ -2629,6 +2651,8 @@ struct ActiveCoreHandle {
     #[cfg(target_os = "android")]
     route_watch: crate::route_watch::RouteWatch,
     input_tx: mpsc::Sender<Vec<CoreInputEvent>>,
+    mic_sender: Mutex<ActiveMicSender>,
+    gamepad_client: AsyncMutex<Option<crate::gamepad::GamepadClient>>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
 }
@@ -2781,12 +2805,13 @@ async fn establish_core_session(
         });
     }
 
-    let addr = build_endpoint_addr(&req.peer_endpoint_id, &req.direct_addrs, relay_opt).map_err(
-        |e| CoreConnectError {
-            message: e,
-            fallback_recommended: false,
-        },
-    )?;
+    let addr =
+        build_endpoint_addr(&req.peer_endpoint_id, &req.direct_addrs, relay_opt).map_err(|e| {
+            CoreConnectError {
+                message: e,
+                fallback_recommended: false,
+            }
+        })?;
 
     let conn = match tokio::time::timeout(
         Duration::from_secs(10),
@@ -2827,12 +2852,9 @@ async fn establish_core_session(
         .as_deref()
         .map(OsKind::from_str_lossy)
         .unwrap_or(OsKind::Unknown);
-    let unlock_pw = req
-        .unlock_password
-        .clone()
-        .filter(|s| !s.is_empty());
+    let unlock_pw = req.unlock_password.clone().filter(|s| !s.is_empty());
 
-    let (session, streams) = match CoreClientSession::attach(
+    let (session, streams) = match CoreClientSession::attach_with_extensions(
         conn.clone(),
         *endpoint.id().as_bytes(),
         *keys.auth_key(),
@@ -2840,6 +2862,9 @@ async fn establish_core_session(
         client_os,
         spec,
         unlock_pw,
+        None,
+        req.mic_opt_in,
+        req.gamepad_opt_in,
     )
     .await
     {
@@ -2885,6 +2910,8 @@ async fn establish_core_session(
         privacy_screen: hello.negotiated.privacy_screen,
         supports_virtual_display: hello.capabilities.supports_virtual_display,
         supports_privacy_screen: hello.capabilities.supports_privacy_screen,
+        supports_mic_passthrough: hello.capabilities.extensions.supports_mic_passthrough,
+        supports_gamepad: hello.capabilities.extensions.supports_gamepad,
         desktop_state: DesktopState::Normal.as_str().into(),
         last_unlock_ok: if hello.pre_unlock_attempted {
             Some(hello.pre_unlock_ok)
@@ -2893,6 +2920,7 @@ async fn establish_core_session(
         },
         last_unlock_message: None,
     };
+    let negotiated_gamepad = session.take_gamepad();
     let session_arc = Arc::new(session);
     let (input_tx, mut input_rx) = mpsc::channel::<Vec<CoreInputEvent>>(256);
 
@@ -2903,6 +2931,8 @@ async fn establish_core_session(
         #[cfg(target_os = "android")]
         route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, session_arc.connection()),
         input_tx,
+        mic_sender: Mutex::new(ActiveMicSender::default()),
+        gamepad_client: AsyncMutex::new(negotiated_gamepad),
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),
     });
@@ -3145,8 +3175,7 @@ async fn establish_core_session(
             }
         }
         // Control stream closed -> mark session disconnected if still current
-        if !h_ctrl.closed.load(Ordering::Relaxed)
-            && stream_engine::current_session_gen() == my_gen
+        if !h_ctrl.closed.load(Ordering::Relaxed) && stream_engine::current_session_gen() == my_gen
         {
             {
                 let mut ds = manager()
@@ -3235,6 +3264,8 @@ async fn establish_core_session(
         displays: hello.displays,
         supports_virtual_display: hello.capabilities.supports_virtual_display,
         supports_privacy_screen: hello.capabilities.supports_privacy_screen,
+        supports_mic_passthrough: hello.capabilities.extensions.supports_mic_passthrough,
+        supports_gamepad: hello.capabilities.extensions.supports_gamepad,
         pre_unlock_attempted: hello.pre_unlock_attempted,
         pre_unlock_ok: hello.pre_unlock_ok,
         deferred_display_pending: hello.deferred_display_pending,
@@ -3280,7 +3311,9 @@ pub fn start_core_stream(req: CoreStreamStartRequest) -> u64 {
 
 /// Connect to a remote peer over `fastdesk-core/1` and wait for `ServerHello` before returning.
 /// On failure, returns `CoreConnectError` indicating whether Apollo/Moonlight fallback is recommended.
-pub async fn connect_core(req: CoreStreamStartRequest) -> Result<CoreConnectResult, CoreConnectError> {
+pub async fn connect_core(
+    req: CoreStreamStartRequest,
+) -> Result<CoreConnectResult, CoreConnectError> {
     let spec = req.to_stream_spec();
     let codec_label = spec.codec_label();
     let is_hevc = spec.codec == VideoCodec::Hevc;
@@ -3485,6 +3518,282 @@ pub fn core_get_displays() -> CoreDisplaysSnapshot {
     snap
 }
 
+#[cfg(fastdesk_has_native_opus)]
+mod native_mic_opus {
+    use crate::mic::{FAST_FRAME_SAMPLES, MIC_RATE};
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    #[link(name = "opus", kind = "static")]
+    extern "C" {
+        fn opus_encoder_create(
+            rate: i32,
+            channels: i32,
+            application: i32,
+            err: *mut i32,
+        ) -> *mut c_void;
+        fn opus_encoder_ctl(enc: *mut c_void, request: i32, ...) -> i32;
+        fn opus_encode(
+            enc: *mut c_void,
+            pcm: *const i16,
+            frames: i32,
+            buf: *mut u8,
+            bytes: i32,
+        ) -> i32;
+        fn opus_encoder_destroy(enc: *mut c_void);
+    }
+
+    pub(super) struct MobileOpusEncoder(NonNull<c_void>);
+
+    // Safety: MobileOpusEncoder is exclusively accessed behind ActiveCoreHandle::mic_sender Mutex.
+    unsafe impl Send for MobileOpusEncoder {}
+
+    impl MobileOpusEncoder {
+        pub(super) fn new() -> Result<Self, String> {
+            const OPUS_APPLICATION_VOIP: i32 = 2048;
+            let mut status = 0;
+            let ptr = unsafe {
+                opus_encoder_create(MIC_RATE as i32, 1, OPUS_APPLICATION_VOIP, &mut status)
+            };
+            let enc =
+                Self(NonNull::new(ptr).ok_or_else(|| format!("opus_encoder_create: {status}"))?);
+            for (ctl, val) in [
+                (4002, 24_000_i32), // OPUS_SET_BITRATE
+                (4006, 1),          // OPUS_SET_VBR
+                (4012, 1),          // OPUS_SET_INBAND_FEC
+                (4014, 5),          // OPUS_SET_PACKET_LOSS_PERC
+                (4016, 1),          // OPUS_SET_DTX
+            ] {
+                let rc = unsafe { opus_encoder_ctl(ptr, ctl, val) };
+                if rc != 0 {
+                    return Err(format!("opus_encoder_ctl({ctl}): {rc}"));
+                }
+            }
+            Ok(enc)
+        }
+
+        pub(super) fn encode_10ms(
+            &mut self,
+            pcm: &[i16; FAST_FRAME_SAMPLES],
+            out: &mut [u8; 512],
+        ) -> Result<usize, String> {
+            let n = unsafe {
+                opus_encode(
+                    self.0.as_ptr(),
+                    pcm.as_ptr(),
+                    FAST_FRAME_SAMPLES as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                )
+            };
+            if n <= 0 {
+                Err(format!("opus_encode failed: {n}"))
+            } else {
+                Ok(n as usize)
+            }
+        }
+    }
+
+    impl Drop for MobileOpusEncoder {
+        fn drop(&mut self) {
+            unsafe { opus_encoder_destroy(self.0.as_ptr()) };
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActiveMicSender {
+    enabled: bool,
+    seq: u16,
+    capture_ts_us: u32,
+    last_dtx_seq: Option<u16>,
+    pcm_accum: Vec<i16>,
+    #[cfg(fastdesk_has_native_opus)]
+    encoder: Option<native_mic_opus::MobileOpusEncoder>,
+}
+
+pub fn core_mic_has_native_opus() -> bool {
+    cfg!(fastdesk_has_native_opus)
+}
+
+pub fn core_mic_set_enabled(enabled: bool) -> Result<serde_json::Value, String> {
+    let h = active_handle()?;
+    if !h
+        .session
+        .server_hello
+        .capabilities
+        .extensions
+        .supports_mic_passthrough
+    {
+        return Err("当前电脑端未开启麦克风回传".into());
+    }
+    let mut mic = h.mic_sender.lock().unwrap_or_else(|e| e.into_inner());
+    if enabled {
+        #[cfg(fastdesk_has_native_opus)]
+        if mic.encoder.is_none() {
+            mic.encoder = Some(native_mic_opus::MobileOpusEncoder::new()?);
+        }
+        mic.pcm_accum.clear();
+        mic.last_dtx_seq = None;
+        mic.enabled = true;
+    } else {
+        if mic.enabled {
+            let seq = mic.seq;
+            mic.seq = mic.seq.wrapping_add(1);
+            let ts = mic.capture_ts_us;
+            mic.capture_ts_us = mic.capture_ts_us.wrapping_add(crate::mic::FAST_FRAME_US);
+            let _ = h.session.send_mic(&MicPacket {
+                seq,
+                capture_ts_us: ts,
+                flags: crate::mic::LOW_LATENCY_10MS | crate::mic::DTX,
+                opus_payload: Bytes::from_static(&[0x40]),
+            });
+        }
+        mic.enabled = false;
+        mic.pcm_accum.clear();
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "enabled": mic.enabled,
+        "native_opus": core_mic_has_native_opus(),
+        "frame_samples": crate::mic::FAST_FRAME_SAMPLES,
+    }))
+}
+
+pub fn core_mic_push_pcm(samples: &[i16]) -> Result<usize, String> {
+    #[cfg(not(fastdesk_has_native_opus))]
+    {
+        let _ = samples;
+        Err("native libopus not linked in this build".into())
+    }
+    #[cfg(fastdesk_has_native_opus)]
+    {
+        use crate::mic::{DTX, FAST_FRAME_SAMPLES, FAST_FRAME_US, FEC, LOW_LATENCY_10MS};
+        const DTX_REFRESH_FRAMES: u16 = 40;
+        let h = active_handle()?;
+        let mut mic = h.mic_sender.lock().unwrap_or_else(|e| e.into_inner());
+        if !mic.enabled {
+            return Ok(0);
+        }
+        if mic.encoder.is_none() {
+            mic.encoder = Some(native_mic_opus::MobileOpusEncoder::new()?);
+        }
+        mic.pcm_accum.extend_from_slice(samples);
+        let mut sent = 0usize;
+        let mut frame = [0i16; FAST_FRAME_SAMPLES];
+        let mut out = [0u8; 512];
+        while mic.pcm_accum.len() >= FAST_FRAME_SAMPLES {
+            frame.copy_from_slice(&mic.pcm_accum[..FAST_FRAME_SAMPLES]);
+            mic.pcm_accum.drain(..FAST_FRAME_SAMPLES);
+            let len = mic
+                .encoder
+                .as_mut()
+                .unwrap()
+                .encode_10ms(&frame, &mut out)?;
+            let seq = mic.seq;
+            mic.seq = mic.seq.wrapping_add(1);
+            let ts = mic.capture_ts_us;
+            mic.capture_ts_us = mic.capture_ts_us.wrapping_add(FAST_FRAME_US);
+            let is_dtx = len == 1;
+            if is_dtx
+                && mic
+                    .last_dtx_seq
+                    .is_some_and(|last| seq.wrapping_sub(last) < DTX_REFRESH_FRAMES)
+            {
+                continue;
+            }
+            mic.last_dtx_seq = is_dtx.then_some(seq);
+            let pkt = MicPacket {
+                seq,
+                capture_ts_us: ts,
+                flags: LOW_LATENCY_10MS | if is_dtx { DTX } else { FEC },
+                opus_payload: Bytes::copy_from_slice(&out[..len]),
+            };
+            h.session.send_mic(&pkt)?;
+            sent += 1;
+        }
+        Ok(sent)
+    }
+}
+
+pub fn core_mic_send_opus(payload: &[u8], flags: u8, capture_ts_us: u32) -> Result<(), String> {
+    let h = active_handle()?;
+    let mut mic = h.mic_sender.lock().unwrap_or_else(|e| e.into_inner());
+    if !mic.enabled {
+        return Err("microphone is muted".into());
+    }
+    let seq = mic.seq;
+    mic.seq = mic.seq.wrapping_add(1);
+    let ts = if capture_ts_us != 0 {
+        capture_ts_us
+    } else {
+        let cur = mic.capture_ts_us;
+        let step = if flags & crate::mic::LOW_LATENCY_10MS != 0 {
+            crate::mic::FAST_FRAME_US
+        } else {
+            crate::mic::FRAME_US
+        };
+        mic.capture_ts_us = mic.capture_ts_us.wrapping_add(step);
+        cur
+    };
+    h.session.send_mic(&MicPacket {
+        seq,
+        capture_ts_us: ts,
+        flags,
+        opus_payload: Bytes::copy_from_slice(payload),
+    })
+}
+
+pub async fn core_gamepad_arrive(slot: u8, kind_id: u8, capabilities: u16) -> Result<(), String> {
+    let h = active_handle()?;
+    let kind = match kind_id {
+        2 => crate::gamepad::GamepadKind::DualShock4,
+        3 => crate::gamepad::GamepadKind::DualSense,
+        _ => crate::gamepad::GamepadKind::Xbox360,
+    };
+    let mut g = h.gamepad_client.lock().await;
+    let client = g
+        .as_mut()
+        .ok_or_else(|| "当前主机未开启虚拟手柄支持".to_string())?;
+    client.arrive(slot, kind, capabilities).await
+}
+
+pub async fn core_gamepad_disconnect(slot: u8) -> Result<(), String> {
+    let h = active_handle()?;
+    let mut g = h.gamepad_client.lock().await;
+    let client = g
+        .as_mut()
+        .ok_or_else(|| "当前主机未开启虚拟手柄支持".to_string())?;
+    client.disconnect(slot).await
+}
+
+pub async fn core_gamepad_refresh(slot: u8) -> Result<(), String> {
+    let h = active_handle()?;
+    let mut g = h.gamepad_client.lock().await;
+    let client = g
+        .as_mut()
+        .ok_or_else(|| "当前主机未开启虚拟手柄支持".to_string())?;
+    client.refresh(slot).await
+}
+
+pub fn core_gamepad_send_state(state: crate::gamepad::GamepadState) -> Result<(), String> {
+    let h = active_handle()?;
+    let Ok(mut g) = h.gamepad_client.try_lock() else {
+        return Err("gamepad lifecycle busy".into());
+    };
+    let client = g
+        .as_mut()
+        .ok_or_else(|| "no active gamepad session".to_string())?;
+    client.send(state)
+}
+
+pub async fn core_gamepad_poll_rumble() -> Option<crate::gamepad::GamepadRumble> {
+    let h = active_handle().ok()?;
+    let mut g = h.gamepad_client.lock().await;
+    let client = g.as_mut()?;
+    client.rumble().await
+}
+
 pub(crate) fn send_moonlight_input_events(events: &[MoonlightInputEvent]) -> usize {
     let Ok(h) = active_handle() else {
         return 0;
@@ -3596,7 +3905,10 @@ mod clipboard_tests {
         let extra = [0xFF; 32];
         let before_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL - Duration::from_secs(1);
         let err = acks.begin_at(extra, before_expiry).unwrap_err();
-        assert!(err.contains("too many unconfirmed"), "unexpected err: {err}");
+        assert!(
+            err.contains("too many unconfirmed"),
+            "unexpected err: {err}"
+        );
 
         // Once expired, pruning clears the cap so new writes succeed.
         let at_expiry = t0 + UNCONFIRMED_CLIPBOARD_TTL;
@@ -3633,11 +3945,20 @@ mod clipboard_tests {
     #[test]
     fn clipboard_ack_timeout_scales_and_caps() {
         assert_eq!(clipboard_ack_timeout(1), Duration::from_secs(2));
-        assert_eq!(clipboard_ack_timeout(256 * 1024 - 1), Duration::from_secs(2));
+        assert_eq!(
+            clipboard_ack_timeout(256 * 1024 - 1),
+            Duration::from_secs(2)
+        );
         assert_eq!(clipboard_ack_timeout(256 * 1024), Duration::from_secs(3));
         assert_eq!(clipboard_ack_timeout(1024 * 1024), Duration::from_secs(6));
-        assert_eq!(clipboard_ack_timeout(2 * 1024 * 1024), Duration::from_secs(10));
-        assert_eq!(clipboard_ack_timeout(MAX_CLIP_TEXT_BYTES), Duration::from_secs(10));
+        assert_eq!(
+            clipboard_ack_timeout(2 * 1024 * 1024),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            clipboard_ack_timeout(MAX_CLIP_TEXT_BYTES),
+            Duration::from_secs(10)
+        );
     }
 
     async fn attach_loopback_clipboard_session_without_ack(
@@ -3820,7 +4141,10 @@ mod clipboard_tests {
             );
 
             // Subsequent pushes on the closed session also fail immediately.
-            let after_err = session.push_clipboard_text("after close").await.unwrap_err();
+            let after_err = session
+                .push_clipboard_text("after close")
+                .await
+                .unwrap_err();
             assert!(
                 after_err.contains("closed") || after_err.contains("open clipboard stream"),
                 "unexpected post-close error: {after_err}"

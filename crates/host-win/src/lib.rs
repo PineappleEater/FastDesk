@@ -1,5 +1,6 @@
 #[cfg(windows)]
 pub mod gamepad;
+pub mod mic_host;
 
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
@@ -158,6 +159,8 @@ extern "C" {
     fn fd_host_win_capture_encoder_paths(handle: *mut c_void) -> u32;
     fn fd_host_win_primary_display_size(out_w: *mut i32, out_h: *mut i32);
     fn fd_host_win_capture_stop(handle: *mut c_void);
+    fn fd_host_win_clipboard_probe_active() -> i32;
+    fn fd_host_win_clipboard_seq_delta() -> u64;
     fn fd_host_win_probe_codecs() -> u32;
     fn fd_host_win_test_nvenc_same_gpu_pattern(
         callback: extern "C" fn(*mut c_void, *const u8, usize, bool),
@@ -360,7 +363,10 @@ pub fn create_private_system_dir(path: &std::path::Path) -> Result<(), String> {
         if ok {
             Ok(())
         } else {
-            Err(format!("create_private_system_dir failed for {}", path.display()))
+            Err(format!(
+                "create_private_system_dir failed for {}",
+                path.display()
+            ))
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -381,11 +387,15 @@ pub fn spawn_detached_helper(
         let exe_w = to_wide_nul(exe.as_os_str());
         let cmd_w = to_wide_nul(std::ffi::OsStr::new(&cmdline));
         let dir_w = to_wide_nul(work_dir.as_os_str());
-        let ok = unsafe { fd_win_spawn_detached_helper(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr()) };
+        let ok =
+            unsafe { fd_win_spawn_detached_helper(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr()) };
         if ok {
             Ok(())
         } else {
-            Err(format!("spawn_detached_helper failed: {}", std::io::Error::last_os_error()))
+            Err(format!(
+                "spawn_detached_helper failed: {}",
+                std::io::Error::last_os_error()
+            ))
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -419,7 +429,9 @@ pub fn launch_as_active_console_user(
         let exe_w = to_wide_nul(exe.as_os_str());
         let cmd_w = to_wide_nul(std::ffi::OsStr::new(&cmdline));
         let dir_w = to_wide_nul(work_dir.as_os_str());
-        let ok = unsafe { fd_win_launch_as_console_user(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr()) };
+        let ok = unsafe {
+            fd_win_launch_as_console_user(exe_w.as_ptr(), cmd_w.as_ptr(), dir_w.as_ptr())
+        };
         if ok {
             Ok(())
         } else {
@@ -507,11 +519,8 @@ impl WinMediaBackend {
         #[cfg(not(target_os = "windows"))]
         let probed = 0u32;
 
-        let valid_mask = SCM_H264
-            | SCM_HEVC
-            | SCM_HEVC_MAIN10
-            | SCM_HEVC_REXT8_444
-            | SCM_HEVC_REXT10_444;
+        let valid_mask =
+            SCM_H264 | SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444;
         let codec_mask = SCM_H264 | (probed & valid_mask);
         Self {
             codec_mask,
@@ -586,7 +595,10 @@ impl HostMediaBackend for WinMediaBackend {
                 HostInputEvent::MouseButton { ml_button, down } => {
                     fd_host_win_mouse_button(ml_button, down);
                 }
-                HostInputEvent::Scroll { vertical, horizontal } => {
+                HostInputEvent::Scroll {
+                    vertical,
+                    horizontal,
+                } => {
                     fd_host_win_scroll(vertical, horizontal);
                 }
                 HostInputEvent::Key { vk, down, ml_mods } => {
@@ -753,7 +765,11 @@ fn list_win_displays() -> Vec<RemoteDisplayInfo> {
             name,
             width: if enabled { item.width as u32 } else { 0 },
             height: if enabled { item.height as u32 } else { 0 },
-            fps: if enabled { item.fps.clamp(30, 240) as u32 } else { 0 },
+            fps: if enabled {
+                item.fps.clamp(30, 240) as u32
+            } else {
+                0
+            },
             left: item.left,
             top: item.top,
             is_primary: enabled && item.is_primary != 0,
@@ -849,7 +865,10 @@ fn apply_windows_display_mode(
         )
     };
     if ok != 0 {
-        let end = dev_buf.iter().position(|&b| b == 0).unwrap_or(dev_buf.len());
+        let end = dev_buf
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(dev_buf.len());
         let dev_name = String::from_utf8_lossy(&dev_buf[..end]).trim().to_string();
         unsafe {
             fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
@@ -881,7 +900,11 @@ fn apply_windows_display_mode(
             width: eff_w,
             height: eff_h,
             fps: (rfps.clamp(30, 240)) as u32,
-            dpi_percent: if rdpi >= 100 { Some(rdpi as u32) } else { dpi_percent },
+            dpi_percent: if rdpi >= 100 {
+                Some(rdpi as u32)
+            } else {
+                dpi_percent
+            },
         };
     }
 
@@ -943,7 +966,16 @@ unsafe fn inject_win_input_cmd(cmd: &WinInputCmd) {
     match cmd.event {
         CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
             if let Some((ml, mt, mw, mh)) = cmd.rect {
-                fd_host_win_mouse_move_abs_in_rect(x, y, ref_w as i16, ref_h as i16, ml, mt, mw, mh);
+                fd_host_win_mouse_move_abs_in_rect(
+                    x,
+                    y,
+                    ref_w as i16,
+                    ref_h as i16,
+                    ml,
+                    mt,
+                    mw,
+                    mh,
+                );
             } else {
                 fd_host_win_mouse_move_abs(x, y, ref_w as i16, ref_h as i16);
             }
@@ -954,7 +986,10 @@ unsafe fn inject_win_input_cmd(cmd: &WinInputCmd) {
         CoreInputEvent::MouseButton { button, down } => {
             fd_host_win_mouse_button(button, down);
         }
-        CoreInputEvent::MouseScroll { vertical, horizontal } => {
+        CoreInputEvent::MouseScroll {
+            vertical,
+            horizontal,
+        } => {
             fd_host_win_scroll(vertical, horizontal);
         }
         CoreInputEvent::Key { vk, down, mods, .. } => {
@@ -1129,11 +1164,7 @@ impl CoreEncoderSession for WinCoreEncoderSession {
 
     fn handle_input(&self, ev: CoreInputEvent) -> bool {
         if let CoreInputEvent::MouseMoveAbs { .. } = ev {
-            let rect = self
-                .input_rect
-                .lock()
-                .map(|g| *g)
-                .unwrap_or((0, 0, 0, 0));
+            let rect = self.input_rect.lock().map(|g| *g).unwrap_or((0, 0, 0, 0));
             let _ = self.input_tx.send(WinInputCmd {
                 rect: Some(rect),
                 event: ev,
@@ -1151,8 +1182,21 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         display_mode: DisplayMode,
         dpi_percent: Option<u32>,
         target_display_id: Option<String>,
-    ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
-        let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+    ) -> Result<
+        (
+            u32,
+            u32,
+            u32,
+            DisplayMode,
+            Option<u32>,
+            String,
+            Vec<RemoteDisplayInfo>,
+        ),
+        String,
+    > {
+        let mut activity = WIN_DISPLAY_ACTIVITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.raw.lock().unwrap_or_else(|e| e.into_inner()).is_null() {
             return Err("capture session stopped".into());
         }
@@ -1201,7 +1245,10 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         let same_fps = fps == 0 || fps.clamp(30, 240) == prev_fps;
         let same_dpi = dpi_percent.is_none() || dpi_percent == prev_dpi;
         if !self.secondary_display
-            && matches!(cur_mode, DisplayMode::Physical | DisplayMode::PhysicalPrivacy)
+            && matches!(
+                cur_mode,
+                DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+            )
             && matches!(
                 display_mode,
                 DisplayMode::Physical | DisplayMode::PhysicalPrivacy
@@ -1235,73 +1282,61 @@ impl CoreEncoderSession for WinCoreEncoderSession {
             ));
         }
 
-        let (eff_w, eff_h, eff_fps, eff_mode, eff_dpi, active_dev, rect) =
-            if let Some(tid) = explicit_tid {
-                // If leaving SuperScreen for a physical monitor ID, first restore physical displays
-                if cur_mode == DisplayMode::SuperScreen
-                    && matches!(
-                        display_mode,
-                        DisplayMode::Physical | DisplayMode::PhysicalPrivacy
-                    )
-                {
-                    let _ = apply_windows_display_mode(
-                        display_mode,
-                        width,
-                        height,
-                        fps,
-                        dpi_percent,
-                        false,
-                    );
-                }
-                if let Some((rl, rt, rw, rh, _rfps)) = query_win_display_rect(tid) {
-                    let (nat_w, nat_h) = if !self.secondary_display && width >= 640 && height >= 480 {
-                        fit_aspect_even(rw.max(640) as u32, rh.max(480) as u32, width, height)
-                    } else {
-                        ((rw.max(640) as u32) & !1, (rh.max(480) as u32) & !1)
-                    };
-                    let keep_mode = if self.secondary_display {
-                        cur_mode
-                    } else if cur_mode == DisplayMode::VirtualExtended
-                        && display_mode == DisplayMode::VirtualExtended
-                    {
-                        DisplayMode::VirtualExtended
-                    } else {
-                        display_mode
-                    };
-                    if !self.secondary_display {
-                        unsafe {
-                            fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
-                            fd_host_win_set_privacy_curtain(
-                                if keep_mode == DisplayMode::PhysicalPrivacy {
-                                    1
-                                } else {
-                                    0
-                                },
-                            );
-                        }
-                    }
-                    (
-                        nat_w,
-                        nat_h,
-                        fps.clamp(30, 240),
-                        keep_mode,
-                        dpi_percent,
-                        tid.to_string(),
-                        (rl, rt, rw, rh),
-                    )
+        let (eff_w, eff_h, eff_fps, eff_mode, eff_dpi, active_dev, rect) = if let Some(tid) =
+            explicit_tid
+        {
+            // If leaving SuperScreen for a physical monitor ID, first restore physical displays
+            if cur_mode == DisplayMode::SuperScreen
+                && matches!(
+                    display_mode,
+                    DisplayMode::Physical | DisplayMode::PhysicalPrivacy
+                )
+            {
+                let _ = apply_windows_display_mode(
+                    display_mode,
+                    width,
+                    height,
+                    fps,
+                    dpi_percent,
+                    false,
+                );
+            }
+            if let Some((rl, rt, rw, rh, _rfps)) = query_win_display_rect(tid) {
+                let (nat_w, nat_h) = if !self.secondary_display && width >= 640 && height >= 480 {
+                    fit_aspect_even(rw.max(640) as u32, rh.max(480) as u32, width, height)
                 } else {
-                    let applied =
-                        apply_windows_display_mode(display_mode, width, height, fps, dpi_percent, false);
-                    (
-                        applied.width,
-                        applied.height,
-                        applied.fps,
-                        applied.mode,
-                        applied.dpi_percent,
-                        applied.device_name,
-                        applied.rect,
-                    )
+                    ((rw.max(640) as u32) & !1, (rh.max(480) as u32) & !1)
+                };
+                let keep_mode = if self.secondary_display {
+                    cur_mode
+                } else if cur_mode == DisplayMode::VirtualExtended
+                    && display_mode == DisplayMode::VirtualExtended
+                {
+                    DisplayMode::VirtualExtended
+                } else {
+                    display_mode
+                };
+                if !self.secondary_display {
+                    unsafe {
+                        fd_host_win_set_input_monitor_rect(rl, rt, rw, rh);
+                        fd_host_win_set_privacy_curtain(
+                            if keep_mode == DisplayMode::PhysicalPrivacy {
+                                1
+                            } else {
+                                0
+                            },
+                        );
+                    }
                 }
+                (
+                    nat_w,
+                    nat_h,
+                    fps.clamp(30, 240),
+                    keep_mode,
+                    dpi_percent,
+                    tid.to_string(),
+                    (rl, rt, rw, rh),
+                )
             } else {
                 let applied = apply_windows_display_mode(
                     display_mode,
@@ -1309,7 +1344,7 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                     height,
                     fps,
                     dpi_percent,
-                    mobile_super,
+                    false,
                 );
                 (
                     applied.width,
@@ -1320,7 +1355,26 @@ impl CoreEncoderSession for WinCoreEncoderSession {
                     applied.device_name,
                     applied.rect,
                 )
-            };
+            }
+        } else {
+            let applied = apply_windows_display_mode(
+                display_mode,
+                width,
+                height,
+                fps,
+                dpi_percent,
+                mobile_super,
+            );
+            (
+                applied.width,
+                applied.height,
+                applied.fps,
+                applied.mode,
+                applied.dpi_percent,
+                applied.device_name,
+                applied.rect,
+            )
+        };
 
         if !self.secondary_display {
             activity.mobile_super =
@@ -1397,11 +1451,24 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         &self,
         display_id: &str,
         enabled: bool,
-    ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+    ) -> Result<
+        (
+            u32,
+            u32,
+            u32,
+            DisplayMode,
+            Option<u32>,
+            String,
+            Vec<RemoteDisplayInfo>,
+        ),
+        String,
+    > {
         if self.secondary_display {
             return Err("辅助分窗会话不支持开关显示器".into());
         }
-        let activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let activity = WIN_DISPLAY_ACTIVITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if activity.mobile_super {
             return Err("退出手机大字屏后再开关显示器".into());
         }
@@ -1413,7 +1480,8 @@ impl CoreEncoderSession for WinCoreEncoderSession {
             return Err("显示器 ID 不能为空".into());
         }
         let c_id = CString::new(target).map_err(|_| "显示器 ID 包含非法字符".to_string())?;
-        let ok = unsafe { fd_host_win_set_display_enabled(c_id.as_ptr(), if enabled { 1 } else { 0 }) };
+        let ok =
+            unsafe { fd_host_win_set_display_enabled(c_id.as_ptr(), if enabled { 1 } else { 0 }) };
         if ok == 0 {
             return Err(if enabled {
                 format!("开启显示器 {target} 失败")
@@ -1569,14 +1637,31 @@ impl CoreEncoderSession for WinCoreEncoderSession {
 
     fn maybe_promote_deferred_display(
         &self,
-    ) -> Option<Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String>> {
+    ) -> Option<
+        Result<
+            (
+                u32,
+                u32,
+                u32,
+                DisplayMode,
+                Option<u32>,
+                String,
+                Vec<RemoteDisplayInfo>,
+            ),
+            String,
+        >,
+    > {
         if self.secondary_display {
             return None;
         }
         if unsafe { fd_host_win_is_session_locked() != 0 } {
             return None;
         }
-        let pending = self.deferred_display.lock().ok().and_then(|mut g| g.take())?;
+        let pending = self
+            .deferred_display
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())?;
         let (mode, w, h, fps, dpi) = pending;
         eprintln!(
             "[FastDesk WinCore] Windows unlocked — promoting deferred display mode {:?} ({}x{}@{})",
@@ -1586,7 +1671,9 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     }
 
     fn stop(&self) {
-        let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut activity = WIN_DISPLAY_ACTIVITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let ptr = {
             let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
             let p = *g;
@@ -1640,7 +1727,9 @@ impl WinCoreBackend {
     pub fn new(hostname: String) -> Self {
         #[cfg(target_os = "windows")]
         let (probed, vdd_available) = unsafe {
-            let activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+            let activity = WIN_DISPLAY_ACTIVITY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if !activity.mobile_super && activity.secondary_sessions == 0 {
                 fd_host_win_vdd_recover_if_needed();
             }
@@ -1652,11 +1741,8 @@ impl WinCoreBackend {
         #[cfg(not(target_os = "windows"))]
         let (probed, vdd_available) = (0u32, false);
 
-        let valid_mask = SCM_H264
-            | SCM_HEVC
-            | SCM_HEVC_MAIN10
-            | SCM_HEVC_REXT8_444
-            | SCM_HEVC_REXT10_444;
+        let valid_mask =
+            SCM_H264 | SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444;
         let codec_mask = SCM_H264 | (probed & valid_mask);
         Self {
             hostname,
@@ -1680,13 +1766,33 @@ impl CoreMediaBackend for WinCoreBackend {
 
     fn capabilities(&self) -> HostCapabilities {
         let mut codecs = Vec::new();
-        if (self.codec_mask & (SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444)) != 0 {
+        if (self.codec_mask
+            & (SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444))
+            != 0
+        {
             codecs.push(VideoCodec::Hevc);
         }
         codecs.push(VideoCodec::H264);
+        let gamepad_ready = {
+            #[cfg(target_os = "windows")]
+            {
+                std::env::var_os("FASTDESK_DISABLE_GAMEPAD").is_none()
+                    && matches!(
+                        gamepad::vigembus_status(),
+                        Ok(gamepad::VigembusStatus::Running)
+                    )
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                false
+            }
+        };
         HostCapabilities {
             extensions: fastdesk_core_proto::control::ExtensionCapabilities {
                 supports_cursor_sync: cfg!(target_os = "windows"),
+                supports_mic_passthrough: cfg!(target_os = "windows")
+                    && std::env::var_os("FASTDESK_DISABLE_MIC").is_none(),
+                supports_gamepad: gamepad_ready,
                 ..Default::default()
             },
             codecs,
@@ -1699,6 +1805,25 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_input_seq: true,
             supports_clipboard: true,
         }
+    }
+
+    fn open_gamepad_backend(
+        &self,
+    ) -> Option<Box<dyn fastdesk_core_proto::gamepad::VirtualGamepadBackend>> {
+        #[cfg(target_os = "windows")]
+        {
+            gamepad::open_win_gamepad_backend()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
+
+    fn open_mic_sink(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Sender<fastdesk_core_proto::mic::MicPacket>> {
+        mic_host::open_win_mic_sink()
     }
 
     fn pre_unlock_if_locked(&self, password: &str) -> Result<bool, String> {
@@ -1745,7 +1870,9 @@ impl CoreMediaBackend for WinCoreBackend {
     ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
         #[cfg(target_os = "windows")]
         {
-            let mut activity = WIN_DISPLAY_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+            let mut activity = WIN_DISPLAY_ACTIVITY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if activity.mobile_super {
                 return Err("手机大字屏会话正在独占显示配置".into());
             }
@@ -2042,12 +2169,36 @@ impl CoreMediaBackend for WinCoreBackend {
     }
 
     fn host_clipboard_seq(&self) -> Option<u64> {
-        fastdesk_clipboard::clipboard_change_seq()
+        #[cfg(target_os = "windows")]
+        if unsafe { fd_host_win_clipboard_probe_active() } != 0 {
+            return None;
+        }
+        let seq = fastdesk_clipboard::clipboard_change_seq()?;
+        #[cfg(target_os = "windows")]
+        {
+            let delta = unsafe { fd_host_win_clipboard_seq_delta() };
+            Some(seq.saturating_sub(delta))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Some(seq)
+        }
     }
 
     fn read_host_clipboard(&self) -> Option<(u8, [u8; 32], Vec<u8>, Option<u64>)> {
-        fastdesk_clipboard::read_clipboard_raw()
-            .map(|raw| (raw.kind, raw.sha256, raw.bytes, raw.change_seq))
+        #[cfg(target_os = "windows")]
+        if unsafe { fd_host_win_clipboard_probe_active() } != 0 {
+            return None;
+        }
+        fastdesk_clipboard::read_clipboard_raw().map(|raw| {
+            #[cfg(target_os = "windows")]
+            let adj_seq = raw
+                .change_seq
+                .map(|s| s.saturating_sub(unsafe { fd_host_win_clipboard_seq_delta() }));
+            #[cfg(not(target_os = "windows"))]
+            let adj_seq = raw.change_seq;
+            (raw.kind, raw.sha256, raw.bytes, adj_seq)
+        })
     }
 
     fn write_host_clipboard(
@@ -2056,7 +2207,13 @@ impl CoreMediaBackend for WinCoreBackend {
         data: &[u8],
     ) -> Result<([u8; 32], Option<u64>), String> {
         let receipt = fastdesk_clipboard::write_clipboard_raw(kind, data)?;
-        Ok((receipt.sha256_bytes, receipt.change_seq))
+        #[cfg(target_os = "windows")]
+        let adj_seq = receipt
+            .change_seq
+            .map(|s| s.saturating_sub(unsafe { fd_host_win_clipboard_seq_delta() }));
+        #[cfg(not(target_os = "windows"))]
+        let adj_seq = receipt.change_seq;
+        Ok((receipt.sha256_bytes, adj_seq))
     }
 }
 
@@ -2217,11 +2374,7 @@ pub fn test_capture_encoded_frames(
     unsafe { fd_host_win_capture_stop(h) };
     check_capture_backend(codec_mode, paths)?;
 
-    let frames = col
-        .frames
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let frames = col.frames.lock().map(|g| g.clone()).unwrap_or_default();
     Ok(frames)
 }
 
@@ -2378,7 +2531,10 @@ mod tests {
         println!("captured+encoded frames={frames}, idrs={idrs}");
         check_capture_backend(mode, paths).expect("wrong 4:4:4 encoder");
         assert_ne!(paths, 0, "no live encoder delivery was observed");
-        assert!(frames >= 1, "expected >=1 encoded frame from DXGI/GDI + MF encoder");
+        assert!(
+            frames >= 1,
+            "expected >=1 encoded frame from DXGI/GDI + MF encoder"
+        );
         assert!(idrs >= 1, "expected >=1 IDR keyframe");
     }
 
@@ -2398,9 +2554,8 @@ mod tests {
         let mode = if (mask & SCM_HEVC) != 0 { 1 } else { 0 };
 
         set_win_privacy_curtain(true);
-        let frames =
-            test_capture_encoded_frames(1280, 720, 30, 12_000, mode, 1800, Some(24_000))
-                .expect("Intel MF capture+encode failed");
+        let frames = test_capture_encoded_frames(1280, 720, 30, 12_000, mode, 1800, Some(24_000))
+            .expect("Intel MF capture+encode failed");
         set_win_privacy_curtain(false);
 
         std::env::remove_var("FASTDESK_FORCE_MF_ENCODER");
@@ -2413,5 +2568,290 @@ mod tests {
         );
         assert!(frames.len() >= 2, "expected >=2 Intel MF encoded frames");
         assert!(idrs >= 1, "expected >=1 IDR keyframe from Intel MF encoder");
+    }
+
+    #[test]
+    fn custom_non_uia_window_ocr_selection_and_whitespace_rejection() {
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, Default)]
+        struct FdDesktopRect {
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        }
+
+        #[repr(C)]
+        struct PaintSTRUCT {
+            hdc: *mut c_void,
+            erase: i32,
+            rc_paint: [i32; 4],
+            restore: i32,
+            inc_update: i32,
+            rgb_reserved: [u8; 32],
+        }
+
+        #[repr(C)]
+        struct WndClassW {
+            style: u32,
+            wnd_proc: unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize,
+            cls_extra: i32,
+            wnd_extra: i32,
+            instance: *mut c_void,
+            icon: *mut c_void,
+            cursor: *mut c_void,
+            background: *mut c_void,
+            menu_name: *const u16,
+            class_name: *const u16,
+        }
+
+        #[repr(C)]
+        struct Msg {
+            hwnd: *mut c_void,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+            time: u32,
+            pt: [i32; 2],
+        }
+
+        extern "C" {
+            fn fd_desktop_active(id: *const c_char, display: *mut FdDesktopRect) -> i32;
+            fn fd_desktop_selection(
+                action: i32,
+                has_point: i32,
+                x: f64,
+                y: f64,
+                display: *const FdDesktopRect,
+                rect: *mut FdDesktopRect,
+                out: *mut u8,
+                capacity: i32,
+            ) -> i32;
+        }
+
+        extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+            fn RegisterClassW(wc: *const WndClassW) -> u16;
+            fn CreateWindowExW(
+                ex_style: u32,
+                class_name: *const u16,
+                window_name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                parent: *mut c_void,
+                menu: *mut c_void,
+                instance: *mut c_void,
+                param: *mut c_void,
+            ) -> *mut c_void;
+            fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+            fn UpdateWindow(hwnd: *mut c_void) -> i32;
+            fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+            fn DestroyWindow(hwnd: *mut c_void) -> i32;
+            fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+            fn BeginPaint(hwnd: *mut c_void, ps: *mut PaintSTRUCT) -> *mut c_void;
+            fn EndPaint(hwnd: *mut c_void, ps: *const PaintSTRUCT) -> i32;
+            fn FillRect(hdc: *mut c_void, rc: *const [i32; 4], brush: *mut c_void) -> i32;
+            fn GetStockObject(idx: i32) -> *mut c_void;
+            fn CreateFontW(
+                h: i32,
+                w: i32,
+                esc: i32,
+                ori: i32,
+                weight: i32,
+                italic: u32,
+                underline: u32,
+                strike: u32,
+                charset: u32,
+                out_prec: u32,
+                clip_prec: u32,
+                quality: u32,
+                pitch_family: u32,
+                face: *const u16,
+            ) -> *mut c_void;
+            fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+            fn DeleteObject(obj: *mut c_void) -> i32;
+            fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
+            fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+            fn TextOutW(hdc: *mut c_void, x: i32, y: i32, s: *const u16, len: i32) -> i32;
+            fn PeekMessageW(
+                msg: *mut Msg,
+                hwnd: *mut c_void,
+                min: u32,
+                max: u32,
+                remove: u32,
+            ) -> i32;
+            fn TranslateMessage(msg: *const Msg) -> i32;
+            fn DispatchMessageW(msg: *const Msg) -> isize;
+            fn ClientToScreen(hwnd: *mut c_void, pt: *mut [i32; 2]) -> i32;
+            fn SetThreadDpiAwarenessContext(ctx: isize) -> isize;
+        }
+
+        unsafe extern "system" fn wnd_proc(
+            hwnd: *mut c_void,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize {
+            const WM_PAINT: u32 = 0x000F;
+            if msg == WM_PAINT {
+                let mut ps = std::mem::zeroed::<PaintSTRUCT>();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let white_brush = GetStockObject(0);
+                let rc = [0, 0, 760, 260];
+                FillRect(hdc, &rc, white_brush);
+                let face: Vec<u16> = "Consolas\0".encode_utf16().collect();
+                let font = CreateFontW(-28, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+                let old = SelectObject(hdc, font);
+                SetBkMode(hdc, 1);
+                SetTextColor(hdc, 0x00181818);
+                let w1: Vec<u16> = "cobalt".encode_utf16().collect();
+                let w2: Vec<u16> = "juniper".encode_utf16().collect();
+                TextOutW(hdc, 40, 50, w1.as_ptr(), w1.len() as i32);
+                TextOutW(hdc, 280, 50, w2.as_ptr(), w2.len() as i32);
+                SelectObject(hdc, old);
+                DeleteObject(font);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        if unsafe { fd_host_win_desktop_controls_ready() } == 0 {
+            println!("skipping live OCR selection test: interactive unlocked desktop unavailable");
+            return;
+        }
+
+        let mut display = FdDesktopRect::default();
+        let empty_id = CString::new("").unwrap();
+        if unsafe { fd_desktop_active(empty_id.as_ptr(), &mut display) } != 0 {
+            return;
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let ui_thread = std::thread::spawn(move || unsafe {
+            SetThreadDpiAwarenessContext(-4);
+            let cls: Vec<u16> = "FastDeskOcrSelTestWnd\0".encode_utf16().collect();
+            let title: Vec<u16> = "FastDesk OCR Selection Test\0".encode_utf16().collect();
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let wc = WndClassW {
+                style: 3,
+                wnd_proc,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: hinst,
+                icon: std::ptr::null_mut(),
+                cursor: std::ptr::null_mut(),
+                background: GetStockObject(0),
+                menu_name: std::ptr::null(),
+                class_name: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                0x0000_0008, // WS_EX_TOPMOST
+                cls.as_ptr(),
+                title.as_ptr(),
+                0x9000_0000, // WS_POPUP | WS_VISIBLE
+                (display.x as i32) + 80,
+                (display.y as i32) + 80,
+                640,
+                220,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            ShowWindow(hwnd, 5);
+            UpdateWindow(hwnd);
+            SetForegroundWindow(hwnd);
+            let mut origin = [0i32, 0i32];
+            ClientToScreen(hwnd, &mut origin);
+            let _ = ready_tx.send(origin);
+
+            let mut msg = std::mem::zeroed::<Msg>();
+            while done_rx.try_recv().is_err() {
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            DestroyWindow(hwnd);
+        });
+
+        let origin = ready_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(180));
+
+        let call_sel = |action: i32, pt: Option<(f64, f64)>| -> (i32, String, FdDesktopRect) {
+            let mut rect = FdDesktopRect::default();
+            let mut buf = vec![0u8; 1024];
+            let (has_pt, x, y) = match pt {
+                Some((px, py)) => (1, px, py),
+                None => (0, 0.0, 0.0),
+            };
+            let code = unsafe {
+                fd_desktop_selection(
+                    action,
+                    has_pt,
+                    x,
+                    y,
+                    &display,
+                    &mut rect,
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                )
+            };
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let txt = String::from_utf8_lossy(&buf[..end]).into_owned();
+            (code, txt, rect)
+        };
+
+        // Hit "cobalt" at client (75, 64)
+        let (code1, txt1, rect1) = call_sel(
+            0,
+            Some((f64::from(origin[0] + 75), f64::from(origin[1] + 64))),
+        );
+        // Hit "juniper" at client (320, 64)
+        let (code2, txt2, rect2) = call_sel(
+            0,
+            Some((f64::from(origin[0] + 320), f64::from(origin[1] + 64))),
+        );
+        // Hit whitespace gap between "cobalt" and "juniper" at client (200, 64)
+        let (code_gap, _, _) = call_sel(
+            0,
+            Some((f64::from(origin[0] + 200), f64::from(origin[1] + 64))),
+        );
+        // Hit blank bottom area at client (200, 175)
+        let (code_blank, _, _) = call_sel(
+            0,
+            Some((f64::from(origin[0] + 200), f64::from(origin[1] + 175))),
+        );
+        // Clear selection
+        let (code_clear, _, _) = call_sel(6, None);
+
+        let _ = done_tx.send(());
+        let _ = ui_thread.join();
+
+        println!(
+            "[OCR_SEL_TEST] w1=({code1}, '{txt1}', {rect1:?}) w2=({code2}, '{txt2}', {rect2:?}) gap={code_gap} blank={code_blank} clear={code_clear}"
+        );
+        assert_eq!(code1, 0, "expected Ok on custom GDI word 'cobalt'");
+        assert_eq!(txt1.to_ascii_lowercase(), "cobalt");
+        assert!(rect1.w > 10.0 && rect1.h > 8.0);
+        assert_eq!(code2, 0, "expected Ok on custom GDI word 'juniper'");
+        assert_eq!(txt2.to_ascii_lowercase(), "juniper");
+        assert!(rect2.w > 10.0 && rect2.h > 8.0);
+        assert_eq!(
+            code_gap, -4,
+            "expected NoTarget (-4) on inter-word whitespace"
+        );
+        assert_eq!(
+            code_blank, -4,
+            "expected NoTarget (-4) on empty canvas region"
+        );
+        assert_eq!(code_clear, 0);
     }
 }

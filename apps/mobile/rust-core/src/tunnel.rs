@@ -100,7 +100,8 @@ pub fn parse_relay_url(raw: &str) -> Result<Option<RelayUrl>, String> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let url = RelayUrl::from_str(trimmed).map_err(|e| format!("invalid relay_url '{trimmed}': {e}"))?;
+    let url =
+        RelayUrl::from_str(trimmed).map_err(|e| format!("invalid relay_url '{trimmed}': {e}"))?;
     Ok(Some(url))
 }
 
@@ -152,14 +153,28 @@ pub fn build_endpoint_addr(
     direct_addrs: &[String],
     relay_url: Option<&str>,
 ) -> Result<EndpointAddr, String> {
+    const DEFAULT_HOST_QUIC_PORT: u16 = 27995;
     let id = EndpointId::from_str(endpoint_id_str.trim())
         .map_err(|e| format!("invalid peer endpoint_id: {e}"))?;
     let mut addrs: Vec<TransportAddr> = Vec::new();
+    let mut seen_ips: Vec<IpAddr> = Vec::new();
     for raw in direct_addrs {
         if let Ok(sa) = raw.trim().parse::<SocketAddr>() {
             if sa.port() != 0 {
-                addrs.push(TransportAddr::Ip(sa));
+                let tp = TransportAddr::Ip(sa);
+                if !addrs.contains(&tp) {
+                    addrs.push(tp);
+                }
+                if !seen_ips.contains(&sa.ip()) {
+                    seen_ips.push(sa.ip());
+                }
             }
+        }
+    }
+    for ip in seen_ips {
+        let fixed = TransportAddr::Ip(SocketAddr::new(ip, DEFAULT_HOST_QUIC_PORT));
+        if !addrs.contains(&fixed) {
+            addrs.push(fixed);
         }
     }
     if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -699,8 +714,16 @@ impl TunnelRegistry {
         let tx_bytes = Arc::new(AtomicU64::new(0));
         let rx_bytes = Arc::new(AtomicU64::new(0));
 
-        let sidecar_port = if peer.sidecar_port == 0 { 27995 } else { peer.sidecar_port };
-        let media_http_port = if peer.media_port == 0 { 27989 } else { peer.media_port };
+        let sidecar_port = if peer.sidecar_port == 0 {
+            27995
+        } else {
+            peer.sidecar_port
+        };
+        let media_http_port = if peer.media_port == 0 {
+            27989
+        } else {
+            peer.media_port
+        };
         let media_https_port = media_http_port.saturating_sub(5);
         let rtsp_port = media_http_port.saturating_add(21);
 
@@ -912,8 +935,8 @@ pub async fn serve_test_host_connection(
             let Ok(port) = decode_tcp_proxy_header(&hdr) else {
                 return;
             };
-            let target = target_override
-                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
+            let target =
+                target_override.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
             let Ok(stream) = TcpStream::connect(target).await else {
                 return;
             };

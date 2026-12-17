@@ -41,6 +41,72 @@ pub fn windows_user_host_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Per-user local assistant enrollment directory shared between the non-elevated
+/// desktop settings UI (`%LOCALAPPDATA%\FastDesk`) and `FastDeskService`'s session host.
+pub fn windows_active_user_assistant_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = windows_user_host_dir() {
+        return Some(dir);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        type RawHandle = *mut std::ffi::c_void;
+        const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WTSGetActiveConsoleSessionId() -> u32;
+            fn CloseHandle(handle: RawHandle) -> i32;
+        }
+        #[link(name = "wtsapi32")]
+        extern "system" {
+            fn WTSQueryUserToken(session_id: u32, token: *mut RawHandle) -> i32;
+        }
+        #[link(name = "userenv")]
+        extern "system" {
+            fn GetUserProfileDirectoryW(
+                token: RawHandle,
+                profile_dir: *mut u16,
+                size: *mut u32,
+            ) -> i32;
+        }
+
+        let sid = unsafe { WTSGetActiveConsoleSessionId() };
+        if sid == 0 || sid == 0xFFFF_FFFF {
+            return None;
+        }
+        let mut token: RawHandle = std::ptr::null_mut();
+        if unsafe { WTSQueryUserToken(sid, &mut token) } != 0 && !token.is_null() {
+            let mut buf = vec![0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = unsafe { GetUserProfileDirectoryW(token, buf.as_mut_ptr(), &mut len) };
+            unsafe {
+                CloseHandle(token);
+            }
+            if ok != 0 && len > 1 {
+                let end = buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or((len - 1) as usize);
+                if end > 0 {
+                    let profile = std::path::PathBuf::from(OsString::from_wide(&buf[..end]));
+                    if profile.is_absolute() {
+                        return Some(profile.join("AppData").join("Local").join("FastDesk"));
+                    }
+                }
+            }
+            return None;
+        }
+        // Standard non-elevated user processes lack SE_TCB_NAME (1314); use their own LocalAppData.
+        // LocalSystem before user logon receives ERROR_NO_TOKEN (1008) and must NOT fall back to systemprofile.
+        if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+            return dirs::data_local_dir().map(|base| base.join("FastDesk"));
+        }
+    }
+    None
+}
+
 /// Probe local loopback for FastDesk's built-in native host encoder (`37989`).
 /// External third-party servers (Apollo/Sunshine) are intentionally ignored so all machines
 /// run on a uniform, zero-dependency FastDesk Native stack.
@@ -437,7 +503,9 @@ impl P2pRuntime {
             codec_summary,
             media_ready: Some(media_ready),
             media_engine: media_engine.to_string(),
-            ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
+            ssh_user: std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .ok(),
             mac_addrs: crate::wol::collect_local_mac_addrs(),
             updated_at: 0,
         }
@@ -565,10 +633,7 @@ impl P2pRuntime {
         let delegated_to_service =
             self.windows_user_host || self.host_endpoint_id_override.is_some();
         let mut beacon_guard = self.lan_beacon.lock().await;
-        if beacon_guard.is_some()
-            && cfg.enable_lan_mdns
-            && !cfg.passphrase.trim().is_empty()
-        {
+        if beacon_guard.is_some() && cfg.enable_lan_mdns && !cfg.passphrase.trim().is_empty() {
             *beacon_guard = None;
             if let Ok(keys) = workspace_keys(&cfg.passphrase, cfg.kdf_version).await {
                 let self_ann = if !delegated_to_service && cfg.host_mode_enabled {
@@ -1364,7 +1429,8 @@ impl P2pRuntime {
 
         let cfg = self.cfg.lock().await.clone();
         let keys = workspace_keys(&cfg.passphrase, cfg.kdf_version).await?;
-        let (direct_addrs, hint_relay, candidate_relays) = self.peer_dial_hints_full(&ep_clean).await;
+        let (direct_addrs, hint_relay, candidate_relays) =
+            self.peer_dial_hints_full(&ep_clean).await;
         if let Some(ref exp_relay) = explicit_relay {
             return TunnelBridge::prewarm_connect(
                 &self.node,
@@ -1646,7 +1712,10 @@ impl P2pRuntime {
 
     /// Atomically install an already-activated detached `TunnelBridge` for an exclusive stream,
     /// returning any evicted bridges so the caller can close them asynchronously after cutover.
-    pub async fn replace_tunnel_for_stream(&self, bridge: Arc<TunnelBridge>) -> Vec<Arc<TunnelBridge>> {
+    pub async fn replace_tunnel_for_stream(
+        &self,
+        bridge: Arc<TunnelBridge>,
+    ) -> Vec<Arc<TunnelBridge>> {
         let _install_guard = self.install_lock.lock().await;
         let ep_id = bridge.host_endpoint_id.clone();
         let mut guard = self.tunnels.lock().await;

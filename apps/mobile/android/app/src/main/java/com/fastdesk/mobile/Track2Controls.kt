@@ -80,7 +80,10 @@ internal fun StreamNavigation(
     onReset: () -> Unit,
     onHelp: () -> Unit,
     onFullscreen: () -> Unit,
-    aiEnabled: Boolean = true
+    aiEnabled: Boolean = true,
+    micActive: Boolean = false,
+    gamepadCount: Int = 0,
+    onMicToggle: (() -> Unit)? = null
 ) {
     Row(
         Modifier.fillMaxWidth().height(StreamTopHeight).background(StreamBarColor).padding(horizontal = 4.dp),
@@ -94,10 +97,29 @@ internal fun StreamNavigation(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Box(Modifier.size(6.dp).background(Color(0xFF5EE2A0), CircleShape))
-            Text("$hostname · $link", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            val padSuffix = if (gamepadCount > 0) " · 手柄×$gamepadCount" else ""
+            Text("$hostname · $link$padSuffix", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontSize = 12.sp)
         }
         Spacer(Modifier.weight(1f))
+        if (onMicToggle != null) {
+            if (micActive) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFFD32F2F))
+                        .clickable(role = Role.Button, onClick = onMicToggle)
+                        .semantics { contentDescription = "关闭手机麦克风（正在回传）" }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(Modifier.size(6.dp).background(Color.White, CircleShape))
+                    Text("麦克风", color = Color.White, fontSize = 11.sp, maxLines = 1)
+                }
+            } else {
+                StreamTool(Icons.Outlined.MicNone, "开启手机麦克风", false, onMicToggle)
+            }
+        }
         TextButton(
             onClick = onAi,
             modifier = if (aiEnabled) Modifier else Modifier.semantics { contentDescription = "设置 AI 助手授权" },

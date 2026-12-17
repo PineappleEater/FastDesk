@@ -1830,6 +1830,10 @@ fun StreamScreen(
     }
 
     val (voiceCapture, beginVoiceCapture) = rememberStreamVoiceCapture(::sendPrompt) { toastMsg = it }
+    val coreInteractiveActive =
+        streamStatus?.connected == true && streamStatus?.isCoreEngine() == true && agentForeground
+    val (micStreamer, toggleMicStreamer) = rememberCoreMicStreamer(coreInteractiveActive) { toastMsg = it }
+    val gamepadForwarder = rememberCoreGamepadForwarder(coreInteractiveActive)
     val startHeldSpeech: () -> Unit = {
         if (!agentEnabled) toastMsg = "连接支持的电脑后可使用语音控机"
         else if (!touchToPause()) {
@@ -2654,7 +2658,10 @@ fun StreamScreen(
                 peer.hostname, liveLinkBadge, backLabel, zoom > 1.02f, fullscreen,
                 onBack = ::smartBack, onAi = { openAgent() }, onReset = ::resetViewportZoom,
                 onHelp = { showGestureHelp = true }, onFullscreen = { fullscreen = !fullscreen },
-                aiEnabled = agentEnabled
+                aiEnabled = agentEnabled,
+                micActive = micStreamer.active,
+                gamepadCount = gamepadForwarder.connectedCount,
+                onMicToggle = if (streamStatus?.isCoreEngine() == true) toggleMicStreamer else null
             )
 
             if (agent.visible) {

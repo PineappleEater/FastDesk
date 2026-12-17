@@ -2,7 +2,10 @@
 
 use axum::{
     body::Bytes,
-    extract::{ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State},
+    extract::{
+        ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request,
+        State,
+    },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -25,7 +28,9 @@ use fastdesk_p2p::rendezvous::announce_self_via;
 use fastdesk_p2p::tunnel::{
     spawn_host_acceptor_full, CoreConnDispatcher, HostTunnelConfig, NodeOptions, P2pNode,
 };
-use fastdesk_proto::{normalize_relay_url, DeviceAnnouncement, OsKind, RelayServerEntry, WorkspaceConfig};
+use fastdesk_proto::{
+    normalize_relay_url, DeviceAnnouncement, OsKind, RelayServerEntry, WorkspaceConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -305,7 +310,10 @@ async fn engine_request(
         };
         match cookie_res {
             Ok(cookie) => {
-                let mut req = st.http.request(method.clone(), &url).header("Cookie", &cookie);
+                let mut req = st
+                    .http
+                    .request(method.clone(), &url)
+                    .header("Cookie", &cookie);
                 if let Some(b) = body {
                     req = req.json(b);
                 }
@@ -384,7 +392,10 @@ mod embedded_engine {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("engine_pass".into(), Value::String(pass.to_string()));
                     obj.insert("engine_user".into(), Value::String("fastdesk".into()));
-                    obj.insert("engine_web_url".into(), Value::String(default_engine_web_url()));
+                    obj.insert(
+                        "engine_web_url".into(),
+                        Value::String(default_engine_web_url()),
+                    );
                     if let Ok(pretty) = serde_json::to_string_pretty(&val) {
                         let _ = fs::write(cfg_path, pretty);
                     }
@@ -563,8 +574,7 @@ log_path = {log}\n",
                         let _ = fastdesk_host_win::assign_kill_on_close(raw_handle);
                         println!(
                             "FastDesk Embedded Streaming Engine started (pid={}, port={})",
-                            pid,
-                            NATIVE_HOST_PORT
+                            pid, NATIVE_HOST_PORT
                         );
                         let _ = tokio::task::spawn_blocking(move || child.wait()).await;
                         if let Ok(mut g) = active_pid.lock() {
@@ -624,8 +634,7 @@ fn config_path() -> PathBuf {
     #[cfg(not(target_os = "windows"))]
     {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home)
-            .join("Library/Application Support/FastDesk/sidecar.json")
+        PathBuf::from(home).join("Library/Application Support/FastDesk/sidecar.json")
     }
 }
 
@@ -651,9 +660,7 @@ fn detect_local_media_backend() -> (bool, &'static str, u16) {
 }
 
 fn local_hostname() -> String {
-    if let Ok(v) = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-    {
+    if let Ok(v) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
         let t = v.trim();
         if !t.is_empty() {
             return t.to_string();
@@ -789,6 +796,41 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
     );
     #[cfg(not(target_os = "macos"))]
     let (screen_recording_granted, accessibility_granted) = (true, true);
+    #[cfg(target_os = "windows")]
+    let (
+        mic_active,
+        mic_virtual_cable,
+        mic_target_device,
+        mic_host_delay_us,
+        mic_packets_rx,
+        mic_frames_decoded,
+        gamepad_driver_ready,
+    ) = {
+        let mic = fastdesk_host_win::mic_host::win_mic_telemetry();
+        let gp = matches!(
+            fastdesk_host_win::gamepad::vigembus_status(),
+            Ok(fastdesk_host_win::gamepad::VigembusStatus::Running)
+        );
+        (
+            mic.active,
+            mic.virtual_cable_installed,
+            mic.target_device,
+            mic.estimated_host_delay_us,
+            mic.packets_rx,
+            mic.frames_decoded,
+            gp,
+        )
+    };
+    #[cfg(not(target_os = "windows"))]
+    let (
+        mic_active,
+        mic_virtual_cable,
+        mic_target_device,
+        mic_host_delay_us,
+        mic_packets_rx,
+        mic_frames_decoded,
+        gamepad_driver_ready,
+    ) = (false, false, String::new(), 0u32, 0u64, 0u64, false);
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
@@ -807,6 +849,13 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
         "supports_privacy_screen": st.engine_managed,
         "supports_workspace_kdf_v2": true,
         "supports_silent_update": self_update::supports_silent_update(),
+        "mic_active": mic_active,
+        "mic_virtual_cable": mic_virtual_cable,
+        "mic_target_device": mic_target_device,
+        "mic_host_delay_us": mic_host_delay_us,
+        "mic_packets_rx": mic_packets_rx,
+        "mic_frames_decoded": mic_frames_decoded,
+        "gamepad_driver_ready": gamepad_driver_ready,
     }))
 }
 
@@ -927,8 +976,8 @@ async fn host_stop(
     {
         let pid_opt = st.engine_child_pid.lock().ok().and_then(|mut g| g.take());
         if let Some(pid) = pid_opt {
-            let _ = tokio::task::spawn_blocking(move || embedded_engine::kill_engine_by_pid(pid))
-                .await;
+            let _ =
+                tokio::task::spawn_blocking(move || embedded_engine::kill_engine_by_pid(pid)).await;
         }
     }
     Ok(Json(json!({ "ok": true, "host_paused": true })))
@@ -1004,7 +1053,9 @@ fn validate_optional_http_url(
         {
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("无效的{label}（需为合法 http(s):// URL）: {item}") })),
+                Json(
+                    json!({ "error": format!("无效的{label}（需为合法 http(s):// URL）: {item}") }),
+                ),
             ));
         }
     }
@@ -1468,7 +1519,9 @@ async fn auto_pair(
             if val.get("status").and_then(|v| v.as_bool()) == Some(false) {
                 return Err((
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": format!("engine /api/pin returned status=false: {body}") })),
+                    Json(
+                        json!({ "error": format!("engine /api/pin returned status=false: {body}") }),
+                    ),
                 ));
             }
         }
@@ -1481,10 +1534,9 @@ async fn auto_pair(
     // If FastDesk's native host is running in-process inside fastdesk-desktop (macOS TCC single-identity),
     // forward PIN approval over loopback using the shared trust_token.
     {
-        let (ready, engine, active_port) =
-            tokio::task::spawn_blocking(detect_local_media_backend)
-                .await
-                .unwrap_or((false, "none", NATIVE_HOST_PORT));
+        let (ready, engine, active_port) = tokio::task::spawn_blocking(detect_local_media_backend)
+            .await
+            .unwrap_or((false, "none", NATIVE_HOST_PORT));
         if ready && engine == "fastdesk-host" {
             let url = format!("http://127.0.0.1:{active_port}/internal/approve-pin");
             let resp = st
@@ -1496,7 +1548,12 @@ async fn auto_pair(
                 ])
                 .send()
                 .await
-                .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+                .map_err(|e| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
             if resp.status().is_success() {
                 return Ok(Json(json!({
                     "ok": true,
@@ -1550,7 +1607,9 @@ async fn grant_full_perm(
     }
     if st.engine_managed {
         for _ in 0..10 {
-            if let Ok(resp) = engine_request(&st, reqwest::Method::GET, "/api/clients/list", None).await {
+            if let Ok(resp) =
+                engine_request(&st, reqwest::Method::GET, "/api/clients/list", None).await
+            {
                 if let Ok(val) = resp.json::<Value>().await {
                     if let Some(arr) = val.get("named_certs").and_then(|v| v.as_array()) {
                         if let Some(client) = arr.iter().rev().find(|c| {
@@ -1581,7 +1640,9 @@ async fn grant_full_perm(
                                 {
                                     if r.status().is_success() {
                                         let body = r.json::<Value>().await.unwrap_or_default();
-                                        if body.get("status").and_then(|v| v.as_bool()) != Some(false) {
+                                        if body.get("status").and_then(|v| v.as_bool())
+                                            != Some(false)
+                                        {
                                             return Ok(Json(json!({
                                                 "ok": true,
                                                 "uuid": uuid,
@@ -1600,7 +1661,9 @@ async fn grant_full_perm(
         }
         return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("client '{}' not found in embedded engine list", req.device_name) })),
+            Json(
+                json!({ "error": format!("client '{}' not found in embedded engine list", req.device_name) }),
+            ),
         ));
     }
     let (ready, engine, _) = tokio::task::spawn_blocking(detect_local_media_backend)
@@ -1757,9 +1820,13 @@ async fn set_privacy(
                     obj.remove("platform");
                     obj.remove("version");
                     obj.insert("dd_configuration_option".into(), Value::String(mode.into()));
-                    obj.insert("dd_config_revert_on_disconnect".into(), Value::String("enabled".into()));
+                    obj.insert(
+                        "dd_config_revert_on_disconnect".into(),
+                        Value::String("enabled".into()),
+                    );
                     if let Ok(post_resp) =
-                        engine_request(&st, reqwest::Method::POST, "/api/config", Some(&cfg_val)).await
+                        engine_request(&st, reqwest::Method::POST, "/api/config", Some(&cfg_val))
+                            .await
                     {
                         applied = post_resp.status().is_success();
                     }
@@ -1971,13 +2038,19 @@ mod win_native {
             let mut paths = vec![
                 DisplayConfigPathInfo {
                     source_info: DisplayConfigPathSourceInfo {
-                        adapter_id: Luid { low_part: 0, high_part: 0 },
+                        adapter_id: Luid {
+                            low_part: 0,
+                            high_part: 0
+                        },
                         id: 0,
                         mode_info_idx: 0,
                         status_flags: 0,
                     },
                     target_info: DisplayConfigPathTargetInfo {
-                        adapter_id: Luid { low_part: 0, high_part: 0 },
+                        adapter_id: Luid {
+                            low_part: 0,
+                            high_part: 0
+                        },
                         id: 0,
                         mode_info_idx: 0,
                         output_tech: 0,
@@ -2023,7 +2096,9 @@ mod win_native {
                         primary = Some((l, id));
                     }
                 }
-                if !out.iter().any(|(ol, oid)| ol.low_part == l.low_part && ol.high_part == l.high_part && *oid == id) {
+                if !out.iter().any(|(ol, oid)| {
+                    ol.low_part == l.low_part && ol.high_part == l.high_part && *oid == id
+                }) {
                     out.push((l, id));
                 }
             }
@@ -2095,8 +2170,8 @@ mod win_native {
             return Err(format!("DisplayConfigGetDeviceInfo err={rc}"));
         }
         let rec_idx = (-get_req.min_scale_rel) as i32;
-        let new_rel = (target_idx as i32 - rec_idx)
-            .clamp(get_req.min_scale_rel, get_req.max_scale_rel);
+        let new_rel =
+            (target_idx as i32 - rec_idx).clamp(get_req.min_scale_rel, get_req.max_scale_rel);
         let set_req = DisplayConfigSourceDpiScaleSet {
             header: DisplayConfigDeviceInfoHeader {
                 kind: -4,
@@ -2148,9 +2223,17 @@ mod win_native {
 
     #[link(name = "gdiplus")]
     extern "system" {
-        fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
+        fn GdiplusStartup(
+            token: *mut usize,
+            input: *const GdiplusStartupInput,
+            output: *mut c_void,
+        ) -> i32;
         fn GdiplusShutdown(token: usize);
-        fn GdipCreateBitmapFromHBITMAP(hbm: *mut c_void, hpal: *mut c_void, bitmap: *mut *mut c_void) -> i32;
+        fn GdipCreateBitmapFromHBITMAP(
+            hbm: *mut c_void,
+            hpal: *mut c_void,
+            bitmap: *mut *mut c_void,
+        ) -> i32;
         fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut c_void) -> i32;
         fn GdipCreateBitmapFromScan0(
             width: i32,
@@ -2193,7 +2276,11 @@ mod win_native {
             riid: *const Guid,
             ppv: *mut *mut c_void,
         ) -> i32;
-        fn CreateStreamOnHGlobal(h_global: *mut c_void, f_delete_on_release: i32, ppstm: *mut *mut c_void) -> i32;
+        fn CreateStreamOnHGlobal(
+            h_global: *mut c_void,
+            f_delete_on_release: i32,
+            ppstm: *mut *mut c_void,
+        ) -> i32;
         fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut *mut c_void) -> i32;
         fn CoTaskMemFree(pv: *const c_void);
     }
@@ -2251,9 +2338,13 @@ mod win_native {
         unsafe {
             let hmod = GetModuleHandleA(b"user32.dll\0".as_ptr() as *const i8);
             if !hmod.is_null() {
-                let proc = GetProcAddress(hmod, b"SetProcessDpiAwarenessContext\0".as_ptr() as *const i8);
+                let proc = GetProcAddress(
+                    hmod,
+                    b"SetProcessDpiAwarenessContext\0".as_ptr() as *const i8,
+                );
                 if !proc.is_null() {
-                    let set_ctx: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(proc);
+                    let set_ctx: unsafe extern "system" fn(isize) -> i32 =
+                        std::mem::transmute(proc);
                     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
                     if set_ctx(-4) != 0 {
                         return;
@@ -2266,7 +2357,12 @@ mod win_native {
 
     #[link(name = "shell32")]
     extern "system" {
-        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, ppsz_path: *mut *const u16) -> i32;
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            flags: u32,
+            token: *mut c_void,
+            ppsz_path: *mut *const u16,
+        ) -> i32;
     }
 
     unsafe fn com_release(obj: *mut c_void) {
@@ -2274,7 +2370,8 @@ mod win_native {
             return;
         }
         let vtbl = *(obj as *const *const *const c_void);
-        let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*vtbl.add(2));
         release(obj);
     }
 
@@ -2287,7 +2384,9 @@ mod win_native {
         };
         unsafe {
             let mut ptr: *const u16 = std::ptr::null();
-            if SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, null_mut(), &mut ptr) == 0 && !ptr.is_null() {
+            if SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, null_mut(), &mut ptr) == 0
+                && !ptr.is_null()
+            {
                 let mut len = 0usize;
                 while *ptr.add(len) != 0 {
                     len += 1;
@@ -2461,7 +2560,12 @@ mod win_native {
             data3: 0x4546,
             data4: [0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A],
         };
-        const GUID_NULL: Guid = Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+        const GUID_NULL: Guid = Guid {
+            data1: 0,
+            data2: 0,
+            data3: 0,
+            data4: [0; 8],
+        };
 
         unsafe {
             let co_hr = CoInitializeEx(null_mut(), 0);
@@ -2474,29 +2578,50 @@ mod win_native {
                 &mut enum_ptr,
             );
             if hr < 0 || enum_ptr.is_null() {
-                if co_hr >= 0 { CoUninitialize(); }
+                if co_hr >= 0 {
+                    CoUninitialize();
+                }
                 return Err(format!("CoCreateInstance MMDeviceEnumerator hr=0x{hr:08x}"));
             }
 
             let vtbl_enum = *(enum_ptr as *const *const *const c_void);
-            let get_default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
-                std::mem::transmute(*vtbl_enum.add(4));
+            let get_default: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                u32,
+                *mut *mut c_void,
+            ) -> i32 = std::mem::transmute(*vtbl_enum.add(4));
             let mut dev_ptr: *mut c_void = null_mut();
             let hr2 = get_default(enum_ptr, 0, 1, &mut dev_ptr);
             com_release(enum_ptr);
             if hr2 < 0 || dev_ptr.is_null() {
-                if co_hr >= 0 { CoUninitialize(); }
+                if co_hr >= 0 {
+                    CoUninitialize();
+                }
                 return Err(format!("GetDefaultAudioEndpoint hr=0x{hr2:08x}"));
             }
 
             let vtbl_dev = *(dev_ptr as *const *const *const c_void);
-            let activate: unsafe extern "system" fn(*mut c_void, *const Guid, u32, *const c_void, *mut *mut c_void) -> i32 =
-                std::mem::transmute(*vtbl_dev.add(3));
+            let activate: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                u32,
+                *const c_void,
+                *mut *mut c_void,
+            ) -> i32 = std::mem::transmute(*vtbl_dev.add(3));
             let mut vol_ptr: *mut c_void = null_mut();
-            let hr3 = activate(dev_ptr, &IID_IAUDIO_ENDPOINT_VOLUME, 23, std::ptr::null(), &mut vol_ptr);
+            let hr3 = activate(
+                dev_ptr,
+                &IID_IAUDIO_ENDPOINT_VOLUME,
+                23,
+                std::ptr::null(),
+                &mut vol_ptr,
+            );
             com_release(dev_ptr);
             if hr3 < 0 || vol_ptr.is_null() {
-                if co_hr >= 0 { CoUninitialize(); }
+                if co_hr >= 0 {
+                    CoUninitialize();
+                }
                 return Err(format!("IMMDevice::Activate hr=0x{hr3:08x}"));
             }
 
@@ -2505,7 +2630,9 @@ mod win_native {
                 std::mem::transmute(*vtbl_vol.add(14));
             let hr4 = set_mute_fn(vol_ptr, if mute { 1 } else { 0 }, &GUID_NULL);
             com_release(vol_ptr);
-            if co_hr >= 0 { CoUninitialize(); }
+            if co_hr >= 0 {
+                CoUninitialize();
+            }
             if hr4 < 0 {
                 return Err(format!("IAudioEndpointVolume::SetMute hr=0x{hr4:08x}"));
             }
@@ -2590,7 +2717,8 @@ mod win_native {
                     if !hdc_mem.is_null() && !hbm.is_null() {
                         let old = SelectObject(hdc_mem, hbm);
                         SetStretchBltMode(hdc_mem, 4); // HALFTONE
-                        let blt_ok = StretchBlt(hdc_mem, 0, 0, tw, th, hdc_screen, 0, 0, sw, sh, 0x00CC0020);
+                        let blt_ok =
+                            StretchBlt(hdc_mem, 0, 0, tw, th, hdc_screen, 0, 0, sw, sh, 0x00CC0020);
                         SelectObject(hdc_mem, old);
                         if blt_ok != 0 {
                             let mut bmi = BitmapInfoHeader {
@@ -2607,20 +2735,32 @@ mod win_native {
                                 bi_clr_important: 0,
                             };
                             let mut px = vec![0u8; (tw * th * 4) as usize];
-                            let got = GetDIBits(hdc_mem, hbm, 0, th as u32, px.as_mut_ptr() as *mut c_void, &mut bmi, 0);
+                            let got = GetDIBits(
+                                hdc_mem,
+                                hbm,
+                                0,
+                                th as u32,
+                                px.as_mut_ptr() as *mut c_void,
+                                &mut bmi,
+                                0,
+                            );
                             if got > 0 {
                                 let step = (px.len() / 64).max(4);
                                 let mut sum = 0.0f64;
                                 let mut cnt = 0usize;
                                 let mut i = 0usize;
                                 while i + 3 < px.len() {
-                                    sum += (px[i] as f64 + px[i + 1] as f64 + px[i + 2] as f64) / 3.0;
+                                    sum +=
+                                        (px[i] as f64 + px[i + 1] as f64 + px[i + 2] as f64) / 3.0;
                                     cnt += 1;
                                     i += step;
                                 }
                                 if cnt > 0 && (sum / cnt as f64) > 4.0 {
                                     let mut gp_bmp: *mut c_void = null_mut();
-                                    if GdipCreateBitmapFromHBITMAP(hbm, null_mut(), &mut gp_bmp) == 0 && !gp_bmp.is_null() {
+                                    if GdipCreateBitmapFromHBITMAP(hbm, null_mut(), &mut gp_bmp)
+                                        == 0
+                                        && !gp_bmp.is_null()
+                                    {
                                         if let Ok(jpeg) = gdip_save_jpeg(gp_bmp) {
                                             out_pair = Some(("live".into(), jpeg));
                                         }
@@ -2630,8 +2770,12 @@ mod win_native {
                             }
                         }
                     }
-                    if !hbm.is_null() { DeleteObject(hbm); }
-                    if !hdc_mem.is_null() { DeleteDC(hdc_mem); }
+                    if !hbm.is_null() {
+                        DeleteObject(hbm);
+                    }
+                    if !hdc_mem.is_null() {
+                        DeleteDC(hdc_mem);
+                    }
                 }
                 ReleaseDC(null_mut(), hdc_screen);
             }
@@ -2639,20 +2783,26 @@ mod win_native {
             // 2. Fallback to Windows TranscodedWallpaper / default Windows wallpaper
             if out_pair.is_none() {
                 let mut candidates: Vec<PathBuf> = Vec::new();
-                if let Some(u) = fastdesk_host_win::active_console_username().filter(|s| !s.is_empty()) {
+                if let Some(u) =
+                    fastdesk_host_win::active_console_username().filter(|s| !s.is_empty())
+                {
                     let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
                     let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
                     candidates.push(
-                        PathBuf::from(root)
-                            .join("Users")
-                            .join(&u)
-                            .join("AppData\\Roaming\\Microsoft\\Windows\\Themes\\TranscodedWallpaper"),
+                        PathBuf::from(root).join("Users").join(&u).join(
+                            "AppData\\Roaming\\Microsoft\\Windows\\Themes\\TranscodedWallpaper",
+                        ),
                     );
                 }
                 if let Ok(appdata) = std::env::var("APPDATA") {
-                    candidates.push(PathBuf::from(appdata).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"));
+                    candidates.push(
+                        PathBuf::from(appdata)
+                            .join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"),
+                    );
                 }
-                candidates.push(PathBuf::from("C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg"));
+                candidates.push(PathBuf::from(
+                    "C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg",
+                ));
                 for path in candidates {
                     if !path.is_file() {
                         continue;
@@ -2660,18 +2810,32 @@ mod win_native {
                     let mut wpath: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
                     wpath.push(0);
                     let mut src_img: *mut c_void = null_mut();
-                    if GdipCreateBitmapFromFile(wpath.as_ptr(), &mut src_img) == 0 && !src_img.is_null() {
+                    if GdipCreateBitmapFromFile(wpath.as_ptr(), &mut src_img) == 0
+                        && !src_img.is_null()
+                    {
                         let mut orig_w = 0u32;
                         let mut orig_h = 0u32;
                         GdipGetImageWidth(src_img, &mut orig_w);
                         GdipGetImageHeight(src_img, &mut orig_h);
                         if orig_w > 0 && orig_h > 0 {
                             let tw = clamped_w.min(orig_w as i32);
-                            let th = ((orig_h as f64 * (tw as f64 / orig_w as f64)).round() as i32).max(1);
+                            let th = ((orig_h as f64 * (tw as f64 / orig_w as f64)).round() as i32)
+                                .max(1);
                             let mut dst_bmp: *mut c_void = null_mut();
-                            if GdipCreateBitmapFromScan0(tw, th, 0, 0x26200A, std::ptr::null(), &mut dst_bmp) == 0 && !dst_bmp.is_null() {
+                            if GdipCreateBitmapFromScan0(
+                                tw,
+                                th,
+                                0,
+                                0x26200A,
+                                std::ptr::null(),
+                                &mut dst_bmp,
+                            ) == 0
+                                && !dst_bmp.is_null()
+                            {
                                 let mut gfx: *mut c_void = null_mut();
-                                if GdipGetImageGraphicsContext(dst_bmp, &mut gfx) == 0 && !gfx.is_null() {
+                                if GdipGetImageGraphicsContext(dst_bmp, &mut gfx) == 0
+                                    && !gfx.is_null()
+                                {
                                     GdipSetInterpolationMode(gfx, 7);
                                     GdipDrawImageRectI(gfx, src_img, 0, 0, tw, th);
                                     GdipDeleteGraphics(gfx);
@@ -2713,7 +2877,11 @@ mod mac_native {
         fn CGDisplayModeRelease(mode: *mut c_void);
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
-        fn CGEventCreateKeyboardEvent(source: *mut c_void, virtual_key: u16, key_down: bool) -> *mut c_void;
+        fn CGEventCreateKeyboardEvent(
+            source: *mut c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut c_void;
         fn CGEventKeyboardSetUnicodeString(
             event: *mut c_void,
             string_length: usize,
@@ -2807,7 +2975,11 @@ mod mac_native {
                         }
                         pending.clear();
                     }
-                    let kc = if unit == 0x000A { K_VK_RETURN } else { K_VK_TAB };
+                    let kc = if unit == 0x000A {
+                        K_VK_RETURN
+                    } else {
+                        K_VK_TAB
+                    };
                     if let Err(e) = post_keycode(kc) {
                         result = Err(e);
                         break;
@@ -2917,7 +3089,10 @@ mod mac_native {
             for ent in rd.flatten() {
                 let p = ent.path();
                 if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                    if matches!(ext.to_ascii_lowercase().as_str(), "heic" | "jpg" | "jpeg" | "png") {
+                    if matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "heic" | "jpg" | "jpeg" | "png"
+                    ) {
                         return Some(p);
                     }
                 }
@@ -2992,7 +3167,11 @@ mod mac_native {
                 Ok(())
             }
             "mute_host" => {
-                let flag = if enabled.unwrap_or(true) { "true" } else { "false" };
+                let flag = if enabled.unwrap_or(true) {
+                    "true"
+                } else {
+                    "false"
+                };
                 let script = format!("set volume output muted {flag}");
                 let st = Command::new("/usr/bin/osascript")
                     .args(["-e", &script])
@@ -3027,7 +3206,10 @@ mod mac_native {
                     .status()
                     .map_err(|e| format!("shutdown -r now failed: {e}"))?;
                 if !st.success() {
-                    return Err("macOS reboot failed (requires interactive session or root privilege)".into());
+                    return Err(
+                        "macOS reboot failed (requires interactive session or root privilege)"
+                            .into(),
+                    );
                 }
                 Ok(())
             }
@@ -3115,10 +3297,16 @@ async fn get_display_scale(
     check_auth(&headers, &st.cfg.trust_token)?;
     #[cfg(target_os = "windows")]
     {
-        let (percent, recommended, available) = tokio::task::spawn_blocking(win_native::get_primary_dpi_scale)
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
-            .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
+        let (percent, recommended, available) =
+            tokio::task::spawn_blocking(win_native::get_primary_dpi_scale)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?
+                .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
         Ok(Json(json!({
             "ok": true,
             "percent": percent,
@@ -3131,7 +3319,12 @@ async fn get_display_scale(
         let (percent, recommended, available) =
             tokio::task::spawn_blocking(mac_native::get_primary_display_scale)
                 .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
         Ok(Json(json!({
             "ok": true,
             "percent": percent,
@@ -3159,10 +3352,16 @@ async fn set_display_scale(
     #[cfg(target_os = "windows")]
     {
         let p = req.percent;
-        let (percent, recommended, available) = tokio::task::spawn_blocking(move || win_native::set_primary_dpi_scale(p))
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
-            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+        let (percent, recommended, available) =
+            tokio::task::spawn_blocking(move || win_native::set_primary_dpi_scale(p))
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
         Ok(Json(json!({
             "ok": true,
             "percent": percent,
@@ -3173,7 +3372,10 @@ async fn set_display_scale(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = req.percent;
-        Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "Dynamic DPI scaling supported on Windows host" }))))
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Dynamic DPI scaling supported on Windows host" })),
+        ))
     }
 }
 
@@ -3265,16 +3467,15 @@ async fn system_unlock(
                 Json(json!({ "error": "unlock password is empty" })),
             ));
         }
-        let res = tokio::task::spawn_blocking(move || {
-            fastdesk_host_win::unlock_windows_desktop(&pw)
-        })
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        let res =
+            tokio::task::spawn_blocking(move || fastdesk_host_win::unlock_windows_desktop(&pw))
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
         match res {
             Ok(msg) => Ok(Json(json!({ "ok": true, "message": msg }))),
             Err(msg) => Err((
@@ -3288,7 +3489,9 @@ async fn system_unlock(
         let _ = req.password;
         Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "Windows lock-screen unlock is only supported on Windows hosts" })),
+            Json(
+                json!({ "ok": false, "error": "Windows lock-screen unlock is only supported on Windows hosts" }),
+            ),
         ))
     }
 }
@@ -3327,17 +3530,33 @@ fn resolve_dir_shortcut(raw: Option<&str>) -> PathBuf {
             }
             let od = home.join("OneDrive").join("Desktop");
             let d = home.join("Desktop");
-            if od.is_dir() { od } else if d.is_dir() { d } else { home }
+            if od.is_dir() {
+                od
+            } else if d.is_dir() {
+                d
+            } else {
+                home
+            }
         }
         Some("::home") => home,
         Some("::downloads") => {
             let d = home.join("Downloads");
-            if d.is_dir() { d } else { home }
+            if d.is_dir() {
+                d
+            } else {
+                home
+            }
         }
         Some("::documents") => {
             let od = home.join("OneDrive").join("Documents");
             let d = home.join("Documents");
-            if od.is_dir() { od } else if d.is_dir() { d } else { home }
+            if od.is_dir() {
+                od
+            } else if d.is_dir() {
+                d
+            } else {
+                home
+            }
         }
         Some(other) => PathBuf::from(other),
     }
@@ -3358,7 +3577,10 @@ struct FileEntryItem {
 }
 
 fn is_sensitive_path(canon: &Path) -> bool {
-    let lower = canon.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let lower = canon
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     let blocked_segments = [
         "/.ssh",
         "/.gnupg",
@@ -3435,8 +3657,7 @@ fn path_is_within_root(path: &Path, root: &Path) -> bool {
 
 fn allowed_confined_roots() -> Result<Vec<PathBuf>, String> {
     let home = strip_win_verbatim(
-        &fs::canonicalize(default_home_dir())
-            .map_err(|e| format!("resolve home root: {e}"))?,
+        &fs::canonicalize(default_home_dir()).map_err(|e| format!("resolve home root: {e}"))?,
     );
     #[allow(unused_mut)]
     let mut roots = vec![home];
@@ -3505,8 +3726,14 @@ async fn list_files(
                 continue;
             }
             let meta = fs::metadata(&p).ok();
-            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or_else(|| p.is_dir());
-            let size = meta.as_ref().map(|m| if is_dir { 0 } else { m.len() }).unwrap_or(0);
+            let is_dir = meta
+                .as_ref()
+                .map(|m| m.is_dir())
+                .unwrap_or_else(|| p.is_dir());
+            let size = meta
+                .as_ref()
+                .map(|m| if is_dir { 0 } else { m.len() })
+                .unwrap_or(0);
             let modified_ts = meta
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -3679,7 +3906,11 @@ async fn download_file(
             .chars()
             .filter(|c| !matches!(c, '"' | '\r' | '\n' | ';' | '\\' | '/'))
             .collect();
-        let safe_name = if name.is_empty() { "file.bin".into() } else { name };
+        let safe_name = if name.is_empty() {
+            "file.bin".into()
+        } else {
+            name
+        };
         let bytes = fs::read(&p).map_err(|e| format!("read failed: {e}"))?;
         Ok((safe_name, bytes))
     })
@@ -3845,19 +4076,20 @@ async fn create_terminal_session(
     check_auth_with_query(&headers, q.token.as_deref(), &st.cfg.trust_token)?;
     let req = body.map(|b| b.0).unwrap_or_default();
     let st_bg = Arc::clone(&st);
-    let info = tokio::task::spawn_blocking(move || -> Result<terminal::TerminalSessionInfo, String> {
-        let home = default_home_dir();
-        let sess = st_bg.terminals.create_session(req, &home)?;
-        Ok(sess.info())
-    })
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?
-    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let info =
+        tokio::task::spawn_blocking(move || -> Result<terminal::TerminalSessionInfo, String> {
+            let home = default_home_dir();
+            let sess = st_bg.terminals.create_session(req, &home)?;
+            Ok(sess.info())
+        })
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
 
     Ok(Json(json!({
         "ok": true,
@@ -4054,20 +4286,32 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
         .route("/v1/privacy", post(set_privacy))
         .route("/v1/preview", get(get_preview))
-        .route("/v1/display-scale", get(get_display_scale).post(set_display_scale))
+        .route(
+            "/v1/display-scale",
+            get(get_display_scale).post(set_display_scale),
+        )
         .merge(desktop_controls::routes())
-        .route("/v1/agent/mcp", post(agent::bridge).layer(DefaultBodyLimit::max(32768)))
+        .route(
+            "/v1/agent/mcp",
+            post(agent::bridge).layer(DefaultBodyLimit::max(32768)),
+        )
         .route("/v1/system-action", post(system_action))
         .route("/v1/system/unlock", post(system_unlock))
         .route("/v1/system/self-update", post(post_system_self_update))
-        .route("/v1/system/self-update/status", get(get_system_self_update_status))
+        .route(
+            "/v1/system/self-update/status",
+            get(get_system_self_update_status),
+        )
         .route("/v1/input/text", post(input_text))
         .route("/v1/wol", post(send_wol))
         .route(
             "/v1/terminal/sessions",
             get(list_terminal_sessions).post(create_terminal_session),
         )
-        .route("/v1/terminal/sessions/{id}", delete(delete_terminal_session))
+        .route(
+            "/v1/terminal/sessions/{id}",
+            delete(delete_terminal_session),
+        )
         .route("/v1/terminal/sessions/{id}/ws", get(terminal_ws))
         .route("/v1/terminal/sessions/{id}/input", post(terminal_input))
         .route("/v1/terminal/sessions/{id}/resize", post(terminal_resize))
@@ -4103,7 +4347,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("build tokio runtime");
-    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--mcp") {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
         rt.block_on(agent::stdio());
         return;
     }
@@ -4139,14 +4383,18 @@ async fn async_main() {
 
     let path = config_path();
     let raw = fs::read_to_string(&path).unwrap_or_else(|e| {
-        eprintln!("Failed to read FastDesk sidecar config at {}: {e}", path.display());
+        eprintln!(
+            "Failed to read FastDesk sidecar config at {}: {e}",
+            path.display()
+        );
         std::process::exit(1);
     });
     #[allow(unused_mut)]
-    let mut cfg: SidecarConfig = serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
-        eprintln!("Invalid sidecar.json: {e}");
-        std::process::exit(1);
-    });
+    let mut cfg: SidecarConfig = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .unwrap_or_else(|e| {
+            eprintln!("Invalid sidecar.json: {e}");
+            std::process::exit(1);
+        });
     if cfg.trust_token.trim().len() < 16 {
         eprintln!("Refusing to start FastDesk Sidecar: trust_token must be at least 16 characters");
         std::process::exit(1);
@@ -4283,7 +4531,9 @@ async fn async_main() {
                 Err(e) => {
                     eprintln!("Embedded streaming engine failed to prepare ({e}); falling back to built-in host-win");
                     let host_port = fastdesk_host_win::DEFAULT_WIN_HOST_PORT;
-                    let h = fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port).ok().map(Arc::new);
+                    let h = fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port)
+                        .ok()
+                        .map(Arc::new);
                     (h, false)
                 }
             }
@@ -4309,7 +4559,9 @@ async fn async_main() {
                         (Some(Arc::new(h)), false)
                     }
                     Err(e) => {
-                        eprintln!("FastDesk Native Windows Host failed to start on :{host_port}: {e}");
+                        eprintln!(
+                            "FastDesk Native Windows Host failed to start on :{host_port}: {e}"
+                        );
                         (None, false)
                     }
                 }
@@ -4404,7 +4656,7 @@ async fn run_sidecar_zk_p2p(
         #[cfg(not(target_os = "windows"))]
         let sidecar_key_path: Option<PathBuf> = None;
 
-        let node = match P2pNode::bind_multi(
+        let node = match P2pNode::bind_multi_with_port(
             NodeOptions {
                 relay_url: relay_opt.clone(),
                 invite_code: if cfg.invite_code.trim().is_empty() {
@@ -4417,6 +4669,7 @@ async fn run_sidecar_zk_p2p(
                 key_path: sidecar_key_path,
                 ephemeral_key: false,
             },
+            Some(sidecar_port),
             relay_candidates,
             cfg.relay_selection_mode.clone(),
             relay_invites,
@@ -4478,7 +4731,14 @@ async fn run_sidecar_zk_p2p(
                         agent::open_user(&dir, &namespace, peer, live)
                     });
                 } else {
-                    srv.set_agent_factory(agent::open);
+                    let namespace = keys.namespace_id.clone();
+                    srv.set_scoped_agent_factory(move |peer, live| {
+                        if std::env::var_os("FASTDESK_AGENT_PEER").is_some() {
+                            return agent::open(peer, live);
+                        }
+                        let dir = fastdesk_p2p::windows_active_user_assistant_dir()?;
+                        agent::open_user(&dir, &namespace, peer, live)
+                    });
                 }
                 srv.set_enabled(!host_paused.load(Ordering::Relaxed));
                 srv
@@ -4506,7 +4766,8 @@ async fn run_sidecar_zk_p2p(
                 let disp = core_server.as_ref().map(|srv| {
                     let s = Arc::clone(srv);
                     Arc::new(
-                        move |conn: fastdesk_p2p::iroh::endpoint::Connection, local_ep: [u8; 32]| {
+                        move |conn: fastdesk_p2p::iroh::endpoint::Connection,
+                              local_ep: [u8; 32]| {
                             let s2 = Arc::clone(&s);
                             tokio::spawn(async move {
                                 s2.handle_connection(conn, local_ep).await;
@@ -4553,8 +4814,10 @@ async fn run_sidecar_zk_p2p(
             Arc::clone(&core_dispatcher),
             Arc::clone(&punch_ctx),
         );
-        let mut standby_acceptors: Vec<(fastdesk_p2p::iroh::Endpoint, tokio::task::JoinHandle<()>)> =
-            Vec::new();
+        let mut standby_acceptors: Vec<(
+            fastdesk_p2p::iroh::Endpoint,
+            tokio::task::JoinHandle<()>,
+        )> = Vec::new();
         if !cfg.direct_only {
             let primary_norm = node
                 .relay_url
@@ -4616,42 +4879,40 @@ async fn run_sidecar_zk_p2p(
                 }
             }
         }
-        let make_ann = |ready: bool,
-                        engine: &str,
-                        mport: u16,
-                        addrs: Vec<String>,
-                        mac_addrs: Vec<String>| DeviceAnnouncement {
-            device_id: ep_id.clone(),
-            hostname: host_name.clone(),
-            os: if cfg!(target_os = "windows") {
-                OsKind::Windows
-            } else if cfg!(target_os = "macos") {
-                OsKind::MacOS
-            } else {
-                OsKind::Linux
-            },
-            endpoint_id: ep_id.clone(),
-            direct_addrs: addrs,
-            relay_url: relay_opt.clone(),
-            relay_urls: ann_relay_urls.clone(),
-            media_port: mport,
-            sidecar_port,
-            codec_summary: if ready {
-                format!("HEVC 10-bit 4:4:4 · {engine}")
-            } else {
-                "未检测到媒体服务（仅文件/剪贴板）".into()
-            },
-            media_ready: Some(ready),
-            media_engine: engine.to_string(),
-            ssh_user: local_username(),
-            mac_addrs,
-            updated_at: 0,
-        };
+        let make_ann =
+            |ready: bool, engine: &str, mport: u16, addrs: Vec<String>, mac_addrs: Vec<String>| {
+                DeviceAnnouncement {
+                    device_id: ep_id.clone(),
+                    hostname: host_name.clone(),
+                    os: if cfg!(target_os = "windows") {
+                        OsKind::Windows
+                    } else if cfg!(target_os = "macos") {
+                        OsKind::MacOS
+                    } else {
+                        OsKind::Linux
+                    },
+                    endpoint_id: ep_id.clone(),
+                    direct_addrs: addrs,
+                    relay_url: relay_opt.clone(),
+                    relay_urls: ann_relay_urls.clone(),
+                    media_port: mport,
+                    sidecar_port,
+                    codec_summary: if ready {
+                        format!("HEVC 10-bit 4:4:4 · {engine}")
+                    } else {
+                        "未检测到媒体服务（仅文件/剪贴板）".into()
+                    },
+                    media_ready: Some(ready),
+                    media_engine: engine.to_string(),
+                    ssh_user: local_username(),
+                    mac_addrs,
+                    updated_at: 0,
+                }
+            };
 
-        let initial_macs =
-            tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
-                .await
-                .unwrap_or_default();
+        let initial_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+            .await
+            .unwrap_or_default();
         let ann = make_ann(
             media_ready,
             media_engine,
@@ -5145,7 +5406,9 @@ mod tests {
         let mut captured = String::new();
         while Instant::now() < deadline {
             let page: Value = client
-                .get(format!("{base}/v1/terminal/sessions/{sid}/output?offset={cursor}&token={token}"))
+                .get(format!(
+                    "{base}/v1/terminal/sessions/{sid}/output?offset={cursor}&token={token}"
+                ))
                 .send()
                 .await
                 .unwrap()
@@ -5154,7 +5417,9 @@ mod tests {
                 .unwrap();
             assert_eq!(page["ok"], true);
             let b64 = page["data_b64"].as_str().unwrap();
-            let raw = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap();
             captured.push_str(&String::from_utf8_lossy(&raw));
             cursor = page["next_offset"].as_u64().unwrap();
             if captured.contains("FASTDESK_HTTP_PTY_OK") {
@@ -5299,12 +5564,18 @@ mod tests {
             // Send ping, resize, and input JSON commands over WS
             send_ws_text(&mut tcp, r#"{"type":"ping"}"#).await;
             send_ws_text(&mut tcp, r#"{"type":"resize","cols":132,"rows":36}"#).await;
-            send_ws_text(&mut tcp, r#"{"type":"input","data":"echo FASTDESK_WS_LIVE_OK\n"}"#).await;
+            send_ws_text(
+                &mut tcp,
+                r#"{"type":"input","data":"echo FASTDESK_WS_LIVE_OK\n"}"#,
+            )
+            .await;
 
             let mut got_pong = false;
             let mut ws_live = String::new();
             let ws_deadline = Instant::now() + Duration::from_secs(6);
-            while Instant::now() < ws_deadline && (!got_pong || !ws_live.contains("FASTDESK_WS_LIVE_OK")) {
+            while Instant::now() < ws_deadline
+                && (!got_pong || !ws_live.contains("FASTDESK_WS_LIVE_OK"))
+            {
                 let (op, payload) = read_ws_frame(&mut tcp, &mut ws_buf).await;
                 if op == 1 {
                     if let Ok(v) = serde_json::from_slice::<Value>(&payload) {
@@ -5327,7 +5598,9 @@ mod tests {
         // Give server a moment to observe WS disconnect, then verify session is still alive and resized!
         tokio::time::sleep(Duration::from_millis(80)).await;
         let after_ws: Value = client
-            .get(format!("{base}/v1/terminal/sessions/{sid}/output?offset={cursor}"))
+            .get(format!(
+                "{base}/v1/terminal/sessions/{sid}/output?offset={cursor}"
+            ))
             .header("X-FastDesk-Token", token)
             .send()
             .await
@@ -5434,7 +5707,9 @@ mod tests {
         assert!(is_sensitive_path(Path::new(
             r"C:\Users\Alice\AppData\Roaming\FastDesk\workspace.json"
         )));
-        assert!(!is_sensitive_path(Path::new("/Users/test/Desktop/report.pdf")));
+        assert!(!is_sensitive_path(Path::new(
+            "/Users/test/Desktop/report.pdf"
+        )));
         assert!(validate_confined_dir(&default_home_dir()).is_ok());
         #[cfg(unix)]
         {
@@ -5578,7 +5853,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(sync_p2p_fields_from_workspace_json(&mut cfg, &sc_path, &ws_path));
+        assert!(sync_p2p_fields_from_workspace_json(
+            &mut cfg, &sc_path, &ws_path
+        ));
         assert_eq!(cfg.relay_url, "");
         assert_eq!(cfg.rendezvous_url, "");
         let p2p_hk = SidecarP2pConfig::from_sidecar_config(&cfg);
@@ -5848,13 +6125,23 @@ mod tests {
             relay_selection_mode: default_auto_mode(),
             selected_relay_url: String::new(),
         };
-        assert!(sync_p2p_fields_from_workspace_json(&mut cfg, &sc_path, &ws_path));
+        assert!(sync_p2p_fields_from_workspace_json(
+            &mut cfg, &sc_path, &ws_path
+        ));
         assert_eq!(cfg.relay_selection_mode, "manual");
         assert_eq!(cfg.selected_relay_url, "https://sh.example.com");
         let p2p = SidecarP2pConfig::from_sidecar_config(&cfg);
-        assert_eq!(p2p.effective_relay_url().as_deref(), Some("https://sh.example.com"));
+        assert_eq!(
+            p2p.effective_relay_url().as_deref(),
+            Some("https://sh.example.com")
+        );
         assert_eq!(p2p.enabled_relay_servers().len(), 1);
-        assert_eq!(p2p.relay_invites_map().get("https://sh.example.com").map(String::as_str), Some("INV-SH"));
+        assert_eq!(
+            p2p.relay_invites_map()
+                .get("https://sh.example.com")
+                .map(String::as_str),
+            Some("INV-SH")
+        );
 
         let state = test_shared_state_with_path(token, sc_path.clone());
         let mut rx = state.p2p_cfg_tx.subscribe();
@@ -5863,7 +6150,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();

@@ -1,8 +1,11 @@
 #![cfg(target_os = "android")]
 
 use crate::core_client::{
-    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display_enabled,
-    core_set_privacy, core_unlock_desktop, start_core_stream, CoreStreamStartRequest,
+    connect_core, core_force_idr, core_gamepad_arrive, core_gamepad_disconnect,
+    core_gamepad_poll_rumble, core_gamepad_refresh, core_gamepad_send_state, core_get_displays,
+    core_mic_has_native_opus, core_mic_push_pcm, core_mic_send_opus, core_mic_set_enabled,
+    core_set_bitrate, core_set_display_enabled, core_set_privacy, core_unlock_desktop,
+    start_core_stream, CoreStreamStartRequest,
 };
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
@@ -14,8 +17,8 @@ use crate::sidecar::{
     build_text_clipboard_payload, download_remote_file, fetch_health, fetch_preview, get_clipboard,
     get_display_scale, list_remote_files, push_clipboard, send_system_action, set_display_scale,
     set_privacy_screen, sidecar_input_text, sidecar_unlock_desktop, sidecar_wol,
-    terminal_create_session, terminal_delete_session, terminal_list_sessions,
-    terminal_poll_output, terminal_resize, terminal_send_input, upload_remote_file,
+    terminal_create_session, terminal_delete_session, terminal_list_sessions, terminal_poll_output,
+    terminal_resize, terminal_send_input, upload_remote_file,
 };
 use crate::stream_engine::{
     core_audio_generation, poll_core_audio_packet, poll_next_frame_for_session, request_idr_frame,
@@ -27,7 +30,7 @@ use crate::touch::{
 };
 use crate::wol::send_magic_packet;
 use crate::{shared_runtime, tunnel_registry};
-use jni::objects::{JByteArray, JClass, JObject, JString};
+use jni::objects::{JByteArray, JClass, JObject, JShortArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use serde_json::{json, Value};
@@ -216,7 +219,11 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounceWit
         Ok(v) => v,
         Err(e) => return json_err(&mut env, e),
     };
-    let ttl = if ttl_secs <= 0 { None } else { Some(ttl_secs as u64) };
+    let ttl = if ttl_secs <= 0 {
+        None
+    } else {
+        Some(ttl_secs as u64)
+    };
     let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
     match shared_runtime().block_on(announce_self(eff_rv, &invite, &keys, &ann, ttl)) {
         Ok(()) => json_ok(&mut env, json!({ "ok": true })),
@@ -262,7 +269,11 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeersWithKd
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
-    let self_opt = if self_id.is_empty() { None } else { Some(self_id.as_str()) };
+    let self_opt = if self_id.is_empty() {
+        None
+    } else {
+        Some(self_id.as_str())
+    };
     let eff_rv = crate::resolve_default_rendezvous_url(&rv_url);
     match shared_runtime().block_on(fetch_peers(eff_rv, &invite, &keys, self_opt)) {
         Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
@@ -374,7 +385,11 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_disconnectPeer(
     session_id: jlong,
 ) -> jboolean {
     let ok = shared_runtime().block_on(tunnel_registry().disconnect(session_id.max(0) as u64));
-    if ok { JNI_TRUE } else { JNI_FALSE }
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
@@ -388,7 +403,11 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarPreview(
 ) -> jstring {
     let base = get_str(&mut env, &base_url);
     let tok = get_str(&mut env, &trust_token);
-    let w = if max_width <= 0 { 640 } else { max_width as u32 };
+    let w = if max_width <= 0 {
+        640
+    } else {
+        max_width as u32
+    };
     match shared_runtime().block_on(fetch_preview(&base, &tok, refresh == JNI_TRUE, w)) {
         Ok(res) => json_ok(&mut env, json!(res)),
         Err(e) => json_err(&mut env, e),
@@ -406,9 +425,16 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarGetClipboard(
     let base = get_str(&mut env, &base_url);
     let tok = get_str(&mut env, &trust_token);
     let since = get_str(&mut env, &since_sha);
-    let since_opt = if since.is_empty() { None } else { Some(since.as_str()) };
+    let since_opt = if since.is_empty() {
+        None
+    } else {
+        Some(since.as_str())
+    };
     match shared_runtime().block_on(get_clipboard(&base, &tok, since_opt)) {
-        Ok(res) => json_ok(&mut env, json!({ "ok": true, "changed": res.changed, "payload": res.payload })),
+        Ok(res) => json_ok(
+            &mut env,
+            json!({ "ok": true, "changed": res.changed, "payload": res.payload }),
+        ),
         Err(e) => json_err(&mut env, e),
     }
 }
@@ -670,7 +696,12 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetViewport(
     stream_h: jint,
 ) {
     if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
-        t.set_viewport(view_w, view_h, stream_w.max(1) as u16, stream_h.max(1) as u16);
+        t.set_viewport(
+            view_w,
+            view_h,
+            stream_w.max(1) as u16,
+            stream_h.max(1) as u16,
+        );
     }
 }
 
@@ -808,10 +839,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStart(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStop(
-    _env: JNIEnv,
-    _cls: JClass,
-) {
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamStop(_env: JNIEnv, _cls: JClass) {
     stop_stream();
 }
 
@@ -1035,7 +1063,10 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplayEnabled
     let did = get_str(&mut env, &display_id);
     let en = enabled == JNI_TRUE;
     match shared_runtime().block_on(core_set_display_enabled(&did, en)) {
-        Ok(()) => json_ok(&mut env, json!({ "ok": true, "display_id": did, "enabled": en })),
+        Ok(()) => json_ok(
+            &mut env,
+            json!({ "ok": true, "display_id": did, "enabled": en }),
+        ),
         Err(e) => json_err(&mut env, e),
     }
 }
@@ -1194,8 +1225,16 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_terminalCreateSession
     let tok = get_str(&mut env, &trust_token);
     let sh = get_str(&mut env, &shell);
     let ti = get_str(&mut env, &title);
-    let sh_opt = if sh.trim().is_empty() { None } else { Some(sh.as_str()) };
-    let ti_opt = if ti.trim().is_empty() { None } else { Some(ti.as_str()) };
+    let sh_opt = if sh.trim().is_empty() {
+        None
+    } else {
+        Some(sh.as_str())
+    };
+    let ti_opt = if ti.trim().is_empty() {
+        None
+    } else {
+        Some(ti.as_str())
+    };
     match shared_runtime().block_on(terminal_create_session(
         &base,
         &tok,
@@ -1432,4 +1471,191 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_agentIdentity(
         &mut env,
         crate::core_client::agent_identity(&zeroize::Zeroizing::new(raw)),
     )
+}
+
+/* =========================================================================
+ * v0.3.14: Low-Latency 10ms Opus Microphone Uplink & Gamepad Passthrough
+ * ========================================================================= */
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreMicHasNativeOpus(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jboolean {
+    if core_mic_has_native_opus() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreMicSetEnabled(
+    mut env: JNIEnv,
+    _cls: JClass,
+    enabled: jboolean,
+) -> jstring {
+    match core_mic_set_enabled(enabled == JNI_TRUE) {
+        Ok(val) => json_ok(&mut env, val),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreMicPushPcm(
+    env: JNIEnv,
+    _cls: JClass,
+    samples: JShortArray,
+    count: jint,
+) -> jint {
+    if count <= 0 || samples.is_null() {
+        return 0;
+    }
+    let len = (count as usize).min(4800);
+    let mut buf = vec![0i16; len];
+    if env.get_short_array_region(&samples, 0, &mut buf).is_err() {
+        return -1;
+    }
+    match core_mic_push_pcm(&buf) {
+        Ok(sent) => sent as jint,
+        Err(_) => -2,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreMicSendOpus(
+    env: JNIEnv,
+    _cls: JClass,
+    payload: JByteArray,
+    length: jint,
+    flags: jint,
+    capture_ts_us: jint,
+) -> jint {
+    if length <= 0 || length > 512 || payload.is_null() {
+        return -1;
+    }
+    let mut buf = vec![0i8; length as usize];
+    if env.get_byte_array_region(&payload, 0, &mut buf).is_err() {
+        return -1;
+    }
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len()) };
+    match core_mic_send_opus(bytes, (flags & 0xff) as u8, capture_ts_us as u32) {
+        Ok(()) => 1,
+        Err(_) => -2,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGamepadArrive(
+    mut env: JNIEnv,
+    _cls: JClass,
+    slot: jint,
+    kind: jint,
+    capabilities: jint,
+) -> jstring {
+    if !(0..4).contains(&slot) {
+        return json_err(&mut env, "invalid gamepad slot");
+    }
+    match shared_runtime().block_on(core_gamepad_arrive(
+        slot as u8,
+        kind.clamp(1, 3) as u8,
+        (capabilities & 0x1f) as u16,
+    )) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "slot": slot })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGamepadDisconnect(
+    mut env: JNIEnv,
+    _cls: JClass,
+    slot: jint,
+) -> jstring {
+    if !(0..4).contains(&slot) {
+        return json_err(&mut env, "invalid gamepad slot");
+    }
+    match shared_runtime().block_on(core_gamepad_disconnect(slot as u8)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true, "slot": slot })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGamepadRefresh(
+    _env: JNIEnv,
+    _cls: JClass,
+    slot: jint,
+) -> jint {
+    if !(0..4).contains(&slot) {
+        return -1;
+    }
+    if shared_runtime()
+        .block_on(core_gamepad_refresh(slot as u8))
+        .is_ok()
+    {
+        1
+    } else {
+        -2
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGamepadSendState(
+    _env: JNIEnv,
+    _cls: JClass,
+    slot: jint,
+    seq: jint,
+    buttons: jint,
+    lt: jint,
+    rt: jint,
+    lx: jint,
+    ly: jint,
+    rx: jint,
+    ry: jint,
+    ts_ms: jlong,
+) -> jint {
+    if !(0..4).contains(&slot) {
+        return -1;
+    }
+    let state = crate::gamepad::GamepadState {
+        slot: slot as u8,
+        flags: 1,
+        seq: (seq & 0xffff) as u16,
+        buttons: (buttons as u32) & crate::gamepad::mapping::buttons::ALL,
+        left_trigger: lt.clamp(0, 255) as u8,
+        right_trigger: rt.clamp(0, 255) as u8,
+        lx: lx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        ly: ly.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        rx: rx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        ry: ry.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        client_ts_ms: (ts_ms as u64 & 0xffff_ffff) as u32,
+    };
+    if core_gamepad_send_state(state).is_ok() {
+        1
+    } else {
+        -2
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGamepadPollRumble(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    match shared_runtime().block_on(core_gamepad_poll_rumble()) {
+        Some(r) => json_ok(
+            &mut env,
+            json!({
+                "ok": true,
+                "has_rumble": true,
+                "slot": r.slot,
+                "low": r.low,
+                "high": r.high,
+                "left_trigger": r.left_trigger,
+                "right_trigger": r.right_trigger,
+            }),
+        ),
+        None => json_ok(&mut env, json!({ "ok": true, "has_rumble": false })),
+    }
 }
