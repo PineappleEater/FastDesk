@@ -743,6 +743,21 @@ mod tests {
                     tokio::spawn(async move {
                         let mut buf = [0u8; 1024];
                         while let Ok(n) = sock.read(&mut buf).await {
+                            if n > 0 && buf[0] == b'P' {
+                                let mut request = buf[..n].to_vec();
+                                while request.len() < 4096 && !request.ends_with(b"\r\n\r\n{}") {
+                                    let Ok(n @ 1..) = sock.read(&mut buf).await else {
+                                        return;
+                                    };
+                                    request.extend_from_slice(&buf[..n]);
+                                }
+                                assert!(request.starts_with(b"POST /v1/windows HTTP/1.1\r\n"));
+                                assert!(request.ends_with(b"\r\n\r\n{}"));
+                                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"windows\":[]}")
+                                    .await
+                                    .unwrap();
+                                return;
+                            }
                             if n == 0 || sock.write_all(&buf[..n]).await.is_err() {
                                 break;
                             }
@@ -817,10 +832,22 @@ mod tests {
                 rtt_ms: None,
             };
 
-            let reg = TunnelRegistry::new();
+            let reg = crate::tunnel_registry();
             let conn_res = reg.connect_peer(&keys, &peer).await.unwrap();
             assert!(conn_res.local_sidecar_port > 0);
             assert!(conn_res.local_video_udp_port > 0);
+            let ui_base = format!("fastdesk-tunnel://{}", conn_res.session_id);
+            let local = format!("http://127.0.0.1:{}", conn_res.local_sidecar_port);
+            let media_base = format!("http://127.0.0.1:{}", conn_res.local_media_http_port);
+            for base in [&local, &media_base, &format!("{ui_base}/not-sidecar")] {
+                assert!(crate::sidecar::mobile_action(base, "", "windows", "{}")
+                    .await
+                    .is_err());
+            }
+            let windows = crate::sidecar::mobile_action(&ui_base, "", "windows", "{}")
+                .await
+                .expect("paired QR clients do not carry the host bearer token");
+            assert_eq!(windows["windows"], serde_json::json!([]));
 
             // Verify TCP proxy BiStream -> echo server roundtrip
             let mut tcp = TcpStream::connect(("127.0.0.1", conn_res.local_sidecar_port))
@@ -872,6 +899,19 @@ mod tests {
             assert!(status.connected);
             assert!(status.tx_bytes > 0 && status.rx_bytes > 0);
             assert!(reg.disconnect(conn_res.session_id).await);
+            let next = reg.connect_peer(&keys, &peer).await.unwrap();
+            assert_ne!(next.session_id, conn_res.session_id);
+            assert_eq!(
+                crate::sidecar::mobile_action(&ui_base, "", "windows", "{}")
+                    .await
+                    .unwrap_err(),
+                "pairing required"
+            );
+            let fresh = format!("fastdesk-tunnel://{}", next.session_id);
+            assert!(crate::sidecar::mobile_action(&fresh, "", "windows", "{}")
+                .await
+                .is_ok());
+            assert!(reg.disconnect(next.session_id).await);
 
             host_ep.close().await;
         });
@@ -1791,6 +1831,19 @@ mod tests {
             assert_eq!(sent, 2);
 
             let session_gen = res.session_gen;
+            for stale in [0, session_gen + 1] {
+                let result = crate::core_client::core_set_display_for_generation(
+                    Some(stale),
+                    "physical",
+                    None,
+                    1280,
+                    720,
+                    30,
+                    None,
+                )
+                .await;
+                assert_eq!(result.unwrap_err(), "FastDesk Core display session changed");
+            }
             assert!(core_push_clipboard_text(0, CLIPBOARD_TEXT).await.is_err());
             assert!(core_push_clipboard_text(session_gen + 1, CLIPBOARD_TEXT).await.is_err());
             assert!(core_push_clipboard_text(session_gen, "").await.is_err());

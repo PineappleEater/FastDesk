@@ -675,6 +675,7 @@ enum RustCoreBridge {
     }
 
     static func coreSetDisplay(
+        generation: UInt64? = nil,
         displayMode: String,
         targetDisplayId: String? = nil,
         width: UInt32 = 0,
@@ -685,7 +686,12 @@ enum RustCoreBridge {
         try await Task.detached(priority: .userInitiated) {
             let raw = displayMode.withCString { cMode in
                 withOptionalCString(targetDisplayId) { cTarget in
-                    consumeString(
+                    if let generation {
+                        return consumeString(fastdesk_mobile_core_set_display_for_generation(
+                            generation, cMode, cTarget, width, height, fps, dpiPercent
+                        ))
+                    }
+                    return consumeString(
                         fastdesk_mobile_core_set_display(
                             cMode,
                             cTarget,

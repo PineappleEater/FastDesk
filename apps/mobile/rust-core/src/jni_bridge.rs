@@ -1,9 +1,8 @@
 #![cfg(target_os = "android")]
 
 use crate::core_client::{
-    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
-    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
-    CoreStreamStartRequest,
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display_enabled,
+    core_set_privacy, core_unlock_desktop, start_core_stream, CoreStreamStartRequest,
 };
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
@@ -945,7 +944,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreConnect(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     display_mode: JString,
     target_display_id: JString,
@@ -953,6 +952,52 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
     height: jint,
     fps: jint,
     dpi_percent: jint,
+) -> jstring {
+    set_display(
+        env,
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplayForGeneration(
+    env: JNIEnv,
+    _cls: JClass,
+    expected_gen: jlong,
+    display_mode: JString,
+    target_display_id: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    dpi_percent: jint,
+) -> jstring {
+    set_display(
+        env,
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        Some(expected_gen.max(0) as u64),
+    )
+}
+
+fn set_display(
+    mut env: JNIEnv,
+    display_mode: JString,
+    target_display_id: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    dpi_percent: jint,
+    expected: Option<u64>,
 ) -> jstring {
     let mode = get_str(&mut env, &display_mode);
     let target = get_str(&mut env, &target_display_id);
@@ -966,7 +1011,8 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
     } else {
         None
     };
-    match shared_runtime().block_on(core_set_display(
+    match shared_runtime().block_on(crate::core_client::core_set_display_for_generation(
+        expected,
         &mode,
         target_opt,
         width.max(0) as u32,

@@ -67,7 +67,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun OnboardingScreen(
     config: WorkspaceConfig,
     onConfigChange: (WorkspaceConfig) -> Unit,
-    onAddKnownPeer: (PeerDevice) -> Unit,
+    onImportPairing: (ParseQrResp) -> Unit,
+    onImportRelay: (ParseRelayResp) -> Unit,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
     onJoinWorkspace: (String, WorkspaceConfig) -> Unit
@@ -317,13 +318,7 @@ fun OnboardingScreen(
                         if (parsed?.ok != true) {
                             "无法导入中继配置，请让桌面端重新生成链接。"
                         } else {
-                            onConfigChange(
-                                config.copy(
-                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                                    inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
-                                )
-                            )
+                            onImportRelay(parsed)
                             errorMsg = null
                             importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
                             null
@@ -337,16 +332,7 @@ fun OnboardingScreen(
                         if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
                             "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
                         } else {
-                            onConfigChange(
-                                config.copy(
-                                    kdfVersion = parsed.v ?: 1,
-                                    passphrase = parsed.passphrase,
-                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                                    inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
-                                )
-                            )
-                            PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
+                            onImportPairing(parsed)
                             errorMsg = null
                             importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
                             null

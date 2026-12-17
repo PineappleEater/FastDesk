@@ -99,6 +99,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -468,6 +469,7 @@ fun StreamScreen(
     config: WorkspaceConfig,
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
+    unlockKey: String,
     onDisconnect: () -> Unit
 ) = key(tunnel.session_id) {
     val context = LocalContext.current
@@ -533,7 +535,7 @@ fun StreamScreen(
     var windowsUpdatedAt by remember { mutableLongStateOf(0L) }
     var magnetic by remember { mutableStateOf(false) }
     val agent = remember { MobileAgentState() }
-    val actions = remember(tunnel, config.trustToken) { MobileActions(tunnel.sidecarBaseUrl(), config.trustToken) }
+    val actions = remember(tunnel, config.trustToken) { MobileActions(tunnel, config.trustToken) }
     val displayRequests = remember { Mutex() }
     val agentRequests = remember { Mutex() }
     var agentEpoch by remember { mutableLongStateOf(0L) }
@@ -544,7 +546,8 @@ fun StreamScreen(
 
     val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
         showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect ||
-        showSessionMenu || showDisplayMenu || showAgentIdentity || agent.visible || agent.response.state == "confirm"
+        showSessionMenu || showDisplayMenu || showAgentIdentity || agent.visible ||
+        agent.response.state == "confirm" || agent.pauseRequired
 
     var touchOverlayView by remember { mutableStateOf<android.view.View?>(null) }
     var resetTouchOverlayState by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -571,6 +574,9 @@ fun StreamScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var agentForeground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     val inputDispatcher = remember { MoonlightInputDispatcher() }
     val nativeSession = remember { nativeStreamSessions.Session() }
     val audioPlayer = remember {
@@ -760,6 +766,7 @@ fun StreamScreen(
     DisposableEffect(inputDispatcher, videoDecoder, audioPlayer, nativeSession) {
         audioPlayer.start()
         onDispose {
+            streamGeneration = 0L
             nativeSession.close(
                 releaseInput = {
                     releaseKeyboard(stoppingStream = true)
@@ -853,10 +860,7 @@ fun StreamScreen(
             virtual_display = useVirtualDisplay,
             wire_format = 1
         )
-        val savedUnlockPw = SecurePasswordStore.getPassword(
-            context,
-            peer.endpoint_id.ifBlank { peer.device_id }
-        )
+        val savedUnlockPw = SecurePasswordStore.getPassword(context, unlockKey)
         val effectiveRelay = peer.relay_url.trim().ifEmpty {
             config.relayUrl.trim().ifEmpty { null }
         }
@@ -1254,7 +1258,7 @@ fun StreamScreen(
 
     val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
     val isCoreEngine = streamStatus?.isCoreEngine() ?: true
-    val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
+    val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: tunnel.link_mode
     val liveRtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
     val liveLinkBadge = mobileRouteLabel(liveLinkMode, liveRtt)
     val linkDotColor = when (liveLinkMode) {
@@ -1347,7 +1351,7 @@ fun StreamScreen(
 
     val cameraTarget = when {
         agent.visible -> MobileCamera()
-        agent.running && !agent.pausing && agent.response.focus?.usable == true ->
+        agent.running && !agent.pauseRequired && agent.response.focus?.usable == true ->
             mapping.crop(requireNotNull(agent.response.focus), 0.8f)
         currentWindow != null -> mapping.crop(requireNotNull(currentWindow).bounds, if (keyboardVisible) 1.14f else 1f)
         keyboardVisible -> mapping.focus(keyboardAnchor, if (profile == MobileDisplayProfile.Native) 1.55f else 1.14f)
@@ -1407,34 +1411,39 @@ fun StreamScreen(
     LaunchedEffect(profile, stageSize, activeDisplay, connected, isCoreEngine, agent.visible, keyboardVisible, streamGeneration) {
         if (!connected || !isCoreEngine || agent.visible || keyboardVisible ||
             stageSize.width < 64f || stageSize.height < 64f) return@LaunchedEffect
+        val generation = streamGeneration
+        val viewportJob = coroutineContext.job
         delay(210)
         displayRequests.withLock {
+            if (generation == 0L || generation != streamGeneration) return@withLock
             if (profile == MobileDisplayProfile.Native && appliedProfile == MobileDisplayProfile.Native) return@withLock
-            if (streamGeneration == 0L) return@withLock
-            withContext(NonCancellable) {
-                val currentProfile = profile
-                if (appliedProfile == MobileDisplayProfile.Native && currentProfile == MobileDisplayProfile.LargeText) {
-                    originalDisplay = activeDisplay.takeUnless { it == "fastdesk:mobile-super" }.orEmpty()
-                }
-                val response = actions.viewport(currentProfile, stageSize, originalDisplay.ifBlank { activeDisplay })
-                if (!response.ok) {
-                    toastMsg = response.error ?: "显示方式切换失败"
-                    if (profile == currentProfile) profile = appliedProfile
-                    return@withContext
-                }
-                val largeText = currentProfile == MobileDisplayProfile.LargeText
-                val target = if (largeText) response.target_display_id else originalDisplay.ifBlank { activeDisplay }
-                if (largeText && target != "fastdesk:mobile-super") {
-                    toastMsg = "这台电脑无法使用手机大字屏"
-                    if (profile == currentProfile) profile = appliedProfile
-                    return@withContext
-                }
-                val wire = if (largeText) "super_screen" else "physical"
-                val display = withContext(Dispatchers.IO) {
+            val currentProfile = profile
+            if (appliedProfile == MobileDisplayProfile.Native && currentProfile == MobileDisplayProfile.LargeText) {
+                originalDisplay = activeDisplay.takeUnless { it == "fastdesk:mobile-super" }.orEmpty()
+            }
+            val response = actions.viewport(currentProfile, stageSize, originalDisplay.ifBlank { activeDisplay })
+            if (!viewportJob.isActive || generation != streamGeneration) return@withLock
+            if (!response.ok) {
+                toastMsg = response.error ?: "显示方式切换失败"
+                if (profile == currentProfile) profile = appliedProfile
+                return@withLock
+            }
+            val largeText = currentProfile == MobileDisplayProfile.LargeText
+            val target = if (largeText) response.target_display_id else originalDisplay.ifBlank { activeDisplay }
+            if (largeText && target != "fastdesk:mobile-super") {
+                toastMsg = "这台电脑无法使用手机大字屏"
+                if (profile == currentProfile) profile = appliedProfile
+                return@withLock
+            }
+            val wire = if (largeText) "super_screen" else "physical"
+            // Remember a resize already sent to the current stream even if a newer viewport supersedes it.
+            withContext(NonCancellable) applyDisplay@{
+                val display = withContext(Dispatchers.IO) sendDisplay@{
+                    if (!viewportJob.isActive || generation != streamGeneration) return@sendDisplay null
                     runCatching {
                         NativeCore.json.decodeFromString<GenericOkResp>(
-                            NativeCore.coreSetDisplay(
-                                wire, target.orEmpty(),
+                            NativeCore.coreSetDisplayForGeneration(
+                                generation, wire, target.orEmpty(),
                                 if (largeText) response.width.takeIf { it > 0 } ?: options.width else options.width,
                                 if (largeText) response.height.takeIf { it > 0 } ?: options.height else options.height,
                                 options.fps,
@@ -1442,11 +1451,12 @@ fun StreamScreen(
                             )
                         )
                     }.getOrElse { GenericOkResp(ok = false) }
-                }
+                } ?: return@applyDisplay
+                if (generation != streamGeneration) return@applyDisplay
                 if (display.ok) {
                     appliedProfile = currentProfile
                     windows = emptyList()
-                } else {
+                } else if (viewportJob.isActive) {
                     toastMsg = display.error ?: "显示方式切换失败"
                     if (profile == currentProfile) profile = appliedProfile
                 }
@@ -1641,14 +1651,15 @@ fun StreamScreen(
         val session = agentSession?.takeIf { agentEnabled && it.stream == streamGeneration } ?: return
         val isPause = action == "pause"
         if (isPause) {
-            if (!agent.running || agent.pausing) return
+            if (!agent.needsTakeover || agent.pausing) return
             ++agentEpoch
+            agent.pauseRequired = true
             agent.pausing = true
             agent.busy = false
             agent.starting = false
             endPressedInput()
         } else {
-            if (agent.busy || agent.pausing) return
+            if (!agentForeground || agent.busy || agent.pauseRequired || agent.pausing) return
             agent.busy = true
             agent.starting = action == "start" || action == "allow"
         }
@@ -1659,7 +1670,7 @@ fun StreamScreen(
             fun stillCurrent(): Boolean = streamGeneration == session.stream && agentEpoch == epoch
 
             suspend fun perform() {
-                if (!stillCurrent()) return
+                if (!stillCurrent() || (!isPause && !agentForeground)) return
                 val result = actions.request("agent", buildJsonObject {
                     put("action", action)
                     put("generation", session.generation)
@@ -1674,7 +1685,10 @@ fun StreamScreen(
                 if (result.error != null) {
                     toastMsg = result.error
                     if (action == "ask") agent.messages = agent.messages + (false to result.error)
-                } else agent.update(result, !isPause)
+                } else {
+                    agent.update(result, !isPause)
+                    if (isPause) agent.pauseRequired = false
+                }
             }
 
             try {
@@ -1692,17 +1706,23 @@ fun StreamScreen(
     }
 
     fun touchToPause(): Boolean {
-        if (!agent.running && !agent.pausing) return false
+        if (!agent.needsTakeover && !agent.pausing) return false
         requestAgent("pause")
         return true
     }
 
-    val pauseOnBackground by rememberUpdatedState {
-        if (agent.running) requestAgent("pause")
+    val setAgentForeground by rememberUpdatedState { foreground: Boolean ->
+        agentForeground = foreground
+        val shouldTakeOver = if (foreground) agent.pauseRequired else agent.needsTakeover
+        if (shouldTakeOver) requestAgent("pause")
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) pauseOnBackground()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> setAgentForeground(true)
+                Lifecycle.Event.ON_PAUSE -> setAgentForeground(false)
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -1715,6 +1735,7 @@ fun StreamScreen(
             ++agentEpoch
             if (agent.response.id != null) toastMsg = "连接中断，AI 操作已结束"
             agent.response = MobileResponse()
+            agent.pauseRequired = false
             agent.pausing = false
             agent.starting = false
             agent.busy = false
@@ -1725,15 +1746,16 @@ fun StreamScreen(
         }
     }
 
-    LaunchedEffect(actions) {
+    LaunchedEffect(actions, agentForeground) {
+        if (!agentForeground) return@LaunchedEffect
         while (true) {
             delay(280)
-            if (!agent.polling || agent.busy || agent.pausing) continue
+            if (!agent.canPoll(agentForeground)) continue
             val session = agentSession?.takeIf { it.stream == streamGeneration && it.generation.isNotBlank() } ?: continue
             val epoch = agentEpoch
             val success = agentRequests.withLock {
                 val id = agent.response.id ?: return@withLock true
-                if (agent.pausing || !agent.polling || epoch != agentEpoch || session.stream != streamGeneration) {
+                if (!agent.canPoll(agentForeground) || epoch != agentEpoch || session.stream != streamGeneration) {
                     return@withLock true
                 }
                 val result = actions.request("agent", buildJsonObject {
@@ -1741,7 +1763,9 @@ fun StreamScreen(
                     put("id", id)
                     put("generation", session.generation)
                 })
-                if (streamGeneration == session.stream && agentEpoch == epoch && result.error == null) {
+                if (agent.canPoll(agentForeground) && streamGeneration == session.stream &&
+                    agentEpoch == epoch && result.error == null
+                ) {
                     agent.update(result, true)
                 }
                 result.error == null
@@ -1763,7 +1787,7 @@ fun StreamScreen(
     }
 
     fun sendPrompt(text: String) {
-        if (text.isBlank() || agent.busy || agent.polling || agent.pausing) return
+        if (text.isBlank() || agent.busy || agent.polling || agent.pauseRequired) return
         if (!agentEnabled) {
             toastMsg = "连接支持的电脑后可使用 AI"
             return
@@ -2748,11 +2772,12 @@ fun StreamScreen(
                         onCancel = ::endPressedInput, aiEnabled = agentEnabled
                     )
                 }
-                if (agent.running || agent.pausing || agent.response.state == "paused") {
+                if (agent.running || agent.pauseRequired || agent.response.state == "paused") {
                     FocusRadar(
                         Modifier.align(Alignment.TopEnd).padding(top = StreamTopHeight + 6.dp, end = stageEnd + 6.dp),
                         agent.response.focus, when {
                             agent.pausing -> "正在暂停"
+                            agent.pauseRequired -> "暂停尚未确认，轻触重试"
                             agent.response.state == "paused" -> "已交回控制"
                             else -> agent.response.focus?.step_label?.ifBlank { "触屏暂停" } ?: "触屏暂停"
                         }
@@ -2830,7 +2855,7 @@ fun StreamScreen(
             AgentIdentityDialog(onDismiss = { showAgentIdentity = false })
         }
 
-        if (agent.response.state == "confirm") {
+        if (agent.response.state == "confirm" && !agent.pauseRequired) {
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("确认 AI 操作") },
@@ -3194,17 +3219,16 @@ fun StreamScreen(
     }
 
     if (showQuickUnlock) {
-        val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
         UnlockDesktopDialog(
             hostName = peer.hostname,
-            peerKey = peerKey,
+            peerKey = unlockKey,
             unlocking = quickUnlocking,
             onDismiss = { if (!quickUnlocking) showQuickUnlock = false },
             onUnlock = { password, rememberLocally ->
                 scope.launch {
                     quickUnlocking = true
                     if (rememberLocally) {
-                        SecurePasswordStore.savePassword(context, peerKey, password)
+                        SecurePasswordStore.savePassword(context, unlockKey, password)
                     }
                     val res = withContext(Dispatchers.IO) {
                         val coreAttempt = if (isCoreEngine) {

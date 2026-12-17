@@ -72,9 +72,19 @@ internal data class MobileResponse(
     val bounds: MobileBounds get() = MobileBounds(x, y, w, h)
 }
 
-internal class MobileActions(private val baseUrl: String, private val token: String) {
+internal fun desktopActionBaseUrl(tunnel: TunnelConnectResp, token: String): String? =
+    when {
+        tunnel.ok && tunnel.session_id > 0 && tunnel.peer_endpoint_id.isNotBlank() ->
+            "fastdesk-tunnel://${tunnel.session_id}"
+        token.isNotBlank() -> tunnel.sidecarBaseUrl()
+        else -> null
+    }
+
+internal class MobileActions(private val tunnel: TunnelConnectResp, private val token: String) {
     suspend fun request(operation: String, payload: JsonObject = buildJsonObject {}): MobileResponse =
         withContext(Dispatchers.IO) {
+            val baseUrl = if (operation == "agent") tunnel.sidecarBaseUrl()
+                else desktopActionBaseUrl(tunnel, token) ?: return@withContext MobileResponse(error = "请先配对电脑")
             try {
                 val response = NativeCore.json.decodeFromString<MobileResponse>(
                     NativeCore.mobileAction(baseUrl, token, operation, payload.toString())
@@ -193,8 +203,13 @@ internal class MobileAgentState {
     var messages by mutableStateOf(emptyList<Pair<Boolean, String>>())
 
     var starting by mutableStateOf(false)
+    var pauseRequired by mutableStateOf(false)
     val polling: Boolean get() = response.state == "thinking" || response.state == "running"
     val running: Boolean get() = response.state == "running" || starting
+    val needsTakeover: Boolean get() = running || response.state == "confirm" || pauseRequired
+
+    fun canPoll(foreground: Boolean): Boolean =
+        foreground && polling && !busy && !pausing && !pauseRequired
 
     fun update(next: MobileResponse, addMessage: Boolean) {
         if (next.id == response.id && next.seq > 0L && next.seq < response.seq) return

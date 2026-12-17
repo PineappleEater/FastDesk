@@ -195,6 +195,15 @@ object NativeCore {
         fps: Int,
         dpiPercent: Int
     ): String
+    external fun coreSetDisplayForGeneration(
+        expectedGen: Long,
+        displayMode: String,
+        targetDisplayId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        dpiPercent: Int
+    ): String
 
     external fun coreSetDisplayEnabled(displayId: String, enabled: Boolean): String
     external fun coreSetPrivacy(enabled: Boolean): String

@@ -59,6 +59,8 @@ fun DeviceListScreen(
     config: WorkspaceConfig,
     knownPeers: List<PeerDevice>,
     namespaceId: String,
+    legacyNamespaceId: String?,
+    workspaceRevision: Int,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
     onEditWorkspace: () -> Unit,
@@ -73,15 +75,16 @@ fun DeviceListScreen(
     }
     val latestKnownPeers by rememberUpdatedState(knownPeers)
 
-    val discoveryKey = Triple(namespaceId, config.rendezvousUrl, config.inviteCode)
-    val discoveryScope = remember(discoveryKey, config.passphrase, config.kdfVersion) { DiscoveryRefreshState() }
-    var peers by remember(discoveryScope) {
-        mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
+    val discoveryScope = remember(namespaceId, workspaceRevision) { DiscoveryRefreshState() }
+    var lanPeers by remember(discoveryScope) { mutableStateOf(emptyList<PeerDevice>()) }
+    var rendezvousPeers by remember(discoveryScope) { mutableStateOf(emptyList<PeerDevice>()) }
+    val peers = remember(lanPeers, rendezvousPeers, knownPeers) {
+        mergeDiscoveredPeers(lanPeers, rendezvousPeers, knownPeers)
     }
-    var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
-    var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previews by remember(discoveryScope) { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var previewingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     val refreshing = discoveryScope.refreshing
-    var connectingId by remember { mutableStateOf<String?>(null) }
+    var connectingId by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var lanFoundCount by remember(discoveryScope) { mutableIntStateOf(0) }
@@ -90,12 +93,12 @@ fun DeviceListScreen(
     var infoMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
 
-    var utilityPeer by remember { mutableStateOf<PeerDevice?>(null) }
-    var utilityTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
-    var showFilesSheet by remember { mutableStateOf(false) }
-    var showClipboardSheet by remember { mutableStateOf(false) }
-    var unlockTargetPeer by remember { mutableStateOf<PeerDevice?>(null) }
-    var unlocking by remember { mutableStateOf(false) }
+    var utilityPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
+    var utilityTunnel by remember(discoveryScope) { mutableStateOf<TunnelConnectResp?>(null) }
+    var showFilesSheet by remember(discoveryScope) { mutableStateOf(false) }
+    var showClipboardSheet by remember(discoveryScope) { mutableStateOf(false) }
+    var unlockTargetPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
+    var unlocking by remember(discoveryScope) { mutableStateOf(false) }
 
     fun cleanupUtilityTunnelIfIdle(filesOpen: Boolean, clipOpen: Boolean) {
         if (!filesOpen && !clipOpen) {
@@ -138,9 +141,9 @@ fun DeviceListScreen(
 
                 val lanOk = lanResp?.ok == true
                 val rvOk = rvResp?.ok == true
-                val lanPeers = lanResp?.takeIf { it.ok }?.peers.orEmpty()
-                val rvPeers = rvResp?.takeIf { it.ok }?.peers.orEmpty()
-                val advertisedOnline = (lanPeers + rvPeers)
+                lanPeers = lanResp?.takeIf { it.ok }?.peers.orEmpty()
+                rendezvousPeers = rvResp?.takeIf { it.ok }?.peers.orEmpty()
+                val advertisedOnline = (lanPeers + rendezvousPeers)
                     .filter { it.online }
                     .mapTo(hashSetOf(), PeerDevice::discoveryId)
                 lanFoundCount = lanPeers.size
@@ -152,15 +155,7 @@ fun DeviceListScreen(
                         "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
                     else -> null
                 }
-                if (!lanOk && !rvOk) {
-                    val retainedIds = peers.mapTo(hashSetOf(), PeerDevice::discoveryId)
-                    val newlyKnown = latestKnownPeers.filter { it.discoveryId !in retainedIds }
-                    peers = peers + mergeDiscoveredPeers(emptyList(), emptyList(), newlyKnown)
-                    return@async
-                }
-
-                val merged = mergeDiscoveredPeers(lanPeers, rvPeers, latestKnownPeers)
-                peers = merged
+                val merged = mergeDiscoveredPeers(lanPeers, rendezvousPeers, latestKnownPeers)
                 wakeMessages = wakeMessages - advertisedOnline
                 val freshlySeen = merged.filter { it.online && it.discoveryId in advertisedOnline }
                 if (freshlySeen.isNotEmpty()) onPeersDiscovered(freshlySeen)
@@ -218,7 +213,7 @@ fun DeviceListScreen(
         checkJob.start()
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(discoveryScope) {
         onDispose {
             val tun = utilityTunnel
             utilityTunnel = null
@@ -293,10 +288,9 @@ fun DeviceListScreen(
                                 fontSize = 13.sp
                             )
                             val discoveryHint = buildString {
-                                append("局域网 mDNS")
+                                append("局域网发现")
                                 if (lanFoundCount > 0) append(" ($lanFoundCount)")
-                                append(" · ")
-                                append(config.relayUrl.ifBlank { "默认深圳中继 (SZ)" })
+                                if (config.rendezvousUrl.isNotBlank()) append(" · 自定义发现服务")
                             }
                             Text(
                                 discoveryHint,
@@ -435,7 +429,9 @@ fun DeviceListScreen(
                             val res = runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
                             }.getOrNull()
-                            if (res?.ok == true) {
+                            if (res?.ok == true && discoveryScope.disposed) {
+                                withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
+                            } else if (res?.ok == true) {
                                 val health = withContext(Dispatchers.IO) {
                                     val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
                                     runCatching {
@@ -684,16 +680,16 @@ fun DeviceListScreen(
     }
 
     unlockTargetPeer?.let { target ->
+        val peerKey = workspaceUnlockKey(namespaceId, legacyNamespaceId, target)
         UnlockDesktopDialog(
             hostName = target.hostname,
-            peerKey = target.endpoint_id.ifBlank { target.device_id },
+            peerKey = peerKey,
             unlocking = unlocking,
             onDismiss = { if (!unlocking) unlockTargetPeer = null },
             onUnlock = { password, rememberLocally ->
                 scope.launch {
                     unlocking = true
                     errorMsg = null
-                    val peerKey = target.endpoint_id.ifBlank { target.device_id }
                     if (rememberLocally) {
                         SecurePasswordStore.savePassword(context, peerKey, password)
                     }
@@ -786,9 +782,6 @@ private class DiscoveryRefreshState {
     }
 }
 
-private val PeerDevice.discoveryId: String
-    get() = endpoint_id.ifBlank { device_id }
-
 private fun discoverLanWithMulticastLock(
     context: Context,
     config: WorkspaceConfig,
@@ -851,7 +844,7 @@ private fun mergeDiscoveredPeers(
         }.toList()
 
         val qrOnlyReachable = lan == null && rv == null &&
-            prev != null && prev.device_id.startsWith("qr-")
+            prev?.isPaired == true
         val isOnline = (lan?.online == true) || (rv?.online == true) || qrOnlyReachable
         val linkMode = when {
             lan != null && lan.online -> "lan"
@@ -1023,13 +1016,6 @@ private fun PeerCard(
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit
 ) {
-    val badgeColor = when {
-        !peer.online -> Color(0xFF6B7280)
-        peer.link_mode == "lan" || peer.link_mode == "campus" -> Color(0xFF16A34A)
-        peer.link_mode == "relay" -> Color(0xFFD97706)
-        else -> Color(0xFF2563EB)
-    }
-
     Surface(
         shape = RoundedCornerShape(20.dp),
         tonalElevation = 2.dp,
@@ -1070,19 +1056,13 @@ private fun PeerCard(
             ) {
                 val presence = when {
                     !peer.online -> R.string.mobile_device_offline
-                    peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
+                    peer.isPaired -> R.string.mobile_device_paired
                     else -> R.string.mobile_device_online
                 }
                 PeerStatusBadge(
                     label = stringResource(presence),
-                    dotColor = if (peer.online) Color(0xFF22C55E) else badgeColor
+                    dotColor = if (peer.online) Color(0xFF22C55E) else Color(0xFF6B7280)
                 )
-                if (peer.online) {
-                    PeerStatusBadge(
-                        label = mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                        dotColor = badgeColor
-                    )
-                }
             }
 
             Column {

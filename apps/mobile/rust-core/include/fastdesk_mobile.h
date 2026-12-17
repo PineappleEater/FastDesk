@@ -437,6 +437,17 @@ char *fastdesk_mobile_core_set_display(
     int32_t dpi_percent
 );
 
+/* Reject stale viewport replies after a stream change. */
+char *fastdesk_mobile_core_set_display_for_generation(
+    uint64_t expected_gen,
+    const char *display_mode,
+    const char *target_display_id,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    int32_t dpi_percent
+);
+
 /* Enable or disable an individual host display over Stream 0 (ControlMessage::SetDisplayEnabled). */
 char *fastdesk_mobile_core_set_display_enabled(
     const char *display_id,

@@ -1,7 +1,6 @@
 use crate::core_client::{
-    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
-    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
-    CoreStreamStartRequest,
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display_enabled,
+    core_set_privacy, core_unlock_desktop, start_core_stream, CoreStreamStartRequest,
 };
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
@@ -1211,6 +1210,47 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
     fps: u32,
     dpi_percent: i32,
 ) -> *mut c_char {
+    set_display(
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_display_for_generation(
+    expected_gen: u64,
+    display_mode: *const c_char,
+    target_display_id: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: i32,
+) -> *mut c_char {
+    set_display(
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        Some(expected_gen),
+    )
+}
+
+fn set_display(
+    display_mode: *const c_char,
+    target_display_id: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: i32,
+    expected: Option<u64>,
+) -> *mut c_char {
     let mode = c_str_opt(display_mode).unwrap_or_default();
     let target = c_str_opt(target_display_id);
     let dpi = if dpi_percent > 0 {
@@ -1218,7 +1258,8 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
     } else {
         None
     };
-    match shared_runtime().block_on(core_set_display(
+    match shared_runtime().block_on(crate::core_client::core_set_display_for_generation(
+        expected,
         &mode,
         target.as_deref(),
         width,

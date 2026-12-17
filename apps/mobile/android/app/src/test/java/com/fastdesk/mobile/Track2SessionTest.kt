@@ -91,4 +91,36 @@ class Track2SessionTest {
         state.update(MobileResponse(id = "paused", seq = 6, state = "paused"), true)
         assertEquals("paused", state.response.id)
     }
+
+    @Test
+    fun backgroundAndUnacknowledgedTakeoverCannotRenewTheAgentLease() {
+        val state = MobileAgentState()
+        state.update(MobileResponse(id = "task", state = "running"), false)
+        assertTrue(state.canPoll(foreground = true))
+        assertFalse(state.canPoll(foreground = false))
+
+        state.pauseRequired = true
+        assertTrue(state.needsTakeover)
+        assertFalse(state.canPoll(foreground = true))
+        state.update(MobileResponse(id = "paused", state = "paused"), false)
+        state.pauseRequired = false
+        assertFalse(state.canPoll(foreground = true))
+        assertFalse(state.needsTakeover)
+
+        state.update(MobileResponse(id = "review", state = "confirm"), false)
+        assertTrue(state.needsTakeover)
+    }
+
+    @Test
+    fun desktopActionsIdentifyTunnelSessionsIndependentlyOfTheForwardingPort() {
+        val first = TunnelConnectResp(
+            ok = true, session_id = 17, peer_endpoint_id = "desktop-one", local_sidecar_port = 27995
+        )
+        val second = first.copy(session_id = 18, peer_endpoint_id = "desktop-two")
+        assertEquals("fastdesk-tunnel://17", desktopActionBaseUrl(first, ""))
+        assertEquals("fastdesk-tunnel://18", desktopActionBaseUrl(second, "explicit token"))
+        val legacy = first.copy(session_id = 0, peer_endpoint_id = "")
+        assertEquals(null, desktopActionBaseUrl(legacy, ""))
+        assertEquals("http://127.0.0.1:27995", desktopActionBaseUrl(legacy, "legacy token"))
+    }
 }

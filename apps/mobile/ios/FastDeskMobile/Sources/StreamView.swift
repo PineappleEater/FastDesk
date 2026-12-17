@@ -2838,7 +2838,8 @@ private extension StreamView {
     func desktopAction<Result: Decodable & Sendable>(_ operation: String, command: MobileActionCommand = MobileActionCommand(),
                                            as type: Result.Type) async throws -> Result {
         try await RustCoreBridge.mobileAction(
-            baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, operation: operation, payload: command, as: type
+            baseURL: tunnel.session_id > 0 ? "fastdesk-tunnel://\(tunnel.session_id)" : tunnel.sidecarBaseURL,
+            trustToken: config.trustToken, operation: operation, payload: command, as: type
         )
     }
 
@@ -2887,11 +2888,11 @@ private extension StreamView {
                               let width = profile.width, let height = profile.height, let dpi = profile.dpi_percent else {
                             throw RustBridgeError.message(mobileActionLabel("电脑尚未支持自适应大字屏", "This computer does not support adaptive large text"))
                         }
-                        try await RustCoreBridge.coreSetDisplay(displayMode: "super_screen",
+                        try await RustCoreBridge.coreSetDisplay(generation: generation, displayMode: "super_screen",
                             targetDisplayId: profile.target_display_id, width: width, height: height,
                             fps: streamStatus?.target_fps ?? UInt32(options.fps), dpiPercent: dpi)
                     } else {
-                        try await RustCoreBridge.coreSetDisplay(displayMode: "physical", targetDisplayId: nativeDisplayID,
+                        try await RustCoreBridge.coreSetDisplay(generation: generation, displayMode: "physical", targetDisplayId: nativeDisplayID,
                             width: UInt32(options.resolutionWidth), height: UInt32(options.resolutionHeight),
                             fps: streamStatus?.target_fps ?? UInt32(options.fps))
                     }
