@@ -38,9 +38,13 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     };
     use iroh::{
         endpoint::{presets, BindOpts, NetReportConfig, PortmapperConfig},
-        Endpoint, RelayMode,
+        Endpoint, EndpointAddr, RelayMode,
     };
-    use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+    use std::{
+        net::{Ipv4Addr, SocketAddrV4},
+        sync::Arc,
+        time::Duration,
+    };
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -48,12 +52,14 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         time::{timeout, Instant},
     };
 
-    let ip: Ipv4Addr = std::env::args()
-        .nth(1)
-        .ok_or("expected local IPv4")?
-        .parse()?;
+    let mut args = std::env::args().skip(1);
+    let ip: Ipv4Addr = args.next().ok_or("expected local IPv4")?.parse()?;
     if !ip.is_private() && !ip.is_loopback() {
         return Err("use a private LAN or loopback address".into());
+    }
+    let lan_prefill_ms: u64 = args.next().map_or(Ok(20), |value| value.parse())?;
+    if ![20, 40, 60].contains(&lan_prefill_ms) {
+        return Err("LAN prefill must be 20, 40 or 60 ms".into());
     }
     // Supplied only to this process and the foreground probe. Never print either key.
     let ticket = std::env::var("FASTDESK_QA_TICKET")?;
@@ -120,18 +126,46 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     socket.write_all(config.as_bytes()).await?;
-    socket.shutdown().await?;
-    drop(socket);
     println!("MIC_QA waiting for pinned QUIC peer");
-    let connection = timeout(Duration::from_secs(15), async {
-        let incoming = ep.accept().await.ok_or("endpoint closed")?;
-        let conn = incoming.await.map_err(|_| "QUIC rejected")?;
-        if conn.remote_id() != client {
-            return Err("unexpected peer");
+    let connection = if ip.is_loopback() {
+        socket.shutdown().await?;
+        drop(socket);
+        timeout(Duration::from_secs(15), async {
+            let incoming = ep.accept().await.ok_or("endpoint closed")?;
+            let conn = incoming.await.map_err(|_| "QUIC rejected")?;
+            if conn.remote_id() != client {
+                return Err("unexpected peer");
+            }
+            Ok::<_, &'static str>(conn)
+        })
+        .await??
+    } else {
+        let mut address = String::new();
+        timeout(
+            Duration::from_secs(5),
+            BufReader::new(socket.take(32)).read_line(&mut address),
+        )
+        .await??;
+        let phone: SocketAddrV4 = address
+            .strip_suffix('\n')
+            .ok_or("missing phone LAN socket")?
+            .parse()
+            .map_err(|_| "invalid phone LAN socket")?;
+        if !phone.ip().is_private() || phone.port() == 0 || *phone.ip() == ip {
+            return Err("expected a private phone LAN socket".into());
         }
-        Ok::<_, &'static str>(conn)
-    })
-    .await??;
+        // The authenticated Core session keeps its normal client/host roles.
+        // Initiating QUIC from the receiver also works on stateful inbound firewalls.
+        timeout(
+            Duration::from_secs(8),
+            ep.connect(
+                EndpointAddr::new(client).with_ip_addr(phone.into()),
+                CORE_ALPN,
+            ),
+        )
+        .await?
+        .map_err(|_| "could not connect to the pinned LAN peer")?
+    };
     let host_id = *ep.id().as_bytes();
     let close = connection.clone();
     let task = tokio::spawn(async move {
@@ -159,7 +193,7 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     // The USB bridge adds TCP head-of-line blocking and phone capture bursts.
     // Keep one extra Opus frame in reserve on that path. Never include the
     // bridged playout clock in the native loopback latency measurement.
-    let prefill_ms = if ip.is_loopback() { 40 } else { 20 };
+    let prefill_ms = if ip.is_loopback() { 40 } else { lan_prefill_ms };
     println!("MIC_QA prefill_ms={prefill_ms}");
     let first_playout = start + Duration::from_millis(prefill_ms);
     let mut tick = tokio::time::interval_at(first_playout, Duration::from_micros(FRAME_US.into()));

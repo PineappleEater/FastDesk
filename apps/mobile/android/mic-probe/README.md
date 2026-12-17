@@ -38,10 +38,10 @@ For an APK that only prepares permissions, pass `-CorePrepare` in place of `-Nat
 
 ### Run the QA probe
 
-Start the Windows `mic_receiver` example with the Windows private IPv4 address and `FASTDESK_QA_TICKET` set to a fresh random 32-byte hexadecimal ticket. Use the same ticket for the phone. The setup listener is forwarded over ADB. With a private LAN address, the negotiated and encrypted Core datagrams go directly over the LAN.
+Start the Windows `mic_receiver` example with the Windows WLAN private IPv4 address and `FASTDESK_QA_TICKET` set to a fresh random 32-byte hexadecimal ticket. Use the same ticket for the phone. The ADB setup channel exchanges the two temporary endpoints. Windows initiates QUIC to the phone, and the phone sends the negotiated, encrypted Core microphone datagrams directly over the LAN. Keep the receiver and the probe APK on the same revision.
 
 ```powershell
-adb install -r <apk-path>
+adb install -r -t <apk-path>
 adb reverse tcp:27997 tcp:27997
 $component = 'com.fastdesk.qa.coremicprobe/com.fastdesk.qa.micprobe.CoreMicProbeActivity'
 adb shell am start -S -n $component --es ticket $ticket
@@ -60,19 +60,25 @@ adb shell am start -S -n $component --es mode $mode --es ticket $ticket
 
 Launch the capture on an unlocked device. The automatic action consumes the private approval before starting.
 
-If the devices cannot reach each other over the LAN, start the Windows receiver in loopback mode and also run `adb reverse tcp:27998 tcp:27998`. The probe uses the receiver's loopback address as the signal to forward complete encrypted QUIC datagrams over the USB connection. Each datagram has a two-byte big-endian length prefix. The probe reports `route=usb` for this run and `route=lan` for a direct LAN run.
+For the USB control, start the Windows receiver with `127.0.0.1` and also run `adb reverse tcp:27998 tcp:27998`. The probe uses the receiver's loopback address as the signal to forward complete encrypted QUIC datagrams over the USB connection. Each datagram has a two-byte big-endian length prefix. The probe reports `route=usb` for this run and `route=lan` for a direct LAN run.
 
 Remove the active port forwards when QA ends with `adb reverse --remove tcp:27997` and, for USB tests, `adb reverse --remove tcp:27998`.
 
-### Windows one-command check
+### One-command check on Windows
 
 Run the following from the repository root with PowerShell 7, one unlocked authorized Android device and the signed probe APK. The receiver uses an ephemeral allowlist, has no desktop capture or input backend, and never writes microphone audio.
 
 ```powershell
 cargo build -p fastdesk-host-win --example mic_receiver
-./scripts/windows-validation/Test-MicDevice.ps1 -Receiver ./target/debug/examples/mic_receiver.exe -Apk ./fastdesk-core-mic-qa.apk
+$receiver = './target/debug/examples/mic_receiver.exe'
+$windowsLanAddress = Read-Host 'Windows WLAN private IPv4 address'
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Apk ./fastdesk-core-mic-qa.apk -Address $windowsLanAddress -LanPrefillMs 60 -Mode synthetic
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Address $windowsLanAddress -LanPrefillMs 60 -Mode mic_raw
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Mode synthetic
 ```
 
-The default uses USB and synthetic audio. Use `-Address` with the computer's private IPv4 address to test direct LAN. With the owner's explicit permission choose `-Mode mic` for the voice communication source or `-Mode mic_raw` for standard microphone input. Android must grant microphone permission. Each run consumes its own ticket. The script fails if any queued datagram is missing or misses direct playout.
+Run `-Mode mic_raw` or `-Mode mic` only with the owner's explicit permission and Android microphone access. `mic_raw` selects standard `MIC`. `mic` selects `VOICE_COMMUNICATION`. The defaults are USB and `synthetic`. Pass `-Apk` on the first invocation or install the matching signed APK beforehand. If `adb` is outside `PATH`, pass its executable path with `-Adb`.
+
+Direct LAN supports `-LanPrefillMs 20`, `40`, or `60` and defaults to `20`. USB uses a fixed 40 ms prefill. The script uses a fresh ticket each run and checks the route on both endpoints. It requires every queued datagram to arrive and decode directly on the receiver. The receiver reports PCM readiness relative to its local playout schedule. End-to-end latency requires a separate measurement.
 
 For CPU contention tests on a dedicated Windows test machine, `-PrioritizeUsbForwarder` temporarily raises the selected SDK's single running ADB process from Normal to AboveNormal. This affects all devices using that process for the duration of the run. The script restores Normal in its cleanup block. This switch is off by default.
