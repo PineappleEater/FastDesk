@@ -48,9 +48,9 @@ adb shell am start -S -n $component --es ticket $ticket
 adb logcat -d -s FastDeskCoreMicQA:I
 ```
 
-Select **Start microphone** or **Send synthetic signal**. The first microphone tap may prompt for permission. Tap again after granting it. The ticket supports one QA run.
+Select **Start microphone** for the voice communication source, **Start standard microphone** for `MIC`, or **Send synthetic signal**. The first microphone tap may prompt for permission. Tap again after granting it. The ticket supports one QA run.
 
-For an automated foreground run on a test device, write the matching approval to the probe's private directory with `run-as` before launching the activity. Set `$mode` to `prepare` to request permission only, `synthetic` for the synthetic signal, `mic` for the voice communication source, or `mic_raw` for the standard Android `MIC` source. The authorization line must name the selected mode. Use a fresh ticket with each receiver process.
+For an automated foreground run on a test device, write the matching approval to the probe's private directory with `run-as` before launching the activity. Use `prepare` to request permission only, `synthetic` for the synthetic signal, `mic` for the voice communication source, `mic_raw` for standard Android `MIC`, or `mic_auto` to explicitly authorize the voice source and its standard-microphone fallback. The authorization line must name the selected mode. Use a fresh ticket with each receiver process.
 
 ```powershell
 $package = 'com.fastdesk.qa.coremicprobe'
@@ -77,8 +77,10 @@ $windowsLanAddress = Read-Host 'Windows WLAN private IPv4 address'
 ./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Mode synthetic
 ```
 
-Run `-Mode mic_raw` or `-Mode mic` only with the owner's explicit permission and Android microphone access. `mic_raw` selects standard `MIC`. `mic` selects `VOICE_COMMUNICATION`. The defaults are USB and `synthetic`. Pass `-Apk` on the first invocation or install the matching signed APK beforehand. If `adb` is outside `PATH`, pass its executable path with `-Adb`.
+Run `-Mode mic`, `mic_raw`, or `mic_auto` only with the owner's explicit permission and Android microphone access. In `mic_auto`, the probe tests up to 20 voice frames locally and switches to `MIC` only after 20 complete all-zero frames and a known unsilenced recording state. Both sources share one five-second deadline. A reported microphone mute or silenced recorder stops the test. An unknown recording state prevents fallback. The probe reports the actual source and whether it switched. The defaults are USB and `synthetic`. Pass `-Apk` on the first invocation or install the matching signed APK beforehand. If `adb` is outside `PATH`, pass its executable path with `-Adb`. With multiple ADB devices, set `ANDROID_SERIAL` to the authorized test phone. The script uses that device for setup, results, and cleanup.
 
-Direct LAN supports `-LanPrefillMs 20`, `40`, or `60` and defaults to `20`. USB uses a fixed 40 ms prefill. The script uses a fresh ticket each run and checks the route on both endpoints. It requires every queued datagram to arrive and decode directly on the receiver. The receiver reports PCM readiness relative to its local playout schedule. End-to-end latency requires a separate measurement.
+Direct LAN supports `-LanPrefillMs 10`, `20`, `40`, or `60` and defaults to `20`. USB uses a fixed 40 ms prefill. On LAN, `-LowLatencyWifi` requests an Android low-latency Wi-Fi lock for the foreground test. The lock is released when capture ends or the probe loses focus. `wifi_lock_held=true` confirms that Android granted the lock request. The script checks the receiver's prefill and both endpoints' route. A pass requires every queued datagram to arrive and decode directly on the receiver. A microphone run is inconclusive when fewer than one in a thousand source samples are nonzero. This threshold measures signal presence for QA and does not grade speech or trigger source switching.
+
+The phone reports send timing relative to its first frame and the expected 20 ms cadence. The receiver reports arrival timing on its own clock relative to the first received frame and the sender's nominal frame timestamps. The receiver also reports PCM readiness relative to its local playout schedule. End-to-end latency requires a separate measurement.
 
 For CPU contention tests on a dedicated Windows test machine, `-PrioritizeUsbForwarder` temporarily raises the selected SDK's single running ADB process from Normal to AboveNormal. This affects all devices using that process for the duration of the run. The script restores Normal in its cleanup block. This switch is off by default.
