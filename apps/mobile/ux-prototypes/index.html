@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>FastDesk Mobile · Prototype C</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" data-proto="C" data-orientation="portrait">
+    <!-- Top Glass Bar (Dedicated Mode C: Back + Host + Camera Fullscreen Reset + Help + Immersive) -->
+    <header class="top-bar">
+      <div class="top-left">
+        <button class="back-pill" id="btnBack" aria-label="返回上一级">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span id="backLabel">设备</span>
+        </button>
+
+        <div class="status-pill" id="statusPill">
+          <span class="dot-live"></span>
+          <span class="host-name">Studio PC</span>
+          <span class="telemetry">1.2ms · 120Hz</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="ai-entry-pill" id="btnOpenAiWin" title="单独和 AI 交互" aria-label="单独和 AI 交互">
+          <span class="ai-spark">✨</span>
+          <span>AI</span>
+        </button>
+
+        <button class="icon-pill cam-reset-icon" id="btnCamResetTop" title="镜头切回全屏" aria-label="镜头切回全屏">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M3 12h3m12 0h3M12 3v3m0 12v3"></path>
+          </svg>
+        </button>
+
+        <button class="icon-pill" id="btnHelp" title="手势与玩法说明" aria-label="手势与玩法说明">?</button>
+
+        <button class="icon-pill" id="btnFullscreen" title="沉浸全屏" aria-label="沉浸全屏">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Contextual Sub-Bar (Hidden automatically while keyboard is active) -->
+    <div class="sub-bar" id="subBar"></div>
+
+    <!-- Main Workspace Body (Column in Portrait, Side-by-Side Row in Landscape) -->
+    <div class="workspace-body" id="workspaceBody">
+      <!-- Main Viewport Stage -->
+      <main class="stage-wrap" id="stageWrap">
+        <canvas id="stageCanvas"></canvas>
+
+        <!-- Live Toast / Feedback Banner -->
+        <div class="toast-banner" id="toastBanner" aria-live="polite"></div>
+
+        <!-- Two-Finger Window Picker HUD Overlay -->
+        <div class="win-picker-hud hidden" id="winPickerHud">
+          <span class="wp-badge">双指选窗 · 松手进单窗</span>
+          <div class="wp-items" id="wpItems"></div>
+        </div>
+
+        <!-- Landscape Left-Thumb Quick Floating Pill (Visible in Landscape when not typing) -->
+        <div class="land-left-pill" id="landLeftPill">
+          <button class="land-mini-btn" id="landBtnWin" title="切换窗口">🗂️</button>
+          <button class="land-mini-btn" id="landBtnKey" title="打开键盘">⌨️</button>
+          <button class="land-mini-btn" id="landBtnPoint" title="指哪说哪">📍</button>
+          <button class="land-mini-btn" id="landBtnPad" title="展开/收起右侧微操垫">🖱️</button>
+        </div>
+
+        <!-- AI Subtitle & Interrupt Bar -->
+        <div class="ai-live-hud hidden" id="aiLiveHud">
+          <div class="ai-live-row">
+            <span class="ai-orb"></span>
+            <div class="ai-live-text">
+              <div class="ai-step-title" id="aiStepTitle">AI 正在操作...</div>
+              <div class="ai-step-sub" id="aiStepSub">轻触画面任意位置即可随时接管</div>
+            </div>
+            <button class="ai-stop-btn" id="btnAiStop">接管</button>
+          </div>
+          <div class="ai-progress-track"><div class="ai-progress-fill" id="aiProgressFill"></div></div>
+        </div>
+
+        <!-- AI Paused / Takeover Banner -->
+        <div class="ai-paused-hud hidden" id="aiPausedHud">
+          <span>已暂停 AI · 画面已为你放大对准</span>
+          <div class="ai-paused-actions">
+            <button class="chip-btn primary" id="btnAiResume">继续让 AI 做</button>
+            <button class="chip-btn" id="btnAiCancel">结束</button>
+          </div>
+        </div>
+
+        <!-- Sensitive Action Safety Confirmation Card -->
+        <div class="safety-card hidden" id="safetyCard">
+          <div class="safety-head">
+            <span class="safety-badge">确认一步</span>
+            <span class="safety-title" id="safetyTitle">AI 准备发送消息给导师</span>
+          </div>
+          <p class="safety-desc" id="safetyDesc">“老师您好，最新一版 Rhino 渲染图和模型修改已完成。”</p>
+          <div class="safety-actions">
+            <button class="safety-btn allow" id="btnSafetyAllow">允许执行</button>
+            <button class="safety-btn takeover" id="btnSafetyTakeover">我自己改</button>
+            <button class="safety-btn cancel" id="btnSafetyCancel">取消</button>
+          </div>
+        </div>
+
+        <!-- Mini-Map Radar -->
+        <div class="minimap-wrap hidden" id="minimapWrap">
+          <canvas id="minimapCanvas" width="128" height="72"></canvas>
+          <div class="minimap-label" id="minimapLabel">1.6× · 点此复位</div>
+        </div>
+
+        <!-- Non-occluding Shift-Loupe Magnifier (2.6x) -->
+        <div class="loupe-wrap hidden" id="loupeWrap">
+          <canvas id="loupeCanvas" width="160" height="160"></canvas>
+          <div class="loupe-crosshair"></div>
+          <div class="loupe-snap-tag hidden" id="loupeSnapTag">磁吸锁定</div>
+        </div>
+
+        <!-- Text Selection Draggable End Handles (Native Mobile Feel on Remote Canvas!) -->
+        <div class="sel-handle sel-handle-start hidden" id="selHandleStart" aria-label="拖动调整选区起点">
+          <div class="sel-stem"></div>
+          <div class="sel-knob"></div>
+        </div>
+        <div class="sel-handle sel-handle-end hidden" id="selHandleEnd" aria-label="拖动调整选区终点">
+          <div class="sel-stem"></div>
+          <div class="sel-knob"></div>
+        </div>
+
+        <!-- Text Selection Floating Action Bar -->
+        <div class="sel-action-bar hidden" id="selActionBar">
+          <button class="sel-act-btn" id="btnSelCut">剪切</button>
+          <button class="sel-act-btn" id="btnSelCopy">复制</button>
+          <button class="sel-act-btn" id="btnSelAll">全选</button>
+          <button class="sel-act-btn ai-ask" id="btnSelAskAi">✨ 问AI</button>
+        </div>
+      </main>
+
+      <!-- Bottom / Right-Side Ergonomic Control Deck (Auto-hidden when keyboard opens!) -->
+      <footer class="bottom-deck" id="bottomDeck"></footer>
+    </div>
+
+    <!-- Docked Keyboard Input & Essential Modifiers (Multi-line Enter = newline, Backspace = remote delete!) -->
+    <div class="input-drawer hidden" id="inputDrawer">
+      <div class="modifier-strip">
+        <button class="mod-key" data-mod="ctrl">Ctrl</button>
+        <button class="mod-key" data-mod="alt">Alt</button>
+        <button class="mod-key" data-mod="shift">Shift</button>
+        <button class="mod-key" data-key="Esc">Esc</button>
+        <button class="mod-key" data-key="Tab">Tab</button>
+        <button class="mod-key" data-macro="copy">复制</button>
+        <button class="mod-key" data-macro="paste">粘贴</button>
+        <button class="mod-key" data-macro="del_remote">⌫ 删远端</button>
+        <button class="mod-key close-key" id="btnCloseInput">收起</button>
+      </div>
+      <div class="input-row is-empty" id="composeRow">
+        <div class="compose-box-wrap">
+          <textarea id="remoteTextInput" rows="1" enterkeyhint="enter" autocomplete="off"></textarea>
+          <span class="compose-placeholder">输入文字（回车换行 · 空框按 ⌫ 删电脑字）</span>
+        </div>
+        <button class="voice-dictate-btn" id="btnDictate" title="语音转文字">🎙️</button>
+        <button class="send-text-btn" id="btnSendText">发送</button>
+      </div>
+    </div>
+
+    <!-- Previous-Level / Session Menu Sheet (Triggered by top-left Back when at root level) -->
+    <div class="help-backdrop hidden" id="sessionMenuModal">
+      <div class="help-card session-sheet">
+        <div class="help-header">
+          <h2>会话与设备菜单</h2>
+          <button class="icon-pill" id="btnCloseSessionMenu">✕</button>
+        </div>
+        <div class="session-menu-list">
+          <button class="session-menu-item" id="smOrientation">
+            <span>🔄 切换横屏 / 竖屏模式</span>
+            <span class="sm-state" id="smOrientationState">当前竖屏</span>
+          </button>
+          <button class="session-menu-item" id="smPrivacy">
+            <span>🛡️ 远端物理防窥黑幕</span>
+            <span class="sm-state" id="smPrivacyState">已关闭</span>
+          </button>
+          <button class="session-menu-item" id="smResetDemo">
+            <span>↺ 重置演示桌面任务</span>
+            <span class="sm-state">恢复初始</span>
+          </button>
+          <button class="session-menu-item" id="smShowGuide">
+            <span>📖 手势与微操垫指南</span>
+            <span class="sm-state">查看</span>
+          </button>
+          <button class="session-menu-item danger" id="smDisconnect">
+            <span>← 返回设备列表（断开连接）</span>
+            <span class="sm-state">演示</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Dedicated Standalone AI Copilot Window (Direct chat + computer-use execution) -->
+    <section class="ai-window hidden" id="aiWindow" aria-label="AI 独立交互窗口">
+      <header class="ai-win-header">
+        <div class="ai-win-title-group">
+          <span class="ai-orb"></span>
+          <div>
+            <div class="ai-win-title">FastDesk AI 电脑副驾</div>
+            <div class="ai-win-sub">已通过 MCP 连接 Studio PC · 可问答也可直接操机</div>
+          </div>
+        </div>
+        <button class="ai-win-back-btn" id="btnCloseAiWin">返回画面</button>
+      </header>
+
+      <!-- Live Desktop Context Preview Strip -->
+      <div class="ai-win-pip" id="aiWinPip">
+        <canvas id="aiPipCanvas" width="120" height="68"></canvas>
+        <div class="ai-win-pip-info">
+          <div class="ai-win-pip-label" id="aiPipAppLabel">当前前台：VS Code · tunnel.rs</div>
+          <div class="ai-win-pip-hint">点此缩略图随时切回远端画面</div>
+        </div>
+        <span class="ai-win-pip-badge">实时</span>
+      </div>
+
+      <!-- Quoted Selection Context Banner (Populated when triggered via "问AI") -->
+      <div class="ai-quote-box hidden" id="aiQuoteBox">
+        <div class="ai-quote-bar"></div>
+        <div class="ai-quote-body">
+          <div class="ai-quote-source" id="aiQuoteSource">已选中内容</div>
+          <div class="ai-quote-text" id="aiQuoteText"></div>
+        </div>
+        <button class="icon-pill" id="btnClearAiQuote" title="移除引用">✕</button>
+      </div>
+
+      <!-- AI Conversation Messages -->
+      <div class="ai-chat-scroll" id="aiChatScroll"></div>
+
+      <!-- Contextual Quick Prompts + Input / Voice Bar -->
+      <div class="ai-win-composer">
+        <div class="voice-chips" id="aiQuickPrompts"></div>
+        <div class="ai-input-row">
+          <input type="text" id="aiWinInput" placeholder="向控机 AI 提问，或下达操作电脑指令..." autocomplete="off" />
+          <button class="voice-dictate-btn" id="btnAiWinVoice" title="语音输入">🎙️</button>
+          <button class="send-text-btn" id="btnAiWinSend">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Plain-Language Guide Modal -->
+    <div class="help-backdrop hidden" id="helpModal">
+      <div class="help-card">
+        <div class="help-header">
+          <h2 id="helpTitle">FastDesk C 版交互指南</h2>
+          <button class="icon-pill" id="btnCloseHelp">✕</button>
+        </div>
+        <div class="help-body" id="helpBody"></div>
+        <button class="help-ok-btn" id="btnHelpOk">开始体验</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

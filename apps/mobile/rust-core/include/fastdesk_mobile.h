@@ -29,6 +29,7 @@ void fastdesk_mobile_free_bytes(FdByteBuffer buf);
 /* Derives workspace keys via PBKDF2-HMAC-SHA256 + BLAKE3.
  * Returns JSON: {"ok":true,"namespace_id":"<64-hex>","meta_key_hex":"...","auth_key_hex":"..."} */
 char *fastdesk_mobile_derive_workspace_json(const char *passphrase);
+char *fastdesk_mobile_derive_workspace_json_with_kdf(const char *passphrase, int32_t kdf_version);
 
 /* Generates a high-entropy readable workspace passphrase. */
 char *fastdesk_mobile_generate_passphrase(void);
@@ -49,11 +50,21 @@ char *fastdesk_mobile_encrypt_announcement(
     const char *passphrase,
     const char *announcement_json
 );
+char *fastdesk_mobile_encrypt_announcement_with_kdf(
+    const char *passphrase,
+    const char *announcement_json,
+    int32_t kdf_version
+);
 
 /* Decrypts base64 ciphertext into DeviceAnnouncement JSON. */
 char *fastdesk_mobile_decrypt_announcement(
     const char *passphrase,
     const char *ciphertext_b64
+);
+char *fastdesk_mobile_decrypt_announcement_with_kdf(
+    const char *passphrase,
+    const char *ciphertext_b64,
+    int32_t kdf_version
 );
 
 /* =========================================================================
@@ -67,12 +78,27 @@ char *fastdesk_mobile_rendezvous_announce(
     const char *announcement_json,
     uint64_t ttl_secs
 );
+char *fastdesk_mobile_rendezvous_announce_with_kdf(
+    const char *rendezvous_url,
+    const char *invite_code,
+    const char *passphrase,
+    const char *announcement_json,
+    uint64_t ttl_secs,
+    int32_t kdf_version
+);
 
 char *fastdesk_mobile_rendezvous_peers(
     const char *rendezvous_url,
     const char *invite_code,
     const char *passphrase,
     const char *self_device_id
+);
+char *fastdesk_mobile_rendezvous_peers_with_kdf(
+    const char *rendezvous_url,
+    const char *invite_code,
+    const char *passphrase,
+    const char *self_device_id,
+    int32_t kdf_version
 );
 
 /* =========================================================================
@@ -84,6 +110,11 @@ char *fastdesk_mobile_rendezvous_peers(
 char *fastdesk_mobile_connect_peer(
     const char *passphrase,
     const char *peer_json
+);
+char *fastdesk_mobile_connect_peer_with_kdf(
+    const char *passphrase,
+    const char *peer_json,
+    int32_t kdf_version
 );
 
 /* Returns live TunnelStatus JSON (link_mode, rtt_ms, tx_bytes, rx_bytes, ports). */
@@ -225,6 +256,16 @@ typedef struct {
     float f_b;     /* pan_x */
     float f_c;     /* pan_y */
 } FdInputEvent;
+
+/* Precision pad handles are confined to the native UI thread. Free returned
+ * UTF-8 JSON strings with fastdesk_mobile_free_string. Run network calls off UI. */
+void *fastdesk_mobile_precision_create(void);
+void fastdesk_mobile_precision_destroy(void *handle);
+char *fastdesk_mobile_precision_process(void *handle, const char *payload);
+char *fastdesk_mobile_agent_identity(const char *secret);
+char *fastdesk_mobile_agent_generation(void);
+char *fastdesk_mobile_action(const char *base_url, const char *trust_token,
+                             const char *operation, const char *payload);
 
 FdTouchTranslator *fastdesk_mobile_touch_create(
     uint8_t mode,
@@ -396,6 +437,17 @@ char *fastdesk_mobile_core_set_display(
     int32_t dpi_percent
 );
 
+/* Reject stale viewport replies after a stream change. */
+char *fastdesk_mobile_core_set_display_for_generation(
+    uint64_t expected_gen,
+    const char *display_mode,
+    const char *target_display_id,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    int32_t dpi_percent
+);
+
 /* Enable or disable an individual host display over Stream 0 (ControlMessage::SetDisplayEnabled). */
 char *fastdesk_mobile_core_set_display_enabled(
     const char *display_id,
@@ -430,6 +482,12 @@ char *fastdesk_mobile_discover_lan_peers(
     const char *passphrase,
     const char *self_device_id,
     uint64_t timeout_ms
+);
+char *fastdesk_mobile_discover_lan_peers_with_kdf(
+    const char *passphrase,
+    const char *self_device_id,
+    uint64_t timeout_ms,
+    int32_t kdf_version
 );
 
 /* Broadcasts a 102-byte Wake-on-LAN UDP magic packet.

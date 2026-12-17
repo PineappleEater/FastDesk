@@ -8,6 +8,7 @@ license.workspace = true
 cc = "1"
 
 [dependencies]
+fastdesk-render-api = { path = "../render-api" }
 fastdesk-core-proto = { path = "../core-proto" }
 fastdesk-input-map = { path = "../input-map" }
 fastdesk-moonlight-client = { path = "../moonlight-client" }
@@ -16,6 +17,7 @@ serde.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 fastdesk-moonlight-sys = { path = "../moonlight-sys" }
+tokio = { version = "1", features = ["rt", "sync"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

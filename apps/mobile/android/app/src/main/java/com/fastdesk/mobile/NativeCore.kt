@@ -20,6 +20,7 @@ object NativeCore {
     private external fun notifyNetworkChange()
 
     external fun deriveWorkspaceJson(passphrase: String): String
+    external fun deriveWorkspaceJsonWithKdf(passphrase: String, kdfVersion: Int): String
     external fun generatePassphrase(): String
     external fun parseQrUri(uri: String): String
     external fun parseRelayUri(uri: String): String
@@ -32,6 +33,14 @@ object NativeCore {
         announcementJson: String,
         ttlSecs: Long
     ): String
+    external fun rendezvousAnnounceWithKdf(
+        rendezvousUrl: String,
+        inviteCode: String,
+        passphrase: String,
+        announcementJson: String,
+        ttlSecs: Long,
+        kdfVersion: Int
+    ): String
 
     external fun rendezvousPeers(
         rendezvousUrl: String,
@@ -39,9 +48,23 @@ object NativeCore {
         passphrase: String,
         selfDeviceId: String
     ): String
+    external fun rendezvousPeersWithKdf(
+        rendezvousUrl: String,
+        inviteCode: String,
+        passphrase: String,
+        selfDeviceId: String,
+        kdfVersion: Int
+    ): String
 
     external fun connectPeer(passphrase: String, peerJson: String): String
+    external fun connectPeerWithKdf(passphrase: String, peerJson: String, kdfVersion: Int): String
     external fun sidecarHealth(baseUrl: String, trustToken: String): String
+    external fun agentGeneration(): String
+    external fun agentIdentity(secret: String): String
+    external fun mobileAction(baseUrl: String, trustToken: String, operation: String, payload: String): String
+    external fun precisionCreate(): Long
+    external fun precisionDestroy(handle: Long)
+    external fun precisionProcess(handle: Long, payload: String): String
     external fun tunnelStatus(sessionId: Long): String
     external fun disconnectPeer(sessionId: Long): Boolean
 
@@ -172,6 +195,15 @@ object NativeCore {
         fps: Int,
         dpiPercent: Int
     ): String
+    external fun coreSetDisplayForGeneration(
+        expectedGen: Long,
+        displayMode: String,
+        targetDisplayId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        dpiPercent: Int
+    ): String
 
     external fun coreSetDisplayEnabled(displayId: String, enabled: Boolean): String
     external fun coreSetPrivacy(enabled: Boolean): String
@@ -180,11 +212,39 @@ object NativeCore {
     external fun coreGetDisplays(): String
     external fun coreUnlockDesktop(password: String): String
 
+    // v0.3.14: Low-latency 10ms Opus microphone uplink & gamepad passthrough
+    external fun coreMicHasNativeOpus(): Boolean
+    external fun coreMicSetEnabled(enabled: Boolean): String
+    external fun coreMicPushPcm(samples: ShortArray, count: Int): Int
+    external fun coreMicSendOpus(payload: ByteArray, length: Int, flags: Int, captureTsUs: Int): Int
+    external fun coreGamepadArrive(slot: Int, kind: Int, capabilities: Int): String
+    external fun coreGamepadDisconnect(slot: Int): String
+    external fun coreGamepadRefresh(slot: Int): Int
+    external fun coreGamepadSendState(
+        slot: Int,
+        seq: Int,
+        buttons: Int,
+        lt: Int,
+        rt: Int,
+        lx: Int,
+        ly: Int,
+        rx: Int,
+        ry: Int,
+        tsMs: Long
+    ): Int
+    external fun coreGamepadPollRumble(): String
+
     // v0.3.0: Encrypted LAN mDNS discovery & Wake-on-LAN
     external fun discoverLanPeers(
         passphrase: String,
         selfDeviceId: String,
         timeoutMs: Long
+    ): String
+    external fun discoverLanPeersWithKdf(
+        passphrase: String,
+        selfDeviceId: String,
+        timeoutMs: Long,
+        kdfVersion: Int
     ): String
 
     external fun sendWol(macAddr: String, broadcastAddr: String): String

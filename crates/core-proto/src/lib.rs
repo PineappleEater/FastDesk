@@ -11,12 +11,20 @@
 //!   restarting capture, encoder, or virtual display.
 
 pub mod abr;
+pub mod agent;
 pub mod control;
+pub mod cursor;
+mod cursor_host;
+pub mod cursor_stream;
+pub mod gamepad;
+mod gamepad_host;
+pub mod held_input;
 pub mod input_queue;
+pub mod mic;
 pub mod session;
 pub mod wire;
 
-/// Dedicated QUIC ALPN for FastDesk Core v1, coexisting cleanly alongside legacy `fastdesk-tunnel/1`.
+/// Dedicated QUIC ALPN for FastDesk Core v1, coexisting alongside legacy `fastdesk/tunnel/1`.
 pub const CORE_ALPN: &[u8] = b"fastdesk-core/1";
 
 /// Current FastDesk Core protocol version.

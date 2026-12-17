@@ -11,6 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.fastdesk.mobile"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = 45
@@ -23,7 +24,13 @@ android {
         }
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            // A dependency may package ABIs for which the Rust library is missing.
+            // Advertising those would make Android pick a broken native library set.
+            val supported = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            val built = supported.filter { abi ->
+                project.file("src/main/jniLibs/$abi/libfastdesk_mobile_core.so").isFile
+            }
+            abiFilters += built.ifEmpty { supported }
         }
     }
 
@@ -62,6 +69,10 @@ dependencies {
 
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.test:runner:1.5.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

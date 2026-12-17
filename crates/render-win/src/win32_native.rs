@@ -1,9 +1,13 @@
+mod cursor_inbox;
+mod synced_cursor;
+
 use crate::keymap::{map_win_key, pressed_modifier_release_plan, ALL_MODIFIER_RELEASE_VKS};
 use crate::mf_d3d11::{
     probe_hevc_444_decoder_available, probe_hevc_decoder_available, D3d11MfDecoder,
 };
 use crate::state::{compute_video_rect, WinSharedState};
 use crate::wasapi_audio::WasapiOut;
+use cursor_inbox::CursorInbox;
 use fastdesk_core_proto::control::CoreInputEvent;
 use fastdesk_input_map::{
     display::{DisplayShortcutStep, DisplayShortcuts},
@@ -27,7 +31,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -38,11 +43,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_NOTOPMOST,
     HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -51,7 +57,9 @@ const WM_FD_CLOSE: u32 = WM_APP + 11;
 const WM_FD_CLEAR_NEAR_TOP: u32 = WM_APP + 12;
 const WM_FD_FOCUS_STREAM: u32 = WM_APP + 13;
 const WM_FD_REFRESH_CURSOR: u32 = WM_APP + 14;
+const WM_FD_RESET_CORE_INPUT: u32 = WM_APP + 15;
 const TOPBAR_LOGICAL_HEIGHT: i32 = 38;
+const ORB_TOOLTIP_MAX_HEIGHT: i32 = 96;
 const TIMER_ELAPSED: usize = 1;
 const TIMER_ORB_DEBOUNCE: usize = 2;
 const TIMER_ORB_HIDE_DELAY: usize = 3;
@@ -710,6 +718,8 @@ struct WindowLayoutState {
 }
 
 struct WindowCtx {
+    cursor_inbox: Arc<Mutex<CursorInbox>>,
+    cursor: std::cell::RefCell<synced_cursor::SyncedCursor>,
     shared: Arc<Mutex<WinSharedState>>,
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     orb_hwnd: HWND,
@@ -719,10 +729,16 @@ struct WindowCtx {
     freed_flag: Arc<AtomicBool>,
     layout: Mutex<WindowLayoutState>,
     remapped_vks: Mutex<HashSet<u16>>,
+    releasing_capture: std::cell::Cell<bool>,
+}
+
+fn opens_orb_panel(previous_height: i32, height: i32) -> bool {
+    height > previous_height.max(ORB_TOOLTIP_MAX_HEIGHT)
 }
 
 pub struct NativeWinHost {
     hwnd_raw: usize,
+    cursor_inbox: Arc<Mutex<CursorInbox>>,
     shared: Arc<Mutex<WinSharedState>>,
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     audio: Arc<Mutex<Option<WasapiOut>>>,
@@ -811,6 +827,8 @@ impl NativeWinHost {
         let audio = Arc::new(Mutex::new(None));
         let dec_clone = Arc::clone(&decoder);
         let shared_wnd = Arc::clone(&shared);
+        let cursor_inbox = Arc::new(Mutex::new(CursorInbox::default()));
+        let window_inbox = Arc::clone(&cursor_inbox);
         let initial_gen = ML_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let session_gen = Arc::new(AtomicU64::new(initial_gen));
         let session_gen_wnd = Arc::clone(&session_gen);
@@ -840,6 +858,8 @@ impl NativeWinHost {
             let wide_title: Vec<u16> = title_owned.encode_utf16().chain(Some(0)).collect();
             let ctx_freed = Arc::new(AtomicBool::new(false));
             let ctx = Box::into_raw(Box::new(WindowCtx {
+                cursor_inbox: window_inbox,
+                cursor: Default::default(),
                 shared: shared_wnd,
                 decoder: Arc::clone(&dec_clone),
                 orb_hwnd: HWND(orb_addr as *mut c_void),
@@ -863,6 +883,7 @@ impl NativeWinHost {
                     last_emitted_orb_state: None,
                 }),
                 remapped_vks: Mutex::new(HashSet::new()),
+                releasing_capture: std::cell::Cell::new(false),
             }));
 
             let hwnd = CreateWindowExW(
@@ -933,6 +954,7 @@ impl NativeWinHost {
         let hwnd_raw = rx.recv().unwrap_or(0);
         let host = Self {
             hwnd_raw,
+            cursor_inbox,
             shared: Arc::clone(&shared),
             decoder,
             audio,
@@ -957,26 +979,44 @@ impl NativeWinHost {
     }
 
     pub fn resize_orb(&self, expanded: bool, _w: f64, h: f64) {
-        let was_full_menu = self
+        let (was_full_menu, menu_opening) = self
             .shared
             .lock()
             .map(|mut g| {
-                let prev_full = g.orb_expanded && g.orb_height > 96;
+                let prev_full = g.orb_expanded && g.orb_height > ORB_TOOLTIP_MAX_HEIGHT;
+                let prev_height = g.orb_height;
                 g.orb_expanded = expanded;
                 g.orb_height = if expanded {
                     (h as i32).max(TOPBAR_LOGICAL_HEIGHT)
                 } else {
                     TOPBAR_LOGICAL_HEIGHT
                 };
-                prev_full
+                (prev_full, opens_orb_panel(prev_height, g.orb_height))
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
+        if menu_opening {
+            self.reset_core_input();
+        }
         unsafe {
             if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {
                 let _ = PostMessageW(Some(self.hwnd()), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
-                if was_full_menu && (!expanded || (h as i32) <= 96) {
+                if was_full_menu && (!expanded || (h as i32) <= ORB_TOOLTIP_MAX_HEIGHT) {
                     let _ = PostMessageW(Some(self.hwnd()), WM_FD_FOCUS_STREAM, WPARAM(0), LPARAM(0));
                 }
+            }
+        }
+    }
+
+    pub fn reset_core_input(&self) {
+        // Serialize with native key and mouse messages for this window.
+        unsafe {
+            if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {
+                let _ = PostMessageW(
+                    Some(self.hwnd()),
+                    WM_FD_RESET_CORE_INPUT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -1405,15 +1445,15 @@ fn effective_top_inset(fs: bool, orb_hwnd: HWND, scaled_topbar: i32) -> i32 {
     }
 }
 
-unsafe fn release_all_modifiers(ctx: &WindowCtx) {
+unsafe fn release_apollo_modifiers(ctx: &WindowCtx) {
     if let Ok(mut rv) = ctx.remapped_vks.lock() {
         rv.clear();
     }
-    if !is_session_input_ready(ctx) {
+    if CORE_ACTIVE.load(Ordering::Relaxed) || !ML_CONNECTED.load(Ordering::Relaxed) {
         return;
     }
     for vk in ALL_MODIFIER_RELEASE_VKS {
-        send_key(vk as c_short, false, 0);
+        LiSendKeyboardEvent(vk as c_short, 0x04, 0);
     }
 }
 
@@ -1433,6 +1473,26 @@ unsafe fn release_pressed_modifiers(ctx: &WindowCtx, mods: Modifiers) {
             rv.insert(vk);
         }
     }
+}
+
+fn reset_window_core_input(ctx: &WindowCtx) -> bool {
+    // The thread-local dispatcher can fall back to the primary Core callback.
+    let callback = ctx.shared.lock().ok().and_then(|g| g.core_input_cb.clone());
+    let Some(callback) = callback else {
+        return false;
+    };
+    if let Ok(mut remapped) = ctx.remapped_vks.lock() {
+        remapped.clear();
+    }
+    callback(CoreInputEvent::ResetInput);
+    true
+}
+
+unsafe fn release_mouse_capture(ctx: &WindowCtx) {
+    // ReleaseCapture can synchronously re-enter wndproc with WM_CAPTURECHANGED.
+    let previous = ctx.releasing_capture.replace(true);
+    let _ = ReleaseCapture();
+    ctx.releasing_capture.set(previous);
 }
 
 unsafe fn set_orb_click_through(orb_hwnd: HWND, pass_through: bool) {
@@ -1505,9 +1565,16 @@ unsafe fn update_cursor_for_client_point(hwnd: HWND, ctx: &WindowCtx, pt: POINT)
         && pt.y >= top_inset + vr.y
         && pt.y < top_inset + vr.y + vr.height;
 
-    if hide_cursor && !ro && inside_video {
-        SetCursor(None);
-    } else if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+    if !ro && inside_video {
+        if ctx.cursor.borrow().apply() {
+            return;
+        }
+        if hide_cursor {
+            SetCursor(None);
+            return;
+        }
+    }
+    if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
         SetCursor(Some(arrow));
     }
 }
@@ -1847,6 +1914,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if ctx.closing.swap(true, Ordering::SeqCst) {
                 false
             } else {
+                reset_window_core_input(ctx);
                 let _ = KillTimer(Some(hwnd), TIMER_ELAPSED);
                 let _ = KillTimer(Some(hwnd), TIMER_ORB_DEBOUNCE);
                 let _ = KillTimer(Some(hwnd), TIMER_ORB_HIDE_DELAY);
@@ -1934,12 +2002,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_KILLFOCUS => {
-            release_all_modifiers(ctx);
-            let _ = ReleaseCapture();
+            if !reset_window_core_input(ctx)
+                && ctx
+                    .shared
+                    .lock()
+                    .is_ok_and(|g| !g.is_aux_window && g.stream_engine == "apollo")
+            {
+                release_apollo_modifiers(ctx);
+            }
+            release_mouse_capture(ctx);
             LRESULT(0)
+        }
+        WM_CANCELMODE | WM_FD_RESET_CORE_INPUT => {
+            if reset_window_core_input(ctx) && GetCapture() == hwnd {
+                release_mouse_capture(ctx);
+            }
+            if msg == WM_CANCELMODE {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT(0)
+            }
+        }
+        WM_CAPTURECHANGED => {
+            if !ctx.releasing_capture.get() {
+                reset_window_core_input(ctx);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
             ctx.closing.store(true, Ordering::SeqCst);
+            ctx.cursor_inbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .withdraw();
             let _ = KillTimer(Some(hwnd), TIMER_ELAPSED);
             let _ = KillTimer(Some(hwnd), TIMER_ORB_DEBOUNCE);
             let _ = KillTimer(Some(hwnd), TIMER_ORB_HIDE_DELAY);
@@ -1951,6 +2046,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_SETCURSOR => {
             let hit = (lparam.0 & 0xFFFF) as u32;
             if hit == HTCLIENT {
+                ctx.consume_cursor();
                 let mut pt = POINT::default();
                 if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
                     update_cursor_for_client_point(hwnd, ctx, pt);
@@ -1960,8 +2056,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_FD_REFRESH_CURSOR => {
+            ctx.consume_cursor();
             let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
+            if GetCursorPos(&mut pt).is_ok()
+                && windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) == hwnd
+                && ScreenToClient(hwnd, &mut pt).as_bool()
+            {
                 let mut cr = RECT::default();
                 let _ = GetClientRect(hwnd, &mut cr);
                 if pt.x >= cr.left && pt.x < cr.right && pt.y >= cr.top && pt.y < cr.bottom {
@@ -2028,7 +2128,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 layout_orb(hwnd, ctx);
             } else if (wparam.0 & 0x0073) == 0 {
                 // Only release capture when no other mouse buttons remain held
-                let _ = ReleaseCapture();
+                release_mouse_capture(ctx);
             }
             let ro = ctx.shared.lock().map(|g| g.read_only).unwrap_or(false);
             if !ro && is_session_input_ready(ctx) {
@@ -2083,6 +2183,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             "已退出全屏 (Ctrl+Alt+F)".into()
                         };
                         g.last_shortcut_at = Some(Instant::now());
+                    }
+                    if reset_window_core_input(ctx) && GetCapture() == hwnd {
+                        release_mouse_capture(ctx);
                     }
                     let _ = PostMessageW(Some(hwnd), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
                 }
@@ -2192,6 +2295,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_TIMER => {
             match wparam.0 {
                 TIMER_ELAPSED => {
+                    // A full message queue can reject the cursor wakeup. Recover
+                    // even when the mouse remains stationary on a static desktop.
+                    if ctx
+                        .cursor_inbox
+                        .lock()
+                        .is_ok_and(|inbox| inbox.has_pending())
+                    {
+                        let _ =
+                            PostMessageW(Some(hwnd), WM_FD_REFRESH_CURSOR, WPARAM(0), LPARAM(0));
+                    }
                     if let Ok(mut g) = ctx.shared.lock() {
                         g.elapsed_secs = ctx.started_at.elapsed().as_secs();
                     }
@@ -2254,5 +2367,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_orb_panel;
+
+    #[test]
+    fn resets_input_only_when_an_interactive_orb_panel_opens_or_expands() {
+        assert!(!opens_orb_panel(38, 84));
+        assert!(opens_orb_panel(84, 136));
+        assert!(opens_orb_panel(136, 620));
+        assert!(!opens_orb_panel(620, 620));
+        assert!(!opens_orb_panel(620, 136));
+        assert!(!opens_orb_panel(620, 38));
     }
 }

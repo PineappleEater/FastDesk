@@ -2,9 +2,20 @@ use crate::wire::VideoCodec;
 use bytes::{BufMut, BytesMut};
 use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use crate::wire::{parse_media_datagram_with_stats, ParsedMediaDatagram};
+
+    const SERIALIZES_INPUT_SEQ_CAPABILITY: bool = true;
+
+    include!("../tests/fixtures/core_v1.rs");
+}
 
 /// Local client hardware video decode capabilities used for automatic, black-screen-free
 /// codec/chroma negotiation before sending `ClientHello`.
@@ -189,8 +200,62 @@ impl Default for StreamSpec {
     }
 }
 
+/// Core v1 extensions are opt-in on both ends. Keep the fields flat on the wire
+/// and omit disabled flags so an unextended hello retains its v1 encoding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCapabilities {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_cursor_sync: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_multipath_attach: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_mic_passthrough: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_gamepad: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_focus: bool,
+}
+
+impl ExtensionCapabilities {
+    #[must_use]
+    pub fn intersection(self, peer: Self) -> Self {
+        Self {
+            supports_cursor_sync: self.supports_cursor_sync && peer.supports_cursor_sync,
+            supports_multipath_attach: self.supports_multipath_attach
+                && peer.supports_multipath_attach,
+            supports_mic_passthrough: self.supports_mic_passthrough
+                && peer.supports_mic_passthrough,
+            supports_gamepad: self.supports_gamepad && peer.supports_gamepad,
+            supports_agent_focus: self.supports_agent_focus && peer.supports_agent_focus,
+        }
+    }
+}
+
+/// Counts unknown extensions only. Malformed frames are not extensions.
+#[derive(Default)]
+pub struct ExtensionStats {
+    unknown_controls: AtomicU64,
+    unknown_datagrams: AtomicU64,
+}
+
+impl ExtensionStats {
+    pub fn unknown_controls(&self) -> u64 {
+        self.unknown_controls.load(Ordering::Relaxed)
+    }
+
+    pub fn unknown_datagrams(&self) -> u64 {
+        self.unknown_datagrams.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_unknown_datagram(&self) {
+        self.unknown_datagrams.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCapabilities {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub codecs: Vec<VideoCodec>,
     pub supports_444: bool,
     pub supports_10bit: bool,
@@ -207,6 +272,7 @@ pub struct HostCapabilities {
 impl Default for HostCapabilities {
     fn default() -> Self {
         Self {
+            extensions: ExtensionCapabilities::default(),
             codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             supports_444: true,
             supports_10bit: true,
@@ -231,6 +297,8 @@ pub enum DesktopState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClientHello {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub protocol_version: u16,
     pub client_name: String,
     pub client_os: OsKind,
@@ -291,6 +359,21 @@ pub struct ServerHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlMessage {
+    /// Only after both peers opt in on the authenticated primary connection.
+    AgentAction {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    AgentResult {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<crate::agent::AgentFocusRoi>,
+    },
     // Client -> Host
     SetBitrate {
         bitrate_kbps: u32,
@@ -397,6 +480,25 @@ pub enum ControlMessage {
         height: u32,
         desktop_state: DesktopState,
     },
+    /// Receive-only. Never serialize a placeholder back to a v1 peer.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+/// Only the live control stream tolerates future tags. Hello frames, framing
+/// errors and invalid payloads for known tags still fail closed.
+pub(crate) async fn read_control_message<R: AsyncRead + Unpin>(
+    r: &mut R,
+    stats: &ExtensionStats,
+) -> Result<ControlMessage, String> {
+    loop {
+        match read_json_frame(r).await? {
+            ControlMessage::Unknown => {
+                stats.unknown_controls.fetch_add(1, Ordering::Relaxed);
+            }
+            msg => return Ok(msg),
+        }
+    }
 }
 
 pub async fn write_json_frame<W, T>(w: &mut W, msg: &T) -> Result<(), String>
@@ -813,6 +915,7 @@ mod tests {
     #[test]
     fn hello_unlock_fields_are_backwards_compatible_and_redacted() {
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: 1,
             client_name: "MacBook".into(),
             client_os: OsKind::MacOS,

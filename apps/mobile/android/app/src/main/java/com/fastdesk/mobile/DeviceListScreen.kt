@@ -59,11 +59,13 @@ fun DeviceListScreen(
     config: WorkspaceConfig,
     knownPeers: List<PeerDevice>,
     namespaceId: String,
+    legacyNamespaceId: String?,
+    workspaceRevision: Int,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
     onEditWorkspace: () -> Unit,
     onPeersDiscovered: (List<PeerDevice>) -> Unit,
-    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit,
+    onConnectPeer: (PeerDevice, TunnelConnectResp, StreamConnectionMode) -> Unit,
     onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
 ) {
     val context = LocalContext.current
@@ -73,15 +75,16 @@ fun DeviceListScreen(
     }
     val latestKnownPeers by rememberUpdatedState(knownPeers)
 
-    val discoveryKey = Triple(namespaceId, config.rendezvousUrl, config.inviteCode)
-    val discoveryScope = remember(discoveryKey, config.passphrase) { DiscoveryRefreshState() }
-    var peers by remember(discoveryScope) {
-        mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
+    val discoveryScope = remember(namespaceId, workspaceRevision) { DiscoveryRefreshState() }
+    var lanPeers by remember(discoveryScope) { mutableStateOf(emptyList<PeerDevice>()) }
+    var rendezvousPeers by remember(discoveryScope) { mutableStateOf(emptyList<PeerDevice>()) }
+    val peers = remember(lanPeers, rendezvousPeers, knownPeers) {
+        mergeDiscoveredPeers(lanPeers, rendezvousPeers, knownPeers)
     }
-    var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
-    var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previews by remember(discoveryScope) { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var previewingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     val refreshing = discoveryScope.refreshing
-    var connectingId by remember { mutableStateOf<String?>(null) }
+    var connectingId by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var lanFoundCount by remember(discoveryScope) { mutableIntStateOf(0) }
@@ -89,13 +92,52 @@ fun DeviceListScreen(
     var discoveryError by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var infoMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
+    var physicalScreenPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
 
-    var utilityPeer by remember { mutableStateOf<PeerDevice?>(null) }
-    var utilityTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
-    var showFilesSheet by remember { mutableStateOf(false) }
-    var showClipboardSheet by remember { mutableStateOf(false) }
-    var unlockTargetPeer by remember { mutableStateOf<PeerDevice?>(null) }
-    var unlocking by remember { mutableStateOf(false) }
+    var utilityPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
+    var utilityTunnel by remember(discoveryScope) { mutableStateOf<TunnelConnectResp?>(null) }
+    var showFilesSheet by remember(discoveryScope) { mutableStateOf(false) }
+    var showClipboardSheet by remember(discoveryScope) { mutableStateOf(false) }
+    var unlockTargetPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
+    var unlocking by remember(discoveryScope) { mutableStateOf(false) }
+
+    fun connect(peer: PeerDevice, mode: StreamConnectionMode) {
+        scope.launch {
+            connectingId = peer.device_id
+            errorMsg = null
+            val envJson = NativeCore.json.encodeToString(
+                ConnectPeerEnvelopeDto.serializer(),
+                ConnectPeerEnvelopeDto.from(peer, config)
+            )
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
+            }
+            val res = runCatching {
+                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+            }.getOrNull()
+            if (res?.ok == true && discoveryScope.disposed) {
+                withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
+            } else if (res?.ok == true) {
+                val health = withContext(Dispatchers.IO) {
+                    val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
+                    runCatching {
+                        NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
+                    }.getOrNull()
+                }
+                if (health?.ok == true && health.media_engine.equals("paused", ignoreCase = true)) {
+                    withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
+                    connectingId = null
+                    errorMsg = "${peer.hostname} 已暂停远程桌面画面服务，当前可使用终端、文件传输与剪贴板。"
+                } else {
+                    connectingId = null
+                    onConnectPeer(peer, res, mode)
+                }
+            } else {
+                connectingId = null
+                errorMsg = res?.error ?: "连接失败"
+            }
+        }
+    }
 
     fun cleanupUtilityTunnelIfIdle(filesOpen: Boolean, clipOpen: Boolean) {
         if (!filesOpen && !clipOpen) {
@@ -117,16 +159,17 @@ fun DeviceListScreen(
                 val (lanResp, rvResp) = coroutineScope {
                     val lanDeferred = async(Dispatchers.IO) {
                         runCatching {
-                            discoverLanWithMulticastLock(context, config.passphrase, selfDeviceId, 1600L)
+                            discoverLanWithMulticastLock(context, config, selfDeviceId, 1600L)
                         }.getOrNull()
                     }
                     val rvDeferred = async(Dispatchers.IO) {
                         runCatching {
-                            val raw = NativeCore.rendezvousPeers(
+                            val raw = NativeCore.rendezvousPeersWithKdf(
                                 config.rendezvousUrl,
                                 config.inviteCode,
                                 config.passphrase,
-                                selfDeviceId
+                                selfDeviceId,
+                                config.kdfVersion
                             )
                             NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
                         }.getOrNull()
@@ -137,9 +180,9 @@ fun DeviceListScreen(
 
                 val lanOk = lanResp?.ok == true
                 val rvOk = rvResp?.ok == true
-                val lanPeers = lanResp?.takeIf { it.ok }?.peers.orEmpty()
-                val rvPeers = rvResp?.takeIf { it.ok }?.peers.orEmpty()
-                val advertisedOnline = (lanPeers + rvPeers)
+                lanPeers = lanResp?.takeIf { it.ok }?.peers.orEmpty()
+                rendezvousPeers = rvResp?.takeIf { it.ok }?.peers.orEmpty()
+                val advertisedOnline = (lanPeers + rendezvousPeers)
                     .filter { it.online }
                     .mapTo(hashSetOf(), PeerDevice::discoveryId)
                 lanFoundCount = lanPeers.size
@@ -151,15 +194,7 @@ fun DeviceListScreen(
                         "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
                     else -> null
                 }
-                if (!lanOk && !rvOk) {
-                    val retainedIds = peers.mapTo(hashSetOf(), PeerDevice::discoveryId)
-                    val newlyKnown = latestKnownPeers.filter { it.discoveryId !in retainedIds }
-                    peers = peers + mergeDiscoveredPeers(emptyList(), emptyList(), newlyKnown)
-                    return@async
-                }
-
-                val merged = mergeDiscoveredPeers(lanPeers, rvPeers, latestKnownPeers)
-                peers = merged
+                val merged = mergeDiscoveredPeers(lanPeers, rendezvousPeers, latestKnownPeers)
                 wakeMessages = wakeMessages - advertisedOnline
                 val freshlySeen = merged.filter { it.online && it.discoveryId in advertisedOnline }
                 if (freshlySeen.isNotEmpty()) onPeersDiscovered(freshlySeen)
@@ -217,7 +252,7 @@ fun DeviceListScreen(
         checkJob.start()
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(discoveryScope) {
         onDispose {
             val tun = utilityTunnel
             utilityTunnel = null
@@ -292,10 +327,9 @@ fun DeviceListScreen(
                                 fontSize = 13.sp
                             )
                             val discoveryHint = buildString {
-                                append("局域网 mDNS")
+                                append("局域网发现")
                                 if (lanFoundCount > 0) append(" ($lanFoundCount)")
-                                append(" · ")
-                                append(config.relayUrl.ifBlank { "默认深圳中继 (SZ)" })
+                                if (config.rendezvousUrl.isNotBlank()) append(" · 自定义发现服务")
                             }
                             Text(
                                 discoveryHint,
@@ -420,43 +454,8 @@ fun DeviceListScreen(
                     wakeMessage = wakeMessages[peerKey],
                     previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
-                    onConnect = {
-                        scope.launch {
-                            connectingId = peer.device_id
-                            errorMsg = null
-                            val envJson = NativeCore.json.encodeToString(
-                                ConnectPeerEnvelopeDto.serializer(),
-                                ConnectPeerEnvelopeDto.from(peer, config)
-                            )
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeer(config.passphrase, envJson)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
-                            }.getOrNull()
-                            if (res?.ok == true) {
-                                val health = withContext(Dispatchers.IO) {
-                                    val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
-                                    runCatching {
-                                        NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
-                                    }.getOrNull()
-                                }
-                                if (health?.ok == true && health.media_engine.equals("paused", ignoreCase = true)) {
-                                    withContext(Dispatchers.IO) {
-                                        NativeCore.disconnectPeer(res.session_id)
-                                    }
-                                    connectingId = null
-                                    errorMsg = "${peer.hostname} 已暂停远程桌面画面服务，当前可使用终端、文件传输与剪贴板。"
-                                } else {
-                                    connectingId = null
-                                    onConnectPeer(peer, res)
-                                }
-                            } else {
-                                connectingId = null
-                                errorMsg = res?.error ?: "连接失败"
-                            }
-                        }
-                    },
+                    onConnect = { connect(peer, StreamConnectionMode.DEFAULT) },
+                    onConnectPhysical = { physicalScreenPeer = peer },
                     onOpenTerminal = {
                         scope.launch {
                             connectingId = peer.device_id
@@ -466,7 +465,7 @@ fun DeviceListScreen(
                                 ConnectPeerEnvelopeDto.from(peer, config)
                             )
                             val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeer(config.passphrase, envJson)
+                                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                             }
                             val res = runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
@@ -551,7 +550,7 @@ fun DeviceListScreen(
                                             ConnectPeerEnvelopeDto.serializer(),
                                             ConnectPeerEnvelopeDto.from(helper, activeConfig)
                                         )
-                                        val connRaw = NativeCore.connectPeer(activeConfig.passphrase, envJson)
+                                        val connRaw = NativeCore.connectPeerWithKdf(activeConfig.passphrase, envJson, activeConfig.kdfVersion)
                                         val tun = runCatching {
                                             NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                         }.getOrNull()?.takeIf { it.ok } ?: return@withContext false
@@ -627,7 +626,7 @@ fun DeviceListScreen(
                                 )
                                 val bmp = withContext(Dispatchers.IO) {
                                     val tun = reused ?: run {
-                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                                        val connRaw = NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                                         runCatching {
                                             NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                         }.getOrNull()?.takeIf { it.ok }
@@ -683,16 +682,16 @@ fun DeviceListScreen(
     }
 
     unlockTargetPeer?.let { target ->
+        val peerKey = workspaceUnlockKey(namespaceId, legacyNamespaceId, target)
         UnlockDesktopDialog(
             hostName = target.hostname,
-            peerKey = target.endpoint_id.ifBlank { target.device_id },
+            peerKey = peerKey,
             unlocking = unlocking,
             onDismiss = { if (!unlocking) unlockTargetPeer = null },
             onUnlock = { password, rememberLocally ->
                 scope.launch {
                     unlocking = true
                     errorMsg = null
-                    val peerKey = target.endpoint_id.ifBlank { target.device_id }
                     if (rememberLocally) {
                         SecurePasswordStore.savePassword(context, peerKey, password)
                     }
@@ -703,7 +702,7 @@ fun DeviceListScreen(
                     )
                     val res = withContext(Dispatchers.IO) {
                         val tun = reused ?: run {
-                            val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
+                            val connRaw = NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
                             runCatching {
                                 NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                             }.getOrNull()?.takeIf { it.ok }
@@ -730,6 +729,25 @@ fun DeviceListScreen(
                     } else {
                         errorMsg = res.error ?: res.message ?: "解锁失败"
                     }
+                }
+            }
+        )
+    }
+
+    physicalScreenPeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { physicalScreenPeer = null },
+            title = { Text(stringResource(R.string.mobile_device_connect_physical)) },
+            text = { Text(stringResource(R.string.mobile_device_connect_physical_notice, peer.hostname)) },
+            confirmButton = {
+                TextButton(enabled = connectingId == null, onClick = {
+                    physicalScreenPeer = null
+                    connect(peer, StreamConnectionMode.PHYSICAL_SCREEN)
+                }) { Text(stringResource(R.string.mobile_device_connect_physical_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { physicalScreenPeer = null }) {
+                    Text(stringResource(R.string.mobile_action_cancel))
                 }
             }
         )
@@ -785,12 +803,9 @@ private class DiscoveryRefreshState {
     }
 }
 
-private val PeerDevice.discoveryId: String
-    get() = endpoint_id.ifBlank { device_id }
-
 private fun discoverLanWithMulticastLock(
     context: Context,
-    passphrase: String,
+    config: WorkspaceConfig,
     selfDeviceId: String,
     timeoutMs: Long
 ): PeersResp? {
@@ -802,7 +817,7 @@ private fun discoverLanWithMulticastLock(
         }
     }.getOrNull()
     return try {
-        val raw = NativeCore.discoverLanPeers(passphrase, selfDeviceId, timeoutMs)
+        val raw = NativeCore.discoverLanPeersWithKdf(config.passphrase, selfDeviceId, timeoutMs, config.kdfVersion)
         runCatching {
             NativeCore.json.decodeFromString(PeersResp.serializer(), raw)
         }.getOrNull()
@@ -850,7 +865,7 @@ private fun mergeDiscoveredPeers(
         }.toList()
 
         val qrOnlyReachable = lan == null && rv == null &&
-            prev != null && prev.device_id.startsWith("qr-")
+            prev?.isPaired == true
         val isOnline = (lan?.online == true) || (rv?.online == true) || qrOnlyReachable
         val linkMode = when {
             lan != null && lan.online -> "lan"
@@ -997,7 +1012,7 @@ private suspend fun ensureUtilityTunnel(
         ConnectPeerEnvelopeDto.from(peer, config)
     )
     val raw = withContext(Dispatchers.IO) {
-        NativeCore.connectPeer(config.passphrase, envJson)
+        NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
     }
     return runCatching {
         NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
@@ -1015,6 +1030,7 @@ private fun PeerCard(
     previewing: Boolean,
     busy: Boolean,
     onConnect: () -> Unit,
+    onConnectPhysical: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenClipboard: () -> Unit,
@@ -1022,13 +1038,6 @@ private fun PeerCard(
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit
 ) {
-    val badgeColor = when {
-        !peer.online -> Color(0xFF6B7280)
-        peer.link_mode == "lan" || peer.link_mode == "campus" -> Color(0xFF16A34A)
-        peer.link_mode == "relay" -> Color(0xFFD97706)
-        else -> Color(0xFF2563EB)
-    }
-
     Surface(
         shape = RoundedCornerShape(20.dp),
         tonalElevation = 2.dp,
@@ -1069,19 +1078,13 @@ private fun PeerCard(
             ) {
                 val presence = when {
                     !peer.online -> R.string.mobile_device_offline
-                    peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
+                    peer.isPaired -> R.string.mobile_device_paired
                     else -> R.string.mobile_device_online
                 }
                 PeerStatusBadge(
                     label = stringResource(presence),
-                    dotColor = if (peer.online) Color(0xFF22C55E) else badgeColor
+                    dotColor = if (peer.online) Color(0xFF22C55E) else Color(0xFF6B7280)
                 )
-                if (peer.online) {
-                    PeerStatusBadge(
-                        label = mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                        dotColor = badgeColor
-                    )
-                }
             }
 
             Column {
@@ -1125,6 +1128,11 @@ private fun PeerCard(
                     }
                     Text(stringResource(if (connecting) R.string.mobile_device_connecting else R.string.mobile_device_connect))
                 }
+                TextButton(
+                    onClick = onConnectPhysical,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text(stringResource(R.string.mobile_device_connect_physical)) }
             } else if (peer.macAddrs.isNotEmpty()) {
                 FilledTonalButton(
                     onClick = onWakeWol,

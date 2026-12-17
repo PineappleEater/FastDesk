@@ -132,6 +132,7 @@ export type DisplayMode =
 
 export interface WorkspaceConfig {
   passphrase: string;
+  kdf_version?: 1 | 2;
   rendezvous_url: string;
   relay_url: string;
   invite_code: string;

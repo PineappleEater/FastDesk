@@ -21,7 +21,7 @@ mdns-sd = "0.22"
 n0-watcher = "1.0.1"
 netdev = "0.48"
 noq-udp = "1.6.0"
-pbkdf2 = { version = "0.12", features = ["hmac"] }
+fastdesk-workspace-kdf = { path = "../workspace-kdf" }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

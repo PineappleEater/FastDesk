@@ -1,9 +1,23 @@
+#[path = "../../../../crates/core-proto/src/agent.rs"]
+pub mod agent;
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
+// The independent mobile workspace uses exactly the same bounded wire parser
+// and per-connection cursor state machine as the desktop client.
+#[path = "../../../../crates/core-proto/src/cursor.rs"]
+pub mod cursor;
+#[path = "../../../../crates/core-proto/src/cursor_stream.rs"]
+pub mod cursor_stream;
 pub mod ffi;
+#[path = "../../../../crates/core-proto/src/gamepad/mod.rs"]
+pub mod gamepad;
 pub mod jni_bridge;
 pub mod lan_mdns;
+#[path = "../../../../crates/core-proto/src/mic.rs"]
+pub mod mic;
+#[cfg(all(target_os = "android", feature = "android-mic-qa"))]
+mod mic_qa;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
@@ -78,16 +92,16 @@ pub fn tunnel_registry() -> &'static TunnelRegistry {
 mod tests {
     use super::*;
     use crate::crypto::{
-        build_qr_uri, parse_qr_uri, DeviceAnnouncement, QrPairingPayload, WorkspaceKeys,
-        CTX_META, CTX_NAMESPACE, CTX_TUNNEL_AUTH, FRAME_AUTH_REQ, FRAME_MAGIC, KDF_ITERATIONS,
-        KDF_SALT,
+        build_qr_uri, parse_qr_uri, DeviceAnnouncement, QrPairingPayload, WorkspaceKeys, CTX_META,
+        CTX_NAMESPACE, CTX_TUNNEL_AUTH, FRAME_AUTH_REQ, FRAME_MAGIC, KDF_ITERATIONS, KDF_SALT,
     };
-    use crate::rendezvous::{announce_self, fetch_peers, AnnounceBody, BlindedPeerRecord, DiscoveredPeer};
+    use crate::rendezvous::{
+        announce_self, fetch_peers, AnnounceBody, BlindedPeerRecord, DiscoveredPeer,
+    };
     use crate::sidecar::{
         build_png_clipboard_payload, build_text_clipboard_payload, download_remote_file,
         fetch_preview, get_clipboard, get_display_scale, list_remote_files, push_clipboard,
-        send_system_action, set_display_scale, set_privacy_screen, sha256_hex,
-        upload_remote_file,
+        send_system_action, set_display_scale, set_privacy_screen, sha256_hex, upload_remote_file,
     };
     use crate::touch::{
         shortcut_to_events, MobileShortcut, MoonlightInputEvent, TouchInputTranslator, TouchMode,
@@ -127,8 +141,12 @@ mod tests {
 
         // Cross-check independently against raw PBKDF2-HMAC-SHA256 + BLAKE3
         let mut expected_master = [0u8; 64];
-        pbkdf2_hmac::<Sha256>(pass.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut expected_master);
-        assert_eq!(keys.master_key_for_test(), &expected_master);
+        pbkdf2_hmac::<Sha256>(
+            pass.as_bytes(),
+            KDF_SALT,
+            KDF_ITERATIONS,
+            &mut expected_master,
+        );
 
         let expected_ns = blake3::derive_key(CTX_NAMESPACE, &expected_master);
         let expected_meta = blake3::derive_key(CTX_META, &expected_master);
@@ -137,7 +155,10 @@ mod tests {
         assert_eq!(keys.namespace_bytes(), &expected_ns);
         assert_eq!(keys.namespace_id(), hex::encode(expected_ns));
         assert_eq!(keys.namespace_id().len(), 64);
-        assert!(keys.namespace_id().chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert!(keys
+            .namespace_id()
+            .chars()
+            .all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         assert_eq!(keys.meta_key(), &expected_meta);
         assert_eq!(keys.auth_key(), &expected_auth);
 
@@ -179,7 +200,9 @@ mod tests {
         assert_eq!(parsed_desktop.ssh_user, None);
 
         let fixed_nonce = [7u8; 12];
-        let b64 = keys_a.encrypt_announcement_with_nonce(&ann, &fixed_nonce).unwrap();
+        let b64 = keys_a
+            .encrypt_announcement_with_nonce(&ann, &fixed_nonce)
+            .unwrap();
         let raw = STANDARD.decode(&b64).unwrap();
         assert_eq!(&raw[..12], &fixed_nonce);
         assert!(raw.len() > 12 + 16);
@@ -201,12 +224,14 @@ mod tests {
     #[test]
     fn test_qr_uri_roundtrip_and_validation() {
         let payload = QrPairingPayload {
+            kdf_v: None,
             v: 1,
             passphrase: "maple-ridge-topaz-glade-88".into(),
             rendezvous_url: "https://rv.fastdesk.example".into(),
             relay_url: "https://relay.fastdesk.example".into(),
             invite_code: "INV-2026-DEMO".into(),
-            peer_endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            peer_endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .into(),
             peer_name: "DEMO-WORKSTATION".into(),
             peer_os: "windows".into(),
             peer_direct_addrs: vec!["192.168.1.50:27989".into()],
@@ -216,7 +241,10 @@ mod tests {
         let uri = build_qr_uri(&payload).unwrap();
         assert!(uri.starts_with("fastdesk://join?data="));
         let data_part = uri.strip_prefix("fastdesk://join?data=").unwrap();
-        assert!(!data_part.contains('='), "QR URI data must use base64url_nopad");
+        assert!(
+            !data_part.contains('='),
+            "QR URI data must use base64url_nopad"
+        );
 
         let parsed = parse_qr_uri(&uri).unwrap();
         assert_eq!(parsed, payload);
@@ -229,7 +257,10 @@ mod tests {
             region_label: "HK-01".into(),
         };
         let ruri = crate::crypto::build_relay_uri(&relay_payload).unwrap();
-        assert_eq!(crate::crypto::parse_relay_uri(&ruri).unwrap(), relay_payload);
+        assert_eq!(
+            crate::crypto::parse_relay_uri(&ruri).unwrap(),
+            relay_payload
+        );
 
         assert!(parse_qr_uri("https://example.com/join?data=abc").is_err());
         assert!(parse_qr_uri("fastdesk://other?data=abc").is_err());
@@ -291,103 +322,209 @@ mod tests {
     #[test]
     fn test_touch_trackpad_and_direct_gestures() {
         // 1. Trackpad relative move + tap + double-tap drag-lock + two-finger scroll & right-click
-        let mut tr = TouchInputTranslator::new(TouchMode::TrackpadRelative, 400.0, 800.0, 2560, 1600);
+        let mut tr =
+            TouchInputTranslator::new(TouchMode::TrackpadRelative, 400.0, 800.0, 2560, 1600);
         let evs = tr.process_touches(
-            &[TouchPoint { id: 1, x: 100.0, y: 100.0, phase: TouchPhase::Began }],
+            &[TouchPoint {
+                id: 1,
+                x: 100.0,
+                y: 100.0,
+                phase: TouchPhase::Began,
+            }],
             1000,
         );
         assert!(evs.is_empty());
 
         let evs = tr.process_touches(
-            &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Moved }],
+            &[TouchPoint {
+                id: 1,
+                x: 120.0,
+                y: 110.0,
+                phase: TouchPhase::Moved,
+            }],
             1020,
         );
-        assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx, dy } if dx >= 25 && dy >= 14));
+        assert!(
+            matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx, dy } if dx >= 25 && dy >= 14)
+        );
 
         // Quick single tap -> left press + release
         let _ = tr.process_touches(
-            &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Cancelled }],
+            &[TouchPoint {
+                id: 1,
+                x: 120.0,
+                y: 110.0,
+                phase: TouchPhase::Cancelled,
+            }],
             1040,
         );
         let _ = tr.process_touches(
-            &[TouchPoint { id: 2, x: 50.0, y: 50.0, phase: TouchPhase::Began }],
+            &[TouchPoint {
+                id: 2,
+                x: 50.0,
+                y: 50.0,
+                phase: TouchPhase::Began,
+            }],
             2000,
         );
         let tap_evs = tr.process_touches(
-            &[TouchPoint { id: 2, x: 51.0, y: 51.0, phase: TouchPhase::Ended }],
+            &[TouchPoint {
+                id: 2,
+                x: 51.0,
+                y: 51.0,
+                phase: TouchPhase::Ended,
+            }],
             2090,
         );
         assert_eq!(
             tap_evs,
             vec![
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT },
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_LEFT },
+                MoonlightInputEvent::MouseButton {
+                    action: BUTTON_ACTION_PRESS,
+                    button: BUTTON_LEFT
+                },
+                MoonlightInputEvent::MouseButton {
+                    action: BUTTON_ACTION_RELEASE,
+                    button: BUTTON_LEFT
+                },
             ]
         );
 
         // Double tap & drag -> Drag-lock (PRESS on move, REL moves, RELEASE on lift without MouseMoveAbs)
         let _ = tr.process_touches(
-            &[TouchPoint { id: 3, x: 50.0, y: 50.0, phase: TouchPhase::Began }],
+            &[TouchPoint {
+                id: 3,
+                x: 50.0,
+                y: 50.0,
+                phase: TouchPhase::Began,
+            }],
             2180,
         );
         let drag_evs = tr.process_touches(
-            &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Moved }],
+            &[TouchPoint {
+                id: 3,
+                x: 80.0,
+                y: 50.0,
+                phase: TouchPhase::Moved,
+            }],
             2220,
         );
         assert_eq!(
             drag_evs[0],
-            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT }
+            MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_PRESS,
+                button: BUTTON_LEFT
+            }
         );
-        assert!(matches!(drag_evs[1], MoonlightInputEvent::MouseMoveRel { .. }));
+        assert!(matches!(
+            drag_evs[1],
+            MoonlightInputEvent::MouseMoveRel { .. }
+        ));
         let up_evs = tr.process_touches(
-            &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Ended }],
+            &[TouchPoint {
+                id: 3,
+                x: 80.0,
+                y: 50.0,
+                phase: TouchPhase::Ended,
+            }],
             2300,
         );
         assert_eq!(
             up_evs,
-            vec![MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_LEFT }]
+            vec![MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_LEFT
+            }]
         );
 
         // Two-finger tap -> right click
         let _ = tr.process_touches(
             &[
-                TouchPoint { id: 4, x: 100.0, y: 200.0, phase: TouchPhase::Began },
-                TouchPoint { id: 5, x: 140.0, y: 200.0, phase: TouchPhase::Began },
+                TouchPoint {
+                    id: 4,
+                    x: 100.0,
+                    y: 200.0,
+                    phase: TouchPhase::Began,
+                },
+                TouchPoint {
+                    id: 5,
+                    x: 140.0,
+                    y: 200.0,
+                    phase: TouchPhase::Began,
+                },
             ],
             3000,
         );
         let _ = tr.process_touches(
-            &[TouchPoint { id: 4, x: 100.0, y: 200.0, phase: TouchPhase::Ended }],
+            &[TouchPoint {
+                id: 4,
+                x: 100.0,
+                y: 200.0,
+                phase: TouchPhase::Ended,
+            }],
             3060,
         );
         let right_evs = tr.process_touches(
-            &[TouchPoint { id: 5, x: 140.0, y: 200.0, phase: TouchPhase::Ended }],
+            &[TouchPoint {
+                id: 5,
+                x: 140.0,
+                y: 200.0,
+                phase: TouchPhase::Ended,
+            }],
             3070,
         );
         assert_eq!(
             right_evs,
             vec![
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_RIGHT },
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_RIGHT },
+                MoonlightInputEvent::MouseButton {
+                    action: BUTTON_ACTION_PRESS,
+                    button: BUTTON_RIGHT
+                },
+                MoonlightInputEvent::MouseButton {
+                    action: BUTTON_ACTION_RELEASE,
+                    button: BUTTON_RIGHT
+                },
             ]
         );
 
         // Two-finger parallel scroll -> HighResScroll
         let _ = tr.process_touches(
             &[
-                TouchPoint { id: 6, x: 100.0, y: 200.0, phase: TouchPhase::Began },
-                TouchPoint { id: 7, x: 140.0, y: 200.0, phase: TouchPhase::Began },
+                TouchPoint {
+                    id: 6,
+                    x: 100.0,
+                    y: 200.0,
+                    phase: TouchPhase::Began,
+                },
+                TouchPoint {
+                    id: 7,
+                    x: 140.0,
+                    y: 200.0,
+                    phase: TouchPhase::Began,
+                },
             ],
             4000,
         );
         let scroll_evs = tr.process_touches(
             &[
-                TouchPoint { id: 6, x: 100.0, y: 220.0, phase: TouchPhase::Moved },
-                TouchPoint { id: 7, x: 140.0, y: 220.0, phase: TouchPhase::Moved },
+                TouchPoint {
+                    id: 6,
+                    x: 100.0,
+                    y: 220.0,
+                    phase: TouchPhase::Moved,
+                },
+                TouchPoint {
+                    id: 7,
+                    x: 140.0,
+                    y: 220.0,
+                    phase: TouchPhase::Moved,
+                },
             ],
             4030,
         );
-        assert!(matches!(scroll_evs[0], MoonlightInputEvent::HighResScroll { delta_v, .. } if delta_v > 0));
+        assert!(
+            matches!(scroll_evs[0], MoonlightInputEvent::HighResScroll { delta_v, .. } if delta_v > 0)
+        );
 
         // 2. DirectTouch exact center & pinch-zoom projection
         let mut dt = TouchInputTranslator::new(TouchMode::DirectTouch, 800.0, 600.0, 2560, 1600);
@@ -398,7 +535,9 @@ mod tests {
 
         // Zoom 2x centered -> point at (600, 300) is +200px from center -> +100px unzoomed -> 500/800 = 62.5% = 1600
         let zp = dt.apply_pinch_pan(2.0, 0.0, 0.0);
-        assert!(matches!(zp, MoonlightInputEvent::ViewportChanged { zoom, .. } if (zoom - 2.0).abs() < 0.01));
+        assert!(
+            matches!(zp, MoonlightInputEvent::ViewportChanged { zoom, .. } if (zoom - 2.0).abs() < 0.01)
+        );
         assert_eq!(dt.view_to_stream_coords(600.0, 300.0), (1600, 800));
         assert_eq!(dt.view_to_stream_coords(800.0, 300.0), (1920, 800));
 
@@ -419,26 +558,48 @@ mod tests {
         );
 
         // Cancelled during DirectTouch drag must release held left mouse button
-        let mut dt_cancel = TouchInputTranslator::new(TouchMode::DirectTouch, 800.0, 600.0, 2560, 1600);
+        let mut dt_cancel =
+            TouchInputTranslator::new(TouchMode::DirectTouch, 800.0, 600.0, 2560, 1600);
         let _ = dt_cancel.process_touches(
-            &[TouchPoint { id: 10, x: 100.0, y: 100.0, phase: TouchPhase::Began }],
+            &[TouchPoint {
+                id: 10,
+                x: 100.0,
+                y: 100.0,
+                phase: TouchPhase::Began,
+            }],
             1000,
         );
         let drag_start = dt_cancel.process_touches(
-            &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Moved }],
+            &[TouchPoint {
+                id: 10,
+                x: 160.0,
+                y: 100.0,
+                phase: TouchPhase::Moved,
+            }],
             1020,
         );
         assert!(drag_start.iter().any(|e| matches!(
             e,
-            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT }
+            MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_PRESS,
+                button: BUTTON_LEFT
+            }
         )));
         let cancel_evs = dt_cancel.process_touches(
-            &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Cancelled }],
+            &[TouchPoint {
+                id: 10,
+                x: 160.0,
+                y: 100.0,
+                phase: TouchPhase::Cancelled,
+            }],
             1040,
         );
         assert!(cancel_evs.iter().any(|e| matches!(
             e,
-            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_LEFT }
+            MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_LEFT
+            }
         )));
     }
 
@@ -454,7 +615,10 @@ mod tests {
         let img_p = build_png_clipboard_payload(&png_bytes);
         assert_eq!(img_p.kind, "image");
         assert_eq!(img_p.sha256, sha256_hex(&png_bytes));
-        assert_eq!(img_p.png_base64.as_deref(), Some(STANDARD.encode(&png_bytes).as_str()));
+        assert_eq!(
+            img_p.png_base64.as_deref(),
+            Some(STANDARD.encode(&png_bytes).as_str())
+        );
     }
 
     #[test]
@@ -582,7 +746,9 @@ mod tests {
 
         async fn sc_scale_get(State(st): State<Arc<MockState>>) -> Json<Value> {
             let p = *st.scale.lock().unwrap();
-            Json(json!({ "ok": true, "percent": p, "recommended": 150, "available": [100, 125, 150, 175, 200] }))
+            Json(
+                json!({ "ok": true, "percent": p, "recommended": 150, "available": [100, 125, 150, 175, 200] }),
+            )
         }
 
         async fn sc_scale_post(
@@ -591,7 +757,9 @@ mod tests {
         ) -> Json<Value> {
             let p = v.get("percent").and_then(|x| x.as_u64()).unwrap_or(100) as u32;
             *st.scale.lock().unwrap() = p;
-            Json(json!({ "ok": true, "percent": p, "recommended": 150, "available": [100, 125, 150, 175, 200] }))
+            Json(
+                json!({ "ok": true, "percent": p, "recommended": 150, "available": [100, 125, 150, 175, 200] }),
+            )
         }
 
         async fn sc_privacy(State(st): State<Arc<MockState>>, Json(v): Json<Value>) -> Json<Value> {
@@ -601,7 +769,11 @@ mod tests {
         }
 
         async fn sc_action(State(st): State<Arc<MockState>>, Json(v): Json<Value>) -> Json<Value> {
-            let act = v.get("action").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let act = v
+                .get("action")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             *st.last_action.lock().unwrap() = act;
             Json(json!({ "ok": true }))
         }
@@ -687,15 +859,28 @@ mod tests {
             assert_eq!(prev.source, "live");
 
             let clip_payload = build_text_clipboard_payload("synced from iphone");
-            push_clipboard(&base, "tok-123", &clip_payload).await.unwrap();
-            let got_clip = get_clipboard(&base, "tok-123", None).await.unwrap();
-            assert!(got_clip.changed);
-            assert_eq!(got_clip.payload.unwrap().text.as_deref(), Some("synced from iphone"));
-
-            upload_remote_file(&base, "tok-123", "::desktop", "notes.txt", b"fastdesk-mobile".to_vec())
+            push_clipboard(&base, "tok-123", &clip_payload)
                 .await
                 .unwrap();
-            let listed = list_remote_files(&base, "tok-123", Some("::desktop")).await.unwrap();
+            let got_clip = get_clipboard(&base, "tok-123", None).await.unwrap();
+            assert!(got_clip.changed);
+            assert_eq!(
+                got_clip.payload.unwrap().text.as_deref(),
+                Some("synced from iphone")
+            );
+
+            upload_remote_file(
+                &base,
+                "tok-123",
+                "::desktop",
+                "notes.txt",
+                b"fastdesk-mobile".to_vec(),
+            )
+            .await
+            .unwrap();
+            let listed = list_remote_files(&base, "tok-123", Some("::desktop"))
+                .await
+                .unwrap();
             assert_eq!(listed.entries.len(), 1);
             assert_eq!(listed.entries[0].name, "notes.txt");
             let dl = download_remote_file(&base, "tok-123", "/desktop/notes.txt")
@@ -705,7 +890,9 @@ mod tests {
 
             set_privacy_screen(&base, "tok-123", true).await.unwrap();
             assert!(*state.privacy.lock().unwrap());
-            send_system_action(&base, "tok-123", "lock", None).await.unwrap();
+            send_system_action(&base, "tok-123", "lock", None)
+                .await
+                .unwrap();
             assert_eq!(state.last_action.lock().unwrap().as_str(), "lock");
 
             let sc1 = get_display_scale(&base, "tok-123").await.unwrap();
@@ -729,6 +916,21 @@ mod tests {
                     tokio::spawn(async move {
                         let mut buf = [0u8; 1024];
                         while let Ok(n) = sock.read(&mut buf).await {
+                            if n > 0 && buf[0] == b'P' {
+                                let mut request = buf[..n].to_vec();
+                                while request.len() < 4096 && !request.ends_with(b"\r\n\r\n{}") {
+                                    let Ok(n @ 1..) = sock.read(&mut buf).await else {
+                                        return;
+                                    };
+                                    request.extend_from_slice(&buf[..n]);
+                                }
+                                assert!(request.starts_with(b"POST /v1/windows HTTP/1.1\r\n"));
+                                assert!(request.ends_with(b"\r\n\r\n{}"));
+                                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"windows\":[]}")
+                                    .await
+                                    .unwrap();
+                                return;
+                            }
                             if n == 0 || sock.write_all(&buf[..n]).await.is_err() {
                                 break;
                             }
@@ -803,10 +1005,22 @@ mod tests {
                 rtt_ms: None,
             };
 
-            let reg = TunnelRegistry::new();
+            let reg = crate::tunnel_registry();
             let conn_res = reg.connect_peer(&keys, &peer).await.unwrap();
             assert!(conn_res.local_sidecar_port > 0);
             assert!(conn_res.local_video_udp_port > 0);
+            let ui_base = format!("fastdesk-tunnel://{}", conn_res.session_id);
+            let local = format!("http://127.0.0.1:{}", conn_res.local_sidecar_port);
+            let media_base = format!("http://127.0.0.1:{}", conn_res.local_media_http_port);
+            for base in [&local, &media_base, &format!("{ui_base}/not-sidecar")] {
+                assert!(crate::sidecar::mobile_action(base, "", "windows", "{}")
+                    .await
+                    .is_err());
+            }
+            let windows = crate::sidecar::mobile_action(&ui_base, "", "windows", "{}")
+                .await
+                .expect("paired QR clients do not carry the host bearer token");
+            assert_eq!(windows["windows"], serde_json::json!([]));
 
             // Verify TCP proxy BiStream -> echo server roundtrip
             let mut tcp = TcpStream::connect(("127.0.0.1", conn_res.local_sidecar_port))
@@ -858,19 +1072,65 @@ mod tests {
             assert!(status.connected);
             assert!(status.tx_bytes > 0 && status.rx_bytes > 0);
             assert!(reg.disconnect(conn_res.session_id).await);
+            let next = reg.connect_peer(&keys, &peer).await.unwrap();
+            assert_ne!(next.session_id, conn_res.session_id);
+            assert_eq!(
+                crate::sidecar::mobile_action(&ui_base, "", "windows", "{}")
+                    .await
+                    .unwrap_err(),
+                "pairing required"
+            );
+            let fresh = format!("fastdesk-tunnel://{}", next.session_id);
+            assert!(crate::sidecar::mobile_action(&fresh, "", "windows", "{}")
+                .await
+                .is_ok());
+            assert!(reg.disconnect(next.session_id).await);
 
             host_ep.close().await;
         });
     }
 
     #[test]
+    fn v2_invitation_survives_the_native_abi_without_changing_v1() {
+        fn take(ptr: *mut std::ffi::c_char) -> Value {
+            let value = serde_json::from_slice(unsafe { CStr::from_ptr(ptr) }.to_bytes()).unwrap();
+            ffi::fastdesk_mobile_free_string(ptr);
+            value
+        }
+        let pass = CString::new("synthetic-手机-🔑").unwrap();
+        let payload =
+            CString::new(json!({"v":2,"passphrase":pass.to_str().unwrap()}).to_string()).unwrap();
+        let built = take(ffi::fastdesk_mobile_build_qr_uri(payload.as_ptr()));
+        let uri = CString::new(built["uri"].as_str().unwrap()).unwrap();
+        let parsed = take(ffi::fastdesk_mobile_parse_qr_uri(uri.as_ptr()));
+        assert_eq!(parsed["v"], 2);
+        assert_eq!(parse_qr_uri(uri.to_str().unwrap()).unwrap().kdf_v, Some(2));
+        let v1 = take(ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr()));
+        let derive = |v| {
+            take(ffi::fastdesk_mobile_derive_workspace_json_with_kdf(
+                pass.as_ptr(),
+                v,
+            ))
+        };
+        let v2 = derive(2);
+        assert_eq!(v1["namespace_id"], derive(1)["namespace_id"]);
+        assert_eq!(
+            v2["namespace_id"],
+            crate::crypto::derive_workspace_keys_v2(pass.to_str().unwrap())
+                .unwrap()
+                .namespace_id()
+        );
+        assert_ne!(v1["namespace_id"], v2["namespace_id"]);
+        assert_eq!(derive(258)["ok"], false);
+        assert_eq!(derive(0)["ok"], false);
+    }
+
+    #[test]
     fn test_c_abi_ffi_smoke() {
         let pass = CString::new("c-abi-passphrase").unwrap();
         let ws_ptr = ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr());
-        let ws_json: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(ws_ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let ws_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ws_ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(ws_ptr);
         assert_eq!(ws_json["ok"], true);
         assert_eq!(ws_json["namespace_id"].as_str().unwrap().len(), 64);
@@ -887,18 +1147,14 @@ mod tests {
         )
         .unwrap();
         let built_ptr = ffi::fastdesk_mobile_build_qr_uri(payload_json.as_ptr());
-        let built: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(built_ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let built: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(built_ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(built_ptr);
         let uri_c = CString::new(built["uri"].as_str().unwrap()).unwrap();
 
         let parsed_ptr = ffi::fastdesk_mobile_parse_qr_uri(uri_c.as_ptr());
-        let parsed: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(parsed_ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let parsed: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(parsed_ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(parsed_ptr);
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["invite_code"], "DEMO-01");
@@ -907,8 +1163,18 @@ mod tests {
         let tr = ffi::fastdesk_mobile_touch_create(1, 1000.0, 500.0, 2000, 1000);
         assert!(!tr.is_null());
         let pts = [
-            ffi::FdTouchPoint { id: 1, x: 500.0, y: 250.0, phase: 0 },
-            ffi::FdTouchPoint { id: 1, x: 500.0, y: 250.0, phase: 2 },
+            ffi::FdTouchPoint {
+                id: 1,
+                x: 500.0,
+                y: 250.0,
+                phase: 0,
+            },
+            ffi::FdTouchPoint {
+                id: 1,
+                x: 500.0,
+                y: 250.0,
+                phase: 2,
+            },
         ];
         let mut out = [ffi::FdInputEvent {
             kind: 0,
@@ -922,7 +1188,14 @@ mod tests {
             f_b: 0.0,
             f_c: 0.0,
         }; 8];
-        let count = ffi::fastdesk_mobile_touch_process(tr, pts.as_ptr(), pts.len(), 100, out.as_mut_ptr(), 8);
+        let count = ffi::fastdesk_mobile_touch_process(
+            tr,
+            pts.as_ptr(),
+            pts.len(),
+            100,
+            out.as_mut_ptr(),
+            8,
+        );
         assert_eq!(count, 3);
         assert_eq!(out[0].kind, 1); // MouseMoveAbs
         assert_eq!((out[0].a, out[0].b), (1000, 500));
@@ -968,10 +1241,8 @@ mod tests {
         .unwrap();
         let ruri_c = CString::new(ruri).unwrap();
         let rparsed_ptr = ffi::fastdesk_mobile_parse_relay_uri(ruri_c.as_ptr());
-        let rparsed: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(rparsed_ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let rparsed: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(rparsed_ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(rparsed_ptr);
         assert_eq!(rparsed["ok"], true);
         assert_eq!(rparsed["access_token"], "tok-99");
@@ -981,17 +1252,17 @@ mod tests {
 
     #[test]
     fn test_stream_c_abi_status_callback_and_poll_roundtrip() {
-        let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = STREAM_ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         ffi::fastdesk_mobile_stream_stop();
         use std::ffi::c_void;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // 1. Stream status JSON C ABI smoke check
         let st_ptr = ffi::fastdesk_mobile_stream_status();
-        let st: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(st_ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let st: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(st_ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(st_ptr);
         assert_eq!(st["ok"], true);
         assert!(st["stage"].is_string());
@@ -1062,7 +1333,9 @@ mod tests {
 
         // 1. Wire header + stride-interleaved XOR-FEC recovery across separate stripes
         //    (including non-multiple trailing short shard length!)
-        let original: Vec<u8> = (0..13_579u32).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+        let original: Vec<u8> = (0..13_579u32)
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect();
         let meta = VideoFrameMeta {
             frame_id: 42,
             codec: VideoCodec::Hevc,
@@ -1074,16 +1347,22 @@ mod tests {
         };
         let dgrams = packetize_video_frame(meta, &original, 1000, 4);
         assert_eq!(dgrams.len(), 18); // 14 data + 4 parity
-        // Verify raw 20-byte header layout matches crates/core-proto/src/wire.rs byte-for-byte
+                                      // Verify raw 20-byte header layout matches crates/core-proto/src/wire.rs byte-for-byte
         assert_eq!(dgrams[0][0], MAGIC_MEDIA_DGRAM);
         assert_eq!(dgrams[0][1], DGRAM_KIND_VIDEO_DATA);
         assert_eq!(dgrams[0][2], meta.flags);
         assert_eq!(dgrams[0][3], 1); // VideoCodec::Hevc = 1
         assert_eq!(u32::from_be_bytes(dgrams[0][4..8].try_into().unwrap()), 42);
         assert_eq!(u16::from_be_bytes(dgrams[0][8..10].try_into().unwrap()), 0);
-        assert_eq!(u16::from_be_bytes(dgrams[0][10..12].try_into().unwrap()), 14);
+        assert_eq!(
+            u16::from_be_bytes(dgrams[0][10..12].try_into().unwrap()),
+            14
+        );
         assert_eq!(u16::from_be_bytes(dgrams[0][12..14].try_into().unwrap()), 4);
-        assert_eq!(u16::from_be_bytes(dgrams[0][14..16].try_into().unwrap()), 1000);
+        assert_eq!(
+            u16::from_be_bytes(dgrams[0][14..16].try_into().unwrap()),
+            1000
+        );
         assert_eq!(
             u32::from_be_bytes(dgrams[0][16..20].try_into().unwrap()),
             987_654
@@ -1149,9 +1428,13 @@ mod tests {
         raw_mac.update(&cep);
         raw_mac.update(&hep);
         raw_mac.update(&(ts / 60).to_be_bytes());
-        assert_eq!(hmac_tag.as_slice(), raw_mac.finalize().into_bytes().as_slice());
+        assert_eq!(
+            hmac_tag.as_slice(),
+            raw_mac.finalize().into_bytes().as_slice()
+        );
 
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: "iPhone-16-Pro".into(),
             client_os: OsKind::Unknown,
@@ -1178,6 +1461,7 @@ mod tests {
             host_name: "Studio-Mac".into(),
             host_os: OsKind::MacOS,
             capabilities: HostCapabilities {
+                extensions: Default::default(),
                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 supports_444: true,
                 supports_10bit: true,
@@ -1209,7 +1493,9 @@ mod tests {
         shared_runtime().block_on(async {
             let mut wire_buf = Vec::new();
             write_json_frame(&mut wire_buf, &hello).await.unwrap();
-            write_json_frame(&mut wire_buf, &server_hello).await.unwrap();
+            write_json_frame(&mut wire_buf, &server_hello)
+                .await
+                .unwrap();
             let ctrl_msg = ControlMessage::SetDisplay {
                 width: 2560,
                 height: 1600,
@@ -1309,7 +1595,18 @@ mod tests {
 
     #[test]
     fn test_core_client_e2e_loopback_streaming_controls_and_fallback() {
-        let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        check_core_workspace_loopback(1);
+    }
+
+    #[test]
+    fn core_client_loopback_uses_v2_workspace_authentication() {
+        check_core_workspace_loopback(2);
+    }
+
+    fn check_core_workspace_loopback(kdf_version: u8) {
+        let _guard = STREAM_ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use crate::core_client::{
             connect_core, core_force_idr, core_get_displays, core_push_clipboard_text,
             core_set_bitrate, core_set_display, core_set_privacy, encode_gop_stream_frame,
@@ -1334,12 +1631,21 @@ mod tests {
             const AUDIO_FRAME: &[u8] = &[0xec, 0xff, 0xfe];
             let audio_ready = Arc::new(tokio::sync::Notify::new());
             let audio_host = Arc::clone(&audio_ready);
+            // Uni-streams and datagrams have no inter-stream ordering guarantee.
+            // Advance this sequential transport fixture only after the prior
+            // expected frame reached the decoder queue, even on a busy runner.
+            let progress=Arc::new(tokio::sync::Notify::new());
+            let progress_host=Arc::clone(&progress);
             let clipboard_received = Arc::new(tokio::sync::Notify::new());
             let clipboard_ack_ready = Arc::new(tokio::sync::Notify::new());
             let clipboard_host_received = Arc::clone(&clipboard_received);
             let clipboard_host_ack_ready = Arc::clone(&clipboard_ack_ready);
             const CLIPBOARD_TEXT: &str = "Clipboard \u{4f60}\u{597d} \u{1f680}\nsecond line";
-            let keys = crate::crypto::derive_workspace_keys(pass).unwrap();
+            let keys = match kdf_version {
+                1 => crate::crypto::derive_workspace_keys(pass),
+                2 => crate::crypto::derive_workspace_keys_v2(pass),
+                _ => unreachable!(),
+            }.unwrap();
 
             // Mock native FastDesk Core host on loopback iroh endpoint
             let host_ep = Endpoint::builder(presets::Minimal)
@@ -1376,6 +1682,7 @@ mod tests {
                     let ri = Arc::clone(&ri_host);
                     let resume = Arc::clone(&host_resume);
                     let audio = Arc::clone(&audio_host);
+                    let decoded=Arc::clone(&progress_host);
                     let clip_received = Arc::clone(&clipboard_host_received);
                     let clip_ack_ready = Arc::clone(&clipboard_host_ack_ready);
                     let host_bytes = *host_ep_bg.id().as_bytes();
@@ -1406,6 +1713,11 @@ mod tests {
                             host_name: "Win11-CoreHost".into(),
                             host_os: OsKind::Windows,
                             capabilities: HostCapabilities {
+                                // Simulate an upgraded host advertising a feature we did not offer.
+                                extensions: crate::core_client::ExtensionCapabilities {
+                                    supports_cursor_sync: true,
+                                    ..Default::default()
+                                },
                                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                                 supports_444: true,
                                 supports_10bit: true,
@@ -1452,6 +1764,17 @@ mod tests {
                             return;
                         }
 
+                        // Inject unsupported extensions before the ordinary media and controls.
+                        write_json_frame(
+                            &mut ctrl_send,
+                            &serde_json::json!({"type":"future_notification","payload":[1, 2]}),
+                        )
+                        .await
+                        .unwrap();
+                        conn.send_datagram(bytes::Bytes::from_static(&[0xfd, 0xf0, 1]))
+                            .unwrap();
+
+                        // Accept Stream 1 binary input uni-stream
                         let ctrl_send = Arc::new(tokio::sync::Mutex::new(ctrl_send));
                         let ctrl_uni = Arc::clone(&ctrl_send);
                         let conn_in = conn.clone();
@@ -1526,8 +1849,7 @@ mod tests {
                             let _ = conn.send_datagram(pkt);
                         }
 
-                        // Give client reader tasks 40ms to establish Keyframe #1 before streaming P-frame #2
-                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        decoded.notified().await;
 
                         // Send Frame #2 (HEVC P-frame) via persistent GOP uni-stream (0xFB)
                         if let Ok(mut gop_send) = conn.open_uni().await {
@@ -1545,7 +1867,7 @@ mod tests {
                         }
 
                         // Send Frame #3 (giant IDR) via one-shot uni-stream fallback (0xFE)
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        decoded.notified().await;
                         if let Ok(mut uni_send) = conn.open_uni().await {
                             let mut big_idr = Vec::new();
                             big_idr.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0xAA, 0xBB]);
@@ -1620,6 +1942,7 @@ mod tests {
 
             // 1. Connect cleanly with valid passphrase
             let req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: host_id.to_string(),
                 direct_addrs: host_addrs.clone(),
@@ -1645,6 +1968,8 @@ mod tests {
                 fec_group_size: Some(4),
                 unlock_password: None,
                 wire_format: WIRE_HVCC_AVCC,
+                mic_opt_in: false,
+                gamepad_opt_in: false,
                 fallback_moonlight: None,
             };
 
@@ -1660,8 +1985,10 @@ mod tests {
             assert_eq!(f_cfg.flags, FRAME_FLAG_CONFIG | FRAME_FLAG_IDR | FRAME_FLAG_HEVC);
             let f_idr = poll_next_frame(2000).expect("must receive HVCC IDR slice frame");
             assert_eq!(f_idr.flags, FRAME_FLAG_IDR | FRAME_FLAG_HEVC);
+            progress.notify_one();
             let f_p = poll_next_frame(2000).expect("must receive HVCC P-frame from GOP uni-stream");
             assert_eq!(f_p.flags, FRAME_FLAG_HEVC);
+            progress.notify_one();
             assert_eq!(f_p.payload, vec![0, 0, 0, 5, 0x02, 0x01, 0x99, 0x88, 0x77]);
             let f_uni = poll_next_frame(2000).expect("must receive HVCC giant IDR from 0xFE uni-stream");
             assert_eq!(f_uni.flags, FRAME_FLAG_IDR | FRAME_FLAG_HEVC);
@@ -1703,6 +2030,19 @@ mod tests {
             assert_eq!(sent, 2);
 
             let session_gen = res.session_gen;
+            for stale in [0, session_gen + 1] {
+                let result = crate::core_client::core_set_display_for_generation(
+                    Some(stale),
+                    "physical",
+                    None,
+                    1280,
+                    720,
+                    30,
+                    None,
+                )
+                .await;
+                assert_eq!(result.unwrap_err(), "FastDesk Core display session changed");
+            }
             assert!(core_push_clipboard_text(0, CLIPBOARD_TEXT).await.is_err());
             assert!(core_push_clipboard_text(session_gen + 1, CLIPBOARD_TEXT).await.is_err());
             assert!(core_push_clipboard_text(session_gen, "").await.is_err());
@@ -1735,6 +2075,14 @@ mod tests {
             assert_eq!(disp.display_mode, DisplayMode::Physical);
             assert_eq!(disp.width, 2560);
             assert_eq!(disp.height, 1600);
+            let session = crate::core_client::active_test_session();
+            assert_eq!(
+                session.server_hello.capabilities.extensions,
+                Default::default()
+            );
+            assert_eq!(session.extension_stats.unknown_controls(), 1);
+            assert_eq!(session.extension_stats.unknown_datagrams(), 1);
+            drop(session);
 
             // Keep the QUIC session alive while the host sends no new pictures.
             tokio::time::timeout(Duration::from_secs(25), async {
@@ -1812,6 +2160,7 @@ mod tests {
                 })
                 .collect();
             let legacy_req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: legacy_ep.id().to_string(),
                 direct_addrs: legacy_addrs,
@@ -1837,6 +2186,8 @@ mod tests {
                 fec_group_size: None,
                 unlock_password: None,
                 wire_format: WIRE_HVCC_AVCC,
+                mic_opt_in: false,
+                gamepad_opt_in: false,
                 fallback_moonlight: None,
             };
             let err = connect_core(legacy_req)
@@ -1903,7 +2254,10 @@ mod tests {
         assert_eq!(decoded, ann);
         assert_eq!(
             decoded.mac_addrs,
-            vec!["AA:BB:CC:DD:EE:FF".to_string(), "11:22:33:44:55:66".to_string()]
+            vec![
+                "AA:BB:CC:DD:EE:FF".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
         );
 
         // Wrong workspace key must be silently rejected
@@ -1933,7 +2287,9 @@ mod tests {
 
     #[test]
     fn test_wol_magic_packet_validation_and_udp_send() {
-        use crate::wol::{build_magic_packet, parse_mac_address, send_magic_packet, WOL_MAGIC_PACKET_LEN};
+        use crate::wol::{
+            build_magic_packet, parse_mac_address, send_magic_packet, WOL_MAGIC_PACKET_LEN,
+        };
 
         let m1 = parse_mac_address("aa:bb:cc:dd:ee:ff").unwrap();
         let m2 = parse_mac_address("AA-BB-CC-DD-EE-FF").unwrap();
@@ -1974,10 +2330,8 @@ mod tests {
         let c_mac = CString::new("AA:BB:CC:DD:EE:FF").unwrap();
         let c_target = CString::new(target).unwrap();
         let ptr = ffi::fastdesk_mobile_send_wol(c_mac.as_ptr(), c_target.as_ptr());
-        let resp: Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(ptr) }.to_str().unwrap(),
-        )
-        .unwrap();
+        let resp: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(ptr);
         assert_eq!(resp["ok"], true);
         assert_eq!(resp["bytes_sent"], 102);
@@ -1987,8 +2341,8 @@ mod tests {
     fn test_sidecar_v030_terminal_input_unlock_and_wol_mock_server() {
         use crate::sidecar::{
             sidecar_input_text, sidecar_unlock_desktop, sidecar_wol, terminal_create_session,
-            terminal_delete_session, terminal_list_sessions, terminal_poll_output,
-            terminal_resize, terminal_send_input,
+            terminal_delete_session, terminal_list_sessions, terminal_poll_output, terminal_resize,
+            terminal_send_input,
         };
         use axum::routing::delete;
 
@@ -2115,13 +2469,14 @@ mod tests {
             Path(id): Path<String>,
             Query(q): Query<HashMap<String, String>>,
         ) -> Result<Json<Value>, StatusCode> {
-            let off: usize = q
-                .get("offset")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
+            let off: usize = q.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
             let g = st.sessions.lock().unwrap();
             let s = g.get(&id).ok_or(StatusCode::NOT_FOUND)?;
-            let slice = if off < s.buf.len() { &s.buf[off..] } else { &[] };
+            let slice = if off < s.buf.len() {
+                &s.buf[off..]
+            } else {
+                &[]
+            };
             // Match real crates/sidecar/src/terminal.rs::TerminalOutputPage (`data_b64` + `truncated`)!
             Ok(Json(json!({
                 "ok": true,
@@ -2172,10 +2527,7 @@ mod tests {
             }
         }
 
-        async fn do_wol(
-            State(st): State<Arc<V030Mock>>,
-            Json(body): Json<Value>,
-        ) -> Json<Value> {
+        async fn do_wol(State(st): State<Arc<V030Mock>>, Json(body): Json<Value>) -> Json<Value> {
             let macs: Vec<String> = body
                 .get("mac_addrs")
                 .and_then(|v| v.as_array())
@@ -2264,7 +2616,9 @@ mod tests {
             assert!(listed_after.sessions.is_empty());
 
             // 2. Unicode IME text injection
-            let txt_res = sidecar_input_text(&base, tok, "你好世界 🚀 FastDesk").await.unwrap();
+            let txt_res = sidecar_input_text(&base, tok, "你好世界 🚀 FastDesk")
+                .await
+                .unwrap();
             assert_eq!(txt_res["ok"], true);
             assert_eq!(
                 st.typed_texts.lock().unwrap().last().map(String::as_str),
@@ -2277,7 +2631,9 @@ mod tests {
                 .unwrap();
             assert!(unl_ok.ok);
             assert_eq!(unl_ok.message, "已解锁远端桌面");
-            assert!(sidecar_unlock_desktop(&base, tok, "wrong-pin").await.is_err());
+            assert!(sidecar_unlock_desktop(&base, tok, "wrong-pin")
+                .await
+                .is_err());
 
             // 4. Remote Sidecar WoL
             let wol_res = sidecar_wol(
@@ -2390,11 +2746,8 @@ mod tests {
         assert_eq!(v_unl["ok"], true);
 
         let c_macs = CString::new(r#"["AA:BB:CC:DD:EE:FF"]"#).unwrap();
-        let p_wol = ffi::fastdesk_mobile_sidecar_wol(
-            c_base.as_ptr(),
-            c_tok.as_ptr(),
-            c_macs.as_ptr(),
-        );
+        let p_wol =
+            ffi::fastdesk_mobile_sidecar_wol(c_base.as_ptr(), c_tok.as_ptr(), c_macs.as_ptr());
         let v_wol: Value =
             serde_json::from_str(unsafe { CStr::from_ptr(p_wol) }.to_str().unwrap()).unwrap();
         ffi::fastdesk_mobile_free_string(p_wol);

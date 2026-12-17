@@ -44,6 +44,7 @@ enum class DisplayModeOption(val wireValue: String, val title: String, val subti
 
 @Serializable
 data class WorkspaceConfig(
+    val kdfVersion: Int = 1,
     val passphrase: String = "",
     val rendezvousUrl: String = "",
     val relayUrl: String = "",
@@ -502,6 +503,40 @@ data class StreamSessionOptions(
     }
 }
 
+enum class StreamConnectionMode {
+    DEFAULT,
+    PHYSICAL_SCREEN;
+
+    fun initialOptions(): StreamSessionOptions = when (this) {
+        DEFAULT -> StreamSessionOptions()
+        PHYSICAL_SCREEN -> StreamSessionOptions(
+            preset = StreamPreset.SMOOTH_LOW_BANDWIDTH,
+            width = 1280,
+            height = 720,
+            fps = 30,
+            chroma444 = false,
+            privacyScreen = false,
+            displayMode = DisplayModeOption.PHYSICAL
+        )
+    }
+
+    fun applyTo(request: CoreStreamStartRequestDto): CoreStreamStartRequestDto = when (this) {
+        DEFAULT -> request
+        PHYSICAL_SCREEN -> request.copy(
+            bitrate_kbps = request.bitrate_kbps.coerceAtMost(8_000),
+            codec = "h264",
+            chroma444 = false,
+            ten_bit = false,
+            display_mode = DisplayModeOption.PHYSICAL.wireValue,
+            virtual_display = false,
+            privacy_screen = false,
+            dpi_percent = null,
+            target_display_id = null,
+            fallback_moonlight = null
+        )
+    }
+}
+
 @Serializable
 data class StreamStartRequestDto(
     val host_ip: String = "127.0.0.1",
@@ -523,6 +558,7 @@ data class StreamStartRequestDto(
 
 @Serializable
 data class CoreStreamStartRequestDto(
+    val kdf_version: Int = 1,
     val passphrase: String,
     val peer_endpoint_id: String,
     val direct_addrs: List<String> = emptyList(),
@@ -548,6 +584,8 @@ data class CoreStreamStartRequestDto(
     val fec_group_size: Int = 4,
     val unlock_password: String? = null,
     val wire_format: Int = 1,
+    val mic_opt_in: Boolean = true,
+    val gamepad_opt_in: Boolean = true,
     val fallback_moonlight: StreamStartRequestDto? = null
 )
 
@@ -603,6 +641,7 @@ object SecurePasswordStore {
     private const val PREFIX_ENC = "enc:"
     private const val PREFIX_RAW = "raw:"
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
@@ -619,6 +658,16 @@ object SecurePasswordStore {
         gen.generateKey()
     }.getOrNull()
 
+    private fun encrypt(value: String): String? = runCatching {
+        val key = getOrCreateKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val combined = byteArrayOf(iv.size.toByte()) + iv + ciphertext
+        PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }.getOrNull()
+
     fun savePassword(context: Context, peerKey: String, password: String) {
         if (peerKey.isBlank()) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -626,24 +675,20 @@ object SecurePasswordStore {
             prefs.edit().remove("pw_$peerKey").apply()
             return
         }
-        val stored = runCatching {
-            val key = getOrCreateKey() ?: error("keystore unavailable")
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            val iv = cipher.iv
-            val ct = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(1 + iv.size + ct.size)
-            combined[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, combined, 1, iv.size)
-            System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
-            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse {
-            PREFIX_RAW + Base64.encodeToString(password.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        }
+        val stored = encrypt(password)
+            ?: PREFIX_RAW + Base64.encodeToString(password.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         prefs.edit().putString("pw_$peerKey", stored).apply()
     }
 
-    fun getPassword(context: Context, peerKey: String): String? {
+    internal fun saveEncryptedValue(context: Context, key: String, value: String): Boolean {
+        val stored = encrypt(value) ?: return false
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("pw_$key", stored)
+            .commit()
+    }
+
+    fun getPassword(context: Context, peerKey: String, encryptedOnly: Boolean = false): String? {
         if (peerKey.isBlank()) return null
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString("pw_$peerKey", null) ?: return null
@@ -661,7 +706,7 @@ object SecurePasswordStore {
                 String(cipher.doFinal(ct), Charsets.UTF_8)
             }.getOrNull()
 
-            raw.startsWith(PREFIX_RAW) -> runCatching {
+            !encryptedOnly && raw.startsWith(PREFIX_RAW) -> runCatching {
                 String(Base64.decode(raw.removePrefix(PREFIX_RAW), Base64.NO_WRAP), Charsets.UTF_8)
             }.getOrNull()
 

@@ -23,9 +23,11 @@ bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tokio = { version = "1", features = ["time", "fs", "io-util"] }
 sha2 = "0.10"
+zeroize = "1"
 hex = "0.4"
 dirs = "6"
 fastdesk-proto = { path = "../../../crates/proto" }
+fastdesk-render-api = { path = "../../../crates/render-api" }
 fastdesk-core-proto = { path = "../../../crates/core-proto" }
 fastdesk-p2p = { path = "../../../crates/p2p" }
 fastdesk-transport = { path = "../../../crates/transport" }

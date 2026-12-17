@@ -10,6 +10,9 @@
     <string name="mobile_device_wake_supported">支持网络唤醒 · %1$s</string>
     <string name="mobile_device_video_paused">桌面画面已暂停，可使用终端、文件与剪贴板。</string>
     <string name="mobile_device_connect">进入桌面</string>
+    <string name="mobile_device_connect_physical">原屏连接</string>
+    <string name="mobile_device_connect_physical_notice">本次连接期间，%1$s 的电脑屏幕会保持可见，电脑旁的人能看到你的操作。本次使用现有物理屏，保留当前分辨率和文字大小。</string>
+    <string name="mobile_device_connect_physical_confirm">仅本次连接</string>
     <string name="mobile_device_connecting">正在连接…</string>
     <string name="mobile_device_wake">唤醒桌面</string>
     <string name="mobile_device_waking">正在唤醒…</string>

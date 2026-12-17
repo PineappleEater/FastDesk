@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+extern "C" int fd_host_win_desktop_controls_ready();
+
 static const char *kVddLogPath = "C:\\ProgramData\\FastDesk\\vdd_diag.log";
 
 static void vdd_log(const char *fmt, ...) {
@@ -249,7 +251,7 @@ static int apply_dpi_for_source(LUID adapter_id, UINT32 source_id, int desired_d
     get_req.header.adapterId = adapter_id;
     get_req.header.id = source_id;
     if (DisplayConfigGetDeviceInfo(&get_req.header) != ERROR_SUCCESS) {
-        return desired_dpi > 0 ? desired_dpi : 100;
+        return 0;
     }
     int rec_idx = -get_req.minScaleRel;
     if (rec_idx < 0) rec_idx = 0;
@@ -625,7 +627,10 @@ static bool save_topology_backup_if_needed(bool has_active_vdd) {
         DeleteFileA(kBackupTmpPath);
         return false;
     }
-    MoveFileExA(kBackupTmpPath, kBackupFilePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!MoveFileExA(kBackupTmpPath, kBackupFilePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(kBackupTmpPath);
+        return false;
+    }
     vdd_log("Saved physical display topology backup (%u paths, %u modes, filtered=%d)",
             save_pc, save_mc, (int)filtered);
     return true;
@@ -883,7 +888,7 @@ struct VddManager {
                     paths.data(),
                     (UINT32)modes.size(),
                     modes.data(),
-                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE
                 );
                 if (rc == ERROR_SUCCESS) {
                     restored = true;
@@ -936,7 +941,9 @@ struct VddManager {
                 vdd_log("Applied Windows fallback topology safety net");
             }
         }
-        DeleteFileA(kBackupFilePath);
+        if (restored && count_active_display_paths() > 0) {
+            DeleteFileA(kBackupFilePath);
+        }
         active_mode = 0;
     }
 };
@@ -1418,6 +1425,7 @@ int fd_host_win_vdd_apply_mode(
     int height,
     int fps,
     int dpi_percent,
+    int strict_mobile,
     char *out_device_utf8,
     int out_device_cap,
     int *out_rect_left,
@@ -1429,6 +1437,7 @@ int fd_host_win_vdd_apply_mode(
 ) {
     SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
     sync_vdd_thread_desktop();
+    if (strict_mobile && !fd_host_win_desktop_controls_ready()) return 0;
     if (out_device_utf8 && out_device_cap > 0) out_device_utf8[0] = '\0';
     if (out_rect_left) *out_rect_left = 0;
     if (out_rect_top) *out_rect_top = 0;
@@ -1475,8 +1484,26 @@ int fd_host_win_vdd_apply_mode(
         fprintf(stderr, "[FastDesk VDD] SudoVDA driver not available on this host\n");
         return 0;
     }
-    save_topology_backup_if_needed(g_vdd.vdd_active);
-    evict_third_party_virtual_displays_if_needed();
+    if (strict_mobile) {
+        // Mobile profile owns only FastDesk's virtual monitor. Refuse to evict unrelated displays.
+        UINT32 path_count = 0, mode_count = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS)
+            return 0;
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr)
+            != ERROR_SUCCESS) return 0;
+        for (UINT32 i = 0; i < path_count; ++i) {
+            if (is_virtual_display_path(paths[i], false) && !is_virtual_display_path(paths[i], true)) return 0;
+        }
+        std::vector<DISPLAYCONFIG_PATH_INFO> backup_paths;
+        std::vector<DISPLAYCONFIG_MODE_INFO> backup_modes;
+        if (!save_topology_backup_if_needed(g_vdd.vdd_active)
+            || !load_topology_backup(backup_paths, backup_modes) || backup_paths.empty()) return 0;
+    } else {
+        save_topology_backup_if_needed(g_vdd.vdd_active);
+        evict_third_party_virtual_displays_if_needed();
+    }
 
     std::wstring gdi_name;
     bool final_ok = false;
@@ -1552,7 +1579,7 @@ int fd_host_win_vdd_apply_mode(
                 vdd_log("Virtual display target %u did not appear in DisplayConfig within 2.5s", add_out.TargetId);
                 if (mode == 1 && vdd_try == 0) {
                     g_vdd.remove_vdd_locked();
-                    evict_third_party_virtual_displays_if_needed();
+                    if (!strict_mobile) evict_third_party_virtual_displays_if_needed();
                     Sleep(250);
                     continue;
                 }
@@ -1575,7 +1602,7 @@ int fd_host_win_vdd_apply_mode(
                 mode, vdd_try, (int)topo_ok);
         if (mode == 1 && vdd_try == 0) {
             g_vdd.remove_vdd_locked();
-            evict_third_party_virtual_displays_if_needed();
+            if (!strict_mobile) evict_third_party_virtual_displays_if_needed();
             Sleep(250);
             continue;
         }
@@ -1600,13 +1627,20 @@ int fd_host_win_vdd_apply_mode(
         : recommended_dpi_for_resolution(width, height);
     LUID src_ad = {};
     UINT32 src_id = 0;
-    int applied_dpi = target_dpi;
+    int applied_dpi = 0;
     if (query_gdi_name_and_source(g_vdd.vdd_out.AdapterLuid, g_vdd.vdd_out.TargetId, true, gdi_name, src_ad, src_id)) {
         applied_dpi = apply_dpi_for_source(src_ad, src_id, target_dpi);
     }
 
     int rl = 0, rt = 0, rw = width, rh = height, rfps = fps;
-    query_monitor_rect(gdi_name.c_str(), &rl, &rt, &rw, &rh, &rfps);
+    bool queried = query_monitor_rect(gdi_name.c_str(), &rl, &rt, &rw, &rh, &rfps);
+    if (strict_mobile && (!queried || rw != width || rh != height
+        || (applied_dpi != 200 && applied_dpi != 225) || rw * 100 < 640 * applied_dpi)) {
+        g_vdd.restore_physical_locked();
+        lk.unlock();
+        g_vdd.stop_ping_unlocked();
+        return 0;
+    }
 
     if (out_device_utf8 && out_device_cap > 0) {
         int n = WideCharToMultiByte(CP_UTF8, 0, gdi_name.c_str(), -1, out_device_utf8, out_device_cap, nullptr, nullptr);

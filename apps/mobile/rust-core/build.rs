@@ -3,7 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(fastdesk_has_native_opus)");
     println!("cargo:rerun-if-env-changed=MOONLIGHT_COMMON_C_DIR");
+    println!("cargo:rerun-if-env-changed=FASTDESK_ANDROID_OPUS_LIB_DIR");
     println!("cargo:rerun-if-changed=csrc/ml_bridge.c");
     println!("cargo:rerun-if-changed=csrc/oblas_portable.c");
 
@@ -111,6 +113,34 @@ fn main() {
         println!("cargo:rustc-link-lib=ws2_32");
         println!("cargo:rustc-link-lib=winmm");
     } else if target_os == "android" {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-z,max-page-size=16384");
+        let arch_env = match target_arch.as_str() {
+            "aarch64" => "FASTDESK_ANDROID_OPUS_LIB_DIR_ARM64",
+            "x86_64" => "FASTDESK_ANDROID_OPUS_LIB_DIR_X86_64",
+            _ => "",
+        };
+        if !arch_env.is_empty() {
+            println!("cargo:rerun-if-env-changed={arch_env}");
+        }
+        let opus_dir = (!arch_env.is_empty())
+            .then(|| env::var_os(arch_env))
+            .flatten()
+            .or_else(|| env::var_os("FASTDESK_ANDROID_OPUS_LIB_DIR"))
+            .map(PathBuf::from);
+        if let Some(dir) = opus_dir {
+            let archive = dir.join("libopus.a");
+            if archive.exists() {
+                println!("cargo:rerun-if-changed={}", archive.display());
+                println!("cargo:rustc-link-search=native={}", dir.display());
+                println!("cargo:rustc-link-lib=static=opus");
+                println!("cargo:rustc-link-lib=m");
+                println!("cargo:rustc-cfg=fastdesk_has_native_opus");
+            } else if env::var_os("CARGO_FEATURE_ANDROID_MIC_QA").is_some() {
+                panic!("libopus.a not found at {}", archive.display());
+            }
+        } else if env::var_os("CARGO_FEATURE_ANDROID_MIC_QA").is_some() {
+            panic!("set FASTDESK_ANDROID_OPUS_LIB_DIR to the Android libopus.a directory");
+        }
         // Avoid R_X86_64_PC32 relocation errors against compiler-rt __cpu_features2 on Android x86_64 cdylib
         println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
     }

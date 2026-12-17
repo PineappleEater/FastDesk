@@ -830,3 +830,143 @@ pub async fn sidecar_wol(
     }
     Ok(serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true })))
 }
+
+/// Send one HTTP request on the exact authenticated QUIC session. A local
+/// TCP port can be rebound between dispatch and connect when peers change.
+async fn tunnel_action(id: u64, operation: &str, payload: &str) -> Result<Value, String> {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::client::conn::http1;
+    use hyper_util::rt::TokioIo;
+
+    let (conn, port) = crate::tunnel_registry()
+        .sidecar_target(id)
+        .ok_or("pairing required")?;
+    let (mut send, recv) = conn.open_bi().await.map_err(|_| "host unavailable")?;
+    send.write_all(&crate::tunnel::encode_tcp_proxy_header(port))
+        .await
+        .map_err(|_| "host unavailable")?;
+    let io = TokioIo::new(tokio::io::join(recv, send));
+    let (mut sender, driver) = http1::handshake(io).await.map_err(|_| "host unavailable")?;
+    let request = hyper::Request::post(format!("/v1/{operation}"))
+        .header("Host", format!("127.0.0.1:{port}"))
+        .header("Content-Type", "application/json")
+        .header("Connection", "close")
+        .body(Full::new(Bytes::copy_from_slice(payload.as_bytes())))
+        .map_err(|_| "invalid request")?;
+    // Keep both futures scoped to the same timeout, including body reads.
+    let exchange = async move {
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| "host unavailable")?;
+        if !response.status().is_success() {
+            return Err(format!("request failed ({})", response.status().as_u16()));
+        }
+        let mut body = response.into_body();
+        let mut raw = Vec::new();
+        while let Some(frame) = body.frame().await {
+            if let Ok(chunk) = frame.map_err(|_| "interrupted response")?.into_data() {
+                if raw.len() + chunk.len() > 512 * 1024 {
+                    return Err("response too large".into());
+                }
+                raw.extend_from_slice(&chunk);
+            }
+        }
+        serde_json::from_slice(&raw).map_err(|_| "invalid host response".into())
+    };
+    tokio::pin!(exchange);
+    tokio::select! {
+        result = &mut exchange => result,
+        _ = driver => exchange.await,
+    }
+}
+
+/// Only the named UI operations can be sent. AI never falls back to LAN HTTP.
+pub async fn mobile_action(
+    base_url: &str,
+    trust_token: &str,
+    operation: &str,
+    payload: &str,
+) -> Result<Value, String> {
+    if payload.len() > 32 * 1024 {
+        return Err("request too large".into());
+    }
+    let request: Value = serde_json::from_str(payload).map_err(|_| "invalid request")?;
+    if !request.is_object() {
+        return Err("expected an object".into());
+    }
+    match operation {
+        "agent" => return crate::core_client::agent_action(request).await,
+        "windows" | "text-selection" | "ui-hit" | "display-profile" => {}
+        _ => return Err("unknown mobile action".into()),
+    }
+    // The internal target is supplied by the native session, not by a QR URL.
+    if let Some(raw) = base_url.strip_prefix("fastdesk-tunnel://") {
+        let id = raw.parse::<u64>().map_err(|_| "invalid tunnel")?;
+        if id == 0 || id.to_string() != raw {
+            return Err("invalid tunnel".into());
+        }
+        return tokio::time::timeout(
+            Duration::from_secs(3),
+            tunnel_action(id, operation, payload),
+        )
+        .await
+        .map_err(|_| "host timeout")?;
+    }
+    if trust_token.trim().is_empty() {
+        return Err("pairing required".into());
+    }
+    let base = normalize_base(base_url)?;
+    let endpoint = reqwest::Url::parse(&base).map_err(|_| "invalid host")?;
+    if !matches!(endpoint.scheme(), "http" | "https")
+        || endpoint.path() != "/"
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("invalid host".into());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|_| "cannot open connection")?;
+    let mut response = apply_bearer(client.post(format!("{base}/v1/{operation}")), trust_token)
+        .json(&request)
+        .send()
+        .await
+        .map_err(|_| "host unavailable")?;
+    if !response.status().is_success() {
+        return Err(format!("request failed ({})", response.status().as_u16()));
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "interrupted response")? {
+        if raw.len() + chunk.len() > 512 * 1024 {
+            return Err("response too large".into());
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&raw).map_err(|_| "invalid host response".into())
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    #[tokio::test]
+    async fn action_does_not_proxy_arbitrary_paths_or_fall_back_to_http() {
+        for op in ["../terminal", "windows?", "not-an-action", "agent"] {
+            assert!(mobile_action("http://127.0.0.1:1", "local-test", op, "{}")
+                .await
+                .is_err());
+        }
+        assert!(mobile_action("http://localhost", " ", "ui-hit", "{}")
+            .await
+            .is_err());
+        assert!(mobile_action("http://localhost:1/x", "t", "windows", "{}")
+            .await
+            .is_err());
+    }
+}

@@ -67,12 +67,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun OnboardingScreen(
     config: WorkspaceConfig,
     onConfigChange: (WorkspaceConfig) -> Unit,
-    onAddKnownPeer: (PeerDevice) -> Unit,
+    onImportPairing: (ParseQrResp) -> Unit,
+    onImportRelay: (ParseRelayResp) -> Unit,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
-    onJoinWorkspace: (String) -> Unit
+    onJoinWorkspace: (String, WorkspaceConfig) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val latestConfig by rememberUpdatedState(config)
     var revealPass by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
@@ -81,19 +83,21 @@ fun OnboardingScreen(
     var nsPreview by remember { mutableStateOf("未派生") }
     var joining by remember { mutableStateOf(false) }
 
-    LaunchedEffect(config.passphrase) {
-        val pass = config.passphrase.trim()
-        if (pass.isEmpty()) {
+    LaunchedEffect(config.passphrase, config.kdfVersion) {
+        val pass = config.passphrase
+        val version = config.kdfVersion
+        if (pass.isBlank()) {
             nsPreview = "未派生"
             return@LaunchedEffect
         }
         delay(160)
         val derived = withContext(Dispatchers.IO) {
-            val raw = NativeCore.deriveWorkspaceJson(pass)
+            val raw = NativeCore.deriveWorkspaceJsonWithKdf(pass, version)
             runCatching {
                 NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
             }.getOrNull()?.namespace_id
         }
+        if (latestConfig.passphrase != pass || latestConfig.kdfVersion != version) return@LaunchedEffect
         nsPreview = if (derived != null && derived.length >= 16) {
             "${derived.take(8)}…${derived.takeLast(6)}"
         } else {
@@ -199,7 +203,7 @@ fun OnboardingScreen(
             ) {
                 TextButton(onClick = {
                     val generated = NativeCore.generatePassphrase()
-                    onConfigChange(config.copy(passphrase = generated))
+                    onConfigChange(config.copy(passphrase = generated, kdfVersion = 1))
                     errorMsg = null
                     importMessage = null
                 }) {
@@ -227,18 +231,21 @@ fun OnboardingScreen(
                 onClick = {
                     if (joining) return@Button
                     joining = true
-                    val pass = config.passphrase
+                    val requested = config
                     scope.launch {
                         val raw = withContext(Dispatchers.IO) {
-                            NativeCore.deriveWorkspaceJson(pass)
+                            NativeCore.deriveWorkspaceJsonWithKdf(requested.passphrase, requested.kdfVersion)
                         }
                         val parsed = runCatching {
                             NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
                         }.getOrNull()
                         joining = false
+                        if (latestConfig.passphrase != requested.passphrase ||
+                            latestConfig.kdfVersion != requested.kdfVersion
+                        ) return@launch
                         if (parsed?.ok == true && parsed.namespace_id != null) {
                             errorMsg = null
-                            onJoinWorkspace(parsed.namespace_id)
+                            onJoinWorkspace(parsed.namespace_id, requested)
                         } else {
                             errorMsg = parsed?.error ?: "派生工作区密钥失败"
                         }
@@ -311,13 +318,7 @@ fun OnboardingScreen(
                         if (parsed?.ok != true) {
                             "无法导入中继配置，请让桌面端重新生成链接。"
                         } else {
-                            onConfigChange(
-                                config.copy(
-                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                                    inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
-                                )
-                            )
+                            onImportRelay(parsed)
                             errorMsg = null
                             importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
                             null
@@ -331,15 +332,7 @@ fun OnboardingScreen(
                         if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
                             "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
                         } else {
-                            onConfigChange(
-                                config.copy(
-                                    passphrase = parsed.passphrase,
-                                    rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                                    relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                                    inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
-                                )
-                            )
-                            PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
+                            onImportPairing(parsed)
                             errorMsg = null
                             importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
                             null
@@ -631,7 +624,7 @@ fun QrGeneratorDialog(
     val context = LocalContext.current
     val uriString = remember(config) {
         val payload = QrPayloadModel(
-            v = 1,
+            v = config.kdfVersion,
             passphrase = config.passphrase,
             rendezvous_url = config.rendezvousUrl,
             relay_url = config.relayUrl,

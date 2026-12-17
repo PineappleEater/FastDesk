@@ -38,6 +38,9 @@ bool fd_mac_get_hide_local_cursor_global(void);
 
 // kind: 1=MouseAbs(x,y,rw,rh), 2=MouseRel(dx,dy,0,0), 3=MouseBtn(btn,down,0,0),
 //       4=Scroll(v,h,0,0), 5=Key(vk,down,mods,0), 6=SpecialCombo(combo_id,0,0,0)
+//       7=local ResetInput; consumed by the desktop input pump.
+enum { FASTDESK_CORE_INPUT_RESET = 7 };
+
 typedef void (*FastDeskCoreInputCallback)(
     uint8_t kind,
     int32_t a,
@@ -131,6 +134,7 @@ void fd_core_start(id<FastDeskVideoTarget> view,
                    bool chroma444,
                    bool ten_bit,
                    FastDeskCoreInputCallback input_cb);
+bool fd_core_reset_input(id<FastDeskVideoTarget> view);
 int fd_core_submit_video(const uint8_t *data, size_t len, bool is_idr, uint32_t frame_id, uint64_t pts_us);
 void fd_core_submit_audio(const uint8_t *opus_data, size_t len);
 void fd_core_set_rtt(uint32_t rtt_ms);

@@ -100,7 +100,8 @@ pub fn parse_relay_url(raw: &str) -> Result<Option<RelayUrl>, String> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let url = RelayUrl::from_str(trimmed).map_err(|e| format!("invalid relay_url '{trimmed}': {e}"))?;
+    let url =
+        RelayUrl::from_str(trimmed).map_err(|e| format!("invalid relay_url '{trimmed}': {e}"))?;
     Ok(Some(url))
 }
 
@@ -152,14 +153,28 @@ pub fn build_endpoint_addr(
     direct_addrs: &[String],
     relay_url: Option<&str>,
 ) -> Result<EndpointAddr, String> {
+    const DEFAULT_HOST_QUIC_PORT: u16 = 27995;
     let id = EndpointId::from_str(endpoint_id_str.trim())
         .map_err(|e| format!("invalid peer endpoint_id: {e}"))?;
     let mut addrs: Vec<TransportAddr> = Vec::new();
+    let mut seen_ips: Vec<IpAddr> = Vec::new();
     for raw in direct_addrs {
         if let Ok(sa) = raw.trim().parse::<SocketAddr>() {
             if sa.port() != 0 {
-                addrs.push(TransportAddr::Ip(sa));
+                let tp = TransportAddr::Ip(sa);
+                if !addrs.contains(&tp) {
+                    addrs.push(tp);
+                }
+                if !seen_ips.contains(&sa.ip()) {
+                    seen_ips.push(sa.ip());
+                }
             }
+        }
+    }
+    for ip in seen_ips {
+        let fixed = TransportAddr::Ip(SocketAddr::new(ip, DEFAULT_HOST_QUIC_PORT));
+        if !addrs.contains(&fixed) {
+            addrs.push(fixed);
         }
     }
     if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -307,6 +322,7 @@ pub struct TunnelSession {
     pub peer_endpoint_id: String,
     pub endpoint: Endpoint,
     pub conn: Connection,
+    remote_sidecar_port: u16,
     #[cfg(target_os = "android")]
     route_watch: crate::route_watch::RouteWatch,
     pub closed: Arc<AtomicBool>,
@@ -698,8 +714,16 @@ impl TunnelRegistry {
         let tx_bytes = Arc::new(AtomicU64::new(0));
         let rx_bytes = Arc::new(AtomicU64::new(0));
 
-        let sidecar_port = if peer.sidecar_port == 0 { 27995 } else { peer.sidecar_port };
-        let media_http_port = if peer.media_port == 0 { 27989 } else { peer.media_port };
+        let sidecar_port = if peer.sidecar_port == 0 {
+            27995
+        } else {
+            peer.sidecar_port
+        };
+        let media_http_port = if peer.media_port == 0 {
+            27989
+        } else {
+            peer.media_port
+        };
         let media_https_port = media_http_port.saturating_sub(5);
         let rtsp_port = media_http_port.saturating_add(21);
 
@@ -785,6 +809,7 @@ impl TunnelRegistry {
             route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, &conn),
             endpoint,
             conn,
+            remote_sidecar_port: sidecar_port,
             closed,
             shutdown,
             tx_bytes,
@@ -816,6 +841,16 @@ impl TunnelRegistry {
             local_control_udp_port,
             local_audio_udp_port,
         })
+    }
+
+    /// Hold the authenticated connection, never a potentially reused loopback port.
+    pub(crate) fn sidecar_target(&self, id: u64) -> Option<(Connection, u16)> {
+        let sessions = self.sessions.lock().ok()?;
+        let session = sessions.get(&id)?;
+        if session.closed.load(Ordering::Acquire) || session.conn.close_reason().is_some() {
+            return None;
+        }
+        Some((session.conn.clone(), session.remote_sidecar_port))
     }
 
     pub fn status(&self, session_id: u64) -> Option<TunnelStatus> {
@@ -900,8 +935,8 @@ pub async fn serve_test_host_connection(
             let Ok(port) = decode_tcp_proxy_header(&hdr) else {
                 return;
             };
-            let target = target_override
-                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
+            let target =
+                target_override.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
             let Ok(stream) = TcpStream::connect(target).await else {
                 return;
             };

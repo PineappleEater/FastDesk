@@ -546,21 +546,35 @@ async fn same_port_local_host_and_strict_tunnel_coexist_with_rtsp_rewrite() {
     bridge.close().await;
 }
 
-#[tokio::test]
-#[ignore]
-async fn verify_live_paired_peer_p2p_and_relay() {
+fn live_workspace() -> fastdesk_proto::WorkspaceConfig {
+    let lab = std::env::var("FASTDESK_TEST_WINLAB").as_deref() == Ok("1");
     let ws_path = dirs::config_dir()
         .unwrap()
-        .join("FastDesk")
+        .join(if lab { "FastDesk-WinLab" } else { "FastDesk" })
         .join("workspace.json");
     let raw = std::fs::read_to_string(&ws_path).expect("read local workspace.json");
     let cfg: fastdesk_proto::WorkspaceConfig =
         serde_json::from_str(&raw).expect("parse workspace.json");
+    if lab {
+        assert_eq!(cfg.known_peers.len(), 1, "expect one WinLab host");
+        assert!(cfg
+            .trusted_endpoint_ids
+            .contains(&cfg.known_peers[0].endpoint_id));
+    }
+    cfg
+}
+
+#[tokio::test]
+#[ignore]
+async fn verify_live_paired_peer_p2p_and_relay() {
+    let cfg = live_workspace();
     let peer = cfg
         .known_peers
         .first()
         .expect("at least one known_peer in workspace.json");
-    let keys = derive_workspace_keys(&cfg.passphrase).expect("derive workspace keys");
+    let keys = fastdesk_p2p::crypto::workspace_keys(&cfg.passphrase, cfg.kdf_version)
+        .await
+        .expect("derive workspace keys");
 
     let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
     println!(
@@ -643,11 +657,17 @@ async fn verify_live_paired_peer_p2p_and_relay() {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), s.read_to_end(&mut buf)).await;
         let text = String::from_utf8_lossy(&buf);
         let expected_v = br.local_udp_port(peer.media_port + 9);
-        println!("[LIVE RTSP SETUP] {}", text.replace("\r\n", " | "));
-        assert!(
-            text.contains(&format!("server_port={expected_v}")),
-            "expected rewritten server_port={expected_v}, got: {text}"
-        );
+        if std::env::var("FASTDESK_TEST_WINLAB").as_deref() == Ok("1") {
+            // The Core lab did not perform a legacy mTLS /launch. host-proto
+            // must reject its SETUP, even on an authenticated P2P tunnel.
+            assert_eq!(text, "RTSP/1.0 403 Forbidden\r\nCSeq: 3\r\n\r\n");
+            println!("[WINLAB_RTSP] unlaunched_setup_rejected=1 port_rewrite=untested");
+        } else {
+            assert!(
+                text.contains(&format!("server_port={expected_v}")),
+                "expected rewritten RTSP port after an authenticated mTLS launch"
+            );
+        }
     } else {
         panic!("failed to connect to bridged rtsp port {local_rtsp}");
     }
@@ -656,13 +676,19 @@ async fn verify_live_paired_peer_p2p_and_relay() {
         if let Ok(mut s) = tokio::net::TcpStream::connect(format!("{}:{local_sp}", br.local_ip)).await {
             let _ = s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
             let mut buf = vec![0u8; 512];
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut buf)).await;
+            let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut buf))
+                .await
+                .expect("sidecar health timed out")
+                .expect("read sidecar health");
+            assert!(buf[..bytes].starts_with(b"HTTP/1.1 200 "));
             let dt = t0.elapsed().as_secs_f64() * 1000.0;
             let st = br.path_status();
             println!(
                 "  [P2P ping #{i}] app_rtt={dt:.2}ms path_rtt={:?}ms link={} remote={:?}",
                 st.rtt_ms, st.link_mode, st.remote_addr
             );
+        } else {
+            panic!("failed to reach tunneled sidecar health");
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -700,14 +726,10 @@ async fn verify_live_zero_tailscale_direct_p2p() {
         }
     }
 
-    let ws_path = dirs::config_dir()
-        .unwrap()
-        .join("FastDesk")
-        .join("workspace.json");
-    let raw = std::fs::read_to_string(&ws_path).expect("read local workspace.json");
-    let cfg: fastdesk_proto::WorkspaceConfig =
-        serde_json::from_str(&raw).expect("parse workspace.json");
-    let keys = derive_workspace_keys(&cfg.passphrase).expect("derive workspace keys");
+    let cfg = live_workspace();
+    let keys = fastdesk_p2p::crypto::workspace_keys(&cfg.passphrase, cfg.kdf_version)
+        .await
+        .expect("derive workspace keys");
 
     let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
     println!(
@@ -770,34 +792,24 @@ async fn verify_live_zero_tailscale_direct_p2p() {
     };
 
     let local_eid = node.endpoint_id().to_string();
+    let paired = cfg.known_peers.first().expect("a paired peer");
     let target_from_rv = rv_peers
         .iter()
-        .find(|p| p.endpoint_id != local_eid && p.hostname.contains("LAPTOP-0TDEH0M7"))
-        .or_else(|| rv_peers.iter().find(|p| p.endpoint_id != local_eid))
+        .find(|p| p.endpoint_id != local_eid && p.endpoint_id == paired.endpoint_id)
         .cloned();
 
-    let (peer_name, peer_eid, peer_addrs, peer_relay) = if let Some(p) = target_from_rv {
-        (p.hostname, p.endpoint_id, p.direct_addrs, p.relay_url)
+    let (peer_eid, peer_addrs, peer_relay) = if let Some(p) = target_from_rv {
+        (p.endpoint_id, p.direct_addrs, p.relay_url)
     } else {
-        let kp = cfg
-            .known_peers
-            .iter()
-            .find(|p| p.name.contains("LAPTOP-0TDEH0M7"))
-            .or_else(|| cfg.known_peers.first())
-            .expect("at least one remote peer in rendezvous or known_peers");
         (
-            kp.name.clone(),
-            kp.endpoint_id.clone(),
-            kp.direct_addrs.clone(),
-            kp.relay_url.clone(),
+            paired.endpoint_id.clone(),
+            paired.direct_addrs.clone(),
+            paired.relay_url.clone(),
         )
     };
 
     let target_relay = peer_relay.or(eff_relay.clone());
-    println!(
-        "[TARGET PEER] name={} direct_addrs={:?}",
-        peer_name, peer_addrs
-    );
+    println!("[TARGET PEER] routes={}", peer_addrs.len());
 
     let mut dialed = node
         .connect_core(
