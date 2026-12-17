@@ -2713,12 +2713,14 @@ fun StreamScreen(
                             if (!paused) refreshWindows()
                             paused
                         },
-                        onResult = ::handlePrecision,
-                        onCancelInput = ::endPressedInput,
+                        // Local callable references compare equal across recompositions even
+                        // when their captured connection and viewport have changed.
+                        onResult = { handlePrecision(it) },
+                        onCancelInput = { endPressedInput() },
                         onLeft = { clickPointer(BUTTON_LEFT, it) },
                         onRight = { clickPointer(BUTTON_RIGHT) },
-                        onScroll = ::wheel,
-                        onDragLock = ::togglePrecisionDrag
+                        onScroll = { dx, dy -> wheel(dx, dy) },
+                        onDragLock = { togglePrecisionDrag() }
                     )
                 }
                 val togglePad: () -> Unit = {

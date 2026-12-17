@@ -2,6 +2,7 @@ package com.fastdesk.mobile
 
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.click
@@ -34,6 +35,34 @@ class Track2ControlsTest {
         compose.onNodeWithContentDescription("返回多窗").performClick()
         compose.onNodeWithContentDescription("复位镜头").performClick()
         compose.runOnIdle { assertEquals(listOf("back", "reset"), intents) }
+    }
+
+    @Test
+    fun precisionDoubleTapUsesTheConnectionEstablishedAfterComposition() {
+        val connected = mutableStateOf(false)
+        val events = mutableListOf<String>()
+        compose.setContent {
+            val ready = connected.value
+            fun dispatch(event: PrecisionEvent) {
+                if (ready && event.kind != "none") events += event.kind
+            }
+            MaterialTheme {
+                PrecisionPad(
+                    Modifier.size(290.dp, 210.dp),
+                    adjustable = true, single = false, magnetic = false, dragLocked = false,
+                    onDragHeight = {}, onBegin = { false }, onResult = { dispatch(it) },
+                    onLeft = {}, onRight = {}, onScroll = { _, _ -> }, onDragLock = {},
+                    onCancelInput = {}
+                )
+            }
+        }
+        compose.runOnIdle { connected.value = true }
+        compose.onNodeWithText("双指轻移选择窗口").performTouchInput {
+            click(center)
+            advanceEventTime(100)
+            click(center)
+        }
+        compose.runOnIdle { assertEquals(listOf("tap", "double"), events) }
     }
 
     @Test

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>FastDesk Selections []</title>
+<style>
+  body { background: #192330; color: white; margin: 0; font: 7vh/1.1 Consolas, monospace }
+  main {
+    display: grid;
+    height: 100vh;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: repeat(5, 1fr);
+    align-items: center;
+    justify-items: center;
+  }
+  ::selection { background: #246edf; color: white }
+</style>
+<main></main>
+<script>
+  // Record only exact matches of the ten known words, locally in the page title.
+  const words = "cobalt juniper orbit maple falcon linen amber larch river prism".split(" ");
+  for (const text of words) {
+    const word = document.createElement("span");
+    word.textContent = text;
+    document.querySelector("main").append(word);
+  }
+  let sequence = "";
+  let last = "";
+  document.addEventListener("selectionchange", () => {
+    const selected = String(window.getSelection());
+    const index = words.indexOf(selected);
+    if (index < 0) {
+      last = "";
+      return;
+    }
+    if (last !== selected) {
+      last = selected;
+      sequence += index;
+      document.title = "FastDesk Selections [" + sequence + "]";
+    }
+  });
+</script>
+</html>
