@@ -71,6 +71,7 @@ import type {
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
+import UserAssistant from "./UserAssistant";
 import {
   ACCENT_PRESETS,
   DEFAULT_UI_RADIUS,
@@ -5843,6 +5844,8 @@ export default function ConsoleView({
                           </div>
                         </div>
                       </div>
+
+                      <UserAssistant tr={tr} hostEnabled={wsConfig.host_mode_enabled} />
 
                       <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("本机服务", "Background Service")}</span>

@@ -672,13 +672,19 @@ pub trait AgentSession: Send + Sync {
 pub type AgentFactory =
     fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>;
 
+type ScopedAgentFactory = Arc<
+    dyn Fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>
+        + Send
+        + Sync,
+>;
+
 /// Native FastDesk Core host session manager.
 ///
 /// Accepts `CORE_ALPN` connections on an `iroh::Endpoint`, validates 1-RTT workspace HMAC,
 /// runs the active `CoreMediaBackend`, and supports zero-restart hot path migration whenever
 /// the authenticated client reconnects with its existing `resume_session_id`.
 pub struct CoreHostServer<B: CoreMediaBackend> {
-    agent_factory: RwLock<Option<AgentFactory>>,
+    agent_factory: RwLock<Option<ScopedAgentFactory>>,
     /// Aggregated over all authenticated connections handled by this server.
     pub extension_stats: Arc<ExtensionStats>,
     backend: Arc<B>,
@@ -703,10 +709,21 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     }
 
     pub fn set_agent_factory(&self, factory: AgentFactory) {
+        self.set_scoped_agent_factory(factory);
+    }
+
+    /// Bind enrollment to this server's authenticated workspace, never to fields supplied by a client.
+    pub fn set_scoped_agent_factory(
+        &self,
+        factory: impl Fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>
+            + Send
+            + Sync
+            + 'static,
+    ) {
         *self
             .agent_factory
             .write()
-            .unwrap_or_else(|err| err.into_inner()) = Some(factory);
+            .unwrap_or_else(|err| err.into_inner()) = Some(Arc::new(factory));
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -1132,10 +1149,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             && !negotiated.secondary_display
             && hello.resume_session_id.is_none()
         {
-            let factory = *self
+            let factory = self
                 .agent_factory
                 .read()
-                .unwrap_or_else(|err| err.into_inner());
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
             factory.and_then(|open| {
                 let owner = Arc::clone(&active_conn_arc);
                 let conn_id = conn.stable_id();

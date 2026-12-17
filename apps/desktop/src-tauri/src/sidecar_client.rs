@@ -73,7 +73,7 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     if token.trim().is_empty() {
         return false;
     }
-    let Ok(client) = build_http(3) else {
+    let Ok(client) = build_local_http(3) else {
         return false;
     };
     let path = if active {
@@ -92,6 +92,15 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     }
 }
 
+fn build_local_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
 pub async fn supports_workspace_v2() -> bool {
     fetch_sidecar_health("127.0.0.1", 27995)
         .await
@@ -107,11 +116,12 @@ pub async fn sync_local_p2p_config(
     if token.trim().is_empty() {
         return false;
     }
-    let Ok(client) = build_http(3) else {
+    let Ok(client) = build_local_http(3) else {
         return false;
     };
     let url = sidecar_url("127.0.0.1", 27995, "/v1/p2p-config");
-    let supports_v2 = supports_workspace_v2().await;
+    let supports_v2 =
+        fastdesk_p2p::windows_user_host_dir().is_some() || supports_workspace_v2().await;
     if cfg.kdf_version != 1 && (!supports_v2 || cfg.kdf_version != 2) {
         return false;
     }

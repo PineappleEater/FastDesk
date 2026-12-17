@@ -58,6 +58,7 @@ struct Job {
     last_stop: u64,
     task: String,
     target: Option<Vec<usize>>,
+    original_focus: Option<Vec<usize>>,
 }
 
 impl Job {
@@ -136,6 +137,7 @@ struct Phone {
     live: Live,
     revoked: AtomicBool,
     task_review: bool,
+    cli: Option<std::ffi::OsString>,
     job: Mutex<Job>,
 }
 
@@ -161,11 +163,51 @@ pub(super) fn open(peer: &str, live: Live) -> Option<Box<dyn AgentSession>> {
     {
         return None;
     }
+    register(
+        live,
+        std::env::var("FASTDESK_AGENT_REVIEW").as_deref() == Ok("task"),
+        std::env::var_os("FASTDESK_AGENT_CLI").filter(|s| !s.is_empty()),
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn interactive() -> bool {
+    process::interactive()
+}
+
+#[cfg(windows)]
+pub(super) fn open_user(
+    dir: &std::path::Path,
+    namespace: &str,
+    peer: &str,
+    live: Live,
+) -> Option<Box<dyn AgentSession>> {
+    use fastdesk_p2p::user_assistant::{codex_bin, Enrollment};
+    let root = dir.to_owned();
+    let grant = Enrollment::read(&root, namespace)?;
+    if grant.peer != peer || !process::interactive() || !live() {
+        return None;
+    }
+    let cli = match grant.mode.as_str() {
+        "codex" => Some(codex_bin()?.into_os_string()),
+        "mcp" => None,
+        _ => return None,
+    };
+    let task_review = grant.review == "task";
+    let valid = Arc::new(move || live() && process::interactive() && grant.current(&root));
+    register(valid, task_review, cli)
+}
+
+fn register(
+    live: Live,
+    task_review: bool,
+    cli: Option<std::ffi::OsString>,
+) -> Option<Box<dyn AgentSession>> {
     let phone = Arc::new(Phone {
         live,
         revoked: AtomicBool::new(false),
-        // A remote caller or planner cannot change the host's review policy.
-        task_review: std::env::var("FASTDESK_AGENT_REVIEW").as_deref() == Ok("task"),
+        task_review,
+        cli,
         job: Mutex::default(),
     });
     let mut active = ACTIVE.lock().ok()?;
@@ -178,7 +220,14 @@ pub(super) fn open(peer: &str, live: Live) -> Option<Box<dyn AgentSession>> {
 
 impl Phone {
     fn connected(&self) -> bool {
-        !self.revoked.load(Ordering::Acquire) && (self.live)()
+        if self.revoked.load(Ordering::Acquire) {
+            return false;
+        }
+        if !(self.live)() {
+            self.revoked.store(true, Ordering::Release);
+            return false;
+        }
+        true
     }
 
     fn revoke(&self) {
@@ -204,7 +253,14 @@ impl Phone {
         let mut job = self.lock();
         let generation = job.generation.wrapping_add(1);
         let intent = json!({"text":text,"quote":request["quote"].as_str(),"x":request["x"].as_f64(),"y":request["y"].as_f64()});
-        let cli = std::env::var_os("FASTDESK_AGENT_CLI").filter(|s| !s.is_empty());
+        let cli = self.cli.clone();
+        // Planning can take seconds. Never adopt the foreground window from a later poll.
+        let original_focus = cli.as_ref().and_then(|_| {
+            tools::target(&Step {
+                name: "type_text".into(),
+                arguments: json!({}),
+            })
+        });
         *job = Job {
             id: new_id(),
             task: new_id(),
@@ -217,6 +273,7 @@ impl Phone {
             .into(),
             intent: intent.clone(),
             external: cli.is_none(),
+            original_focus,
             generation,
             ..Default::default()
         };
@@ -304,7 +361,11 @@ impl Phone {
                 // MCP already bound the target when it accepted the operation.
                 // Never refresh an approval just because a different app gained focus.
                 if !job.external {
-                    job.target = tools::target(step);
+                    job.target = if step.name == "type_text" {
+                        job.original_focus.clone()
+                    } else {
+                        tools::target(step)
+                    };
                 }
                 focus["requires_confirm"] = json!(!job.task_granted);
             }
@@ -451,6 +512,7 @@ mod tests {
             live: Arc::new(|| true),
             revoked: AtomicBool::new(false),
             task_review,
+            cli: None,
             job: Mutex::default(),
         });
         *phone.lock() = Job {

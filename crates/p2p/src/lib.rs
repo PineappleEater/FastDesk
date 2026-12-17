@@ -26,8 +26,20 @@ pub mod relay_proxy;
 pub mod rendezvous;
 pub mod stun;
 pub mod tunnel;
+pub mod user_assistant;
 pub mod wol;
 pub use iroh;
+
+/// Directory used by the opt-in Windows host running as the signed-in user.
+pub fn windows_user_host_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if std::env::var_os("FASTDESK_USER_HOST").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return dirs::data_local_dir().map(|base| base.join("FastDesk-User"));
+        }
+    }
+    None
+}
 
 /// Probe local loopback for FastDesk's built-in native host encoder (`37989`).
 /// External third-party servers (Apollo/Sunshine) are intentionally ignored so all machines
@@ -122,6 +134,8 @@ pub struct P2pRuntime {
     /// host EndpointId so this UI runtime operates strictly as a non-colliding client identity
     /// while still displaying the machine's true host EndpointId and filtering self from peers.
     pub host_endpoint_id_override: Option<String>,
+    windows_user_host: bool,
+    windows_user_host_endpoint: StdMutex<Option<String>>,
     pub cfg: AsyncMutex<WorkspaceConfig>,
     pub host_cfg_slot: Arc<AsyncMutex<Option<HostTunnelConfig>>>,
     pub core_dispatcher: Arc<StdMutex<Option<CoreConnDispatcher>>>,
@@ -167,6 +181,8 @@ impl P2pRuntime {
         cfg: WorkspaceConfig,
         sidecar_token: Option<String>,
     ) -> Result<Arc<Self>, String> {
+        let user_host_dir = windows_user_host_dir();
+        let windows_user_host = user_host_dir.is_some();
         let enabled_relays = cfg.enabled_relay_servers();
         let relay_candidates: Vec<String> = enabled_relays.iter().map(|r| r.url.clone()).collect();
         let relay_invites = build_relay_invites_map(&cfg);
@@ -183,7 +199,7 @@ impl P2pRuntime {
                 },
                 direct_only: cfg.direct_only,
                 insecure_relay_tls: false,
-                key_path: None,
+                key_path: user_host_dir.map(|dir| dir.join("client-identity.key")),
                 ephemeral_key: false,
             },
             relay_candidates,
@@ -205,17 +221,27 @@ impl P2pRuntime {
             Arc::clone(&punch_ctx),
         );
 
-        let initial_port = tokio::task::spawn_blocking(detect_local_media_port)
-            .await
-            .unwrap_or(37989);
+        let initial_port = if windows_user_host {
+            0
+        } else {
+            tokio::task::spawn_blocking(detect_local_media_port)
+                .await
+                .unwrap_or(37989)
+        };
 
         let my_ep_str = node.endpoint_id().to_string();
-        let host_endpoint_id_override = read_windows_service_host_endpoint_id()
-            .filter(|host_ep| !host_ep.eq_ignore_ascii_case(&my_ep_str));
+        let host_endpoint_id_override = if windows_user_host {
+            None
+        } else {
+            read_windows_service_host_endpoint_id()
+                .filter(|host_ep| !host_ep.eq_ignore_ascii_case(&my_ep_str))
+        };
 
         let rt = Arc::new(Self {
             node,
             host_endpoint_id_override,
+            windows_user_host,
+            windows_user_host_endpoint: StdMutex::new(None),
             cfg: AsyncMutex::new(cfg.clone()),
             host_cfg_slot: host_slot,
             core_dispatcher,
@@ -253,6 +279,14 @@ impl P2pRuntime {
     }
 
     pub fn canonical_host_endpoint_id(&self) -> String {
+        if let Some(endpoint) = self
+            .windows_user_host_endpoint
+            .lock()
+            .ok()
+            .and_then(|id| id.clone())
+        {
+            return endpoint;
+        }
         self.host_endpoint_id_override
             .clone()
             .unwrap_or_else(|| self.node.endpoint_id().to_string())
@@ -261,7 +295,7 @@ impl P2pRuntime {
     /// The Windows service and the desktop controller use different QUIC keys.
     /// A controller socket is never a valid route to the delegated host.
     pub fn canonical_direct_addrs(&self) -> Vec<String> {
-        if self.host_endpoint_id_override.is_some() {
+        if self.windows_user_host || self.host_endpoint_id_override.is_some() {
             Vec::new()
         } else {
             self.node.direct_addrs()
@@ -278,10 +312,22 @@ impl P2pRuntime {
         {
             return true;
         }
-        self.host_endpoint_id_override
+        self.windows_user_host_endpoint.lock().is_ok_and(|id| {
+            id.as_deref()
+                .is_some_and(|host| host.eq_ignore_ascii_case(trimmed))
+        }) || self
+            .host_endpoint_id_override
             .as_deref()
             .map(|h| h.eq_ignore_ascii_case(trimmed))
             .unwrap_or(false)
+    }
+
+    pub fn set_windows_user_host_endpoint(&self, endpoint: Option<String>) {
+        if self.windows_user_host {
+            if let Ok(mut current) = self.windows_user_host_endpoint.lock() {
+                *current = endpoint;
+            }
+        }
     }
 
     pub fn set_core_dispatcher(&self, dispatcher: Option<CoreConnDispatcher>) {
@@ -291,6 +337,9 @@ impl P2pRuntime {
     }
 
     pub async fn refresh_local_media_status(&self) -> (bool, &'static str, u16) {
+        if self.windows_user_host {
+            return (false, "none", 0);
+        }
         let st = tokio::task::spawn_blocking(detect_local_media_status)
             .await
             .unwrap_or((false, "none", 37989));
@@ -399,12 +448,12 @@ impl P2pRuntime {
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
         let fallback = self.build_announcement(&cfg, media_ready, media_engine, media_port);
         #[cfg(target_os = "windows")]
-        if cfg.host_mode_enabled {
+        if cfg.host_mode_enabled && !self.windows_user_host {
             // The service key may have been created *after* the UI started.
             if let Some(service_id) = read_windows_service_host_endpoint_id() {
                 let token = self.local_sidecar_token.lock().await.clone();
                 let live = match token.filter(|t| !t.is_empty()) {
-                    Some(token) => local_host_snapshot(&token).await,
+                    Some(token) => fetch_windows_local_host_announcement(&token).await,
                     None => None,
                 };
                 return pair_service_announcement(fallback, &service_id, live);
@@ -457,7 +506,8 @@ impl P2pRuntime {
         // Update host_cfg_slot FIRST, then close existing incoming connections so no peer
         // can authenticate against revoked credentials/allowlist during the reload window.
         // When Windows FastDeskService owns the canonical host identity, desktop UI stays client-only.
-        let delegated_to_service = self.host_endpoint_id_override.is_some();
+        let delegated_to_service =
+            self.windows_user_host || self.host_endpoint_id_override.is_some();
         if let Some(keys) = credentials
             .as_ref()
             .filter(|_| !delegated_to_service && cfg.host_mode_enabled)
@@ -512,7 +562,8 @@ impl P2pRuntime {
     pub async fn update_device_name_config(&self, cfg: WorkspaceConfig) {
         *self.cfg.lock().await = cfg.clone();
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
-        let delegated_to_service = self.host_endpoint_id_override.is_some();
+        let delegated_to_service =
+            self.windows_user_host || self.host_endpoint_id_override.is_some();
         let mut beacon_guard = self.lan_beacon.lock().await;
         if beacon_guard.is_some()
             && cfg.enable_lan_mdns
@@ -559,7 +610,8 @@ impl P2pRuntime {
     /// peers can reach this host over any enabled relay even while the primary endpoint uses another.
     pub async fn sync_standby_relay_acceptors(&self, cfg: &WorkspaceConfig) {
         self.node.update_relay_invites(build_relay_invites_map(cfg));
-        let want_host = self.host_endpoint_id_override.is_none()
+        let want_host = !self.windows_user_host
+            && self.host_endpoint_id_override.is_none()
             && cfg.host_mode_enabled
             && !cfg.direct_only
             && !cfg.passphrase.trim().is_empty();
@@ -1674,7 +1726,7 @@ impl P2pRuntime {
     }
 
     pub async fn announce_controller_presence(&self, local_name: &str) -> Result<(), String> {
-        if self.host_endpoint_id_override.is_some() {
+        if self.windows_user_host || self.host_endpoint_id_override.is_some() {
             // Windows FastDeskService sidecar already announces the canonical host endpoint.
             return Ok(());
         }
@@ -1725,7 +1777,7 @@ fn merge_lan_routes(existing: &mut Vec<String>, live: bool, announced: &[String]
 }
 
 #[cfg(target_os = "windows")]
-async fn local_host_snapshot(token: &str) -> Option<DeviceAnnouncement> {
+pub async fn fetch_windows_local_host_announcement(token: &str) -> Option<DeviceAnnouncement> {
     // Never forward local credentials to a proxy or a redirect target.
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -1898,6 +1950,8 @@ mod tests {
         let rt = P2pRuntime {
             node,
             host_endpoint_id_override: None,
+            windows_user_host: false,
+            windows_user_host_endpoint: StdMutex::new(None),
             cfg: AsyncMutex::new(cfg),
             host_cfg_slot: host_slot,
             core_dispatcher: core_disp,

@@ -1622,6 +1622,7 @@ impl Drop for WinCoreEncoderSession {
 /// Native Windows DXGI + NVENC/MF + SudoVDA Super Screen + WASAPI + SendInput backend plugged directly into `fastdesk-core-proto`.
 pub struct WinCoreBackend {
     hostname: String,
+    allow_unlock: bool,
     codec_mask: u32,
     vdd_available: bool,
     #[cfg(target_os = "windows")]
@@ -1629,6 +1630,13 @@ pub struct WinCoreBackend {
 }
 
 impl WinCoreBackend {
+    /// A per-user host cannot broker credentials to the secure desktop.
+    pub fn interactive_user(hostname: String) -> Self {
+        let mut backend = Self::new(hostname);
+        backend.allow_unlock = false;
+        backend
+    }
+
     pub fn new(hostname: String) -> Self {
         #[cfg(target_os = "windows")]
         let (probed, vdd_available) = unsafe {
@@ -1652,6 +1660,7 @@ impl WinCoreBackend {
         let codec_mask = SCM_H264 | (probed & valid_mask);
         Self {
             hostname,
+            allow_unlock: true,
             codec_mask,
             vdd_available,
             #[cfg(target_os = "windows")]
@@ -1699,7 +1708,7 @@ impl CoreMediaBackend for WinCoreBackend {
             if unsafe { fd_host_win_is_session_locked() == 0 } {
                 return Ok(false);
             }
-            unlock_windows_desktop(password)?;
+            self.unlock_host_desktop(password)?;
             // Give Windows 11 DWM & LogonUI teardown time to finish settling onto Default desktop
             // before start_session probes `fd_host_win_is_session_locked()` and applies SuperScreen.
             std::thread::sleep(std::time::Duration::from_millis(120));
@@ -2026,6 +2035,9 @@ impl CoreMediaBackend for WinCoreBackend {
     }
 
     fn unlock_host_desktop(&self, password: &str) -> Result<(), String> {
+        if !self.allow_unlock {
+            return Err("Desktop unlock requires the installed host".into());
+        }
         unlock_windows_desktop(password)
     }
 

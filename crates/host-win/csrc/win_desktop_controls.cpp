@@ -189,6 +189,68 @@ bool text_provider(IUIAutomation *ui, ComPtr<IUIAutomationElement> &element,
     return false;
 }
 
+bool element_has_root(IUIAutomation *ui, IUIAutomationElement *element, HWND root) {
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(ui->get_RawViewWalker(&walker)) || !walker) return false;
+    ComPtr<IUIAutomationElement> node = element;
+    for (int depth = 0; node && depth < 24; ++depth) {
+        UIA_HWND window = nullptr;
+        if (SUCCEEDED(node->get_CurrentNativeWindowHandle(&window)) && window)
+            return GetAncestor(static_cast<HWND>(window), GA_ROOT) == root;
+        ComPtr<IUIAutomationElement> parent;
+        if (FAILED(walker->GetParentElement(node.Get(), &parent))) return false;
+        node = std::move(parent);
+    }
+    return false;
+}
+
+bool window_has_focus_at(HWND root, POINT point, DWORD &pid) {
+    if (!root || GetForegroundWindow() != root || GetAncestor(WindowFromPoint(point), GA_ROOT) != root)
+        return false;
+    const DWORD thread = GetWindowThreadProcessId(root, &pid);
+    GUITHREADINFO focus = {sizeof(focus)};
+    return thread && GetGUIThreadInfo(thread, &focus) && focus.hwndFocus
+        && GetAncestor(focus.hwndFocus, GA_ROOT) == root;
+}
+
+bool focused_editor_at(IUIAutomation *ui, IUIAutomationElement *hit, POINT point, HWND root,
+    ComPtr<IUIAutomationElement> &editor, ComPtr<IUIAutomationTextPattern> &pattern) {
+    CONTROLTYPEID role = 0;
+    DWORD pid = 0;
+    int hit_pid = 0;
+    if (!window_has_focus_at(root, point, pid) || !capturable(root)
+        || FAILED(hit->get_CurrentProcessId(&hit_pid)) || DWORD(hit_pid) != pid
+        || FAILED(hit->get_CurrentControlType(&role)) || role != UIA_TextControlTypeId
+        || !element_has_root(ui, hit, root) || !in_unprotected_tree(ui, hit)) return false;
+
+    ComPtr<IUIAutomationElement> window;
+    ComPtr<IUIAutomationCondition> focused_condition, edit_condition, condition;
+    VARIANT has_focus = {};
+    has_focus.vt = VT_BOOL;
+    has_focus.boolVal = VARIANT_TRUE;
+    VARIANT edit = {};
+    edit.vt = VT_I4;
+    edit.lVal = UIA_EditControlTypeId;
+    if (FAILED(ui->ElementFromHandle(root, &window)) || !window
+        || FAILED(ui->CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, has_focus, &focused_condition))
+        || !focused_condition
+        || FAILED(ui->CreatePropertyCondition(UIA_ControlTypePropertyId, edit, &edit_condition))
+        || !edit_condition
+        || FAILED(ui->CreateAndCondition(focused_condition.Get(), edit_condition.Get(), &condition))
+        || !condition || FAILED(window->FindFirst(TreeScope_Descendants, condition.Get(), &editor)) || !editor)
+        return false;
+
+    int editor_pid = 0;
+    BOOL control = FALSE;
+    RECT bounds = {};
+    if (FAILED(editor->get_CurrentProcessId(&editor_pid)) || DWORD(editor_pid) != pid
+        || FAILED(editor->get_CurrentIsControlElement(&control)) || !control
+        || FAILED(editor->get_CurrentBoundingRectangle(&bounds)) || !point_inside(rect_for(bounds), point))
+        return false;
+    pattern.Reset();
+    return text_provider(ui, editor, pattern, false);
+}
+
 bool single_selection(IUIAutomationTextPattern *pattern, ComPtr<IUIAutomationTextRange> &range) {
     ComPtr<IUIAutomationTextRangeArray> ranges;
     int count = 0;
@@ -212,7 +274,10 @@ bool trim_word(ComPtr<IUIAutomationTextRange> &range, int limit) {
     const int length = SysStringLen(text.get());
     int first = 0, last = length;
     while (first < last && word_space(text.get()[first])) ++first;
-    if (first == last) return false;
+    // An accessibility placeholder can have bounds without representing selectable text.
+    if (std::all_of(text.get() + first, text.get() + last, [](wchar_t ch) {
+        return word_space(ch) || ch == L'\ufffc' || ch == L'\u200b' || ch == L'\ufeff' || ch == L'\u2060';
+    })) return false;
     // A capped provider read does not reveal the end of the word.
     if (length >= limit) return true;
     while (last > first && word_space(text.get()[last - 1])) --last;
@@ -271,6 +336,70 @@ Rect range_bounds(IUIAutomationTextRange *range, Rect display, const POINT *poin
 Rect word_bounds(ComPtr<IUIAutomationTextRange> &range, Rect display, POINT point, int capacity) {
     if (FAILED(range->ExpandToEnclosingUnit(TextUnit_Word)) || !trim_word(range, capacity)) return {};
     return range_bounds(range.Get(), display, &point);
+}
+
+bool same_visible_selection(IUIAutomationTextRange *selected, BSTR text, int capacity,
+    Rect bounds, Rect display, POINT point) {
+    const UINT length = SysStringLen(text);
+    if (length >= UINT(capacity)) return false;
+    BSTR actual = nullptr;
+    const HRESULT read = selected->GetText(capacity, &actual);
+    const bool same_text = SUCCEEDED(read) && actual && SysStringLen(actual) == length
+        && wmemcmp(actual, text, length) == 0;
+    SysFreeString(actual);
+    if (!same_text) return false;
+    const Rect actual_bounds = range_bounds(selected, display, &point);
+    return usable(actual_bounds) && std::abs(bounds.x - actual_bounds.x) <= 1
+        && std::abs(bounds.y - actual_bounds.y) <= 1 && std::abs(bounds.w - actual_bounds.w) <= 1
+        && std::abs(bounds.h - actual_bounds.h) <= 1;
+}
+
+bool visible_prefix(IUIAutomationTextRange *visible, int length, ComPtr<IUIAutomationTextRange> &prefix) {
+    prefix.Reset();
+    if (FAILED(visible->Clone(&prefix)) || !prefix
+        || FAILED(prefix->MoveEndpointByRange(TextPatternRangeEndpoint_End, visible,
+            TextPatternRangeEndpoint_Start))) return false;
+    if (!length) return true;
+    int moved = 0, order = 0;
+    if (FAILED(prefix->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, length, &moved))
+        || moved <= 0 || FAILED(prefix->CompareEndpoints(TextPatternRangeEndpoint_End, visible,
+            TextPatternRangeEndpoint_End, &order))) return false;
+    return order <= 0 || SUCCEEDED(prefix->MoveEndpointByRange(TextPatternRangeEndpoint_End, visible,
+        TextPatternRangeEndpoint_End));
+}
+
+bool visible_character_at(IUIAutomationTextPattern *pattern, Rect display, POINT point,
+    ComPtr<IUIAutomationTextRange> &character) {
+    ComPtr<IUIAutomationTextRangeArray> ranges;
+    int count = 0;
+    if (FAILED(pattern->GetVisibleRanges(&ranges)) || !ranges || FAILED(ranges->get_Length(&count))) return false;
+
+    constexpr int max_ranges = 16;
+    constexpr int max_characters = 512;
+    for (int i = 0; i < (std::min)(count, max_ranges); ++i) {
+        ComPtr<IUIAutomationTextRange> visible, prefix;
+        if (FAILED(ranges->GetElement(i, &visible)) || !visible
+            || !usable(range_bounds(visible.Get(), display, &point))
+            || !visible_prefix(visible.Get(), max_characters, prefix)
+            || !usable(range_bounds(prefix.Get(), display, &point))) continue;
+
+        // Some providers expose accurate range geometry even when RangeFromPoint misses.
+        int first = 1, last = max_characters;
+        while (first < last) {
+            const int middle = first + (last - first) / 2;
+            if (!visible_prefix(visible.Get(), middle, prefix)) return false;
+            if (usable(range_bounds(prefix.Get(), display, &point))) last = middle;
+            else first = middle + 1;
+        }
+        ComPtr<IUIAutomationTextRange> before;
+        if (!visible_prefix(visible.Get(), first, prefix) || !visible_prefix(visible.Get(), first - 1, before)
+            || FAILED(prefix->MoveEndpointByRange(TextPatternRangeEndpoint_Start, before.Get(),
+                TextPatternRangeEndpoint_End))
+            || !usable(range_bounds(prefix.Get(), display, &point))) return false;
+        character = std::move(prefix);
+        return true;
+    }
+    return false;
 }
 
 bool same_element(IUIAutomation *ui, IUIAutomationElement *a, IUIAutomationElement *b) {
@@ -470,25 +599,38 @@ extern "C" int fd_desktop_selection(int action, int has_point, double x, double 
     }
 
     ComPtr<IUIAutomationTextPattern> pattern;
-    if (!text_provider(ui, element, pattern, true)) return action == Clear ? Ok : Unsupported;
+    const ComPtr<IUIAutomationElement> hit = action == Word ? element : nullptr;
+    HWND editor_root = nullptr;
+    if (!text_provider(ui, element, pattern, true)) {
+        if (action != Word) return action == Clear ? Ok : Unsupported;
+        editor_root = GetForegroundWindow();
+        if (!focused_editor_at(ui, hit.Get(), point, editor_root, element, pattern)) return Unsupported;
+    }
     RECT bounds = {};
     if (FAILED(element->get_CurrentBoundingRectangle(&bounds))
         || !usable(intersect(rect_for(bounds), *display))) return NoTarget;
 
     ComPtr<IUIAutomationTextRange> range;
+    bool used_visible_character = false;
     if (action == Word) {
-        if (FAILED(pattern->RangeFromPoint(point, &range)) || !range) return NoTarget;
-        // The nearest insertion point can be after the glyph under the pointer.
-        ComPtr<IUIAutomationTextRange> previous;
-        const HRESULT cloned = range->Clone(&previous);
-        *rect = word_bounds(range, *display, point, capacity);
-        if (!usable(*rect)) {
+        *rect = {};
+        if (!editor_root && SUCCEEDED(pattern->RangeFromPoint(point, &range)) && range) {
+            // The nearest insertion point can be after the glyph under the pointer.
+            ComPtr<IUIAutomationTextRange> previous;
+            const HRESULT cloned = range->Clone(&previous);
+            *rect = word_bounds(range, *display, point, capacity);
             int moved = 0;
-            if (FAILED(cloned) || !previous
-                || FAILED(previous->Move(TextUnit_Character, -1, &moved)) || moved != -1) return NoTarget;
-            *rect = word_bounds(previous, *display, point, capacity);
+            if (!usable(*rect) && SUCCEEDED(cloned) && previous
+                && SUCCEEDED(previous->Move(TextUnit_Character, -1, &moved)) && moved == -1) {
+                *rect = word_bounds(previous, *display, point, capacity);
+                range = std::move(previous);
+            }
+        }
+        if (!usable(*rect)) {
+            if (!visible_character_at(pattern.Get(), *display, point, range)) return NoTarget;
+            *rect = word_bounds(range, *display, point, capacity);
             if (!usable(*rect)) return NoTarget;
-            range = std::move(previous);
+            used_visible_character = true;
         }
     } else if (action == All) {
         if (FAILED(pattern->get_DocumentRange(&range)) || !range) return Unsupported;
@@ -530,11 +672,37 @@ extern "C" int fd_desktop_selection(int action, int has_point, double x, double 
             result = can_cut(ui, element.Get(), range.Get()) && send_cut() ? Ok : Unsupported;
         } else {
             BOOL focusable = FALSE;
-            if ((action == Word || (action == All && has_point))
+            if (editor_root) {
+                DWORD pid = 0;
+                int editor_pid = 0;
+                BOOL has_focus = FALSE;
+                if (!window_has_focus_at(editor_root, point, pid)
+                    || FAILED(element->get_CurrentProcessId(&editor_pid)) || DWORD(editor_pid) != pid
+                    || FAILED(element->get_CurrentHasKeyboardFocus(&has_focus)) || !has_focus) {
+                    SysFreeString(text);
+                    return NoTarget;
+                }
+            } else if ((action == Word || (action == All && has_point))
                 && SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&focusable)) && focusable) {
                 element->SetFocus();
             }
             result = SUCCEEDED(range->Select()) ? Ok : Unsupported;
+            if (result == Ok && used_visible_character) {
+                result = Unsupported;
+                for (int attempt = 0; attempt < 4; ++attempt) {
+                    DWORD pid = 0;
+                    if (editor_root && !window_has_focus_at(editor_root, point, pid)) break;
+                    ComPtr<IUIAutomationTextRange> selected;
+                    BOOL same = FALSE;
+                    if (single_selection(pattern.Get(), selected)
+                        && ((SUCCEEDED(range->Compare(selected.Get(), &same)) && same)
+                            || same_visible_selection(selected.Get(), text, capacity, *rect, *display, point))) {
+                        result = Ok;
+                        break;
+                    }
+                    if (attempt < 3) Sleep(20);
+                }
+            }
         }
     }
     SysFreeString(text);

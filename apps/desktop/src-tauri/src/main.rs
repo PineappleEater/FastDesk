@@ -6,9 +6,12 @@ mod routing;
 mod sidecar_client;
 mod stream_input;
 mod updater;
+mod user_assistant;
 mod video_queue;
 #[cfg(target_os = "windows")]
 mod win_lab_cursor_report;
+#[cfg(target_os = "windows")]
+mod windows_user_host;
 
 use base64::Engine;
 use fastdesk_moonlight_client::{
@@ -808,6 +811,9 @@ fn windows_lab_role() -> Option<String> {
 }
 
 fn workspace_config_path() -> PathBuf {
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        return dir.join("workspace.json");
+    }
     // The Windows two-PC diagnostic build must never replace a paired workspace.
     #[cfg(all(target_os = "windows", debug_assertions))]
     if windows_lab_role().is_some() {
@@ -847,9 +853,11 @@ fn load_workspace_config() -> WorkspaceConfig {
     }
     let mut cfg = WorkspaceConfig::default();
     cfg.passphrase = generate_random_passphrase();
-    cfg.host_mode_enabled = true;
+    cfg.host_mode_enabled = fastdesk_p2p::windows_user_host_dir().is_none();
     #[cfg(all(target_os = "windows", debug_assertions))]
-    if let Some(role) = windows_lab_role() {
+    if let Some(role) =
+        windows_lab_role().filter(|_| fastdesk_p2p::windows_user_host_dir().is_none())
+    {
         cfg.host_mode_enabled = role == "host";
         cfg.chroma_profile = "420_8".into();
     }
@@ -858,6 +866,9 @@ fn load_workspace_config() -> WorkspaceConfig {
 }
 
 fn default_sidecar_config_path() -> PathBuf {
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        return dir.join("sidecar.json");
+    }
     #[cfg(all(target_os = "windows", debug_assertions))]
     if windows_lab_role().is_some() {
         return workspace_config_path().with_file_name("sidecar.json");
@@ -962,6 +973,14 @@ fn ensure_local_sidecar(state: &AppState) -> Option<String> {
         return None;
     }
 
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        if state.exiting.load(Ordering::Acquire) {
+            return None;
+        }
+        return ensure_windows_user_sidecar(state, &dir);
+    }
+
     let cfg_path = default_sidecar_config_path();
     let (_, _, media_port) = fastdesk_p2p::detect_local_media_status();
     let tok = read_or_init_sidecar_token(&cfg_path, media_port)?;
@@ -1053,6 +1072,80 @@ fn ensure_local_sidecar(state: &AppState) -> Option<String> {
     }
 
     Some(tok)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_user_sidecar_owned(state: &AppState) -> bool {
+    let Ok(mut stored) = state.local_sidecar.lock() else {
+        return false;
+    };
+    let Some(child) = stored.as_mut() else {
+        return false;
+    };
+    matches!(child.try_wait(), Ok(None))
+        && matches!(windows_user_host::listener(), Ok(windows_user_host::Listener::Loopback(pid)) if pid == child.id())
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_windows_user_sidecar(state: &AppState, dir: &std::path::Path) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use windows_user_host::Listener;
+
+    let mut stored = state.local_sidecar.lock().ok()?;
+    let config = dir.join("sidecar.json");
+    if let Some(child) = stored.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return if windows_user_host::listener().ok()? == Listener::Loopback(child.id()) {
+                read_sidecar_token(&config)
+            } else {
+                None
+            };
+        }
+        *stored = None;
+    }
+    if windows_user_host::listener().ok()? != Listener::Unbound {
+        return None;
+    }
+    // Only the executable shipped next to this profile's desktop program can own the listener.
+    let bin = std::env::current_exe()
+        .ok()?
+        .with_file_name("fastdesk-sidecar.exe");
+    let token = read_or_init_sidecar_token(&config, 0)?;
+    let mut child = Command::new(bin)
+        .env("FASTDESK_SIDECAR_CONFIG", &config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    // Keep stdin open for the lifetime of this Child. An unexpected parent
+    // exit closes the only writer and the host immediately stops listening.
+    if child
+        .stdin
+        .as_mut()
+        .is_none_or(|pipe| std::io::Write::write_all(pipe, &[1]).is_err())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    for _ in 0..35 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return None;
+        }
+        match windows_user_host::listener() {
+            Ok(Listener::Loopback(pid)) if pid == child.id() => {
+                *stored = Some(child);
+                return Some(token);
+            }
+            Ok(Listener::Unbound) => std::thread::sleep(Duration::from_millis(100)),
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 fn persist_workspace_config(cfg: &WorkspaceConfig) -> Result<(), String> {
@@ -1721,8 +1814,22 @@ async fn save_workspace_config(
     // Old Windows services also read workspace.json on startup. Do not write
     // a v2 credential that a legacy service could republish in a v1 room.
     #[cfg(target_os = "windows")]
-    if config.kdf_version == 2 && !sidecar_client::supports_workspace_v2().await {
+    if config.kdf_version == 2
+        && fastdesk_p2p::windows_user_host_dir().is_none()
+        && !sidecar_client::supports_workspace_v2().await
+    {
         return Err("请先更新并启动本机 FastDesk 后台服务，再加入此工作区".into());
+    }
+    #[cfg(target_os = "windows")]
+    if fastdesk_p2p::windows_user_host_dir().is_some()
+        && config.host_mode_enabled
+        && !current.host_mode_enabled
+        && !matches!(
+            windows_user_host::listener(),
+            Ok(windows_user_host::Listener::Unbound)
+        )
+    {
+        return Err("本机端口 27995 已占用或无法核验，本次未开启远程访问".into());
     }
     config.peer_unlock_secrets = prepare_unlock_vault(&current, &config).await?;
     {
@@ -1747,6 +1854,22 @@ async fn save_workspace_config(
                 }
             }
         }
+        if fastdesk_p2p::windows_user_host_dir().is_some()
+            && (cfg_guard.kdf_version != config.kdf_version
+                || cfg_guard.passphrase != config.passphrase
+                || !config.host_mode_enabled)
+        {
+            // Retire the old authenticated endpoint before publishing a new workspace.
+            if let Some(mut child) = state
+                .local_sidecar
+                .lock()
+                .map_err(|e| e.to_string())?
+                .take()
+            {
+                drop(child.stdin.take());
+                child.wait().map_err(|e| e.to_string())?;
+            }
+        }
         persist_workspace_config(&config)?;
         *cfg_guard = config.clone();
     }
@@ -1754,7 +1877,20 @@ async fn save_workspace_config(
     let ctrl_tok_opt = sidecar_tok
         .clone()
         .or_else(|| local_sidecar_token_for_control(&state));
-    if let Some(ref ctrl_tok) = ctrl_tok_opt {
+    let user_host = fastdesk_p2p::windows_user_host_dir().is_some();
+    #[cfg(windows)]
+    if user_host && config.host_mode_enabled {
+        let token = ctrl_tok_opt
+            .as_ref()
+            .ok_or("无法启动本机用户主机，请检查端口与配置")?;
+        if !sidecar_client::sync_local_p2p_config(token, &config).await
+            || !sidecar_client::set_local_host_active(token, true, false).await
+        {
+            let _ = sidecar_client::set_local_host_active(token, false, false).await;
+            return Err("工作区同步失败，本机远程访问已暂停".into());
+        }
+    }
+    if let Some(ctrl_tok) = ctrl_tok_opt.as_ref().filter(|_| !user_host) {
         let _ = sidecar_client::set_local_host_active(
             ctrl_tok,
             config.host_mode_enabled,
@@ -1802,7 +1938,7 @@ async fn save_workspace_config(
         }
     }
     #[cfg(target_os = "windows")]
-    if let Some(ref ctrl_tok) = ctrl_tok_opt {
+    if let Some(ctrl_tok) = ctrl_tok_opt.as_ref().filter(|_| !user_host) {
         if !sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await
             && (config.kdf_version == 2 || current.kdf_version == 2)
         {
@@ -1932,7 +2068,29 @@ async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> 
         return Err("请先设置或生成工作区密钥".into());
     }
     let (peer_ep, peer_name, peer_os, peer_addrs, peer_mport, peer_sport) =
-        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+        if fastdesk_p2p::windows_user_host_dir().is_some() && cfg.host_mode_enabled {
+            let _ = ensure_local_sidecar(&state);
+            let ann = windows_user_host_announcement(&state)
+                .await
+                .ok_or("本机远程访问尚未就绪。请确认 FastDesk 已启动且本机端口 27995 可用。")?;
+            (
+                ann.endpoint_id,
+                ann.hostname,
+                "windows".into(),
+                ann.direct_addrs,
+                ann.media_port,
+                ann.sidecar_port,
+            )
+        } else if fastdesk_p2p::windows_user_host_dir().is_some() {
+            (
+                String::new(),
+                cfg.device_name.clone(),
+                String::new(),
+                Vec::new(),
+                0,
+                27995,
+            )
+        } else if let Ok(rt) = ensure_p2p_runtime(&state).await {
             let ann = rt.local_announcement().await;
             let os_s = match ann.os {
                 OsKind::MacOS => "macos",
@@ -2449,13 +2607,37 @@ async fn get_local_host_status(state: State<'_, AppState>) -> Result<Value, Stri
     let _ = ensure_local_sidecar(&state);
     let cfg = state.workspace_cfg.lock().unwrap().clone();
     let rt_opt = state.p2p.lock().await.clone();
-    let endpoint_id = rt_opt.as_ref().map(|rt| rt.canonical_host_endpoint_id());
-    let direct_addrs = rt_opt
-        .as_ref()
-        .map(|rt| rt.canonical_direct_addrs())
-        .unwrap_or_default();
+    let user_host = fastdesk_p2p::windows_user_host_dir().is_some();
+    let user_announcement = if user_host {
+        windows_user_host_announcement(&state).await
+    } else {
+        None
+    };
+    let (endpoint_id, direct_addrs) = if user_host {
+        (
+            user_announcement
+                .as_ref()
+                .map(|ann| ann.endpoint_id.clone()),
+            user_announcement
+                .as_ref()
+                .map(|ann| ann.direct_addrs.clone())
+                .unwrap_or_default(),
+        )
+    } else {
+        (
+            rt_opt.as_ref().map(|rt| rt.canonical_host_endpoint_id()),
+            rt_opt
+                .as_ref()
+                .map(|rt| rt.canonical_direct_addrs())
+                .unwrap_or_default(),
+        )
+    };
 
-    let health = sidecar_client::fetch_sidecar_health("127.0.0.1", 27995).await;
+    let health = if !user_host || local_sidecar_token_for_control(&state).is_some() {
+        sidecar_client::fetch_sidecar_health("127.0.0.1", 27995).await
+    } else {
+        None
+    };
     let sidecar_ready = health.is_some();
     #[cfg(target_os = "macos")]
     let (screen_recording_granted, accessibility_granted) = (
@@ -2473,7 +2655,21 @@ async fn get_local_host_status(state: State<'_, AppState>) -> Result<Value, Stri
             .and_then(|h| h.get("accessibility_granted").and_then(|v| v.as_bool()))
             .unwrap_or(true),
     );
-    let (media_ready, media_engine, media_port) = if let Some(ref rt) = rt_opt {
+    let (media_ready, media_engine, media_port) = if user_host {
+        let engine = health
+            .as_ref()
+            .and_then(|h| h["media_engine"].as_str())
+            .unwrap_or("none");
+        (
+            user_announcement.is_some()
+                && health.as_ref().is_some_and(|h| h["media_ready"] == true),
+            engine,
+            user_announcement
+                .as_ref()
+                .map(|ann| ann.media_port)
+                .unwrap_or(0),
+        )
+    } else if let Some(ref rt) = rt_opt {
         rt.refresh_local_media_status().await
     } else {
         tauri::async_runtime::spawn_blocking(detect_local_media_status)
@@ -2531,6 +2727,9 @@ fn macos_launch_agent_path() -> PathBuf {
 }
 
 fn is_autostart_enabled() -> bool {
+    if fastdesk_p2p::windows_user_host_dir().is_some() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
         macos_launch_agent_path().is_file()
@@ -2560,6 +2759,13 @@ fn is_autostart_enabled() -> bool {
 }
 
 fn apply_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    if fastdesk_p2p::windows_user_host_dir().is_some() {
+        return if enabled {
+            Err("请通过当前用户的 FastDesk 启动入口设置登录启动".into())
+        } else {
+            Ok(false)
+        };
+    }
     #[cfg(target_os = "macos")]
     {
         let plist = macos_launch_agent_path();
@@ -2686,7 +2892,7 @@ async fn restart_local_host_service(state: State<'_, AppState>) -> Result<Value,
         let _ = Command::new("pkill").args(["-x", "fastdesk-sidecar"]).status();
     }
     #[cfg(target_os = "windows")]
-    {
+    if fastdesk_p2p::windows_user_host_dir().is_none() {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new("taskkill.exe")
@@ -2698,6 +2904,23 @@ async fn restart_local_host_service(state: State<'_, AppState>) -> Result<Value,
     }
     tokio::time::sleep(Duration::from_millis(320)).await;
     let tok = ensure_local_sidecar(&state);
+    if fastdesk_p2p::windows_user_host_dir().is_some() {
+        let cfg = state
+            .workspace_cfg
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        if cfg.host_mode_enabled {
+            let token = tok
+                .as_ref()
+                .ok_or("本机远程访问启动失败，请确认端口 27995 可用")?;
+            if !sidecar_client::sync_local_p2p_config(token, &cfg).await
+                || !sidecar_client::set_local_host_active(token, true, false).await
+            {
+                return Err("本机远程访问初始化失败".into());
+            }
+        }
+    }
     if let Some(rt) = state.p2p.lock().await.clone() {
         rt.set_local_sidecar_token(tok).await;
         let _ = rt.refresh_local_media_status().await;
@@ -3142,8 +3365,13 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
 
     let mut p2p_peers = Vec::new();
     let mut p2p_rt_opt: Option<Arc<P2pRuntime>> = None;
+    let user_host = fastdesk_p2p::windows_user_host_dir().is_some();
+    let mut user_announcement = None;
     if !cfg.passphrase.trim().is_empty() {
         if let Ok(rt) = ensure_p2p_runtime(state).await {
+            if user_host {
+                user_announcement = windows_user_host_announcement(state).await;
+            }
             let _ = rt.announce_controller_presence(&cfg.device_name).await;
             p2p_peers = rt.discover_workspace_peers().await;
             p2p_rt_opt = Some(rt);
@@ -3573,7 +3801,17 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
     }
 
     if !list.iter().any(|d| d.is_self) {
-        let (local_ep, local_direct_addrs) = if let Some(rt) = state.p2p.lock().await.clone() {
+        let (local_ep, local_direct_addrs) = if user_host {
+            (
+                user_announcement
+                    .as_ref()
+                    .map(|ann| ann.endpoint_id.clone()),
+                user_announcement
+                    .as_ref()
+                    .map(|ann| ann.direct_addrs.clone())
+                    .unwrap_or_default(),
+            )
+        } else if let Some(rt) = state.p2p.lock().await.clone() {
             (
                 Some(rt.canonical_host_endpoint_id()),
                 rt.canonical_direct_addrs(),
@@ -3581,18 +3819,33 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
         } else {
             (None, Vec::new())
         };
-        let (media_ready, _media_engine, media_port, phys_ip, local_macs) =
-            tauri::async_runtime::spawn_blocking(|| {
-                let (ready, eng, port) = detect_local_media_status();
+        let (legacy_ready, legacy_port, phys_ip, local_macs) =
+            tauri::async_runtime::spawn_blocking(move || {
+                let (ready, _, port) = if user_host {
+                    (false, "none", 0)
+                } else {
+                    detect_local_media_status()
+                };
                 let ip = fastdesk_transport::net_bypass::inspect_network_bypass()
                     .primary_nic
                     .map(|n| n.ip.to_string())
                     .unwrap_or_default();
                 let macs = fastdesk_p2p::wol::collect_local_mac_addrs();
-                (ready, eng, port, ip, macs)
+                (ready, port, ip, macs)
             })
             .await
-            .unwrap_or((false, "none", 37989, String::new(), Vec::new()));
+            .unwrap_or((false, 37989, String::new(), Vec::new()));
+        let (media_ready, media_port) = if user_host {
+            (
+                user_announcement.is_some(),
+                user_announcement
+                    .as_ref()
+                    .map(|ann| ann.media_port)
+                    .unwrap_or(0),
+            )
+        } else {
+            (legacy_ready, legacy_port)
+        };
         let local_os = match std::env::consts::OS {
             "macos" => OsKind::MacOS,
             "windows" => OsKind::Windows,
@@ -11356,10 +11609,10 @@ async fn check_app_update() -> Result<updater::AppUpdateInfo, String> {
 }
 
 #[tauri::command]
-async fn install_app_update(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if fastdesk_p2p::windows_user_host_dir().is_some() {
+        return Err("请更新当前用户的 FastDesk 便携版程序包".into());
+    }
     if state
         .update_in_progress
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -11687,6 +11940,14 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn local_sidecar_token_for_control(state: &AppState) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        return if windows_user_sidecar_owned(state) {
+            read_sidecar_token(&dir.join("sidecar.json"))
+        } else {
+            None
+        };
+    }
     if let Ok(g) = state.local_sidecar_token.lock() {
         if let Some(ref t) = *g {
             if !t.trim().is_empty() {
@@ -11694,14 +11955,48 @@ fn local_sidecar_token_for_control(state: &AppState) -> Option<String> {
             }
         }
     }
-    let cfg_path = default_sidecar_config_path();
-    let raw = fs::read_to_string(cfg_path).ok()?;
+    read_sidecar_token(&default_sidecar_config_path())
+}
+
+fn read_sidecar_token(path: &std::path::Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
     let val = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
     val.get("trust_token")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+async fn windows_user_host_announcement(
+    state: &AppState,
+) -> Option<fastdesk_proto::DeviceAnnouncement> {
+    #[cfg(target_os = "windows")]
+    {
+        let snapshot = match local_sidecar_token_for_control(state) {
+            Some(tok) => fastdesk_p2p::fetch_windows_local_host_announcement(&tok).await,
+            None => None,
+        }
+        .filter(|ann| {
+            ann.os == OsKind::Windows
+                && ann.device_id == ann.endpoint_id
+                && ann
+                    .endpoint_id
+                    .parse::<fastdesk_p2p::iroh::EndpointId>()
+                    .is_ok()
+                && ann.media_ready == Some(true)
+                && ann.sidecar_port == 27995
+        });
+        if let Some(rt) = state.p2p.lock().await.as_ref() {
+            rt.set_windows_user_host_endpoint(snapshot.as_ref().map(|ann| ann.endpoint_id.clone()));
+        }
+        snapshot
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = state;
+        None
+    }
 }
 
 fn sync_tray_host_status(state: &AppState, host_enabled: bool) {
@@ -11778,6 +12073,10 @@ async fn quit_app_completely(app: AppHandle) {
 }
 
 fn main() {
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        // Keep WebView preferences and cached previews with this desktop profile as well.
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview"));
+    }
     #[cfg(all(target_os = "windows", debug_assertions))]
     if windows_lab_role().as_deref() == Some("client") {
         win_lab_cursor_report::start();
@@ -11949,16 +12248,17 @@ fn main() {
                     }
                 }
                 if let Some(ctrl_tok) = local_sidecar_token_for_control(&st) {
+                    #[cfg(target_os = "windows")]
+                    let ready = sidecar_client::sync_local_p2p_config(&ctrl_tok, &cfg_snap).await
+                        || fastdesk_p2p::windows_user_host_dir().is_none();
+                    #[cfg(not(target_os = "windows"))]
+                    let ready = true;
                     let _ = sidecar_client::set_local_host_active(
                         &ctrl_tok,
-                        host_enabled,
+                        host_enabled && ready,
                         !host_enabled,
                     )
                     .await;
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = sidecar_client::sync_local_p2p_config(&ctrl_tok, &cfg_snap).await;
-                    }
                 }
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
@@ -11991,6 +12291,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            user_assistant::get_user_assistant,
+            user_assistant::set_user_assistant,
             get_workspace_config,
             save_workspace_config,
             save_peer_unlock_secret,

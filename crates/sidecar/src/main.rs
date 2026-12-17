@@ -610,6 +610,9 @@ log_path = {log}\n",
 }
 
 fn config_path() -> PathBuf {
+    if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+        return dir.join("sidecar.json");
+    }
     if let Ok(p) = std::env::var("FASTDESK_SIDECAR_CONFIG") {
         return PathBuf::from(p);
     }
@@ -756,7 +759,13 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
         }
         #[cfg(target_os = "windows")]
         {
-            if let Some(ref h) = st.win_host {
+            if fastdesk_p2p::windows_user_host_dir().is_some() {
+                let ready = st.local_host_announcement.lock().is_ok_and(|ann| {
+                    ann.as_ref()
+                        .is_some_and(|a| a.announcement.media_ready == Some(true))
+                });
+                (ready, "fastdesk-host", NATIVE_HOST_PORT, true)
+            } else if let Some(ref h) = st.win_host {
                 (true, "fastdesk-host", h.media_port(), true)
             } else {
                 let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
@@ -808,7 +817,7 @@ fn check_local_direct_only(
     if !peer.ip().is_loopback() || headers.contains_key("x-fastdesk-tunneled") {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "self-update control is restricted to local desktop processes" })),
+            Json(json!({ "error": "control is restricted to local desktop processes" })),
         ));
     }
     Ok(())
@@ -907,12 +916,7 @@ async fn host_stop(
     State(st): State<Arc<SharedState>>,
     body: Option<Json<HostStopReq>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !peer.ip().is_loopback() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "loopback only" })),
-        ));
-    }
+    check_local_direct_only(peer, &headers)?;
     check_auth(&headers, &st.cfg.trust_token)?;
     st.host_paused.store(true, Ordering::SeqCst);
     let _ = st.host_ctrl_tx.send(false);
@@ -935,12 +939,7 @@ async fn host_resume(
     headers: HeaderMap,
     State(st): State<Arc<SharedState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !peer.ip().is_loopback() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "loopback only" })),
-        ));
-    }
+    check_local_direct_only(peer, &headers)?;
     check_auth(&headers, &st.cfg.trust_token)?;
     let _ = fs::remove_file(host_paused_flag_path(&config_path()));
     st.host_paused.store(false, Ordering::SeqCst);
@@ -4000,6 +3999,18 @@ async fn delete_terminal_session(
 }
 
 async fn echo_connection_close(req: Request, next: Next) -> Response {
+    if fastdesk_p2p::windows_user_host_dir().is_some()
+        && matches!(
+            req.uri().path(),
+            "/v1/auto-pair"
+                | "/v1/grant-full-perm"
+                | "/v1/system/unlock"
+                | "/v1/system/self-update"
+                | "/v1/system/self-update/status"
+        )
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let want_close = req
         .headers()
         .get(header::CONNECTION)
@@ -4012,6 +4023,20 @@ async fn echo_connection_close(req: Request, next: Next) -> Response {
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     resp
+}
+
+fn media_tunnel_config(
+    key: [u8; 32],
+    media: u16,
+    sidecar: u16,
+    token: Option<String>,
+) -> HostTunnelConfig {
+    let mut cfg = HostTunnelConfig::for_native_host_and_sidecar(key, media, sidecar, token);
+    if fastdesk_p2p::windows_user_host_dir().is_some() {
+        cfg.allowed_tcp_ports.retain(|&port| port == sidecar);
+        cfg.allowed_udp_ports.clear();
+    }
+    cfg
 }
 
 fn build_router(state: Arc<SharedState>) -> Router {
@@ -4090,7 +4115,26 @@ async fn async_main() {
     {
         win_native::enable_per_monitor_dpi_awareness();
         win_native::disable_timer_resolution_throttling();
-        self_update::schedule_stale_update_cleanup();
+        if std::env::var_os("FASTDESK_USER_HOST").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            use std::io::Read;
+            // Only Desktop owns the pipe writer. EOF also closes the host when
+            // the desktop crashes, before the child can become an orphan.
+            let mut start = [0; 1];
+            if fastdesk_p2p::windows_user_host_dir().is_none()
+                || !agent::interactive()
+                || std::io::stdin().read_exact(&mut start).is_err()
+                || start != [1]
+            {
+                eprintln!("User host requires a non-elevated interactive profile.");
+                std::process::exit(1);
+            }
+            std::thread::spawn(|| {
+                let _ = std::io::stdin().read(&mut [0u8; 1]);
+                std::process::exit(0);
+            });
+        } else {
+            self_update::schedule_stale_update_cleanup();
+        }
     }
 
     let path = config_path();
@@ -4109,6 +4153,12 @@ async fn async_main() {
     }
 
     let listen_addr: SocketAddr = cfg.listen.parse().expect("invalid listen address");
+    if fastdesk_p2p::windows_user_host_dir().is_some()
+        && listen_addr != SocketAddr::from(([127, 0, 0, 1], 27995))
+    {
+        eprintln!("Invalid user host loopback listener.");
+        std::process::exit(1);
+    }
     // Acquire the sidecar TCP listener FIRST as an atomic single-instance lock BEFORE starting
     // embedded native hosts (:37989). Prevents two concurrently launched sidecars (e.g. logon task
     // + desktop app startup) from racing where instance B sees instance A's :37989, skips win_host,
@@ -4123,7 +4173,13 @@ async fn async_main() {
 
     // A duplicate instance must exit before synchronizing workspace credentials.
     #[cfg(target_os = "windows")]
-    if let Some(user) = local_username().filter(|u| !u.is_empty()) {
+    if let Some(root) = fastdesk_p2p::windows_user_host_dir() {
+        cfg.workspace_passphrase.clear();
+        if !sync_p2p_fields_from_workspace_json(&mut cfg, &path, &root.join("workspace.json")) {
+            eprintln!("No current desktop workspace available.");
+            std::process::exit(1);
+        }
+    } else if let Some(user) = local_username().filter(|u| !u.is_empty()) {
         let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
         let ws_path = PathBuf::from(root)
@@ -4189,7 +4245,8 @@ async fn async_main() {
         }
     };
 
-    let initial_paused = host_paused_flag_path(&path).is_file();
+    let initial_paused =
+        fastdesk_p2p::windows_user_host_dir().is_some() || host_paused_flag_path(&path).is_file();
     let host_paused = Arc::new(AtomicBool::new(initial_paused));
     let (host_ctrl_tx, host_ctrl_rx) = tokio::sync::watch::channel(!initial_paused);
     if initial_paused {
@@ -4200,7 +4257,10 @@ async fn async_main() {
 
     #[cfg(target_os = "windows")]
     let (win_host, engine_managed): (Option<Arc<fastdesk_host_win::WinHostHandle>>, bool) = {
-        if let Some(engine_exe) = embedded_engine::find_engine_exe() {
+        if fastdesk_p2p::windows_user_host_dir().is_some() {
+            // The interactive profile serves Core directly on authenticated QUIC.
+            (None, false)
+        } else if let Some(engine_exe) = embedded_engine::find_engine_exe() {
             match embedded_engine::prepare_and_start(
                 engine_exe,
                 &mut cfg,
@@ -4335,7 +4395,11 @@ async fn run_sidecar_zk_p2p(
         #[cfg(target_os = "windows")]
         let sidecar_key_path = {
             let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
-            Some(PathBuf::from(pd).join("FastDesk").join("p2p_identity.key"))
+            Some(
+                fastdesk_p2p::windows_user_host_dir()
+                    .map(|dir| dir.join("host-identity.key"))
+                    .unwrap_or_else(|| PathBuf::from(pd).join("FastDesk").join("p2p_identity.key")),
+            )
         };
         #[cfg(not(target_os = "windows"))]
         let sidecar_key_path: Option<PathBuf> = None;
@@ -4377,9 +4441,13 @@ async fn run_sidecar_zk_p2p(
         let node = Arc::new(node);
 
         let (media_ready, media_engine, active_media_port) =
-            tokio::task::spawn_blocking(detect_local_media_backend)
-                .await
-                .unwrap_or((false, "none", NATIVE_HOST_PORT));
+            if fastdesk_p2p::windows_user_host_dir().is_some() {
+                (true, "fastdesk-host", NATIVE_HOST_PORT)
+            } else {
+                tokio::task::spawn_blocking(detect_local_media_backend)
+                    .await
+                    .unwrap_or((false, "none", NATIVE_HOST_PORT))
+            };
 
         let host_name = local_hostname();
         let ep_id = node.endpoint_id().to_string();
@@ -4388,7 +4456,11 @@ async fn run_sidecar_zk_p2p(
         let core_server = {
             let hn = host_name.clone();
             let backend = tokio::task::spawn_blocking(move || {
-                Arc::new(fastdesk_host_win::WinCoreBackend::new(hn))
+                Arc::new(if fastdesk_p2p::windows_user_host_dir().is_some() {
+                    fastdesk_host_win::WinCoreBackend::interactive_user(hn)
+                } else {
+                    fastdesk_host_win::WinCoreBackend::new(hn)
+                })
             })
             .await
             .ok();
@@ -4400,7 +4472,14 @@ async fn run_sidecar_zk_p2p(
                         allowed_clients: None,
                     },
                 );
-                srv.set_agent_factory(agent::open);
+                if let Some(dir) = fastdesk_p2p::windows_user_host_dir() {
+                    let namespace = keys.namespace_id.clone();
+                    srv.set_scoped_agent_factory(move |peer, live| {
+                        agent::open_user(&dir, &namespace, peer, live)
+                    });
+                } else {
+                    srv.set_agent_factory(agent::open);
+                }
                 srv.set_enabled(!host_paused.load(Ordering::Relaxed));
                 srv
             })
@@ -4443,15 +4522,28 @@ async fn run_sidecar_zk_p2p(
             }
         };
 
-        let host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
+        let media_ready = media_ready
+            && (fastdesk_p2p::windows_user_host_dir().is_none()
+                || core_dispatcher.lock().is_ok_and(|slot| slot.is_some()));
+        let host_cfg = media_tunnel_config(
             keys.auth_key,
             active_media_port,
             sidecar_port,
             Some(cfg.trust_token.clone()),
         );
-        let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
-        let punch_ctx: Arc<Mutex<Option<PunchContext>>> =
-            Arc::new(Mutex::new(node.punch_context(keys.auth_key, None)));
+        let paused_at_bind = host_paused.load(Ordering::Acquire);
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Some(ref srv) = core_server {
+            srv.set_enabled(!paused_at_bind);
+        }
+        let slot = Arc::new(tokio::sync::Mutex::new(
+            (!paused_at_bind).then_some(host_cfg),
+        ));
+        let punch_ctx: Arc<Mutex<Option<PunchContext>>> = Arc::new(Mutex::new(if paused_at_bind {
+            None
+        } else {
+            node.punch_context(keys.auth_key, None)
+        }));
         let active_conns: Arc<Mutex<Vec<fastdesk_p2p::iroh::endpoint::Connection>>> =
             Arc::new(Mutex::new(Vec::new()));
         let acceptor = spawn_host_acceptor_full(
@@ -4567,14 +4659,15 @@ async fn run_sidecar_zk_p2p(
             node.direct_addrs(),
             initial_macs,
         );
-        let mut beacon = if cfg.enable_lan_mdns {
+        let mut beacon = if cfg.enable_lan_mdns && !paused_at_bind {
             LanBeacon::start(&keys, Some(&ann)).ok()
         } else {
             None
         };
         let mut last_state = (media_ready, active_media_port);
 
-        let mut was_paused = false;
+        // Force the first active tick to reconcile a resume racing endpoint bind.
+        let mut was_paused = paused_at_bind;
         let mut should_exit = false;
         println!(
             "FastDesk Sidecar ZK-P2P active: endpoint={ep_id} relay={:?} rv={rv_url} media_ready={media_ready} ({media_engine}:{active_media_port})",
@@ -4621,13 +4714,20 @@ async fn run_sidecar_zk_p2p(
             was_paused = false;
 
             let (cur_ready, cur_engine, cur_port) =
-                tokio::task::spawn_blocking(detect_local_media_backend)
-                    .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
-            let cur_macs =
-                tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
-                    .await
-                    .unwrap_or_default();
+                if fastdesk_p2p::windows_user_host_dir().is_some() {
+                    (
+                        core_dispatcher.lock().is_ok_and(|slot| slot.is_some()),
+                        media_engine,
+                        active_media_port,
+                    )
+                } else {
+                    tokio::task::spawn_blocking(detect_local_media_backend)
+                        .await
+                        .unwrap_or((false, "none", NATIVE_HOST_PORT))
+                };
+            let cur_macs = tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
+                .await
+                .unwrap_or_default();
             let latest = make_ann(
                 cur_ready,
                 cur_engine,
@@ -4645,7 +4745,7 @@ async fn run_sidecar_zk_p2p(
                     }
                 }
                 *punch_ctx.lock().unwrap() = node.punch_context(keys.auth_key, None);
-                *slot.lock().await = Some(HostTunnelConfig::for_native_host_and_sidecar(
+                *slot.lock().await = Some(media_tunnel_config(
                     keys.auth_key,
                     cur_port,
                     sidecar_port,
@@ -5361,6 +5461,16 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let base = format!("http://{addr}");
 
+        for route in ["stop", "resume"] {
+            let response = client
+                .post(format!("{base}/v1/host/{route}"))
+                .bearer_auth(token)
+                .header("X-FastDesk-Tunneled", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        }
         // Missing auth -> 401
         let unauth = client
             .get(format!("{base}/v1/system/self-update/status"))
