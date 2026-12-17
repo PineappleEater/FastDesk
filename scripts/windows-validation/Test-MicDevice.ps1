@@ -7,14 +7,16 @@ param(
     [string]$Apk,
     [switch]$PrioritizeUsbForwarder,
     [string]$Adb = 'adb',
-    [ipaddress]$Address = '127.0.0.1'
+    [ipaddress]$Address = '127.0.0.1',
+    [ValidateSet(20,40,60)][int]$LanPrefillMs = 20
 )
 $ErrorActionPreference = 'Stop'
 $package = 'com.fastdesk.qa.coremicprobe'
 $activity = "$package/com.fastdesk.qa.micprobe.CoreMicProbeActivity"
 $ticket = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+$expectedRoute = if ($Address.Equals([ipaddress]::Loopback)) { 'usb' } else { 'lan' }
 $ports = @(27997)
-if ($Address.Equals([ipaddress]::Loopback)) { $ports += 27998 }
+if ($expectedRoute -eq 'usb') { $ports += 27998 }
 $owned = @()
 $process = $null
 $boosted = $null
@@ -35,7 +37,7 @@ try {
         $owned += $port
     }
     if ($PrioritizeUsbForwarder) {
-        if (!$Address.Equals([ipaddress]::Loopback)) { throw 'PrioritizeUsbForwarder requires USB mode' }
+        if ($expectedRoute -ne 'usb') { throw 'PrioritizeUsbForwarder requires USB mode' }
         $adbPath = [IO.Path]::GetFullPath((Get-Command $Adb -CommandType Application).Source)
         $server = @(Get-Process -Name adb | Where-Object { $_.Path -eq $adbPath })
         if ($server.Count -ne 1) { throw 'Expected one ADB server for the selected SDK' }
@@ -46,6 +48,7 @@ try {
     }
     $info = [Diagnostics.ProcessStartInfo]::new($exe)
     $info.ArgumentList.Add($Address.ToString())
+    if ($expectedRoute -eq 'lan') { $info.ArgumentList.Add($LanPrefillMs.ToString()) }
     $info.Environment['FASTDESK_QA_TICKET'] = $ticket
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -74,6 +77,9 @@ try {
     }
     if ($process.ExitCode -ne 0 -or $stats -notmatch "status=pass mode=$expectedMode " -or $result -notmatch 'decoded=[1-9]') {
         throw 'Missing phone or receiver confirmation. Check foreground and microphone permission.'
+    }
+    if ($stats -notmatch "\broute=$expectedRoute\b" -or $result -notmatch "\btransport=$expectedRoute\b") {
+        throw 'Phone and receiver must both confirm the selected route.'
     }
     if ($stats -notmatch 'packets_queued=(\d+)') { throw 'Missing send count' }
     $sent = [int]$Matches[1]

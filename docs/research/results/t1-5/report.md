@@ -13,7 +13,7 @@
 
 ## 测量方法
 
-Windows 例程只绑定 IPv4 loopback，关闭地址查找、中继、端口映射。两个 iroh 端点使用临时认证密钥和单客户端白名单，运行实际 Core 握手和 QUIC 数据报。空视频后端不启动桌面捕获。麦克风输入只在内存处理，只有合成输入允许输出文件。
+Windows `mic_loopback` 例程只绑定 IPv4 loopback，关闭地址查找、中继、端口映射。两个 iroh 端点使用临时认证密钥和单客户端白名单，运行实际 Core 握手和 QUIC 数据报。空视频后端不启动桌面捕获。麦克风输入只在内存处理，只有合成输入允许输出文件。
 
 PCM 就绪延迟的估算包含 20 ms 分帧、查询到的 312 个采样点编码前视（6.5 ms）、编码、传输、等待和解码。合成输入从预定帧就绪时刻开始计时，计入调度迟滞。真机麦克风从完整 PCM 回调起计时再加分帧和前视。未测设备内部缓存、虚拟驱动、扬声器或声学往返时间。下表取直接解码的帧，另记 PLC 和迟到。应用层流量含 9 字节报头，不计 QUIC、UDP、IP 或网卡开销。
 
@@ -104,7 +104,7 @@ Windows 测试例程在普通调度类内提高音频和 QUIC 工作线程优先
 
 ### Android 到 Windows
 
-独立调试 APK 用手机前台 AudioRecord 和静态 libopus，通过移动 workspace 的 Core 会话连接只接收音频的 Windows QA 实例。ADB 反向转发提供短期配置信道，客户端和接收端使用一次性批准、双向身份核对、单客户端白名单和临时认证密钥。局域网模式两次在 QUIC 建连时超时。USB 模式将完整加密数据报封装到 ADB 转发的 TCP 上。后者有额外排队，不能据此推断局域网时延。双方均未保存原声。
+独立调试 APK 用手机前台 AudioRecord 和静态 libopus，通过移动 workspace 的 Core 会话连接只接收音频的 Windows QA 实例。ADB 反向转发提供短期配置信道，客户端和接收端使用一次性批准、双向身份核对、单客户端白名单和临时认证密钥。该阶段由手机发起局域网 QUIC，两次连接超时。USB 模式将完整加密数据报封装到 ADB 转发的 TCP 上，包含额外排队。双方只留统计，局域网结果见本页的后续复测。
 
 - 语音通信输入首轮得到 245 帧，所有原始采样均为零。DTX 后 33 包全部收到，解码器生成的非零舒适噪声无法证明采到人声。已将这种结果改为不确定，普通麦克风输入必须单独显式选择。
 - 选择普通输入后，手机在 5 秒内取得 248 帧，228,022 个采样非零。Windows 收到并解码 248 包、238,080 个采样，248 帧均非零，队列拒绝为零。未测真人听辨、声学回声或两端时钟同步后的单向延迟。
@@ -116,11 +116,11 @@ cargo build -p fastdesk-host-win --example mic_loopback --example mic_receiver
 ./scripts/windows-validation/Test-MicDevice.ps1 -Receiver ./target/debug/examples/mic_receiver.exe -Mode synthetic
 ```
 
-第二次普通输入在接收线程优先级改进后，手机仍有 248 包，Windows 收到 248，直接解码 241，7 包未赶上播放。USB 路径随后改为预缓冲 40 ms，局域网维持 20 ms。后续只使用合成输入，没有继续采集原声。常规负载下 169 包全部收到并解码。并行 16 线程负载下，普通优先级 ADB 转发收到 169、解码 106，严格检查判失败。临时提高测试机 ADB 转发进程优先级后，两轮各 169 包全部解码，均确认恢复到原优先级。USB 复测只证明该测试链路可用，不能计入低于 40 ms 的原生回环验收，也没有验证修复后的真实语音听感。
+第二次普通输入在接收线程优先级改进后，手机仍有 248 包，Windows 收到 248，直接解码 241，7 包未赶上播放。USB 路径随后改为预缓冲 40 ms，局域网维持 20 ms。该阶段余下负载轮仅用合成输入。常规负载下 169 包全部收到并解码。并行 16 线程负载下，普通优先级 ADB 转发收到 169、解码 106，严格检查判失败。临时提高测试机 ADB 转发进程优先级后，两轮各 169 包全部解码，均确认恢复到原优先级。USB 复测只证明该测试链路可用，不能计入低于 40 ms 的原生回环验收，也没有验证修复后的真实语音听感。
 
 合入 Linux 和 Windows 修复的本地验证共通过 245 个 Windows 根工作区测试，失败 0，13 个原有忽略。独立移动端 69 个测试通过，失败 0，忽略 0。两个 Windows 麦克风例程 7 个测试通过。原始版测试数据保留在上文。
 
-默认仅发送合成信号。探针用法和两种输入模式见 [Android QA 说明](../../../../apps/mobile/android/mic-probe/README.md)。测试结束后脚本移除本轮申请的反向转发。
+默认仅发送合成信号。探针用法和输入选项见 [Android QA 说明](../../../../apps/mobile/android/mic-probe/README.md)。测试结束后脚本移除本轮申请的反向转发。
 
 ## 尚待验证
 
@@ -139,4 +139,37 @@ Android 前台探针与 Windows 接收器经 USB 转发加密 Core。只统计�
 | MIC | 247 / 247 / 247 | 14.710 / 15.676 ms | 247 帧非零，拒收和到达超期均为零。另有 3 个 PLC、2 个静音时隙 |
 | VOICE_COMMUNICATION | 33 / 33 / 33 | 14.987 / 21.491 ms | 245 个输入帧全零，DTX 可解码，采集验收失败 |
 
-局域网合成轮在连接阶段超时。探针现分别报告全零输入与建连失败，均以非零状态退出。接收器新增迟到、过早、重复、其他拒收、计划截止后到达和 PCM 超期统计。不得据此推断无线直连、物理回声或虚拟设备已经通过。
+当天早间由手机发起的局域网合成轮在连接阶段超时。探针分别报告全零输入与建连失败，均以非零状态退出。接收器分别统计迟到、过早、重复、其他拒收、计划截止后到达和 PCM 超期。
+
+### 同期 Wi-Fi 直连与 USB 对照
+
+Android 和 Windows 在同一私有 WLAN。旧拨号方向的 QUIC 在采集开始前超时。独立 UDP 探针显示，Windows 监听器收不到手机主动发来的测试数据报，Windows 主动发起则收到手机原路回包。当时 Windows WLAN 使用默认阻止入站的 Public 防火墙配置。QA 改由 Windows 向手机的临时私网地址拨号，保留 Core 客户端和主机角色、固定的两端身份及一次性授权。Wi-Fi 测试的媒体走局域网 QUIC，ADB 仅交换会话元数据。防火墙、VPN 和无线设置均沿用现场配置。
+
+| 路径 | 预填充 | 来源 | 排队 / 到达 / 直接解码 | 迟到拒收 |
+| --- | ---: | --- | ---: | ---: |
+| Wi-Fi | 20 ms | 合成 | 169 / 169 / 155 | 14 |
+| Wi-Fi | 20 ms | MIC | 248 / 248 / 233 | 15 |
+| Wi-Fi | 40 ms | 合成 | 169 / 169 / 165 | 4 |
+| Wi-Fi | 40 ms | MIC | 248 / 248 / 240 | 8 |
+| Wi-Fi | 60 ms | 合成 | 169 / 169 / 169 | 0 |
+| Wi-Fi | 60 ms | MIC | 248 / 248 / 248 | 0 |
+| Wi-Fi | 20 ms | VOICE_COMMUNICATION | 33 / 33 / 32 | 1 |
+| USB | 40 ms | 合成，首轮 | 169 / 169 / 168 | 1 |
+| USB | 40 ms | 合成，复跑 | 169 / 169 / 169 | 0 |
+
+60 ms 档的标准 `MIC` 录得 228,591 个非零输入采样，Windows 直接解码 238,080 个采样，248 帧均非零。20 ms 档 `VOICE_COMMUNICATION` 的 246 个源帧全部为零。Android 录音状态在两种源的采集期间均显示未静音。解码输出可以含舒适噪声，因此语音通信源仍为 `inconclusive reason=silent_input`，源设备返回全零的原因待确认。
+
+所有排队数据报均到达，20 和 40 ms 档的迟到仍会影响播放。60 ms 档验证了这组短时样本的 Wi-Fi 直连交付。接收端 PCM 超期从计划播放时刻起算，真实无线低于 40 ms 的端到端时延、声学回声、语音听辨和系统虚拟麦克风仍待验证。USB 结果只适用于加密数据报经 ADB TCP 转发的路径。
+
+按 [Android QA 说明](../../../../apps/mobile/android/mic-probe/README.md#one-command-check-on-windows) 构建同版接收器和签名探针，使用一台已解锁且获授权的 Android 设备。以下 PowerShell 7 命令从仓库根目录运行，APK 放在当前目录。获得设备使用者的麦克风采集授权后再运行 `mic_raw` 或 `mic`。
+
+```powershell
+$receiver = './target/debug/examples/mic_receiver.exe'
+$windowsLanAddress = Read-Host 'Windows WLAN private IPv4 address'
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Apk ./fastdesk-core-mic-qa.apk -Address $windowsLanAddress -LanPrefillMs 60 -Mode synthetic
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Address $windowsLanAddress -LanPrefillMs 60 -Mode mic_raw
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Address $windowsLanAddress -LanPrefillMs 20 -Mode mic
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Mode synthetic
+```
+
+可用 `-LanPrefillMs 20` 或 `40` 重跑较短预填充的 LAN 对照。省略 `-Address` 使用 USB，对应独立的 40 ms 预填充。严格脚本核对双方报告的路径和排队、到达、直接解码计数，每轮使用独立批准并清理它创建的 ADB 反向转发。

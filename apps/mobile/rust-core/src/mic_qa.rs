@@ -4,7 +4,7 @@ use crate::core_client::{
 use crate::mic::{MicPacket, DTX, FEC, FRAME_SAMPLES, FRAME_US, MIC_RATE};
 use crate::{shared_runtime, tunnel::build_endpoint_addr};
 use iroh::dns::DnsResolver;
-use iroh::endpoint::{presets, BindOpts, NetReportConfig, PortmapperConfig};
+use iroh::endpoint::{presets, BindOpts, IncomingAddr, NetReportConfig, PortmapperConfig};
 use iroh::{Endpoint, RelayMode, SecretKey};
 use jni::objects::{JClass, JShortArray, JString};
 use jni::sys::{jint, jstring};
@@ -41,7 +41,7 @@ struct Pairing {
     auth_key_hex: String,
 }
 
-async fn pair(ticket: &str, client_id: &[u8; 32]) -> Result<Pairing, &'static str> {
+async fn pair(ticket: &str, client_id: &[u8; 32]) -> Result<(Pairing, TcpStream), &'static str> {
     let mut stream = TcpStream::connect(SETUP_ADDRESS)
         .await
         .map_err(|_| "ADB setup connection failed")?;
@@ -52,14 +52,15 @@ async fn pair(ticket: &str, client_id: &[u8; 32]) -> Result<Pairing, &'static st
         .map_err(|_| "ADB setup request failed")?;
 
     let mut response = Zeroizing::new(Vec::new());
-    BufReader::new(stream.take(MAX_METADATA_BYTES + 1))
+    BufReader::new((&mut stream).take(MAX_METADATA_BYTES + 1))
         .read_until(b'\n', &mut response)
         .await
         .map_err(|_| "ADB setup response failed")?;
     if response.len() as u64 > MAX_METADATA_BYTES || response.last() != Some(&b'\n') {
         return Err("ADB setup response missing or too long");
     }
-    serde_json::from_slice(&response).map_err(|_| "ADB setup response is invalid")
+    let pairing = serde_json::from_slice(&response).map_err(|_| "ADB setup response is invalid")?;
+    Ok((pairing, stream))
 }
 
 struct UsbProxy {
@@ -141,7 +142,7 @@ impl MicRun {
         let encoder = OpusEncoder::new()?;
         let secret = SecretKey::generate();
         let client_id = *secret.public().as_bytes();
-        let pairing = timeout(Duration::from_secs(3), pair(ticket, &client_id))
+        let (pairing, mut setup) = timeout(Duration::from_secs(3), pair(ticket, &client_id))
             .await
             .map_err(|_| "ADB setup timed out")??;
         let key_hex = Zeroizing::new(pairing.auth_key_hex);
@@ -156,65 +157,93 @@ impl MicRun {
         let mut key = Zeroizing::new([0u8; 32]);
         hex::decode_to_slice(key_hex.as_bytes(), &mut *key).map_err(|_| "Invalid setup key")?;
 
-        let mut builder = Endpoint::builder(presets::Minimal)
+        let local_ip = if use_usb {
+            Ipv4Addr::LOCALHOST
+        } else {
+            // UDP connect selects the source address without transmitting a packet.
+            let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+                .await
+                .map_err(|_| "Could not inspect the Core LAN route")?;
+            route
+                .connect(pairing.direct_addr)
+                .await
+                .map_err(|_| "No route to the Core LAN receiver")?;
+            match route.local_addr() {
+                Ok(SocketAddr::V4(addr)) if addr.ip().is_private() => *addr.ip(),
+                _ => return Err("The Core LAN route did not select a private address"),
+            }
+        };
+        let endpoint = Endpoint::builder(presets::Minimal)
             .secret_key(secret)
             .clear_address_lookup()
+            .clear_ip_transports()
             .relay_mode(RelayMode::Disabled)
             .dns_resolver(DnsResolver::builder().disable_fallback().build())
             .portmapper_config(PortmapperConfig::Disabled)
-            .net_report_config(NetReportConfig::minimal());
-        if use_usb {
-            builder = builder
-                .clear_ip_transports()
-                .bind_addr_with_opts(
-                    (Ipv4Addr::LOCALHOST, 0),
-                    BindOpts::default()
-                        .set_prefix_len(32)
-                        .set_is_default_route(false)
-                        .set_is_required(true),
-                )
-                .map_err(|_| "Could not configure Core loopback")?;
-        }
-        let endpoint = builder
+            .net_report_config(NetReportConfig::minimal())
+            .alpns(vec![CORE_ALPN.to_vec()])
+            .bind_addr_with_opts(
+                (local_ip, 0),
+                BindOpts::default()
+                    .set_prefix_len(if use_usb { 32 } else { 0 })
+                    .set_is_default_route(!use_usb)
+                    .set_is_required(true),
+            )
+            .map_err(|_| "Could not configure the Core QA socket")?
             .bind()
             .await
             .map_err(|_| "Could not bind the Core endpoint")?;
-        let usb_proxy = if use_usb {
-            let address = endpoint
-                .bound_sockets()
-                .into_iter()
-                .next()
-                .ok_or("No Core loopback socket")?;
-            Some(
-                timeout(Duration::from_secs(3), UsbProxy::open(ticket, address))
-                    .await
-                    .map_err(|_| "ADB USB proxy timed out")??,
-            )
-        } else {
-            None
+        let sockets = endpoint.bound_sockets();
+        let [local] = sockets.as_slice() else {
+            return Err("Expected exactly one Core QA socket");
         };
-        let udp_peer = usb_proxy
-            .as_ref()
-            .map(|p| p.address)
-            .unwrap_or(pairing.direct_addr.into());
-        let addr = build_endpoint_addr(&pairing.endpoint_id, &[udp_peer.to_string()], None)
-            .map_err(|_| "Invalid Core endpoint ID")?;
-        let conn = timeout(Duration::from_secs(5), endpoint.connect(addr, CORE_ALPN))
+        if local.ip() != local_ip {
+            return Err("Unexpected Core QA socket address");
+        }
+        let (conn, usb_proxy) = if use_usb {
+            drop(setup);
+            let proxy = timeout(Duration::from_secs(3), UsbProxy::open(ticket, *local))
+                .await
+                .map_err(|_| "ADB USB proxy timed out")??;
+            let addr =
+                build_endpoint_addr(&pairing.endpoint_id, &[proxy.address.to_string()], None)
+                    .map_err(|_| "Invalid Core endpoint ID")?;
+            let conn = timeout(Duration::from_secs(5), endpoint.connect(addr, CORE_ALPN))
+                .await
+                .map_err(|_| "Core USB connection timed out")?
+                .map_err(|_| "Core USB connection failed")?;
+            (conn, Some(proxy))
+        } else {
+            let host = pairing
+                .endpoint_id
+                .parse::<iroh::EndpointId>()
+                .map_err(|_| "Invalid Core endpoint ID")?;
+            // The receiver initiates direct UDP. Media still travels phone to receiver.
+            // ADB carries only the ephemeral socket address for this authorized run.
+            let conn = timeout(Duration::from_secs(8), async {
+                setup
+                    .write_all(format!("{local}\n").as_bytes())
+                    .await
+                    .map_err(|_| "Could not announce the Core LAN socket")?;
+                drop(setup);
+                loop {
+                    let incoming = endpoint.accept().await.ok_or("Core LAN endpoint closed")?;
+                    if incoming.remote_addr() != IncomingAddr::Ip(pairing.direct_addr.into()) {
+                        incoming.ignore();
+                        continue;
+                    }
+                    let conn = incoming.await.map_err(|_| "Core LAN connection failed")?;
+                    if conn.remote_id() != host {
+                        conn.close(0u32.into(), b"Unexpected peer");
+                        continue;
+                    }
+                    return Ok::<_, &'static str>(conn);
+                }
+            })
             .await
-            .map_err(|_| {
-                if use_usb {
-                    "Core USB connection timed out"
-                } else {
-                    "Core LAN connection timed out"
-                }
-            })?
-            .map_err(|_| {
-                if use_usb {
-                    "Core USB connection failed"
-                } else {
-                    "Core LAN connection failed"
-                }
-            })?;
+            .map_err(|_| "Core LAN connection timed out")??;
+            (conn, None)
+        };
         let requested = StreamSpec {
             display_mode: DisplayMode::Physical,
             virtual_display: false,
