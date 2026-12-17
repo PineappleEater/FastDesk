@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
             var savedNamespaceId by remember { mutableStateOf<String?>(null) }
             var activePeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
+            var streamConnectionMode by remember { mutableStateOf(StreamConnectionMode.DEFAULT) }
             var activeTerminalPeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTerminalTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
 
@@ -236,11 +237,13 @@ class MainActivity : ComponentActivity() {
                         config = config,
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
+                        connectionMode = streamConnectionMode,
                         unlockKey = workspaceUnlockKey(namespaceId!!, legacyNamespaceId, activePeer!!),
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             activePeer = null
                             activeTunnel = null
+                            streamConnectionMode = StreamConnectionMode.DEFAULT
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -288,8 +291,9 @@ class MainActivity : ComponentActivity() {
                         onPeersDiscovered = { discovered ->
                             if (workspaceRevision == revision) mergeKnownPeers(workspaceId, discovered)
                         },
-                        onConnectPeer = { peer, tunnel ->
+                        onConnectPeer = { peer, tunnel, mode ->
                             if (acceptTunnel(tunnel)) {
+                                streamConnectionMode = mode
                                 activePeer = peer
                                 activeTunnel = tunnel
                             }

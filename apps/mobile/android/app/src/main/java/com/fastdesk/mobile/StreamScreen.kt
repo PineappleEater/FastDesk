@@ -469,6 +469,7 @@ fun StreamScreen(
     config: WorkspaceConfig,
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
+    connectionMode: StreamConnectionMode,
     unlockKey: String,
     onDisconnect: () -> Unit
 ) = key(tunnel.session_id) {
@@ -477,7 +478,8 @@ fun StreamScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
-    var options by remember { mutableStateOf(StreamSessionOptions()) }
+    val physicalOnly = connectionMode == StreamConnectionMode.PHYSICAL_SCREEN
+    var options by remember { mutableStateOf(connectionMode.initialOptions()) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
@@ -905,7 +907,7 @@ fun StreamScreen(
                     videoDecoder.resetSession()
                     NativeCore.json.encodeToString(
                         CoreStreamStartRequestDto.serializer(),
-                        request.copy(secret_key_hex = LocalAgentIdentity.coreSecret(context))
+                        connectionMode.applyTo(request).copy(secret_key_hex = LocalAgentIdentity.coreSecret(context))
                     )
                 },
                 onStarted = { startJson ->
@@ -1507,6 +1509,14 @@ fun StreamScreen(
         if (connected) refreshWindows()
     }
 
+    // Dismiss only the phone overlay. Clearing the host selection would move the
+    // caret before the assistant can replace the quoted text in the editor.
+    fun dismissSelectionOverlay() {
+        selection = null
+        ++selectionRevision
+        selectionRequests.discardPending()
+    }
+
     fun enterWindow(window: MobileWindow) {
         endPressedInput()
         windowSwipe = 0f
@@ -1517,8 +1527,7 @@ fun StreamScreen(
             val result = actions.viewport(MobileDisplayProfile.Window, stageSize, requestedDisplay, window.id, activateWindow = true)
             if (streamGeneration != generation) return@launch
             if (result.ok) {
-                selection = null
-                ++selectionRevision
+                dismissSelectionOverlay()
                 currentWindow = result.window ?: window
                 updateCursor(requireNotNull(currentWindow).bounds.center)
                 resetViewportZoom()
@@ -1686,6 +1695,7 @@ fun StreamScreen(
                     toastMsg = result.error
                     if (action == "ask") agent.messages = agent.messages + (false to result.error)
                 } else {
+                    if (action == "ask" && agent.quote == quote) agent.quote = null
                     agent.update(result, !isPause)
                     if (isPause) agent.pauseRequired = false
                 }
@@ -1734,11 +1744,8 @@ fun StreamScreen(
             agentSession = null
             ++agentEpoch
             if (agent.response.id != null) toastMsg = "连接中断，AI 操作已结束"
-            agent.response = MobileResponse()
-            agent.pauseRequired = false
-            agent.pausing = false
-            agent.starting = false
-            agent.busy = false
+            agent.resetSession()
+            dismissSelectionOverlay()
         }
         if (generation > 0L && connected && isCoreEngine && agentSession == null) {
             val key = withContext(Dispatchers.IO) { runCatching { NativeCore.agentGeneration() }.getOrDefault("") }
@@ -1781,6 +1788,7 @@ fun StreamScreen(
             return
         }
         endPressedInput()
+        dismissSelectionOverlay()
         if (quote != null) agent.quote = quote.take(6_000)
         systemKeyboardActive = false
         agent.visible = true
@@ -2797,7 +2805,7 @@ fun StreamScreen(
                             showDisplayMenu = false; currentWindow = null
                             profile = MobileDisplayProfile.Native
                         }) { Text("原屏") }
-                        TextButton(enabled = connected && isCoreEngine, onClick = {
+                        TextButton(enabled = !physicalOnly && connected && isCoreEngine, onClick = {
                             showDisplayMenu = false; currentWindow = null
                             profile = MobileDisplayProfile.LargeText
                         }) { Text("手机大字屏") }
@@ -2823,7 +2831,7 @@ fun StreamScreen(
                             activity?.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                                 else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                         }) { Text(if (landscape) "切换竖屏" else "切换横屏") }
-                        TextButton(onClick = { showSessionMenu = false; togglePrivacyScreen() }) {
+                        TextButton(enabled = !physicalOnly, onClick = { showSessionMenu = false; togglePrivacyScreen() }) {
                             Text(if (options.privacyScreen) "关闭防窥黑幕" else "开启防窥黑幕")
                         }
                         TextButton(onClick = {
@@ -3172,6 +3180,7 @@ fun StreamScreen(
             linkBadge = liveLinkBadge,
             engineBadge = engineBadge,
             isCoreEngine = isCoreEngine,
+            physicalOnly = physicalOnly,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
             options = options,

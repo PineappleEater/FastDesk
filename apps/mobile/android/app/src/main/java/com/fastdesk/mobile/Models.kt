@@ -503,6 +503,40 @@ data class StreamSessionOptions(
     }
 }
 
+enum class StreamConnectionMode {
+    DEFAULT,
+    PHYSICAL_SCREEN;
+
+    fun initialOptions(): StreamSessionOptions = when (this) {
+        DEFAULT -> StreamSessionOptions()
+        PHYSICAL_SCREEN -> StreamSessionOptions(
+            preset = StreamPreset.SMOOTH_LOW_BANDWIDTH,
+            width = 1280,
+            height = 720,
+            fps = 30,
+            chroma444 = false,
+            privacyScreen = false,
+            displayMode = DisplayModeOption.PHYSICAL
+        )
+    }
+
+    fun applyTo(request: CoreStreamStartRequestDto): CoreStreamStartRequestDto = when (this) {
+        DEFAULT -> request
+        PHYSICAL_SCREEN -> request.copy(
+            bitrate_kbps = request.bitrate_kbps.coerceAtMost(8_000),
+            codec = "h264",
+            chroma444 = false,
+            ten_bit = false,
+            display_mode = DisplayModeOption.PHYSICAL.wireValue,
+            virtual_display = false,
+            privacy_screen = false,
+            dpi_percent = null,
+            target_display_id = null,
+            fallback_moonlight = null
+        )
+    }
+}
+
 @Serializable
 data class StreamStartRequestDto(
     val host_ip: String = "127.0.0.1",

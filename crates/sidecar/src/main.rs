@@ -2327,6 +2327,35 @@ mod win_native {
         Ok(())
     }
 
+    pub(super) fn inject_left_click() -> Result<(), String> {
+        const MOUSE_DOWN: u32 = 0x0002;
+        const MOUSE_UP: u32 = 0x0004;
+        let events = [MOUSE_DOWN, MOUSE_UP].map(|dw_flags| Input {
+            r#type: 0,
+            u: InputUnion {
+                mi: MouseInput {
+                    dx: 0,
+                    dy: 0,
+                    mouse_data: 0,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        });
+        let size = std::mem::size_of::<Input>() as i32;
+        match unsafe { SendInput(2, events.as_ptr(), size) } {
+            2 => Ok(()),
+            sent => {
+                if sent == 1 {
+                    // A short write may leave the button down. Release it even on takeover.
+                    unsafe { SendInput(1, &events[1], size) };
+                }
+                Err("Windows 未能完成单击".into())
+            }
+        }
+    }
+
     pub fn inject_unicode_text(text: &str) -> Result<usize, String> {
         const INPUT_KEYBOARD: u32 = 1;
         const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -2407,8 +2436,8 @@ mod win_native {
         let cb_size = std::mem::size_of::<Input>() as i32;
         for chunk in events.chunks(64) {
             let sent = unsafe { SendInput(chunk.len() as u32, chunk.as_ptr(), cb_size) };
-            if sent == 0 {
-                return Err("Win32 SendInput failed (desktop locked or UIPI blocked)".into());
+            if sent as usize != chunk.len() {
+                return Err("Win32 SendInput did not deliver the full input batch".into());
             }
         }
         Ok(utf16.len())

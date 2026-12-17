@@ -257,12 +257,7 @@ impl Phone {
         job.state = "running";
         job.message = "正在执行".into();
         std::thread::spawn(move || {
-            let result =
-                if tools::confirm(&step) && (target.is_none() || target != tools::target(&step)) {
-                    Err("当前窗口或焦点已经改变，请重新选择".into())
-                } else {
-                    tools::perform(&step, || phone.active(generation))
-                };
+            let result = tools::perform(&step, target.as_deref(), || phone.active(generation));
             let mut job = phone.lock();
             if job.generation != generation {
                 return;
@@ -306,8 +301,11 @@ impl Phone {
         if job.presenting.is_none() {
             let mut focus = tools::focus(step);
             if tools::confirm(step) {
-                // Bind the target at presentation, including for a batch grant.
-                job.target = tools::target(step);
+                // MCP already bound the target when it accepted the operation.
+                // Never refresh an approval just because a different app gained focus.
+                if !job.external {
+                    job.target = tools::target(step);
+                }
                 focus["requires_confirm"] = json!(!job.task_granted);
             }
             job.focus = Some(focus);
@@ -561,7 +559,12 @@ mod tests {
         let queued = mcp::invoke_on(&s.0, command()).unwrap();
         assert_eq!(queued["status"], "queued");
         assert_eq!(queued["completed"], false);
+        assert_eq!(s.0.lock().target, Some(Vec::new()));
+        // Stand in for a snapshot that differs from what a fresh lookup would return.
+        // Presentation must preserve it so the execution-time check can reject it.
+        s.0.lock().target = Some(vec![42]);
         let focus = s.dispatch(json!({"id":started["id"],"action":"poll"}));
+        assert_eq!(s.0.lock().target, Some(vec![42]));
         assert_eq!(focus["focus"]["requires_confirm"], false);
         s.interrupt(10);
         assert!(s.0.lock().steps.is_empty());

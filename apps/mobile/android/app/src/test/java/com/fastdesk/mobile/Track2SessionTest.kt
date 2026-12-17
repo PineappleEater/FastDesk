@@ -7,10 +7,58 @@ import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Track2SessionTest {
+    @Test
+    fun physicalScreenConnectionStartsWithNativeDisplayAndCompatibleVideo() {
+        val mode = StreamConnectionMode.PHYSICAL_SCREEN
+        val options = mode.initialOptions()
+        val request = mode.applyTo(CoreStreamStartRequestDto(
+            passphrase = "test workspace",
+            peer_endpoint_id = "test endpoint",
+            width = options.width,
+            height = options.height,
+            fps = options.fps,
+            bitrate_kbps = options.bitrateKbps(),
+            dpi_percent = 150,
+            target_display_id = "fastdesk:mobile-super",
+            fallback_moonlight = StreamStartRequestDto(media_http_port = 1)
+        ))
+
+        assertEquals(1280, request.width)
+        assertEquals(720, request.height)
+        assertEquals(30, request.fps)
+        assertEquals(8_000, request.bitrate_kbps)
+        assertEquals("h264", request.codec)
+        assertEquals("physical", request.display_mode)
+        assertFalse(request.chroma444)
+        assertFalse(request.ten_bit)
+        assertFalse(request.virtual_display)
+        assertFalse(request.privacy_screen)
+        assertNull(request.dpi_percent)
+        assertNull(request.target_display_id)
+        assertNull(request.fallback_moonlight)
+    }
+
+    @Test
+    fun defaultConnectionAfterPhysicalScreenKeepsExistingOptionsAndRequest() {
+        val defaultMode = StreamConnectionMode.DEFAULT
+        val request = CoreStreamStartRequestDto(
+            passphrase = "test workspace",
+            peer_endpoint_id = "test endpoint",
+            dpi_percent = 150,
+            fallback_moonlight = StreamStartRequestDto(media_http_port = 1)
+        )
+
+        StreamConnectionMode.PHYSICAL_SCREEN.applyTo(request)
+
+        assertEquals(StreamSessionOptions(), defaultMode.initialOptions())
+        assertEquals(request, defaultMode.applyTo(request))
+    }
+
     @Test
     fun deletingSentinelRepeatsRemoteBackspaceWithoutAffectingComposition() {
         var value = emptyRemoteDraft()
@@ -71,6 +119,34 @@ class Track2SessionTest {
         assertEquals(Offset(0.12f, 0.15f), pending.next().point)
         assertEquals("copy", pending.next().action)
         assertEquals("clear", pending.next().action)
+    }
+
+    @Test
+    fun selectionHandoffDropsPendingHandlesWithoutClearingTheHost() = runBlocking {
+        val pending = MobileSelectionQueue()
+        pending.add(MobileSelectionRequest("end", Offset(0.2f, 0.3f), 1))
+        pending.add(MobileSelectionRequest("cut", null, 1))
+        pending.discardPending()
+        val next = MobileSelectionRequest("word", Offset(0.4f, 0.5f), 2)
+        pending.add(next)
+        assertEquals(next, pending.next())
+    }
+
+    @Test
+    fun newStreamDropsAgentContextAndPendingConfirmation() {
+        val state = MobileAgentState()
+        state.quote = "old selection"
+        state.anchor = Offset(0.1f, 0.2f)
+        state.messages = listOf(true to "private")
+        state.visible = true
+        state.update(MobileResponse(id = "previous", state = "confirm"), true)
+        state.resetSession()
+        assertFalse(state.needsTakeover)
+        assertFalse(state.visible)
+        assertTrue(state.messages.isEmpty())
+        assertNull(state.quote)
+        assertNull(state.anchor)
+        assertNull(state.response.id)
     }
 
     @Test

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
@@ -196,10 +197,60 @@ bool single_selection(IUIAutomationTextPattern *pattern, ComPtr<IUIAutomationTex
         && SUCCEEDED(ranges->GetElement(0, &range)) && range;
 }
 
-Rect range_bounds(IUIAutomationTextRange *range, Rect display) {
+bool word_space(wchar_t ch) {
+    WORD type = 0;
+    return GetStringTypeW(CT_CTYPE1, &ch, 1, &type) && (type & C1_SPACE);
+}
+
+bool trim_word(ComPtr<IUIAutomationTextRange> &range, int limit) {
+    using Text = std::unique_ptr<wchar_t, decltype(&SysFreeString)>;
+    BSTR raw_text = nullptr;
+    const HRESULT read = range->GetText(limit, &raw_text);
+    Text text(raw_text, SysFreeString);
+    if (FAILED(read) || !text) return false;
+
+    const int length = SysStringLen(text.get());
+    int first = 0, last = length;
+    while (first < last && word_space(text.get()[first])) ++first;
+    if (first == last) return false;
+    // A capped provider read does not reveal the end of the word.
+    if (length >= limit) return true;
+    while (last > first && word_space(text.get()[last - 1])) --last;
+    if (first == 0 && last == length) return true;
+
+    const auto has_word = [&](IUIAutomationTextRange *candidate) {
+        BSTR value = nullptr;
+        const HRESULT read_word = candidate->GetText(limit, &value);
+        Text selection(value, SysFreeString);
+        return SUCCEEDED(read_word) && selection && SysStringLen(selection.get()) == UINT(last - first)
+            && wmemcmp(selection.get(), text.get() + first, last - first) == 0;
+    };
+    ComPtr<IUIAutomationTextRange> trimmed;
+    int moved = 0;
+    if (SUCCEEDED(range->Clone(&trimmed)) && trimmed
+        && (!first || SUCCEEDED(trimmed->MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
+            TextUnit_Character, first, &moved)))
+        && (last == length || SUCCEEDED(trimmed->MoveEndpointByUnit(TextPatternRangeEndpoint_End,
+            TextUnit_Character, last - length, &moved)))
+        && has_word(trimmed.Get())) {
+        range = std::move(trimmed);
+        return true;
+    }
+
+    // A provider can count CRLF as one character while returning two UTF-16 units.
+    Text word(SysAllocStringLen(text.get() + first, last - first), SysFreeString);
+    trimmed.Reset();
+    if (!word || FAILED(range->FindText(word.get(), FALSE, FALSE, &trimmed)) || !trimmed
+        || !has_word(trimmed.Get())) return false;
+    range = std::move(trimmed);
+    return true;
+}
+
+Rect range_bounds(IUIAutomationTextRange *range, Rect display, const POINT *point = nullptr) {
     SAFEARRAY *rects = nullptr;
     if (FAILED(range->GetBoundingRectangles(&rects)) || !rects) return {};
     Rect result = {};
+    bool covers_point = !point;
     double *data = nullptr;
     LONG first = 0, last = -1;
     if (SafeArrayGetDim(rects) == 1 && rects->cbElements == sizeof(double)
@@ -207,12 +258,19 @@ Rect range_bounds(IUIAutomationTextRange *range, Rect display) {
         && SUCCEEDED(SafeArrayAccessData(rects, reinterpret_cast<void **>(&data)))) {
         const long count = (std::min)(last - first + 1, 4096L);
         for (long i = 0; i + 3 < count; i += 4) {
-            result = unite(result, intersect({data[i], data[i+1], data[i+2], data[i+3]}, display));
+            const Rect visible = intersect({data[i], data[i+1], data[i+2], data[i+3]}, display);
+            if (point && point_inside(visible, *point)) covers_point = true;
+            result = unite(result, visible);
         }
         SafeArrayUnaccessData(rects);
     }
     SafeArrayDestroy(rects);
-    return result;
+    return covers_point ? result : Rect{};
+}
+
+Rect word_bounds(ComPtr<IUIAutomationTextRange> &range, Rect display, POINT point, int capacity) {
+    if (FAILED(range->ExpandToEnclosingUnit(TextUnit_Word)) || !trim_word(range, capacity)) return {};
+    return range_bounds(range.Get(), display, &point);
 }
 
 bool same_element(IUIAutomation *ui, IUIAutomationElement *a, IUIAutomationElement *b) {
@@ -419,8 +477,19 @@ extern "C" int fd_desktop_selection(int action, int has_point, double x, double 
 
     ComPtr<IUIAutomationTextRange> range;
     if (action == Word) {
-        if (FAILED(pattern->RangeFromPoint(point, &range)) || !range
-            || FAILED(range->ExpandToEnclosingUnit(TextUnit_Word))) return NoTarget;
+        if (FAILED(pattern->RangeFromPoint(point, &range)) || !range) return NoTarget;
+        // The nearest insertion point can be after the glyph under the pointer.
+        ComPtr<IUIAutomationTextRange> previous;
+        const HRESULT cloned = range->Clone(&previous);
+        *rect = word_bounds(range, *display, point, capacity);
+        if (!usable(*rect)) {
+            int moved = 0;
+            if (FAILED(cloned) || !previous
+                || FAILED(previous->Move(TextUnit_Character, -1, &moved)) || moved != -1) return NoTarget;
+            *rect = word_bounds(previous, *display, point, capacity);
+            if (!usable(*rect)) return NoTarget;
+            range = std::move(previous);
+        }
     } else if (action == All) {
         if (FAILED(pattern->get_DocumentRange(&range)) || !range) return Unsupported;
     } else if (!single_selection(pattern.Get(), range)) {
@@ -446,7 +515,7 @@ extern "C" int fd_desktop_selection(int action, int has_point, double x, double 
             TextPatternRangeEndpoint_End)) && SUCCEEDED(range->Select()) ? Ok : Unsupported;
     }
 
-    *rect = range_bounds(range.Get(), *display);
+    if (action != Word) *rect = range_bounds(range.Get(), *display);
     if (!usable(*rect)) return NoTarget;
     const bool entire_text = action == Copy || action == Cut;
     BSTR text = nullptr;

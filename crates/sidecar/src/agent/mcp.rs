@@ -86,6 +86,7 @@ pub(super) fn invoke_on(phone: &super::Phone, step: Step) -> Result<Value, Strin
     }
     tools::validate(&step)?;
     if tools::confirm(&step) {
+        job.target = Some(tools::target(&step).ok_or("无法确认当前操作目标")?);
         job.steps.push_back(step);
         let status = if job.task_granted {
             "queued"
@@ -97,7 +98,7 @@ pub(super) fn invoke_on(phone: &super::Phone, step: Step) -> Result<Value, Strin
     job.focus = Some(tools::focus(&step));
     let generation = job.generation;
     drop(job);
-    let value = tools::perform(&step, || phone.active(generation))?;
+    let value = tools::perform(&step, None, || phone.active(generation))?;
     if !phone.active(generation) {
         return Err("手机已接管".into());
     }

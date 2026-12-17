@@ -208,6 +208,19 @@ internal class MobileAgentState {
     val running: Boolean get() = response.state == "running" || starting
     val needsTakeover: Boolean get() = running || response.state == "confirm" || pauseRequired
 
+    fun resetSession() {
+        visible = false
+        response = MobileResponse()
+        pauseRequired = false
+        pausing = false
+        starting = false
+        busy = false
+        pointing = false
+        anchor = null
+        quote = null
+        messages = emptyList()
+    }
+
     fun canPoll(foreground: Boolean): Boolean =
         foreground && polling && !busy && !pausing && !pauseRequired
 
@@ -238,6 +251,10 @@ internal class MobileSelectionQueue {
         }
         pending.addLast(request)
         ready.trySend(Unit)
+    }
+
+    fun discardPending() {
+        pending.clear()
     }
 
     suspend fun next(): MobileSelectionRequest {

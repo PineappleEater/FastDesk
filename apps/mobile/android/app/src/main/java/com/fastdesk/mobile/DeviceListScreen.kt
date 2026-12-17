@@ -65,7 +65,7 @@ fun DeviceListScreen(
     onThemeCycle: () -> Unit,
     onEditWorkspace: () -> Unit,
     onPeersDiscovered: (List<PeerDevice>) -> Unit,
-    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit,
+    onConnectPeer: (PeerDevice, TunnelConnectResp, StreamConnectionMode) -> Unit,
     onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
 ) {
     val context = LocalContext.current
@@ -92,6 +92,7 @@ fun DeviceListScreen(
     var discoveryError by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var infoMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
+    var physicalScreenPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
 
     var utilityPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
     var utilityTunnel by remember(discoveryScope) { mutableStateOf<TunnelConnectResp?>(null) }
@@ -99,6 +100,44 @@ fun DeviceListScreen(
     var showClipboardSheet by remember(discoveryScope) { mutableStateOf(false) }
     var unlockTargetPeer by remember(discoveryScope) { mutableStateOf<PeerDevice?>(null) }
     var unlocking by remember(discoveryScope) { mutableStateOf(false) }
+
+    fun connect(peer: PeerDevice, mode: StreamConnectionMode) {
+        scope.launch {
+            connectingId = peer.device_id
+            errorMsg = null
+            val envJson = NativeCore.json.encodeToString(
+                ConnectPeerEnvelopeDto.serializer(),
+                ConnectPeerEnvelopeDto.from(peer, config)
+            )
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
+            }
+            val res = runCatching {
+                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+            }.getOrNull()
+            if (res?.ok == true && discoveryScope.disposed) {
+                withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
+            } else if (res?.ok == true) {
+                val health = withContext(Dispatchers.IO) {
+                    val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
+                    runCatching {
+                        NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
+                    }.getOrNull()
+                }
+                if (health?.ok == true && health.media_engine.equals("paused", ignoreCase = true)) {
+                    withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
+                    connectingId = null
+                    errorMsg = "${peer.hostname} 已暂停远程桌面画面服务，当前可使用终端、文件传输与剪贴板。"
+                } else {
+                    connectingId = null
+                    onConnectPeer(peer, res, mode)
+                }
+            } else {
+                connectingId = null
+                errorMsg = res?.error ?: "连接失败"
+            }
+        }
+    }
 
     fun cleanupUtilityTunnelIfIdle(filesOpen: Boolean, clipOpen: Boolean) {
         if (!filesOpen && !clipOpen) {
@@ -415,45 +454,8 @@ fun DeviceListScreen(
                     wakeMessage = wakeMessages[peerKey],
                     previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
-                    onConnect = {
-                        scope.launch {
-                            connectingId = peer.device_id
-                            errorMsg = null
-                            val envJson = NativeCore.json.encodeToString(
-                                ConnectPeerEnvelopeDto.serializer(),
-                                ConnectPeerEnvelopeDto.from(peer, config)
-                            )
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.connectPeerWithKdf(config.passphrase, envJson, config.kdfVersion)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
-                            }.getOrNull()
-                            if (res?.ok == true && discoveryScope.disposed) {
-                                withContext(Dispatchers.IO) { NativeCore.disconnectPeer(res.session_id) }
-                            } else if (res?.ok == true) {
-                                val health = withContext(Dispatchers.IO) {
-                                    val hRaw = NativeCore.sidecarHealth(res.sidecarBaseUrl(), config.trustToken)
-                                    runCatching {
-                                        NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), hRaw)
-                                    }.getOrNull()
-                                }
-                                if (health?.ok == true && health.media_engine.equals("paused", ignoreCase = true)) {
-                                    withContext(Dispatchers.IO) {
-                                        NativeCore.disconnectPeer(res.session_id)
-                                    }
-                                    connectingId = null
-                                    errorMsg = "${peer.hostname} 已暂停远程桌面画面服务，当前可使用终端、文件传输与剪贴板。"
-                                } else {
-                                    connectingId = null
-                                    onConnectPeer(peer, res)
-                                }
-                            } else {
-                                connectingId = null
-                                errorMsg = res?.error ?: "连接失败"
-                            }
-                        }
-                    },
+                    onConnect = { connect(peer, StreamConnectionMode.DEFAULT) },
+                    onConnectPhysical = { physicalScreenPeer = peer },
                     onOpenTerminal = {
                         scope.launch {
                             connectingId = peer.device_id
@@ -727,6 +729,25 @@ fun DeviceListScreen(
                     } else {
                         errorMsg = res.error ?: res.message ?: "解锁失败"
                     }
+                }
+            }
+        )
+    }
+
+    physicalScreenPeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { physicalScreenPeer = null },
+            title = { Text(stringResource(R.string.mobile_device_connect_physical)) },
+            text = { Text(stringResource(R.string.mobile_device_connect_physical_notice, peer.hostname)) },
+            confirmButton = {
+                TextButton(enabled = connectingId == null, onClick = {
+                    physicalScreenPeer = null
+                    connect(peer, StreamConnectionMode.PHYSICAL_SCREEN)
+                }) { Text(stringResource(R.string.mobile_device_connect_physical_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { physicalScreenPeer = null }) {
+                    Text(stringResource(R.string.mobile_action_cancel))
                 }
             }
         )
@@ -1009,6 +1030,7 @@ private fun PeerCard(
     previewing: Boolean,
     busy: Boolean,
     onConnect: () -> Unit,
+    onConnectPhysical: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenClipboard: () -> Unit,
@@ -1106,6 +1128,11 @@ private fun PeerCard(
                     }
                     Text(stringResource(if (connecting) R.string.mobile_device_connecting else R.string.mobile_device_connect))
                 }
+                TextButton(
+                    onClick = onConnectPhysical,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text(stringResource(R.string.mobile_device_connect_physical)) }
             } else if (peer.macAddrs.isNotEmpty()) {
                 FilledTonalButton(
                     onClick = onWakeWol,

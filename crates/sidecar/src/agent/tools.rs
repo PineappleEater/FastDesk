@@ -127,11 +127,45 @@ pub(super) fn plan(bin: OsString, intent: Value, live: impl Fn() -> bool) -> Res
     Ok(plan)
 }
 
-pub(super) fn perform(step: &Step, live: impl Fn() -> bool) -> Result<Value, String> {
-    validate(step)?;
-    if !live() {
-        return Err("已停止".into());
+// The reviewed snapshot is immutable, even when an input spans several OS calls.
+fn check_target(approved: Option<&[usize]>, current: Option<&[usize]>) -> Result<(), String> {
+    if approved.is_none() || approved != current {
+        return Err("当前窗口或焦点已经改变，请重新选择".into());
     }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn send_text(
+    text: &str,
+    check: impl Fn() -> Result<(), String>,
+    mut send: impl FnMut(&str) -> Result<usize, String>,
+) -> Result<(), String> {
+    let mut chars = text.chars().peekable();
+    while chars.peek().is_some() {
+        let chunk: String = chars.by_ref().take(16).collect();
+        check()?;
+        send(&chunk)?;
+    }
+    Ok(())
+}
+
+pub(super) fn perform(
+    step: &Step,
+    approved: Option<&[usize]>,
+    live: impl Fn() -> bool,
+) -> Result<Value, String> {
+    validate(step)?;
+    let check = || {
+        if !live() {
+            return Err("已停止".into());
+        }
+        if confirm(step) {
+            check_target(approved, target(step).as_deref())?;
+        }
+        Ok(())
+    };
+    check()?;
     let a = &step.arguments;
     match step.name.as_str() {
         "list_windows" => {
@@ -146,31 +180,18 @@ pub(super) fn perform(step: &Step, live: impl Fn() -> bool) -> Result<Value, Str
         .map_err(|e| e.to_string())?)),
         "emit_focus_roi" => Ok(json!({"message":"已定位"})),
         "click" => {
-            click(coordinate(a, "x")?, coordinate(a, "y")?)?;
+            click(coordinate(a, "x")?, coordinate(a, "y")?, check)?;
             Ok(json!({"message":"已单击"}))
         }
         "type_text" => {
             let text = a["text"].as_str().unwrap_or_default();
             #[cfg(windows)]
             {
-                let expected = target(step);
-                if expected.is_none() {
-                    return Err("无法确认当前输入窗口".into());
-                }
-                let mut chars = text.chars().peekable();
-                while chars.peek().is_some() {
-                    if !live() || target(step) != expected {
-                        return Err("输入已停止".into());
-                    }
-                    let chunk: String = chars.by_ref().take(16).collect();
-                    crate::win_native::inject_unicode_text(&chunk)?;
-                }
+                send_text(text, check, crate::win_native::inject_unicode_text)?;
             }
             #[cfg(target_os = "macos")]
             {
-                if !live() {
-                    return Err("输入已停止".into());
-                }
+                check()?;
                 crate::mac_native::inject_unicode_text(text)?;
             }
             #[cfg(not(any(windows, target_os = "macos")))]
@@ -211,33 +232,38 @@ pub(super) fn perform(step: &Step, live: impl Fn() -> bool) -> Result<Value, Str
 }
 
 #[cfg(windows)]
-fn click(x: f64, y: f64) -> Result<(), String> {
+fn click(x: f64, y: f64, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     #[link(name = "user32")]
     extern "system" {
         fn GetSystemMetrics(idx: i32) -> i32;
         fn SetCursorPos(x: i32, y: i32) -> i32;
-        fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, info: usize);
+        fn GetCursorPos(point: *mut [i32; 2]) -> i32;
     }
     unsafe {
         let w = GetSystemMetrics(0);
         let h = GetSystemMetrics(1);
-        if w < 1
-            || h < 1
-            || SetCursorPos(
-                (x * f64::from(w - 1)).round() as i32,
-                (y * f64::from(h - 1)).round() as i32,
-            ) == 0
-        {
+        if w < 1 || h < 1 {
             return Err("目标不可用".into());
         }
-        mouse_event(2, 0, 0, 0, 0);
-        mouse_event(4, 0, 0, 0, 0);
+        let px = (x * f64::from(w - 1)).round() as i32;
+        let py = (y * f64::from(h - 1)).round() as i32;
+        check()?;
+        if SetCursorPos(px, py) == 0 {
+            return Err("目标不可用".into());
+        }
+        // Hover can replace the control. Recheck after moving and keep
+        // down/up paired even if the phone interrupts during the click.
+        check()?;
+        let mut position = [0; 2];
+        if GetCursorPos(&mut position) == 0 || position != [px, py] {
+            return Err("鼠标已移动，请重新选择".into());
+        }
     }
-    Ok(())
+    crate::win_native::inject_left_click()
 }
 
 #[cfg(target_os = "macos")]
-fn click(x: f64, y: f64) -> Result<(), String> {
+fn click(x: f64, y: f64, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     #[repr(C)]
     #[derive(Copy, Clone)]
     struct Point {
@@ -266,7 +292,8 @@ fn click(x: f64, y: f64) -> Result<(), String> {
             y: screen.origin.y + y * (screen.size.y - 1.),
         };
         let events = [1, 2].map(|k| CGEventCreateMouseEvent(std::ptr::null_mut(), k, point, 0));
-        let valid = events.iter().all(|e| !e.is_null());
+        let guard = check();
+        let valid = guard.is_ok() && events.iter().all(|e| !e.is_null());
         for e in events {
             if !e.is_null() {
                 if valid {
@@ -275,6 +302,7 @@ fn click(x: f64, y: f64) -> Result<(), String> {
                 CFRelease(e);
             }
         }
+        guard?;
         if !valid {
             return Err("无辅助功能权限".into());
         }
@@ -283,7 +311,7 @@ fn click(x: f64, y: f64) -> Result<(), String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn click(_: f64, _: f64) -> Result<(), String> {
+fn click(_: f64, _: f64, _: impl Fn() -> Result<(), String>) -> Result<(), String> {
     Err("平台不支持".into())
 }
 
@@ -356,5 +384,56 @@ pub(super) fn target(step: &Step) -> Option<Vec<usize>> {
             .into_iter()
             .next()?;
         Some(front.id.bytes().map(usize::from).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn typing_never_adopts_a_replacement_focus() {
+        let approved: &[usize] = &[1, 2, 3];
+        let changed: &[usize] = &[1, 4, 3];
+        assert!(check_target(None, None).is_err());
+        assert!(check_target(Some(approved), None).is_err());
+        for switch_after in [0, 1] {
+            let sent = Cell::new(0);
+            let result = send_text(
+                "0123456789abcdef旧选区",
+                || {
+                    let current = if sent.get() < switch_after {
+                        approved
+                    } else {
+                        changed
+                    };
+                    check_target(Some(approved), Some(current))
+                },
+                |s| {
+                    sent.set(sent.get() + 1);
+                    Ok(s.len())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(sent.get(), switch_after);
+        }
+    }
+
+    #[test]
+    fn takeover_prevents_the_next_input_chunk() {
+        let mut sent = String::new();
+        let live = Cell::new(true);
+        let result = send_text(
+            "0123456789abcde🌎不得发送",
+            || live.get().then_some(()).ok_or_else(|| "已停止".to_string()),
+            |s| {
+                sent.push_str(s);
+                live.set(false);
+                Ok(s.len())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(sent, "0123456789abcde🌎");
     }
 }
