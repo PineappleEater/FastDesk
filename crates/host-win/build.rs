@@ -47,6 +47,7 @@ fn main() {
     let mut ocr = cc::Build::new();
     ocr.cpp(true)
         .file("csrc/win_ocr.cpp")
+        .define("_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS", None)
         .flag_if_supported("/EHsc")
         .flag_if_supported("/std:c++17")
         .flag_if_supported("/bigobj");
