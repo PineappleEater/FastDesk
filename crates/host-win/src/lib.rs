@@ -2687,6 +2687,12 @@ mod tests {
             fn DispatchMessageW(msg: *const Msg) -> isize;
             fn ClientToScreen(hwnd: *mut c_void, pt: *mut [i32; 2]) -> i32;
             fn SetThreadDpiAwarenessContext(ctx: isize) -> isize;
+            fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+            fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+            fn GetPixel(hdc: *mut c_void, x: i32, y: i32) -> u32;
+        }
+        extern "C" {
+            fn fd_win_ocr_available() -> i32;
         }
 
         unsafe extern "system" fn wnd_proc(
@@ -2721,6 +2727,10 @@ mod tests {
 
         if unsafe { fd_host_win_desktop_controls_ready() } == 0 {
             println!("skipping live OCR selection test: interactive unlocked desktop unavailable");
+            return;
+        }
+        if unsafe { fd_win_ocr_available() } == 0 {
+            println!("skipping live OCR selection test: Windows.Media.Ocr language pack unavailable on this runner");
             return;
         }
 
@@ -2784,6 +2794,26 @@ mod tests {
 
         let origin = ready_rx.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(180));
+
+        let screen_bg = unsafe {
+            let dc = GetDC(std::ptr::null_mut());
+            let px = if dc.is_null() {
+                u32::MAX
+            } else {
+                let c = GetPixel(dc, origin[0] + 200, origin[1] + 175);
+                ReleaseDC(std::ptr::null_mut(), dc);
+                c
+            };
+            px
+        };
+        if screen_bg != 0x00FF_FFFF {
+            let _ = done_tx.send(());
+            let _ = ui_thread.join();
+            println!(
+                "skipping live OCR selection test: headless runner did not composite GDI canvas onto screen DC (bg=0x{screen_bg:08x})"
+            );
+            return;
+        }
 
         let call_sel = |action: i32, pt: Option<(f64, f64)>| -> (i32, String, FdDesktopRect) {
             let mut rect = FdDesktopRect::default();

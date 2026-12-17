@@ -25,6 +25,7 @@ struct FdOcrHitResult {
     FdOcrWord words[64];
 };
 
+int fd_win_ocr_available(void);
 int fd_win_ocr_hit_line(POINT point, RECT clip_bounds, FdOcrHitResult *out);
 
 #ifdef __cplusplus

@@ -74,6 +74,15 @@ class OcrMtaWorker {
             }
         } catch (...) {}
         if (!primary_) primary_ = english_;
+        if (!primary_) {
+            try {
+                auto langs = OcrEngine::AvailableRecognizerLanguages();
+                for (uint32_t i = 0; i < langs.Size(); ++i) {
+                    primary_ = OcrEngine::TryCreateFromLanguage(langs.GetAt(i));
+                    if (primary_) break;
+                }
+            } catch (...) {}
+        }
     }
 
     void loop() {
@@ -357,7 +366,21 @@ extern "C" int fd_win_ocr_hit_line(POINT point, RECT clip_bounds, FdOcrHitResult
     return matched;
 }
 
+extern "C" int fd_win_ocr_available(void) {
+    int ready = 0;
+    ocr_worker().run([&](const OcrEngine &primary, const OcrEngine &english) {
+        if (primary || english) {
+            ready = 1;
+        }
+    });
+    return ready;
+}
+
 #else
+
+extern "C" int fd_win_ocr_available(void) {
+    return 0;
+}
 
 extern "C" int fd_win_ocr_hit_line(POINT point, RECT clip_bounds, FdOcrHitResult *out) {
     (void)point;

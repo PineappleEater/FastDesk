@@ -81,6 +81,25 @@ fn main() {
             }
         }
     }
+    if cppwinrt_dir.is_none() {
+        let pf86 = std::env::var("ProgramFiles(x86)")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+        let kits_inc = PathBuf::from(pf86)
+            .join("Windows Kits")
+            .join("10")
+            .join("Include");
+        if let Ok(entries) = std::fs::read_dir(&kits_inc) {
+            let mut versions: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path().join("cppwinrt"))
+                .filter(|p| p.join("winrt").join("Windows.Media.Ocr.h").exists())
+                .collect();
+            versions.sort();
+            if let Some(best) = versions.pop() {
+                cppwinrt_dir = Some(best);
+            }
+        }
+    }
     if let Some(dir) = cppwinrt_dir {
         ocr.include(dir).define("FASTDESK_HAS_WINRT_OCR", "1");
     }
