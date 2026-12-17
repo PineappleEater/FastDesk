@@ -173,3 +173,40 @@ $windowsLanAddress = Read-Host 'Windows WLAN private IPv4 address'
 ```
 
 可用 `-LanPrefillMs 20` 或 `40` 重跑较短预填充的 LAN 对照。省略 `-Address` 使用 USB，对应独立的 40 ms 预填充。严格脚本核对双方报告的路径和排队、到达、直接解码计数，每轮使用独立批准并清理它创建的 ADB 反向转发。
+
+### 播放调度与输入源诊断
+
+Windows 接收器在处理播放时隙期间请求 1 ms 计时器分辨率，结束后释放。用与接收器相同的 Tokio 20 ms 周期在本机交替跑四轮，每轮 250 个时隙，记录唤醒时间减计划时刻。普通设置下 P95 为 15.797、15.453 ms，最大为 16.506、17.384 ms。请求 1 ms 后 P95 为 2.578、2.571 ms，最大为 2.897、5.077 ms。该对照测量 Windows 定时器唤醒。
+
+探针新增三项单端统计。手机 `send_phase_*` 从首个待发送帧起算，比较本机实际准备时刻和 20 ms 标称节奏。Windows `arrival_phase_*` 从首包在接收器可读时起算，比较本机实际到达偏移与源包标称时间戳增量。`pcm_ready_*_overdue_us` 仍从 Windows 计划播放时刻起算。三项使用各自时钟，暂不能得出单向绝对时延。
+
+`mic_auto` 由设备使用者单独授权。探针先在本地检测 `VOICE_COMMUNICATION`，只有连续 20 个完整帧全零且 Android 返回已激活、未静音的录音状态才切换到标准 `MIC`。两个源共享五秒上限。系统报告静音或录音被压制时停止，状态不明时停止且不尝试回退。一次独立 `VOICE_COMMUNICATION` 对照取得 245 帧，但 235,200 个源采样中只有 98 个非零。脚本将非零比例低于千分之一的输入判为不确定，回退条件仍要求完整帧全零。该比例用于发现几乎全零的输入，语音清晰度和回声仍待听辨验证。
+
+两次 ADB 安装均被 Android 拒绝，后由设备使用者通过文件管理器安装并授权录音。安装包与已签名构建的 SHA-256 一致。下表各行是一轮短测。Wi-Fi 锁一栏表示系统允许前台探针持有低延迟锁。合成源的发送排程 P95 偏移在 0.4–1.0 ms，Windows 解码就绪 P95 超期在 2.2–2.7 ms。接收端到达偏移仍出现超过 50 ms 的长尾。Wi-Fi 锁在 20 ms 样本减少迟到，在 10 ms 样本增加迟到，尚未观察到稳定收益。
+
+| 路径 | 预填充 | 输入 | Wi-Fi 锁 | 排队 / 到达 / 直接解码 | 到达偏移 P95 / 最大 |
+| --- | ---: | --- | --- | ---: | ---: |
+| Wi-Fi | 20 ms | 合成 | 关 | 169 / 169 / 154 | 44.050 / 83.072 ms |
+| Wi-Fi | 20 ms | 合成 | 开 | 169 / 169 / 160 | 28.180 / 69.559 ms |
+| Wi-Fi | 10 ms | 合成 | 关 | 169 / 169 / 160 | 11.408 / 51.392 ms |
+| Wi-Fi | 10 ms | 合成 | 开 | 169 / 169 / 154 | 30.700 / 75.492 ms |
+| Wi-Fi | 20 ms | VOICE_COMMUNICATION | 关 | 44 / 44 / 41 | 21.473 / 25.103 ms |
+| Wi-Fi | 20 ms | MIC | 关 | 167 / 167 / 165 | −2.600 / 32.010 ms |
+| Wi-Fi | 10 ms | MIC | 开 | 241 / 240 / 219 | 37.044 / 78.357 ms |
+| Wi-Fi | 10 ms | `mic_auto` 切至 MIC | 开 | 223 / 220 / 211 | 10.426 / 14.381 ms |
+| Wi-Fi | 20 ms | `mic_auto` 切至 MIC | 关 | 223 / 223 / 210 | 24.165 / 104.138 ms |
+| Wi-Fi | 60 ms | `mic_auto` 切至 MIC | 关 | 222 / 222 / 222 | −6.608 / −1.046 ms |
+| Wi-Fi | 60 ms | 合成 | 关 | 169 / 169 / 166 | 46.351 / 67.686 ms |
+| Wi-Fi | 60 ms | 合成，复跑 | 关 | 169 / 169 / 165 | 25.694 / 115.264 ms |
+| Wi-Fi | 60 ms | VOICE_COMMUNICATION，全零 | 关 | 33 / 33 / 32 | 42.537 / 75.936 ms |
+| USB | 40 ms | `mic_auto` 切至 MIC | 不适用 | 222 / 222 / 222 | −7.192 / 33.616 ms |
+
+10 ms 回退轮先检测到 20 帧全零，Android 记录两个输入源在该轮均未被系统静音。切换后手机获得 205,199 个非零采样，Windows 收到 220 包，211 包赶上直接播放。60 ms Wi-Fi 回退轮获得 204,769 个非零采样，222 包全部到达并直接解码。同档合成两轮分别有 3 和 4 包迟到，独立语音通信源复跑的 246 帧全零。USB 首轮在输入阶段取消，40 ms 复跑回退成功，共 204,949 个非零采样和 222 包直接解码。负的到达偏移表示相对于首包及标称节奏更早到达。上述结果验证了回退和单端调度，低于 40 ms 的无线端到端时延仍待验证。
+
+```powershell
+$receiver = './target/debug/examples/mic_receiver.exe'
+$windowsLanAddress = Read-Host 'Windows WLAN private IPv4 address'
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Apk ./fastdesk-core-mic-qa.apk -Address $windowsLanAddress -LanPrefillMs 10 -Mode synthetic
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Address $windowsLanAddress -LanPrefillMs 10 -LowLatencyWifi -Mode synthetic
+./scripts/windows-validation/Test-MicDevice.ps1 -Receiver $receiver -Address $windowsLanAddress -LanPrefillMs 10 -LowLatencyWifi -Mode mic_auto
+```

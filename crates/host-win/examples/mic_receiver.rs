@@ -58,8 +58,8 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         return Err("use a private LAN or loopback address".into());
     }
     let lan_prefill_ms: u64 = args.next().map_or(Ok(20), |value| value.parse())?;
-    if ![20, 40, 60].contains(&lan_prefill_ms) {
-        return Err("LAN prefill must be 20, 40 or 60 ms".into());
+    if ![10, 20, 40, 60].contains(&lan_prefill_ms) {
+        return Err("LAN prefill must be 10, 20, 40 or 60 ms".into());
     }
     // Supplied only to this process and the foreground probe. Never print either key.
     let ticket = std::env::var("FASTDESK_QA_TICKET")?;
@@ -174,6 +174,7 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     let first = timeout(Duration::from_secs(8), rx.recv())
         .await?
         .ok_or("no negotiated microphone packet")?;
+    let start = Instant::now();
     let mut jitter = MicJitterBuffer::default();
     let first_capture_ts = first.capture_ts_us;
     let mut arrivals = ArrivalStats::default();
@@ -187,9 +188,12 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
     let mut plc_slots = 0;
     let mut silence_slots = 0;
     let mut nonzero = 0;
+    let mut arrival_phase_us = Vec::with_capacity(300);
     let mut pcm_ready_overdue_us = Vec::with_capacity(300);
     let mut decoder = codec::Decoder::new()?;
-    let start = Instant::now();
+    // Scope the Windows timer request to active playout. Coarse timer wakeups
+    // used to add up to a full scheduling quantum to otherwise on-time PCM.
+    let timer_resolution = TimerResolution::request();
     // The USB bridge adds TCP head-of-line blocking and phone capture bursts.
     // Keep one extra Opus frame in reserve on that path. Never include the
     // bridged playout clock in the native loopback latency measurement.
@@ -205,9 +209,12 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
             p = rx.recv(), if received < usize::from(PROBE_FRAMES) => {
                 let Some(p) = p else {break;};
                 received += 1;
-                let after_nominal_deadline = packet_playout_offset_us(&p, first_capture_ts)
-                    .is_some_and(|offset| Instant::now() > first_playout + Duration::from_micros(offset));
-                arrivals.after_nominal_deadline += usize::from(after_nominal_deadline);
+                if let Some(offset) = packet_playout_offset_us(&p, first_capture_ts) {
+                    let elapsed = Instant::now().duration_since(start).as_micros() as i64;
+                    let phase = elapsed - offset as i64;
+                    arrival_phase_us.push(phase);
+                    arrivals.after_nominal_deadline += usize::from(phase > prefill_ms as i64 * 1_000);
+                }
                 arrivals.push(&mut jitter, p);
             }
             due = tick.tick() => {
@@ -229,6 +236,7 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    drop(timer_resolution);
     let jitter_remaining = jitter.queued();
     let rx_queue_remaining = rx.len();
     close.close(0u32.into(), b"QA complete");
@@ -246,11 +254,18 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         .copied()
         .unwrap_or_default();
     let max = pcm_ready_overdue_us.last().copied().unwrap_or_default();
+    arrival_phase_us.sort_unstable();
+    let arrival_p95 = arrival_phase_us
+        .get(arrival_phase_us.len() * 95 / 100)
+        .copied()
+        .unwrap_or_default();
+    let arrival_max = arrival_phase_us.last().copied().unwrap_or_default();
     let overdue_by_frame = pcm_ready_overdue_us.len()
         - pcm_ready_overdue_us.partition_point(|&us| us < u128::from(FRAME_US));
     println!(
         "MIC_QA_PLAYOUT rejected_late={} rejected_ahead={} rejected_duplicate={} rejected_other={} \
-         rx_after_nominal_deadline={} pcm_ready_p95_overdue_us={p95} pcm_ready_max_overdue_us={max} \
+         rx_after_nominal_deadline={} arrival_phase_p95_us={arrival_p95} arrival_phase_max_us={arrival_max} \
+         pcm_ready_p95_overdue_us={p95} pcm_ready_max_overdue_us={max} \
          pcm_ready_slots_overdue_by_frame={overdue_by_frame} fec_attempts={fec_attempts} plc_slots={plc_slots} \
          silence_slots={silence_slots} jitter_remaining={jitter_remaining} rx_queue_remaining={rx_queue_remaining}",
         arrivals.late,
@@ -263,6 +278,32 @@ async fn receive() -> Result<(), Box<dyn std::error::Error>> {
         return Err("no direct frames decoded".into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+struct TimerResolution;
+
+#[cfg(windows)]
+impl TimerResolution {
+    fn request() -> Option<Self> {
+        let acquired = unsafe { timeBeginPeriod(1) == 0 };
+        println!("MIC_QA high_resolution_timer_requested={acquired}");
+        acquired.then(|| Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        unsafe { timeEndPeriod(1) };
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(period_ms: u32) -> u32;
+    fn timeEndPeriod(period_ms: u32) -> u32;
 }
 
 #[cfg(windows)]
