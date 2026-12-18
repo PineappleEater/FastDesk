@@ -5,21 +5,23 @@
     <img src="assets/github/brand-lockup-light.svg" alt="FastDesk" width="230" />
   </picture>
   <p>
-    <strong>120Hz HEVC 10-bit 4:4:4 cross-platform remote desktop with zero-copy GPU rendering and encrypted P2P.</strong>
+    Open-source remote desktop for Windows, macOS, iOS, iPadOS and Android.<br />
+    120 Hz, 10-bit 4:4:4 color, direct end-to-end encrypted connections, no account.
   </p>
   <p>
-    <a href="https://github.com/PineappleEater/FastDesk/releases/latest"><img src="https://img.shields.io/github/v/release/PineappleEater/FastDesk?style=flat&labelColor=1f2328&color=0071e3&label=release" alt="Latest Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=1f2328" alt="License GPL-3.0" /></a>
-    <a href="https://github.com/PineappleEater/FastDesk/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/PineappleEater/FastDesk/release.yml?style=flat&labelColor=1f2328&label=build" alt="Build Status" /></a>
+    <a href="https://github.com/PineappleEater/FastDesk/releases/latest"><img src="https://img.shields.io/github/v/release/PineappleEater/FastDesk?style=flat&labelColor=1f2328&color=0071e3&label=release" alt="Latest release" /></a>
+    <a href="https://github.com/PineappleEater/FastDesk/releases"><img src="https://img.shields.io/github/downloads/PineappleEater/FastDesk/total?style=flat&labelColor=1f2328&color=57606a&label=downloads" alt="Downloads" /></a>
+    <a href="#download"><img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20iOS%20%C2%B7%20Android-57606a?style=flat&labelColor=1f2328" alt="Platforms: Windows, macOS, iOS, Android" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=1f2328" alt="License: GPL-3.0" /></a>
   </p>
   <p>
-    <a href="https://fastdesk.pages.dev">Interactive Demo</a>
+    <a href="https://fastdesk.pages.dev">Website and live demo</a>
     &nbsp;&middot;&nbsp;
-    <a href="#downloads">Downloads</a>
+    <a href="#download">Download</a>
     &nbsp;&middot;&nbsp;
-    <a href="#architecture">Architecture</a>
+    <a href="#quick-start">Quick start</a>
     &nbsp;&middot;&nbsp;
-    <a href="#hardware-benchmarks">Benchmarks</a>
+    <a href="#self-hosted-relay">Self-hosted relay</a>
     &nbsp;&middot;&nbsp;
     <a href="CHANGELOG.md">Changelog</a>
     &nbsp;&middot;&nbsp;
@@ -30,196 +32,199 @@
 <p align="center">
   <a href="https://fastdesk.pages.dev">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-dark.webp" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/github/hero-light.webp" />
-      <img src="assets/github/hero-light.webp" alt="FastDesk 120Hz 10-bit 4:4:4 Remote Desktop Stream and Control Center" width="100%" />
+      <source media="(prefers-color-scheme: dark)" srcset="assets/github/demo-dark.webp" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/github/demo-light.webp" />
+      <img src="assets/github/demo-light.webp" alt="Connecting to a Windows host, opening Control Center and switching from Super Screen to the physical display" width="100%" />
     </picture>
   </a>
 </p>
 <p align="center">
-  <sub>Native 120Hz GPU stream window with frosted Control Center, virtual display, and live HUD &middot; <a href="https://fastdesk.pages.dev">Try the interactive demo &rarr;</a></sub>
+  <sub>Recorded from the interactive demo on <a href="https://fastdesk.pages.dev">fastdesk.pages.dev</a>, which uses sample data.</sub>
 </p>
 
-## Why FastDesk
+## Features
 
-Commercial remote desktop apps throttle free sessions to 30–60 fps with blurry 4:2:0 video over cloud relays. Game-streaming tools like Moonlight and Sunshine deliver 120Hz hardware video, but lack multi-device discovery, clipboard/file sync, Cmd↔Ctrl remapping, and mobile productivity controls.
+- **Sharp text at 120 Hz.** The stream is HEVC 10-bit 4:4:4 at up to 120 fps, so code, small fonts and Chinese characters stay crisp. Devices that cannot decode 4:4:4 fall back to 4:2:0 or H.264 on their own.
+- **Direct and encrypted.** Devices find each other on the local network or connect peer-to-peer over QUIC. Traffic is end-to-end encrypted with keys created on your devices, and there is no account. A relay is used only when a direct path fails, and you can run your own.
+- **A display that fits the client.** On Windows hosts, Super Screen adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
+- **Several monitors.** Switch between remote monitors from the toolbar or with `Ctrl+Alt+1..9` (`⌃⌘1..9` on a Mac), or open two monitors in separate windows.
+- **Everyday tools.** Two-way clipboard for text and images, file transfer, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
+- **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with a row of PC keys (Esc, Tab, Ctrl, Alt, Win and arrows). They also work with hardware keyboards and mice and include a terminal for the host.
 
-FastDesk combines a **native single-QUIC 120Hz hardware media engine (`FastDesk Core`)** with a **local-first cross-platform desktop and mobile shell**:
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/github/mobile-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/github/mobile-light.webp" />
+    <img src="assets/github/mobile-light.webp" alt="FastDesk on iPad with a Magic Keyboard and on iPhone with the system keyboard and PC key row" width="100%" />
+  </picture>
+</p>
 
-- **FastDesk Core single-QUIC 120Hz engine (Default)** — Built-in native screen capture & hardware encoding on both **Windows** (`DXGI Desktop Duplication → NVENC / MediaFoundation`, with single-pass packed 24-bit RGB + 3-slot `STAGING` DMA for 110–120Hz hybrid-laptop physical streaming) and **macOS** (`ScreenCaptureKit → VideoToolbox`), with **zero-copy native GPU decoding** (`VideoToolbox → AVSampleBufferDisplayLayer` on macOS, `MediaFoundation D3D11VA Y410 → DXGI SwapChain` on Windows) over a single authenticated `iroh` QUIC connection with interleaved XOR-FEC and jitter-aware ABR. No external Sunshine or Apollo setup is required; Apollo/Moonlight remains built-in as an optional one-click fallback.
-- **Super Screen, Physical Privacy Shield & Per-Display Toggles (Windows host)** — Native `SudoVDA` integration defaults to a single 120Hz **Super Screen** (matches client resolution/120Hz and blanks physical monitors automatically) with `<3 s` live switching to **Physical** (paired with a `<5 ms` toggleable `WDA_EXCLUDEFROMCAPTURE` privacy blackout curtain via the topbar shield), collapsible **Virtual Extended** mode, and individual **per-display ON/OFF switches** in Control Center. Automatically restores physical monitors on disconnect.
-- **Multi-Monitor Topbar Tabs & Simultaneous Dual-Window Viewing** — Enumerates all active and connected-inactive physical/virtual monitors on Windows and macOS hosts. Switch monitors in `<10 ms` without disconnecting (`⌃⌘1..9` / `Ctrl+Alt+1..9` or Liquid Glass topbar tabs), or pop out **independent native windows** to view and control multiple remote monitors side-by-side simultaneously (auto-placed onto your secondary local display when connected).
-- **Cross-platform true 10-bit 4:4:4 Full-Range + Pro Encoding Rules** — Probes real client hardware decode capabilities at connect time: both **Apple Silicon** (`VideoToolbox` + Metal) and **Windows x64** (`D3D11VA` `DXGI_FORMAT_Y410` verified on NVIDIA RTX & Intel Core Ultra) decode `HEVC 10-bit 4:4:4` Full Range (`yuv444p10le`, Rec.709) for razor-sharp code and CJK text, while older GPUs/Intel Macs smoothly clamp to `4:2:0` or `H.264`. Optional collapsible **Pro Encoding Rules** (`HEVC / H.264 / AV1`, bit depth, chroma, color range, FEC, VFR) apply live with zero restart.
-- **Bundled background `Sidecar` (`:27995`) & `~0.7 s` Lock-Screen Unlock** — Includes bidirectional text/image clipboard sync, file transfer, live previews, remote DPI scaling, and optional locally encrypted Windows 11 passwordless lock-screen unlock (~0.7 s with remote input shielded during credential entry; keys never leave your device).
-- **Direct-first, end-to-end encrypted P2P** — FastDesk tries LAN `mDNS`, routed LAN and `iroh` QUIC connections concurrently, with physical-NIC VPN bypass. Local 125-bit keys (`PBKDF2-100k` + `BLAKE3` + `ChaCha20Poly1305`) and `Ed25519` allowlists require no central account. Desktop users can disable forwarding or [configure a private relay](#optional-self-hosted-blind-relay).
-- **Native iOS, iPadOS & Android clients** — Built on a shared Rust P2P core with SwiftUI + `AVSampleBufferDisplayLayer` on Apple devices and Jetpack Compose + `MediaCodec` on Android.
+## Download
 
-### How FastDesk Compares
+| Platform | Download | Notes |
+| --- | --- | --- |
+| macOS 13+ (Apple Silicon) | [FastDesk-macOS-arm64.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | The app is not notarized yet. On first launch, allow it in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
+| Windows 10/11 (x64) | [FastDesk-Setup-x64.exe](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) or [portable .zip](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer sets up the host service, the SudoVDA virtual display driver and firewall rules. The portable build works as a controller. To host from it, run the included `bootstrap_host.ps1`. |
+| iOS / iPadOS 16+ | [FastDesk-iOS.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | The `.ipa` is unsigned. Install it with AltStore, SideStore or Sideloadly and a free Apple ID, or build it with Xcode. |
+| Android 8.0+ | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Supports `arm64-v8a` and `x86_64`. If the signing certificate changes, follow [Android upgrades](apps/mobile/ANDROID_RELEASE.md) before reinstalling. |
+| Linux (relay only) | [fastdesk-server-linux-x64](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional relay and discovery server for your own VPS. There is no Linux desktop app yet. |
 
-| Capability | FastDesk | Moonlight + Apollo | RustDesk / Parsec |
+Every release is built by GitHub Actions and ships with `SHA256SUMS.txt`. The desktop app checks for updates and verifies them before installing.
+
+## Quick start
+
+1. Install FastDesk on the computer you want to reach (the host) and on the device you will use to control it.
+2. On the first device, open the Workspace panel with the shield icon at the top right. Scan its QR code on the second device, or copy the `fastdesk://join?data=...` link and open it there.
+3. The host shows up in the device list. Click it to open the remote window.
+
+## Questions
+
+**Is it free?** Yes. FastDesk is GPL-3.0 and has no paid tier.
+
+**Do I need an account?** No. Devices pair with a key that stays on them, shared by QR code or link.
+
+**Which relay does it use?** Direct connections come first. When none works, traffic goes through a public relay in Shenzhen that the project runs. The relay forwards encrypted packets and cannot read them. You can turn relaying off or [run your own](#self-hosted-relay).
+
+**macOS says the app cannot be opened.** It is not notarized yet. See the note under [Download](#download).
+
+**Does it run on Linux?** Only the relay server for now.
+
+## How it compares
+
+| | FastDesk | Moonlight + Apollo | RustDesk / Parsec |
 | --- | :---: | :---: | :---: |
-| 120Hz HEVC 10-bit 4:4:4 (no paywall) | Yes (macOS Apple Silicon + Windows `Y410`, auto-negotiates fallback) | Yes | Paid / 4:2:0 default |
-| Built-in single-QUIC native host (Win + Mac) | Yes (`FastDesk Core` + Apollo fallback) | External host required | Built-in |
-| Super Screen + Privacy Shield + Multi-Monitor Tabs & Dual Windows | Built-in (+ per-display ON/OFF toggles) | Host-only / single window | Partial / paid |
-| Local-key P2P + self-hosted blind relay | Built-in | Manual VPN / port forward | Cloud relay / self-host |
-| Clipboard, files, DPI & Cmd↔Ctrl | Built-in (`Sidecar`) | Host-only / manual | Partial |
+| 120 Hz HEVC 10-bit 4:4:4 without a paid plan | Yes, with automatic fallback | Yes | Paid, or 4:2:0 by default |
+| Host software for Windows and macOS included | Yes | Separate host install | Yes |
+| Virtual display, privacy curtain, monitor tabs and second window | Built in | Host side only, single window | Partial or paid |
+| Pairing without an account, self-hosted relay | Built in | Manual VPN or port forwarding | Cloud relay or self-hosted |
+| Clipboard, file transfer and Cmd↔Ctrl | Built in | Host side or manual | Partial |
 
-## 10-bit 4:4:4 vs. Standard 4:2:0
+## 10-bit 4:4:4 vs. 4:2:0
 
-Standard remote desktop codecs subsample chroma (`4:2:0`), halving horizontal and vertical color resolution while keeping luma (`Y`) sharp. On dark IDEs, saturated crimson, royal blue, cyan, and thin CJK strokes visibly bleed and soften. The comparison below is produced from a real `libx265` HEVC bitstream round-trip (`yuv444p10le` Full Range vs. `yuv420p` Limited Range) with identical 4× nearest-neighbor crops.
+Most remote desktop tools send 4:2:0 video, which keeps brightness at full resolution but halves color resolution in both directions. Colored code on a dark background and thin Chinese strokes turn soft. The crops below come from a real `libx265` encode of the same frame, enlarged 4×.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/github/chroma-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/github/chroma-light.webp" />
-    <img src="assets/github/chroma-light.webp" alt="Real libx265 HEVC 10-bit 4:4:4 vs 8-bit 4:2:0 subpixel text and CJK comparison" width="100%" />
+    <img src="assets/github/chroma-light.webp" alt="HEVC 10-bit 4:4:4 and 8-bit 4:2:0 compared on colored code and Chinese text" width="100%" />
   </picture>
 </p>
 
-## Hardware Benchmarks
+## How it works
 
-Encode and decode microbenchmarks on Apple Silicon (macOS, `ScreenCaptureKit` `32BGRA` IOSurface input, zero CPU colorspace conversion), with cross-platform bitstream hardware decode verified (`RC=0`, 0 warnings) via FFmpeg `D3D11VA` / `NVDEC` on a Windows 11 NVIDIA RTX workstation. Full probe code and `ffprobe` logs are in [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md).
-
-| Profile | Verified Bitstream (`ffprobe`) | Encode | CPU | Decode (VT)\*\* |
-| --- | --- | ---: | ---: | --- |
-| `Main44410 · 2560×1600 (LL)` | `yuv444p10le · Full · bt709` | **11.01 ms** (110.4 fps) | **3.4%** | **6.98 ms** · D3D11VA&nbsp;✓ |
-| `Main44410 · 2560×1600 (Std)` | `yuv444p10le · tv` | **157.5 fps** | **5.5%** | **4.50 ms** · D3D11VA&nbsp;✓ |
-| `Main44410 · 3024×1964 (LL)` | `yuv444p10le · Full · bt709` | **15.25 ms** (76.9 fps) | — | **10.8 ms** |
-| `Main444 8-bit · 2560×1600 (LL)` | Downgrades to `4:2:0 tv` on Apple Silicon\* | 12.24 ms (83.5 fps) | 2.7% | — |
-
-<sub>\* VideoToolbox silently falls back to `Main 4:2:0 Limited Range` when Low-Latency Rate Control `(LL)` is combined with 8-bit 4:4:4 or 10-bit 4:2:2. The Apple Silicon encoder probe locks `HEVC_Main44410_AutoLevel` to guarantee true 4:4:4 Full-Range output.<br />\*\* Decode latency measured locally on macOS VideoToolbox; `D3D11VA ✓` denotes verified zero-warning FFmpeg hardware decode on Windows 11 NVIDIA RTX.</sub>
-
-## Architecture
-
-FastDesk separates the **real-time GPU media plane** from the **control and workspace UI plane**. On desktop, the video stream renders inside a dedicated native `NSWindow` (macOS) or `Win32` window (Windows), while Tauri v2 provides the device console and a transparent child overlay bar that tracks window movement without disturbing GPU frame pacing.
+FastDesk keeps video and interface apart. On the desktop, the stream is drawn in a native window (`NSWindow` on macOS, `Win32` on Windows) straight from the hardware decoder, and Tauri provides only the device console and the toolbar. Video, audio, input and control share one authenticated QUIC connection with forward error correction and adaptive bitrate.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/github/architecture-light.svg" />
-    <img src="assets/github/architecture-light.svg" alt="FastDesk Dual-Plane Zero-Copy Architecture" width="100%" />
+    <img src="assets/github/architecture-light.svg" alt="FastDesk architecture: host capture and encode, connection paths, end-to-end encryption, and client decode and display" width="100%" />
   </picture>
 </p>
+
+The wire protocol, Sidecar API and key handling are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [apps/mobile/README.md](apps/mobile/README.md).
 
 <details>
-<summary><strong>Preview: Desktop Console &amp; iPadOS / iPhone Native Clients</strong></summary>
-<br />
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/console-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/console-light.webp" />
-    <img src="assets/github/console-light.webp" alt="FastDesk Desktop Console" width="100%" />
-  </picture>
-</p>
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/mobile-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/mobile-light.webp" />
-    <img src="assets/github/mobile-light.webp" alt="FastDesk iPadOS and iPhone Native Clients" width="92%" />
-  </picture>
-</p>
+<summary><strong>Hardware support</strong></summary>
+
+FastDesk checks the encoders and decoders of both devices when a session starts. "Verified" means tested on real hardware.
+
+| Role / platform | Status | Details |
+| --- | :---: | --- |
+| Windows 11 host, NVIDIA RTX (NVENC) | Verified | `DXGI → NVENC` zero-copy on the same GPU, and packed RGB transfer for hybrid-graphics laptops (111+ fps). Up to `2560×1600 @ 120 Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264. Super Screen, privacy curtain (`WDA_EXCLUDEFROMCAPTURE`), per-display switches, monitor tabs, second window, Session 0 service and lock-screen unlock. |
+| Windows 10/11 host, Intel or AMD GPU | Intel verified, AMD not yet tested | Media Foundation hardware HEVC/H.264 with live bitrate control, verified on an Intel Core Ultra iGPU. AMD reports are welcome. |
+| macOS 13+ host, Apple Silicon | Verified | In-process `ScreenCaptureKit → VideoToolbox`, full-range BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264 and multi-monitor capture. Needs Screen Recording and Accessibility permissions. |
+| macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |
+| macOS client, Intel | Automatic fallback | Drops to HEVC 4:2:0 or H.264 based on `VTIsHardwareDecodeSupported`. |
+| Windows client, x64 | Verified on NVIDIA and Intel | `D3D11VA → DXGI SwapChain` zero-copy. 10-bit 4:4:4 (`DXGI_FORMAT_Y410`) where the GPU supports it: 1.0 ms per frame on an RTX 5090, 4.7 ms on an Intel Core Ultra iGPU. Falls back to `P010` 4:2:0 or H.264. |
+| iOS, iPadOS and Android clients | Build and core verified | Shared Rust core. `AVSampleBufferDisplayLayer` on iOS, `MediaCodec` on Android. Apollo/Moonlight hosts are supported as a fallback. |
+| Linux | Relay only | `fastdesk-server` relay and discovery binary for `x86_64`. |
+
 </details>
 
-For wire protocol details, Sidecar HTTP REST endpoints, and cryptographic domain separation, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [apps/mobile/README.md](apps/mobile/README.md).
-
-## Downloads
-
-Pre-built binaries are published automatically via GitHub Actions with `SHA256SUMS.txt` and in-app self-update verification.
-
-| Platform | Artifact | Requirements & Notes |
-| --- | --- | --- |
-| **macOS** (Apple Silicon) | [FastDesk-macOS-arm64.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | macOS 13+. Static OpenSSL/Opus (no Homebrew deps). Not yet Apple-notarized — allow once in *System Settings → Privacy & Security* (or `xattr -cr /Applications/FastDesk.app`). |
-| **Windows** (x64) | [FastDesk-Setup-x64.exe](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) / [Portable .zip](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | Windows 10/11. `Setup.exe` auto-bootstraps Apollo, SudoVDA virtual display, and the windowless `Sidecar` service; Portable `.zip` requires manual `bootstrap_host.ps1` or existing Apollo/Sunshine to host. |
-| **iOS / iPadOS** | [FastDesk-iOS.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | iOS 16+. Unsigned `.ipa` — sideload with a free Apple ID via Sideloadly / AltStore / SideStore, or build via Xcode. |
-| **Android** | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Android 8.0+ (`minSdk 26`, `arm64-v8a` & `x86_64`). Built-in Rust P2P core & `MediaCodec`. When the signing certificate changes, save your workspace details before uninstalling and pairing again. See [Android upgrades](apps/mobile/ANDROID_RELEASE.md). |
-| **Linux Relay** (Optional) | [fastdesk-server-linux-x64](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional self-hosted blinded rendezvous (`:3341`) + `iroh` relay (`:3340`) for strict symmetric NAT networks. Linux desktop client/host is not yet supported. |
-
-### Quick Start
-
-1. **Install** FastDesk on your controller and host devices (see Host Support below).
-2. **Pair privately** — Open the Workspace panel (top-right shield icon), keep or regenerate the local 125-bit key, and scan the QR code or paste the `fastdesk://join?data=...` link on your second device.
-3. **Connect** — Your peer appears automatically over LAN `mDNS` or P2P. Click a host card to open a 120Hz native streaming window.
-
-### Hardware & Host Compatibility Matrix
-
-FastDesk Core automatically probes local GPU encode/decode capabilities at startup and session negotiation. Hardware configurations below distinguish **verified in real-hardware CI/lab tests** from **supported via standard APIs (community-tested)**.
-
-| Role / Platform | Status | Codec & Display Details |
-| --- | :---: | --- |
-| **Windows 11 Host (NVIDIA RTX, NVENC)** | **Verified** | Native `DXGI → NVENC` zero-copy (`same_gpu` 120Hz) & single-pass packed 24-bit RGB + 3-slot `STAGING` DMA (`111+ fps` on Optimus hybrid laptops) up to `2560×1600 @ 120Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264; single-path `SudoVDA` Super Screen, `<5 ms` Physical Privacy curtain (`WDA_EXCLUDEFROMCAPTURE`), per-display ON/OFF toggles, multi-monitor Tabs & dual-window capture; Session 0 service + `~0.7 s` lock-screen unlock. |
-| **Windows 10/11 Host (Intel iGPU / AMD)** | **Intel Verified / AMD Fallback** | Automatic MediaFoundation hardware HEVC/H.264 encoder with live `ICodecAPI` bitrate control (verified on Intel Core Ultra Xe-LPG iGPU `VEN_8086`). AMD community feedback welcome. |
-| **macOS Host (Apple Silicon, macOS 13+)** | **Verified** | Built-in in-process `ScreenCaptureKit → VideoToolbox` (`FastDesk Core`) with Full-Range BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264 & multi-monitor capture. Requires Screen Recording & Accessibility permissions; no external Sunshine install required. |
-| **macOS Client (Apple Silicon)** | **Verified** | `VideoToolbox → AVSampleBufferDisplayLayer` zero-copy 120Hz HEVC 10-bit 4:4:4 + native independent auxiliary windows (`MacAuxStreamHandle`). |
-| **macOS Client (Intel)** | **Auto-Negotiated** | Automatically clamps to `HEVC 10-bit/8-bit 4:2:0` or `H.264` based on `VTIsHardwareDecodeSupported`. |
-| **Windows Client (x64)** | **Verified (NVIDIA + Intel)** | Zero-copy `MediaFoundation D3D11VA → DXGI SwapChain` (`WinStreamHandle` + `WinAuxStreamHandle`). Auto-negotiates **true 10-bit 4:4:4 Full-Range (`DXGI_FORMAT_Y410`)** on capable GPUs (verified `1.0 ms/f` on RTX 5090 & `4.7 ms/f` on Intel Core Ultra iGPU), gracefully clamping to `P010` 4:2:0 or `H.264` on older hardware. |
-| **iOS / iPadOS / Android Clients** | **Verified (Build + Mobile Core)** | The shared Rust client tries FastDesk Core first and supports Apollo/Moonlight fallback. Video uses `AVSampleBufferDisplayLayer` on iOS and `MediaCodec` on Android. |
-| **Linux** | **Relay Only** | Standalone `fastdesk-server` blind relay & rendezvous binary (`x86_64`). Linux desktop client/host is not yet implemented. |
-
-## Cross-OS Input Matrix
+<details>
+<summary><strong>Keyboard mapping between macOS and Windows</strong></summary>
 
 | Direction | Behavior |
 | --- | --- |
-| **macOS → Windows** | `Cmd` maps to `Ctrl` across 18 common shortcuts (`A B C F I K L N O P R S T V W X Y Z`); physical `Ctrl + C / D / Z` passes straight through to remote terminals; `Cmd + Q / H / Tab` stays local by default. |
-| **Windows → macOS** | `Ctrl` maps to `Cmd` across the same 18 shortcuts; physical `Alt` maps to `Option`; `Alt + Tab` stays local by default. |
-| **Same OS** (`macOS ↔ macOS`, `Win ↔ Win`) | Native key passthrough. Toggle raw physical passthrough or app-switcher forwarding anytime from the Control Center. |
+| macOS → Windows | `Cmd` maps to `Ctrl` for 18 common shortcuts (`A B C F I K L N O P R S T V W X Y Z`). Physical `Ctrl + C / D / Z` reaches remote terminals unchanged. `Cmd + Q / H / Tab` stays local by default. |
+| Windows → macOS | `Ctrl` maps to `Cmd` for the same 18 shortcuts, and `Alt` maps to `Option`. `Alt + Tab` stays local by default. |
+| Same OS | Keys pass through as they are. Raw passthrough and app-switcher forwarding can be turned on in Control Center. |
 
-## Optional Self-Hosted Blind Relay
+</details>
 
-FastDesk prefers direct connections. The default workspace uses `http://39.108.69.118:3341` for blinded device discovery and enables the public Shenzhen (Mainland China) relay `http://39.108.69.118:3340` for end-to-end encrypted QUIC traffic.
+<details>
+<summary><strong>Encoder and decoder measurements</strong></summary>
 
-On desktop, **Direct P2P Only** disables relay forwarding. Discovery and STUN probes can still contact public servers. Disabling only the built-in public relay leaves `iroh`’s default relays available when there are no candidates or all automatic probes fail.
+Measured on Apple Silicon with `ScreenCaptureKit` `32BGRA` IOSurface input and no CPU color conversion. The same bitstreams were decoded without warnings by FFmpeg `D3D11VA` / `NVDEC` on a Windows 11 NVIDIA RTX machine. Probe code and `ffprobe` logs are in [docs/PROBE_RESULTS.md](docs/PROBE_RESULTS.md).
 
-To run a private relay and discovery service on a Linux VPS, use the setup script below.
+| Profile | Bitstream (`ffprobe`) | Encode | CPU | Decode (VideoToolbox)\*\* |
+| --- | --- | ---: | ---: | --- |
+| `Main44410 · 2560×1600 (LL)` | `yuv444p10le · Full · bt709` | 11.01 ms (110.4 fps) | 3.4% | 6.98 ms · D3D11VA&nbsp;✓ |
+| `Main44410 · 2560×1600 (Std)` | `yuv444p10le · tv` | 157.5 fps | 5.5% | 4.50 ms · D3D11VA&nbsp;✓ |
+| `Main44410 · 3024×1964 (LL)` | `yuv444p10le · Full · bt709` | 15.25 ms (76.9 fps) | — | 10.8 ms |
+| `Main444 8-bit · 2560×1600 (LL)` | Drops to `4:2:0 tv` on Apple Silicon\* | 12.24 ms (83.5 fps) | 2.7% | — |
+
+<sub>\* With low-latency rate control `(LL)`, VideoToolbox quietly switches 8-bit 4:4:4 and 10-bit 4:2:2 to `Main 4:2:0 Limited Range`. FastDesk requests `HEVC_Main44410_AutoLevel` to keep true 4:4:4 full-range output.<br />\*\* Decode times are from VideoToolbox on macOS. `D3D11VA ✓` means FFmpeg decoded the stream on Windows 11 with an NVIDIA RTX GPU and no warnings.</sub>
+
+</details>
+
+## Self-hosted relay
+
+FastDesk tries direct connections first. By default, it finds your devices through `http://39.108.69.118:3341` and relays encrypted QUIC traffic through `http://39.108.69.118:3340`, both in Shenzhen.
+
+On the desktop, **Direct P2P Only** turns relaying off. Discovery and STUN requests may still reach public servers. If you disable only the built-in public relay, `iroh`'s default relays are still used when no other relay is available or every automatic probe fails.
+
+To run your own relay and discovery service on a Linux VPS, run this from your computer. It deploys over SSH and sets up systemd. Open TCP `3340` (relay) and `3341` (discovery) in the VPS firewall first.
 
 ```bash
-# Run from your local machine (deploys via SSH and configures systemd on your Linux VPS;
-# ensure TCP :3340 Relay & :3341 Rendezvous are open in your VPS firewall)
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10
 ```
 
-Or run the standalone release binary directly on your VPS (runtime uses ~15–30 MB RAM) without cloning the repository:
+Or run the release binary on the VPS without cloning the repository. It uses about 15–30 MB of memory.
 
 ```bash
 chmod +x fastdesk-server-linux-x64
 ./fastdesk-server-linux-x64 --print-example-config > /etc/fastdesk/server.toml
-# Edit public_relay_url and invite_codes in /etc/fastdesk/server.toml, then start:
+# Set public_relay_url and invite_codes in /etc/fastdesk/server.toml, then start it:
 ./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
 ```
 
-On startup (or anytime via `./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml --print-uri`), the server prints a `fastdesk://relay?data=...` import URI. Import it under **Workspace → Self-Hosted Relay**. Importing enables relaying and keeps existing nodes. To use your own infrastructure, select your private node in manual mode, disable public nodes and check the **Rendezvous Discovery URL** on each desktop. A blank URL uses the public discovery service.
+At startup, or with `--print-uri`, the server prints a `fastdesk://relay?data=...` link. Import it under **Workspace → Self-Hosted Relay**. Importing turns relaying on and keeps your existing nodes. To use only your own server, select it in manual mode on each desktop, disable the public nodes and check the **Rendezvous Discovery URL**. A blank URL uses the public discovery service.
 
-## Build from Source
+## Build from source
 
 <details>
-<summary><strong>macOS, Windows, iOS, and Android build instructions</strong></summary>
+<summary><strong>macOS, Windows, iOS and Android</strong></summary>
 
 ### Prerequisites
 
 - Rust `1.91+` (`rustup`), Node.js `20+`, CMake `3.20+`, Git
-- On **macOS**, run `brew install openssl@3 opus` for the desktop build.
-- On **Windows**, install Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`) and Opus via `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`) for the desktop build.
+- **macOS:** `brew install openssl@3 opus`
+- **Windows:** Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`) and Opus from `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`)
 
-### Clone & Build Desktop
+### Desktop
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # fetches the pinned third_party/moonlight-common-c revision recursively
+bash scripts/setup-deps.sh   # fetches the pinned third_party/moonlight-common-c revision
 
 # Frontend
 cd apps/desktop && npm ci && npm run build && cd ../..
 
-# Rust desktop app + background sidecar
+# Desktop app and background Sidecar
 cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
 ```
 
-On macOS, build a self-contained `.app` and `.dmg` (verified zero Homebrew dylibs via `otool -L`):
+On macOS, build a self-contained `.app` and `.dmg`:
 
 ```bash
 bash installers/macos/build_dmg.sh
 ```
 
-### Run Tests
+### Tests
 
 ```bash
 # macOS
@@ -228,23 +233,25 @@ cargo test --workspace --exclude fastdesk-render-win
 # Windows
 cargo test --workspace --exclude fastdesk-render-mac
 
-# Mobile Rust core (crypto, blinded rendezvous, iroh loopback tunnel, C ABI)
+# Mobile Rust core (crypto, discovery, iroh loopback tunnel, C ABI)
 (cd apps/mobile/rust-core && cargo test --all-targets)
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [apps/mobile/README.md](apps/mobile/README.md) for iOS (`xcodegen`) and Android (`cargo-ndk`) build steps.
+For iOS (`xcodegen`) and Android (`cargo-ndk`), see [CONTRIBUTING.md](CONTRIBUTING.md) and [apps/mobile/README.md](apps/mobile/README.md).
 
 </details>
 
+## Contributing
+
+Bug reports, hardware test results and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report security issues as described in [SECURITY.md](SECURITY.md).
+
 ## Acknowledgements
 
-FastDesk builds on open-source work from the streaming and networking communities:
-
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — Low-latency RTP/ENet/FEC streaming stack for Apollo/Moonlight fallback on desktop and mobile
-- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver protocol) & [Sunshine](https://github.com/LizardByte/Sunshine) — High-refresh virtual display driver and compatibility host ecosystem (GPL-3.0)
-- [iroh](https://github.com/n0-computer/iroh) — Direct-first QUIC peer-to-peer networking and NAT traversal
-- [Tauri](https://tauri.app) — Lightweight cross-platform shell for the console and overlay UI
+- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c): low-latency streaming stack used for the Apollo/Moonlight fallback
+- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver) and [Sunshine](https://github.com/LizardByte/Sunshine): virtual display driver and compatible hosts (GPL-3.0)
+- [iroh](https://github.com/n0-computer/iroh): direct-first QUIC networking and NAT traversal
+- [Tauri](https://tauri.app): cross-platform shell for the console and toolbar
 
 ## License
 
-FastDesk is free and open-source software licensed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE) for the full verbatim license text and [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md) for the App Store distribution exception covering iOS/iPadOS builds.
+FastDesk is free software under the [GNU General Public License v3.0](LICENSE). [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md) covers the App Store distribution exception for iOS and iPadOS builds.
