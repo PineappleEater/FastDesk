@@ -1,6 +1,12 @@
+#[cfg(windows)]
+pub mod gamepad;
+
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
+#[cfg(target_os = "windows")]
+use fastdesk_core_proto::cursor::CursorBitmap;
+use fastdesk_core_proto::cursor::CursorShape;
 use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
 use fastdesk_core_proto::wire::VideoCodec;
 #[cfg(target_os = "windows")]
@@ -26,6 +32,52 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 pub const DEFAULT_WIN_HOST_PORT: u16 = fastdesk_host_proto::DEFAULT_NATIVE_HOST_PORT;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct FdWinCursorShape {
+    rgba: *const u8,
+    rgba_len: usize,
+    width: u16,
+    height: u16,
+    hot_x: u16,
+    hot_y: u16,
+    dpi: u16,
+    id: u8,
+}
+
+#[cfg(target_os = "windows")]
+type FdWinCursorCallback = extern "C" fn(*mut c_void, *const FdWinCursorShape) -> bool;
+
+#[cfg(target_os = "windows")]
+impl FdWinCursorShape {
+    // C++ owns the pixel memory for the duration of the native cursor callback.
+    unsafe fn to_owned_shape(&self) -> Option<CursorShape> {
+        match self.id {
+            0 => Some(CursorShape::Hidden),
+            id @ 1..=14 => Some(CursorShape::Standard(id)),
+            255 if (1..=256).contains(&self.width)
+                && (1..=256).contains(&self.height)
+                && self.hot_x < self.width
+                && self.hot_y < self.height
+                && (48..=960).contains(&self.dpi)
+                && self.rgba_len == usize::from(self.width) * usize::from(self.height) * 4
+                && !self.rgba.is_null() =>
+            {
+                let rgba = unsafe { std::slice::from_raw_parts(self.rgba, self.rgba_len) }.to_vec();
+                Some(CursorShape::Custom(Arc::new(CursorBitmap {
+                    width: self.width,
+                    height: self.height,
+                    hot_x: self.hot_x,
+                    hot_y: self.hot_y,
+                    dpi: self.dpi,
+                    rgba,
+                })))
+            }
+            _ => None,
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -82,8 +134,17 @@ extern "C" {
         target_device_utf8: *const c_char,
         video_cb: extern "C" fn(*mut c_void, *const u8, usize, bool, u32, u16),
         audio_cb: Option<extern "C" fn(*mut c_void, *const u8, usize)>,
+        cursor_cb: Option<FdWinCursorCallback>,
+        cursor_epoch_cb: Option<extern "C" fn(*mut c_void, *mut bool) -> u64>,
         ctx: *mut c_void,
     ) -> *mut c_void;
+    fn fd_host_win_probe_cursor(
+        standard_id: u8,
+        callback: FdWinCursorCallback,
+        ctx: *mut c_void,
+    ) -> bool;
+    #[cfg(test)]
+    fn fd_host_win_check_cursor_logic() -> *const c_char;
     fn fd_host_win_capture_reconfigure_display(
         handle: *mut c_void,
         width: i32,
@@ -94,9 +155,14 @@ extern "C" {
     fn fd_host_win_capture_force_idr(handle: *mut c_void);
     fn fd_host_win_capture_set_bitrate(handle: *mut c_void, bitrate_kbps: i32);
     fn fd_host_win_capture_desktop_state(handle: *mut c_void) -> i32;
+    fn fd_host_win_capture_encoder_paths(handle: *mut c_void) -> u32;
     fn fd_host_win_primary_display_size(out_w: *mut i32, out_h: *mut i32);
     fn fd_host_win_capture_stop(handle: *mut c_void);
     fn fd_host_win_probe_codecs() -> u32;
+    fn fd_host_win_test_nvenc_same_gpu_pattern(
+        callback: extern "C" fn(*mut c_void, *const u8, usize, bool),
+        ctx: *mut c_void,
+    ) -> *const c_char;
 
     fn fd_host_win_vdd_is_available() -> i32;
     fn fd_host_win_vdd_recover_if_needed();
@@ -562,6 +628,58 @@ struct CoreWinCallbackCtx {
     sink: CoreFrameSink,
     codec: VideoCodec,
     base_flags: u8,
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_cursor_epoch(ctx: *mut c_void, client_ready: *mut bool) -> u64 {
+    let cb = unsafe { (ctx as *const CoreWinCallbackCtx).as_ref() };
+    cb.map_or(0, |cb| {
+        let epoch = cb.sink.cursor_sync_epoch();
+        if let Some(client_ready) = unsafe { client_ready.as_mut() } {
+            *client_ready = epoch != 0 && cb.sink.cursor_client_ready();
+        }
+        epoch
+    })
+}
+
+#[cfg(target_os = "windows")]
+extern "C" fn on_core_cursor_shape(ctx: *mut c_void, shape: *const FdWinCursorShape) -> bool {
+    let cb = unsafe { (ctx as *const CoreWinCallbackCtx).as_ref() };
+    let shape = unsafe { shape.as_ref().and_then(|shape| shape.to_owned_shape()) };
+    match (cb, shape) {
+        (Some(cb), Some(shape)) => cb.sink.submit_cursor(shape),
+        _ => false,
+    }
+}
+
+/// Read the current Windows cursor, or classify an explicitly selected stock system cursor.
+pub fn probe_cursor(standard_id: Option<u8>) -> Result<CursorShape, String> {
+    #[cfg(target_os = "windows")]
+    {
+        extern "C" fn collect(ctx: *mut c_void, shape: *const FdWinCursorShape) -> bool {
+            let result = unsafe { &mut *(ctx as *mut Option<CursorShape>) };
+            *result = unsafe { shape.as_ref().and_then(|shape| shape.to_owned_shape()) };
+            result.is_some()
+        }
+
+        if standard_id.is_some_and(|id| !(1..=14).contains(&id)) {
+            return Err("Windows standard cursor ID must be 1 through 14".into());
+        }
+        let mut result: Option<CursorShape> = None;
+        unsafe {
+            fd_host_win_probe_cursor(
+                standard_id.unwrap_or(0),
+                collect,
+                std::ptr::from_mut(&mut result).cast(),
+            );
+        }
+        result.ok_or_else(|| "Could not read a supported Windows cursor shape".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = standard_id;
+        Err("Windows cursor capture is only available on Windows".into())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1468,6 +1586,10 @@ impl CoreMediaBackend for WinCoreBackend {
         }
         codecs.push(VideoCodec::H264);
         HostCapabilities {
+            extensions: fastdesk_core_proto::control::ExtensionCapabilities {
+                supports_cursor_sync: cfg!(target_os = "windows"),
+                ..Default::default()
+            },
             codecs,
             supports_444: (self.codec_mask & (SCM_HEVC_REXT10_444 | SCM_HEVC_REXT8_444)) != 0,
             supports_10bit: (self.codec_mask & (SCM_HEVC_MAIN10 | SCM_HEVC_REXT10_444)) != 0,
@@ -1605,6 +1727,8 @@ impl CoreMediaBackend for WinCoreBackend {
                         dev_ptr,
                         on_core_video_frame,
                         None, // No duplicate audio on secondary monitor window!
+                        Some(on_core_cursor_shape),
+                        Some(on_core_cursor_epoch),
                         Arc::as_ptr(&ctx) as *mut c_void,
                     )
                 };
@@ -1733,6 +1857,8 @@ impl CoreMediaBackend for WinCoreBackend {
                     dev_ptr,
                     on_core_video_frame,
                     Some(on_core_audio_frame),
+                    Some(on_core_cursor_shape),
+                    Some(on_core_cursor_epoch),
                     Arc::as_ptr(&ctx) as *mut c_void,
                 )
             };
@@ -1838,6 +1964,83 @@ pub fn set_win_privacy_curtain(enabled: bool) {
     }
 }
 
+// These bits are set by WinCaptureSession at frame delivery, not by codec probing.
+#[cfg(target_os = "windows")]
+fn capture_backend(paths: u32) -> &'static str {
+    match paths {
+        0 => "none",
+        1 => "mf",
+        2 => "nvenc_same_gpu",
+        4 => "nvenc_cross_gpu",
+        6 => "nvenc_both",
+        _ => "mixed_or_unknown",
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn check_capture_backend(codec_mode: i32, paths: u32) -> Result<(), String> {
+    println!(
+        "[WIN_CAPTURE] backend={} paths={paths} mode={codec_mode}",
+        capture_backend(paths)
+    );
+    // The MF fallback uses NV12 input even if a 4:4:4 session was requested.
+    if matches!(codec_mode, 3 | 4) && !matches!(paths, 2 | 4 | 6) {
+        return Err(format!(
+            "4:4:4 requires actual NVENC output, got {}",
+            capture_backend(paths)
+        ));
+    }
+    Ok(())
+}
+
+/// Encode eight synthetic 1280×720 BGRA frames on one hardware NVIDIA device in
+/// NVENC HEVC mode 3 (10-bit 4:4:4). The first frame has red, green, blue, and
+/// yellow quadrants in raster order, which rotate each frame. Returns Annex B
+/// access units and their keyframe flags for hardware decoder verification.
+#[cfg(target_os = "windows")]
+pub fn test_nvenc_same_gpu_pattern() -> Result<Vec<(Vec<u8>, bool)>, String> {
+    extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, idr: bool) {
+        // The native probe calls back synchronously while both buffers are live.
+        let frames = unsafe { &mut *ctx.cast::<Vec<(Vec<u8>, bool)>>() };
+        let data = unsafe { std::slice::from_raw_parts(data, len) };
+        frames.push((data.to_vec(), idr));
+    }
+
+    let mut frames: Vec<(Vec<u8>, bool)> = Vec::with_capacity(8);
+    let error = unsafe {
+        fd_host_win_test_nvenc_same_gpu_pattern(on_frame, (&mut frames as *mut Vec<_>).cast())
+    };
+    if !error.is_null() {
+        return Err(unsafe { std::ffi::CStr::from_ptr(error) }
+            .to_string_lossy()
+            .into_owned());
+    }
+    if frames.len() != 8 {
+        return Err(format!(
+            "expected 8 synthetic NVENC frames, got {}",
+            frames.len()
+        ));
+    }
+    let (first, is_idr) = &frames[0];
+    // Unlike the normal transport keyframe flag, accept only literal HEVC IDR
+    // NAL types here, not other intra random-access frame types.
+    let has_idr = first
+        .windows(5)
+        .any(|bytes| bytes[..3] == [0, 0, 1] && matches!((bytes[3] >> 1) & 0x3f, 19 | 20));
+    if !*is_idr || !has_idr {
+        return Err("first synthetic NVENC frame has no HEVC IDR NAL unit".into());
+    }
+    if frames[1..].iter().all(|(_, idr)| *idr) {
+        return Err("expected a non-keyframe after the synthetic NVENC IDR".into());
+    }
+    let keyframes = frames.iter().filter(|(_, idr)| *idr).count();
+    println!(
+        "[WIN_NVENC_PATTERN] source=synthetic_nvidia_d3d11 backend=nvenc_same_gpu mode=3 size=1280x720 frames={} keyframes={keyframes}",
+        frames.len()
+    );
+    Ok(frames)
+}
+
 /// Capture live desktop frames through the native Windows DXGI + NVENC/MF encoder pipeline and
 /// return `(annexb_bytes, is_idr)` frames for cross-crate hardware encoder/decoder verification.
 #[cfg(target_os = "windows")]
@@ -1899,7 +2102,9 @@ pub fn test_capture_encoded_frames(
         unsafe { fd_host_win_capture_set_bitrate(h, new_br as i32) };
     }
     std::thread::sleep(std::time::Duration::from_millis(half));
+    let paths = unsafe { fd_host_win_capture_encoder_paths(h) };
     unsafe { fd_host_win_capture_stop(h) };
+    check_capture_backend(codec_mode, paths)?;
 
     let frames = col
         .frames
@@ -1946,6 +2151,27 @@ mod tests {
     static FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
     static IDR_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+    #[test]
+    #[ignore = "requires a hardware NVIDIA device capable of HEVC 10-bit 4:4:4 encoding"]
+    fn synthetic_nvenc_same_gpu_mode3_produces_idr_and_following_frames() {
+        let frames =
+            test_nvenc_same_gpu_pattern().expect("synthetic NVIDIA same-device encoding failed");
+        assert_eq!(frames.len(), 8);
+        assert!(frames[0].1);
+        assert!(frames[1..].iter().any(|(_, idr)| !idr));
+    }
+
+    #[test]
+    fn windows_cursor_conversion_and_delivery() {
+        let error = unsafe { fd_host_win_check_cursor_logic() };
+        if !error.is_null() {
+            panic!(
+                "{}",
+                unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy()
+            );
+        }
+    }
+
     extern "C" fn test_video_cb(
         _ctx: *mut c_void,
         data: *const u8,
@@ -1963,6 +2189,21 @@ mod tests {
     }
 
     extern "C" fn test_audio_cb(_ctx: *mut c_void, _data: *const u8, _len: usize) {}
+
+    #[test]
+    fn capture_evidence_distinguishes_fallback_from_nvenc() {
+        for paths in [0, 1, 3, 5, 7, 8] {
+            assert!(check_capture_backend(3, paths).is_err());
+            assert!(check_capture_backend(4, paths).is_err());
+        }
+        for paths in [2, 4, 6] {
+            assert!(check_capture_backend(3, paths).is_ok());
+        }
+        assert_eq!(capture_backend(1), "mf");
+        assert!(check_capture_backend(1, 1).is_ok());
+        assert_eq!(capture_backend(2), "nvenc_same_gpu");
+        assert_eq!(capture_backend(4), "nvenc_cross_gpu");
+    }
 
     #[test]
     fn windows_native_capture_and_hw_encode_produces_real_idr_frames() {
@@ -1999,11 +2240,20 @@ mod tests {
         let ds = unsafe { fd_host_win_capture_desktop_state(h) };
         println!("live desktop_state={ds}");
         std::thread::sleep(std::time::Duration::from_millis(600));
+        // Driver initialization can exceed 1.2 s on a cold start. Bound the
+        // extra wait and sample the live handle before stop destroys it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while IDR_COUNT.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let paths = unsafe { fd_host_win_capture_encoder_paths(h) };
         unsafe { fd_host_win_capture_stop(h) };
 
         let frames = FRAME_COUNT.load(Ordering::Relaxed);
         let idrs = IDR_COUNT.load(Ordering::Relaxed);
         println!("captured+encoded frames={frames}, idrs={idrs}");
+        check_capture_backend(mode, paths).expect("wrong 4:4:4 encoder");
+        assert_ne!(paths, 0, "no live encoder delivery was observed");
         assert!(frames >= 1, "expected >=1 encoded frame from DXGI/GDI + MF encoder");
         assert!(idrs >= 1, "expected >=1 IDR keyframe");
     }

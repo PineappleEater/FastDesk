@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/workspace-kdf",
     "crates/proto",
     "crates/core-proto",
     "crates/p2p",
@@ -14,6 +15,8 @@ members = [
     "crates/sidecar",
     "crates/moonlight-sys",
     "crates/moonlight-client",
+    "crates/render-api",
+    "crates/render-linux",
     "crates/render-mac",
     "crates/render-win",
     "apps/desktop/src-tauri",
@@ -52,4 +55,10 @@ opt-level = 2
 opt-level = 2
 
 [profile.test.package.iroh]
+opt-level = 2
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.test.package.argon2]
 opt-level = 2

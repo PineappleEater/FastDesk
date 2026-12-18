@@ -813,6 +813,7 @@ fun StreamScreen(
             config.relayUrl.trim().ifEmpty { null }
         }
         val coreReq = CoreStreamStartRequestDto(
+            kdf_version = config.kdfVersion,
             passphrase = config.passphrase,
             peer_endpoint_id = peer.endpoint_id,
             direct_addrs = peer.direct_addrs,

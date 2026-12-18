@@ -7,51 +7,15 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
 };
 use hmac::{Hmac, Mac};
-use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-const ZK_KDF_SALT: &[u8] = b"fastdesk-zk-workspace-v1";
-const ZK_KDF_ITERS: u32 = 100_000;
+pub use fastdesk_workspace_kdf::{
+    derive_workspace_keys, derive_workspace_keys_v2, workspace_keys, WorkspaceKeys,
+};
 
 type HmacSha256 = Hmac<Sha256>;
-
-#[derive(Clone)]
-pub struct WorkspaceKeys {
-    pub namespace_id: String,
-    pub meta_key: [u8; 32],
-    pub auth_key: [u8; 32],
-}
-
-impl std::fmt::Debug for WorkspaceKeys {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceKeys")
-            .field("namespace_id", &self.namespace_id)
-            .finish()
-    }
-}
-
-/// Derive zero-knowledge workspace keys strictly locally from user's passphrase.
-/// ONLY `namespace_id` ever leaves the user's own devices; `meta_key` & `auth_key` stay local.
-pub fn derive_workspace_keys(passphrase: &str) -> Result<WorkspaceKeys, String> {
-    let trimmed = passphrase.trim();
-    if trimmed.is_empty() {
-        return Err("workspace passphrase is empty".into());
-    }
-    let mut master = [0u8; 64];
-    pbkdf2_hmac::<Sha256>(trimmed.as_bytes(), ZK_KDF_SALT, ZK_KDF_ITERS, &mut master);
-
-    let ns_bytes = blake3::derive_key("fastdesk/v1/namespace", &master);
-    let meta_key = blake3::derive_key("fastdesk/v1/meta", &master);
-    let auth_key = blake3::derive_key("fastdesk/v1/tunnel-auth", &master);
-
-    Ok(WorkspaceKeys {
-        namespace_id: hex::encode(ns_bytes),
-        meta_key,
-        auth_key,
-    })
-}
 
 /// Generate a human-readable random workspace passphrase (5 groups of 5 uppercase alphanumeric).
 pub fn generate_random_passphrase() -> String {
@@ -286,6 +250,8 @@ pub fn verify_tunnel_hmac(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct QrPairingPayload {
     pub v: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_v: Option<u8>,
     pub passphrase: String,
     #[serde(default)]
     pub rendezvous_url: String,
@@ -348,13 +314,27 @@ impl RelayConfigPayload {
 }
 
 impl QrPairingPayload {
+    pub fn kdf_version(&self) -> Result<u8, String> {
+        if self.passphrase.trim().is_empty() || self.passphrase.contains('\0') {
+            return Err("invalid workspace passphrase".into());
+        }
+        fastdesk_workspace_kdf::pairing_version(self.v.into(), self.kdf_v)
+    }
+
     pub fn encode_uri(&self) -> Result<String, String> {
+        self.kdf_version()?;
         let json = serde_json::to_vec(self).map_err(|e| format!("encode qr payload: {e}"))?;
         let b64 = B64_URL.encode(json);
         Ok(format!("fastdesk://join?data={b64}"))
     }
 
     pub fn decode_uri_or_json(input: &str) -> Result<Self, String> {
+        let payload = Self::decode_unchecked(input)?;
+        payload.kdf_version()?;
+        Ok(payload)
+    }
+
+    fn decode_unchecked(input: &str) -> Result<Self, String> {
         let trimmed = input.trim();
         if let Some(rest) = trimmed.strip_prefix("fastdesk://join") {
             let query = rest.split_once('?').map(|(_, q)| q).unwrap_or(rest);
@@ -409,6 +389,7 @@ mod tests {
     #[test]
     fn qr_uri_roundtrip() {
         let p = QrPairingPayload {
+            kdf_v: None,
             v: 1,
             passphrase: "ABCDE-FGHIJ-KLMNP-QRSTU-VWXYZ".into(),
             rendezvous_url: "https://rv.example.com".into(),
@@ -456,4 +437,44 @@ mod tests {
         let parsed = RelayConfigPayload::decode_uri_or_json(&uri).unwrap();
         assert_eq!(parsed, r);
     }
+}
+
+#[cfg(test)]
+#[path = "../../workspace-kdf/tests/fixtures/conformance.rs"]
+mod conformance;
+
+#[test]
+fn workspace_versions_match_shared_vectors() {
+    conformance::check(
+        |pass, version| {
+            let keys = if version == 1 {
+                derive_workspace_keys(pass)?
+            } else {
+                derive_workspace_keys_v2(pass)?
+            };
+            Ok((keys.namespace_id.clone(), keys.meta_key, keys.auth_key))
+        },
+        |uri| QrPairingPayload::decode_uri_or_json(uri)?.kdf_version(),
+    );
+}
+
+#[test]
+fn pairing_only_advertises_v2_for_an_explicit_v2_workspace() {
+    for v in [1, 2] {
+        let p = QrPairingPayload {
+            v,
+            kdf_v: (v == 2).then_some(2),
+            passphrase: "synthetic".into(),
+            ..Default::default()
+        };
+        let uri = p.encode_uri().unwrap();
+        let json = B64_URL.decode(uri.split_once('=').unwrap().1).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(value.get("kdf_v").is_some(), v == 2);
+        assert_eq!(QrPairingPayload::decode_uri_or_json(&uri).unwrap(), p);
+    }
+    assert!(
+        QrPairingPayload::decode_uri_or_json(r#"{"v":1,"kdf_v":2,"passphrase":"synthetic"}"#)
+            .is_err()
+    );
 }

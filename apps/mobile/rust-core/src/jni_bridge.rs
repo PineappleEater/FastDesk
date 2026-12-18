@@ -9,7 +9,7 @@ use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
     QrPairingPayload, WorkspaceKeys,
 };
-use crate::lan_mdns::discover_lan_peers;
+use crate::lan_mdns::discover_with_keys;
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
     build_text_clipboard_payload, download_remote_file, fetch_health, fetch_preview, get_clipboard,
@@ -66,12 +66,22 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_notifyNetworkChange(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJson(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJsonWithKdf(env, _cls, passphrase, 1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJsonWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
-    match WorkspaceKeys::from_passphrase(&pass) {
+    match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => json_ok(
             &mut env,
             json!({
@@ -164,7 +174,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_buildQrUri(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     rendezvous_url: JString,
     invite_code: JString,
@@ -172,11 +182,34 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
     announcement_json: JString,
     ttl_secs: jlong,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounceWithKdf(
+        env,
+        _cls,
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        announcement_json,
+        ttl_secs,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounceWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    announcement_json: JString,
+    ttl_secs: jlong,
+    kdf_version: jint,
+) -> jstring {
     let rv_url = get_str(&mut env, &rendezvous_url);
     let invite = get_str(&mut env, &invite_code);
     let pass = get_str(&mut env, &passphrase);
     let ann_raw = get_str(&mut env, &announcement_json);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -194,18 +227,39 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeers(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     rendezvous_url: JString,
     invite_code: JString,
     passphrase: JString,
     self_device_id: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_rendezvousPeersWithKdf(
+        env,
+        _cls,
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        self_device_id,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeersWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    self_device_id: JString,
+    kdf_version: jint,
+) -> jstring {
     let rv_url = get_str(&mut env, &rendezvous_url);
     let invite = get_str(&mut env, &invite_code);
     let pass = get_str(&mut env, &passphrase);
     let self_id = get_str(&mut env, &self_device_id);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -231,14 +285,25 @@ struct ConnectPeerEnvelope {
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
     peer_json: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_connectPeerWithKdf(env, _cls, passphrase, peer_json, 1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeerWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    peer_json: JString,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
     let peer_raw = get_str(&mut env, &peer_json);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -994,15 +1059,36 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreUnlockDesktop(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_discoverLanPeers(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
     self_device_id: JString,
     timeout_ms: jlong,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_discoverLanPeersWithKdf(
+        env,
+        _cls,
+        passphrase,
+        self_device_id,
+        timeout_ms,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_discoverLanPeersWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    self_device_id: JString,
+    timeout_ms: jlong,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
     let self_id = get_str(&mut env, &self_device_id);
-    match discover_lan_peers(&pass, &self_id, timeout_ms.max(0) as u64) {
+    match WorkspaceKeys::from_native(&pass, kdf_version)
+        .and_then(|keys| discover_with_keys(&keys, &self_id, timeout_ms.max(0) as u64))
+    {
         Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
         Err(e) => json_err(&mut env, e),
     }

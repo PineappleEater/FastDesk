@@ -9,6 +9,7 @@ private struct ActiveSession: Identifiable {
 @main
 struct FastDeskMobileApp: App {
     @AppStorage("fd_theme_preference") private var themeRaw: String = ThemePreference.system.rawValue
+    @AppStorage("fd_workspace_kdf_version") private var storedKdfVersion: Int = 1
     @AppStorage("fd_workspace_passphrase") private var storedPassphrase: String = ""
     @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = ""
     @AppStorage("fd_workspace_relay") private var storedRelay: String = ""
@@ -20,6 +21,8 @@ struct FastDeskMobileApp: App {
     @State private var knownPeers: [PeerDevice] = []
     @State private var activeNamespaceId: String?
     @State private var activeSession: ActiveSession?
+    @State private var latestDeepLink = UUID()
+    @State private var importBlockedNotice: UUID?
 
     private var themePreference: Binding<ThemePreference> {
         Binding(
@@ -42,8 +45,9 @@ struct FastDeskMobileApp: App {
                         }
                     )
                 } else if let nsId = activeNamespaceId {
+                    let workspace = config
                     DeviceListView(
-                        config: config,
+                        config: workspace,
                         knownPeers: knownPeers,
                         namespaceId: nsId,
                         themePreference: themePreference,
@@ -54,6 +58,11 @@ struct FastDeskMobileApp: App {
                             mergeKnownPeers(discovered)
                         },
                         onConnectPeer: { peer, tunnel in
+                            guard activeNamespaceId == nsId, activeSession == nil,
+                                  matchesWorkspace(workspace) else {
+                                RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
+                                return
+                            }
                             activeSession = ActiveSession(peer: peer, tunnel: tunnel)
                         }
                     )
@@ -65,6 +74,7 @@ struct FastDeskMobileApp: App {
                             mergeKnownPeer(peer)
                         },
                         onJoinWorkspace: { nsId in
+                            guard activeNamespaceId == nil, activeSession == nil else { return }
                             persistConfig()
                             activeNamespaceId = nsId
                         }
@@ -77,6 +87,21 @@ struct FastDeskMobileApp: App {
             }
             .onOpenURL { url in
                 handleDeepLink(url)
+            }
+            .overlay(alignment: .top) {
+                if importBlockedNotice != nil {
+                    Text("请先断开当前会话，再打开配对链接。")
+                        .font(.footnote)
+                        .padding(12)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding()
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: importBlockedNotice) {
+                guard let notice = importBlockedNotice else { return }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled, importBlockedNotice == notice { importBlockedNotice = nil }
             }
         }
     }
@@ -95,6 +120,7 @@ struct FastDeskMobileApp: App {
             storedRelay = ""
         }
         config = WorkspaceConfig(
+            kdfVersion: storedKdfVersion,
             passphrase: storedPassphrase,
             rendezvousURL: storedRendezvous,
             relayURL: storedRelay,
@@ -107,10 +133,12 @@ struct FastDeskMobileApp: App {
             knownPeers = decoded
         }
         if !config.passphrase.isEmpty {
+            let version = config.kdfVersion
             let pass = config.passphrase
             Task { @MainActor in
-                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
-                   config.passphrase == pass
+                if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass, kdfVersion: version),
+                   activeNamespaceId == nil,
+                   config.kdfVersion == version, config.passphrase.utf8.elementsEqual(pass.utf8)
                 {
                     activeNamespaceId = ns
                 }
@@ -119,6 +147,7 @@ struct FastDeskMobileApp: App {
     }
 
     private func persistConfig() {
+        storedKdfVersion = config.kdfVersion
         storedPassphrase = config.passphrase
         storedRendezvous = config.rendezvousURL
         storedRelay = config.relayURL
@@ -178,9 +207,19 @@ struct FastDeskMobileApp: App {
         }
     }
 
+    private func matchesWorkspace(_ original: WorkspaceConfig) -> Bool {
+        config == original && config.passphrase.utf8.elementsEqual(original.passphrase.utf8)
+    }
+
     private func handleDeepLink(_ url: URL) {
         let raw = url.absoluteString
         guard let kind = FastDeskURIKind.classify(raw) else { return }
+        let request = UUID()
+        latestDeepLink = request
+        guard activeSession == nil else {
+            importBlockedNotice = UUID()
+            return
+        }
         if kind == .relay {
             guard let relay = try? RustCoreBridge.parseRelayURI(raw) else { return }
             if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
@@ -190,20 +229,27 @@ struct FastDeskMobileApp: App {
             return
         }
         guard let parsed = try? RustCoreBridge.parseQrURI(raw) else { return }
-        config.passphrase = parsed.passphrase
-        if !parsed.rendezvous_url.isEmpty { config.rendezvousURL = parsed.rendezvous_url }
-        if !parsed.relay_url.isEmpty { config.relayURL = parsed.relay_url }
-        if !parsed.invite_code.isEmpty { config.inviteCode = parsed.invite_code }
-        if let directPeer = PeerDevice.fromQrPayload(parsed) {
-            mergeKnownPeer(directPeer)
-        }
-        persistConfig()
-        let pass = config.passphrase
+        let original = config
+        var updated = original
+        updated.kdfVersion = parsed.v
+        updated.passphrase = parsed.passphrase
+        if !parsed.rendezvous_url.isEmpty { updated.rendezvousURL = parsed.rendezvous_url }
+        if !parsed.relay_url.isEmpty { updated.relayURL = parsed.relay_url }
+        if !parsed.invite_code.isEmpty { updated.inviteCode = parsed.invite_code }
+        let next = updated
         Task { @MainActor in
-            if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass),
-               config.passphrase == pass
-            {
-                activeNamespaceId = ns
+            guard let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(
+                passphrase: next.passphrase, kdfVersion: next.kdfVersion
+            ), latestDeepLink == request, matchesWorkspace(original) else { return }
+            guard activeSession == nil else {
+                importBlockedNotice = UUID()
+                return
+            }
+            config = next
+            activeNamespaceId = ns
+            persistConfig()
+            if let directPeer = PeerDevice.fromQrPayload(parsed) {
+                mergeKnownPeer(directPeer)
             }
         }
     }

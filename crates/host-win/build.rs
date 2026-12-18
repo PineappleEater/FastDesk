@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=csrc/win_capture_encode.cpp");
+    println!("cargo:rerun-if-changed=csrc/win_cursor.h");
+    println!("cargo:rerun-if-changed=csrc/win_cursor_test.cpp");
     println!("cargo:rerun-if-changed=csrc/win_virtual_display.cpp");
     println!("cargo:rerun-if-changed=csrc/nvEncodeAPI.h");
     println!("cargo:rerun-if-changed=csrc/win_input.c");
@@ -15,6 +17,7 @@ fn main() {
     let mut cap = cc::Build::new();
     cap.cpp(true)
         .file("csrc/win_capture_encode.cpp")
+        .file("csrc/win_cursor_test.cpp")
         .file("csrc/win_virtual_display.cpp")
         .flag_if_supported("/EHsc")
         .flag_if_supported("/std:c++17");

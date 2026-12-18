@@ -1,0 +1,33 @@
+{
+  "stream_magic_hex": "fa",
+  "frames": [
+    {
+      "shape": {"standard": 1},
+      "frame_hex": "020000000001"
+    },
+    {
+      "shape": "hidden",
+      "frame_hex": "010000000100"
+    },
+    {
+      "shape": {"custom": {"width": 1, "height": 1, "hot_x": 0, "hot_y": 0, "dpi": 96, "rgba_hex": "ff008080"}},
+      "frame_hex": "040000000295c58ce52ff263af000100010000000000600000000004ff008080"
+    },
+    {
+      "shape": {"custom": {"width": 8, "height": 4, "hot_x": 7, "hot_y": 2, "dpi": 192, "rgba_hex": "11aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa2280"}},
+      "frame_hex": "04000000035192cc7f37ec9974000800040007000200c0020000000f789c135ca5d42038801800f2962ba1"
+    },
+    {
+      "shape": {"custom": {"width": 1, "height": 1, "hot_x": 0, "hot_y": 0, "dpi": 96, "rgba_hex": "ff008080"}},
+      "frame_hex": "030000000495c58ce52ff263af"
+    },
+    {
+      "shape": {"standard": 14},
+      "frame_hex": "02000000050e"
+    },
+    {
+      "shape": {"custom": {"width": 8, "height": 4, "hot_x": 7, "hot_y": 2, "dpi": 192, "rgba_hex": "11aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa228011aa2280"}},
+      "frame_hex": "03000000065192cc7f37ec9974"
+    }
+  ]
+}

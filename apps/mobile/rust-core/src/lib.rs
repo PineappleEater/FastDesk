@@ -1,9 +1,21 @@
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
+// The independent mobile workspace uses exactly the same bounded wire parser
+// and per-connection cursor state machine as the desktop client.
+#[path = "../../../../crates/core-proto/src/cursor.rs"]
+pub mod cursor;
+#[path = "../../../../crates/core-proto/src/cursor_stream.rs"]
+pub mod cursor_stream;
 pub mod ffi;
+#[path = "../../../../crates/core-proto/src/gamepad/mod.rs"]
+pub mod gamepad;
 pub mod jni_bridge;
 pub mod lan_mdns;
+#[path = "../../../../crates/core-proto/src/mic.rs"]
+pub mod mic;
+#[cfg(all(target_os = "android", feature = "android-mic-qa"))]
+mod mic_qa;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
@@ -128,7 +140,6 @@ mod tests {
         // Cross-check independently against raw PBKDF2-HMAC-SHA256 + BLAKE3
         let mut expected_master = [0u8; 64];
         pbkdf2_hmac::<Sha256>(pass.as_bytes(), KDF_SALT, KDF_ITERATIONS, &mut expected_master);
-        assert_eq!(keys.master_key_for_test(), &expected_master);
 
         let expected_ns = blake3::derive_key(CTX_NAMESPACE, &expected_master);
         let expected_meta = blake3::derive_key(CTX_META, &expected_master);
@@ -201,6 +212,7 @@ mod tests {
     #[test]
     fn test_qr_uri_roundtrip_and_validation() {
         let payload = QrPairingPayload {
+            kdf_v: None,
             v: 1,
             passphrase: "maple-ridge-topaz-glade-88".into(),
             rendezvous_url: "https://rv.fastdesk.example".into(),
@@ -864,6 +876,41 @@ mod tests {
     }
 
     #[test]
+    fn v2_invitation_survives_the_native_abi_without_changing_v1() {
+        fn take(ptr: *mut std::ffi::c_char) -> Value {
+            let value = serde_json::from_slice(unsafe { CStr::from_ptr(ptr) }.to_bytes()).unwrap();
+            ffi::fastdesk_mobile_free_string(ptr);
+            value
+        }
+        let pass = CString::new("synthetic-手机-🔑").unwrap();
+        let payload =
+            CString::new(json!({"v":2,"passphrase":pass.to_str().unwrap()}).to_string()).unwrap();
+        let built = take(ffi::fastdesk_mobile_build_qr_uri(payload.as_ptr()));
+        let uri = CString::new(built["uri"].as_str().unwrap()).unwrap();
+        let parsed = take(ffi::fastdesk_mobile_parse_qr_uri(uri.as_ptr()));
+        assert_eq!(parsed["v"], 2);
+        assert_eq!(parse_qr_uri(uri.to_str().unwrap()).unwrap().kdf_v, Some(2));
+        let v1 = take(ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr()));
+        let derive = |v| {
+            take(ffi::fastdesk_mobile_derive_workspace_json_with_kdf(
+                pass.as_ptr(),
+                v,
+            ))
+        };
+        let v2 = derive(2);
+        assert_eq!(v1["namespace_id"], derive(1)["namespace_id"]);
+        assert_eq!(
+            v2["namespace_id"],
+            crate::crypto::derive_workspace_keys_v2(pass.to_str().unwrap())
+                .unwrap()
+                .namespace_id()
+        );
+        assert_ne!(v1["namespace_id"], v2["namespace_id"]);
+        assert_eq!(derive(258)["ok"], false);
+        assert_eq!(derive(0)["ok"], false);
+    }
+
+    #[test]
     fn test_c_abi_ffi_smoke() {
         let pass = CString::new("c-abi-passphrase").unwrap();
         let ws_ptr = ffi::fastdesk_mobile_derive_workspace_json(pass.as_ptr());
@@ -1152,6 +1199,7 @@ mod tests {
         assert_eq!(hmac_tag.as_slice(), raw_mac.finalize().into_bytes().as_slice());
 
         let hello = ClientHello {
+            extensions: Default::default(),
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: "iPhone-16-Pro".into(),
             client_os: OsKind::Unknown,
@@ -1178,6 +1226,7 @@ mod tests {
             host_name: "Studio-Mac".into(),
             host_os: OsKind::MacOS,
             capabilities: HostCapabilities {
+                extensions: Default::default(),
                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 supports_444: true,
                 supports_10bit: true,
@@ -1309,6 +1358,15 @@ mod tests {
 
     #[test]
     fn test_core_client_e2e_loopback_streaming_controls_and_fallback() {
+        check_core_workspace_loopback(1);
+    }
+
+    #[test]
+    fn core_client_loopback_uses_v2_workspace_authentication() {
+        check_core_workspace_loopback(2);
+    }
+
+    fn check_core_workspace_loopback(kdf_version: u8) {
         let _guard = STREAM_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::core_client::{
             connect_core, core_force_idr, core_get_displays, core_push_clipboard_text,
@@ -1339,7 +1397,11 @@ mod tests {
             let clipboard_host_received = Arc::clone(&clipboard_received);
             let clipboard_host_ack_ready = Arc::clone(&clipboard_ack_ready);
             const CLIPBOARD_TEXT: &str = "Clipboard \u{4f60}\u{597d} \u{1f680}\nsecond line";
-            let keys = crate::crypto::derive_workspace_keys(pass).unwrap();
+            let keys = match kdf_version {
+                1 => crate::crypto::derive_workspace_keys(pass),
+                2 => crate::crypto::derive_workspace_keys_v2(pass),
+                _ => unreachable!(),
+            }.unwrap();
 
             // Mock native FastDesk Core host on loopback iroh endpoint
             let host_ep = Endpoint::builder(presets::Minimal)
@@ -1406,6 +1468,11 @@ mod tests {
                             host_name: "Win11-CoreHost".into(),
                             host_os: OsKind::Windows,
                             capabilities: HostCapabilities {
+                                // Simulate an upgraded host advertising a feature we did not offer.
+                                extensions: crate::core_client::ExtensionCapabilities {
+                                    supports_cursor_sync: true,
+                                    ..Default::default()
+                                },
                                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                                 supports_444: true,
                                 supports_10bit: true,
@@ -1452,6 +1519,17 @@ mod tests {
                             return;
                         }
 
+                        // Inject unsupported extensions before the ordinary media and controls.
+                        write_json_frame(
+                            &mut ctrl_send,
+                            &serde_json::json!({"type":"future_notification","payload":[1, 2]}),
+                        )
+                        .await
+                        .unwrap();
+                        conn.send_datagram(bytes::Bytes::from_static(&[0xfd, 0xf0, 1]))
+                            .unwrap();
+
+                        // Accept Stream 1 binary input uni-stream
                         let ctrl_send = Arc::new(tokio::sync::Mutex::new(ctrl_send));
                         let ctrl_uni = Arc::clone(&ctrl_send);
                         let conn_in = conn.clone();
@@ -1620,6 +1698,7 @@ mod tests {
 
             // 1. Connect cleanly with valid passphrase
             let req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: host_id.to_string(),
                 direct_addrs: host_addrs.clone(),
@@ -1735,6 +1814,14 @@ mod tests {
             assert_eq!(disp.display_mode, DisplayMode::Physical);
             assert_eq!(disp.width, 2560);
             assert_eq!(disp.height, 1600);
+            let session = crate::core_client::active_test_session();
+            assert_eq!(
+                session.server_hello.capabilities.extensions,
+                Default::default()
+            );
+            assert_eq!(session.extension_stats.unknown_controls(), 1);
+            assert_eq!(session.extension_stats.unknown_datagrams(), 1);
+            drop(session);
 
             // Keep the QUIC session alive while the host sends no new pictures.
             tokio::time::timeout(Duration::from_secs(25), async {
@@ -1812,6 +1899,7 @@ mod tests {
                 })
                 .collect();
             let legacy_req = CoreStreamStartRequest {
+                kdf_version,
                 passphrase: pass.into(),
                 peer_endpoint_id: legacy_ep.id().to_string(),
                 direct_addrs: legacy_addrs,

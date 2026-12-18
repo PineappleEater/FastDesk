@@ -14,6 +14,7 @@ struct DeviceListView: View {
     private struct WorkspaceScope: Equatable {
         let namespaceId: String
         let passphrase: String
+        let kdfVersion: Int
         let rendezvousURL: String
         let inviteCode: String
     }
@@ -62,6 +63,7 @@ struct DeviceListView: View {
         WorkspaceScope(
             namespaceId: namespaceId,
             passphrase: config.passphrase,
+            kdfVersion: config.kdfVersion,
             rendezvousURL: config.rendezvousURL,
             inviteCode: config.inviteCode
         )
@@ -688,7 +690,7 @@ struct DeviceListView: View {
         }
         discoveryTask?.cancel()
         activeWorkspaceScope = workspaceScope
-        if let discoveryConfig, discoveryConfig.passphrase != config.passphrase {
+        if let discoveryConfig, discoveryConfig.passphrase != config.passphrase || discoveryConfig.kdfVersion != config.kdfVersion {
             peers = []
             cancelWakeWork(clearMessages: true)
             infoBanner = nil
@@ -717,6 +719,7 @@ struct DeviceListView: View {
 
         async let lanTask: [PeerDevice]? = try? RustCoreBridge.discoverLanPeers(
             passphrase: pass,
+            kdfVersion: config.kdfVersion,
             selfDeviceId: selfId,
             timeoutMs: 1500
         )
@@ -827,6 +830,7 @@ struct DeviceListView: View {
         do {
             let tunnel = try await RustCoreBridge.connectPeer(
                 passphrase: config.passphrase,
+                kdfVersion: config.kdfVersion,
                 peer: peer,
                 inviteCode: config.inviteCode,
                 workspaceRelayURL: config.relayURL
@@ -872,6 +876,7 @@ struct DeviceListView: View {
                 }
                 tun = try await RustCoreBridge.connectPeer(
                     passphrase: config.passphrase,
+                    kdfVersion: config.kdfVersion,
                     peer: peer,
                     inviteCode: config.inviteCode,
                     workspaceRelayURL: config.relayURL
@@ -913,6 +918,7 @@ struct DeviceListView: View {
             } else {
                 tun = try await RustCoreBridge.connectPeer(
                     passphrase: config.passphrase,
+                    kdfVersion: config.kdfVersion,
                     peer: peer,
                     inviteCode: config.inviteCode,
                     workspaceRelayURL: config.relayURL
@@ -1048,6 +1054,7 @@ struct DeviceListView: View {
                 }
             } else if let helperTun = try? await RustCoreBridge.connectPeer(
                 passphrase: activeConfig.passphrase,
+                kdfVersion: activeConfig.kdfVersion,
                 peer: helper,
                 inviteCode: activeConfig.inviteCode,
                 workspaceRelayURL: activeConfig.relayURL
@@ -1139,6 +1146,7 @@ struct DeviceListView: View {
             } else {
                 tun = try await RustCoreBridge.connectPeer(
                     passphrase: config.passphrase,
+                    kdfVersion: config.kdfVersion,
                     peer: peer,
                     inviteCode: config.inviteCode,
                     workspaceRelayURL: config.relayURL

@@ -1,0 +1,125 @@
+{
+  "vectors": [
+    {
+      "input": "",
+      "v1": null,
+      "v2": null
+    },
+    {
+      "input": " \t\n　",
+      "v1": null,
+      "v2": null
+    },
+    {
+      "input": "FASTDESK-SYNTHETIC-KDF-V1",
+      "v1": {
+        "namespace_id": "32642e2c2e48e29f98b169038db5a85403918fab16eca97c3ef02f369ade0b99",
+        "meta_key": "602f5226ae02660dab2d83b6161629124a191ca91cfff000c63b39ce56f71a93",
+        "auth_key": "8b95a09e8c242754016fbe4c91614d78fb894dec6cb4febd8f04d18a06170876"
+      },
+      "v2": {
+        "namespace_id": "dc6409c822800600cafc8a2595b6cc813aae3edc9e11bdb200e23b4869162694",
+        "meta_key": "99909fc13b28ceb7fc874dff5a38c87b7ef169357f49b366e92e40abfa5d11b2",
+        "auth_key": "05a9959f673a2962ec57ce88deed7d162900cdcd6d1f66fe866cf4eef76d4d6f"
+      }
+    },
+    {
+      "input": "设备互通测试",
+      "v1": {
+        "namespace_id": "fd75eecf60955678159b56aad592d10f5361a5af2f2abb8dfcae68fa3f477d1d",
+        "meta_key": "7e9afb812cd52a4601d6a15b755c9bbd8707d3a4c9aeb47e8177dd7afd039ab6",
+        "auth_key": "0d9e7422df8be6fc7020336ce6d1c087499ba17cf62a339381df85fdc21c0ad8"
+      },
+      "v2": {
+        "namespace_id": "c65695b58cc773976e89d3706854aec9ff4aea2caff2fa40b7e4b0dfb0f9fedc",
+        "meta_key": "bcadd153f43a3eb278495340028de17f32378e1222730872d869ed8370ff1c6c",
+        "auth_key": "03869c1980337b5b4d5efd5969ce7c3ba196e2e13d7f7efbaa7913577528c634"
+      }
+    },
+    {
+      "input": "🚀🔑👩‍💻",
+      "v1": {
+        "namespace_id": "769b6181d8cb922f4c391912a57454fe7d336483e103b0ebbe477f13fba953bc",
+        "meta_key": "b26799dda9668d0fa38179d2c29743bbac3d67dc9aa22181c6704152cadc248f",
+        "auth_key": "dbc1f50e684fffca552c3ce19a76958ad65035549e0b14ab85f2b48f8a1861e9"
+      },
+      "v2": {
+        "namespace_id": "d957f554f72198a48f678b5568118515a5f3b42bd7befeaf0d31a2a54156c5ed",
+        "meta_key": "954e0a074f01f8f29b214750e22a2abc53784388a679dd9f72b18b64c5f1fde4",
+        "auth_key": "83afc8f5bd49f204065924c176e0fe11611701a08a43e9afb4723341954215cd"
+      }
+    },
+    {
+      "input": " \t FastDesk  synthetic v1 é　\r\n",
+      "v1": {
+        "namespace_id": "db9e1bbda87262be60ccd26d80ffbae802dfd446b1128df4038f220159dd0183",
+        "meta_key": "23360d650178e35d77c7f6fa0791e4cdc52c98148a61d311d59a7385a2459ed9",
+        "auth_key": "8dea0ca0338a713dbd5e360cb8ab0d985782d8f3addaa1950a477f4c9615ebbe"
+      },
+      "v2": {
+        "namespace_id": "490dfacdb46043e3d994b70794d579443e7616600fc174465ffb83504770be41",
+        "meta_key": "b3017286352b3922f17ec9043a5efa129dfb82caaaeee4a8df137fef22c552c4",
+        "auth_key": "ea2cd344e9971dc7847a42e2f3518c787b00162a97128a13c922b91b3bea318a"
+      }
+    },
+    {
+      "input": "23456-789AB-CDEFG-HJKLM-NPQR2",
+      "v1": {
+        "namespace_id": "90df1a36c12c422fdff9c3c561af8f8efb20b3a0412e5ee2e88096d825891873",
+        "meta_key": "555854c081d2dfb9d928dc36a6edb7cc8d734192fe35ba873ebcbad81757c63c",
+        "auth_key": "cb2d67c82e4f8ced8dea5b63be6de0ca237828e415c0827906bb8b00f3b79e7b"
+      },
+      "v2": {
+        "namespace_id": "0013e7e802d6a30b56fb37cf755977d513d1936293c1024061a14726bb3861af",
+        "meta_key": "ee8a0fcf439bcbf6d986b6a91afaa7a8b4ab6175d3b5964299c4fa685b78ff4c",
+        "auth_key": "855ecb4cbdebe32c2f2638ed16292e0397f1586d7d924d819a086711afc938ee"
+      }
+    }
+  ],
+  "qr": [
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoxLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiJ9",
+      "version": 1
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoxLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjoxfQ",
+      "version": 1
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjoyfQ",
+      "version": 2
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiJ9",
+      "version": 2
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjowLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiJ9",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjozLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjozfQ",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoxLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjoyfQ",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjoxfQ",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjowfQ",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyLCJwYXNzcGhyYXNlIjoi8J-Wpe-4jy10ZXN0LeS6kumAmiIsImtkZl92IjozfQ",
+      "version": null
+    },
+    {
+      "uri": "fastdesk://join?data=eyJ2IjoyNTgsInBhc3NwaHJhc2UiOiLwn5al77iPLXRlc3Qt5LqS6YCaIn0",
+      "version": null
+    }
+  ]
+}

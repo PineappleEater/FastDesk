@@ -1,0 +1,14 @@
+[package]
+name = "fastdesk-workspace-kdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+blake3 = "1"
+hex = "0.4"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+zeroize = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt"] }

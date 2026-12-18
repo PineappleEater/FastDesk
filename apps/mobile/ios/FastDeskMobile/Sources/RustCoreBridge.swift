@@ -104,9 +104,9 @@ enum RustCoreBridge {
         consumeString(fastdesk_mobile_generate_passphrase())
     }
 
-    static func deriveNamespaceId(passphrase: String) throws -> String {
+    static func deriveNamespaceId(passphrase: String, kdfVersion: Int) throws -> String {
         let raw = passphrase.withCString { cPass in
-            consumeString(fastdesk_mobile_derive_workspace_json(cPass))
+            consumeString(fastdesk_mobile_derive_workspace_json_with_kdf(cPass, Int32(clamping: kdfVersion)))
         }
         let resp = try decodeJSON(raw, as: DeriveResp.self)
         guard resp.ok, let ns = resp.namespace_id else {
@@ -115,9 +115,9 @@ enum RustCoreBridge {
         return ns
     }
 
-    static func deriveNamespaceIdAsync(passphrase: String) async throws -> String {
+    static func deriveNamespaceIdAsync(passphrase: String, kdfVersion: Int) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
-            try deriveNamespaceId(passphrase: passphrase)
+            try deriveNamespaceId(passphrase: passphrase, kdfVersion: kdfVersion)
         }.value
     }
 
@@ -182,7 +182,7 @@ enum RustCoreBridge {
                 config.inviteCode.withCString { cInv in
                     config.passphrase.withCString { cPass in
                         selfDeviceId.withCString { cSelf in
-                            consumeString(fastdesk_mobile_rendezvous_peers(cRv, cInv, cPass, cSelf))
+                            consumeString(fastdesk_mobile_rendezvous_peers_with_kdf(cRv, cInv, cPass, cSelf, Int32(clamping: config.kdfVersion)))
                         }
                     }
                 }
@@ -197,6 +197,7 @@ enum RustCoreBridge {
 
     static func connectPeer(
         passphrase: String,
+        kdfVersion: Int,
         peer: PeerDevice,
         inviteCode: String = "",
         workspaceRelayURL: String = ""
@@ -218,7 +219,7 @@ enum RustCoreBridge {
         return try await Task.detached(priority: .userInitiated) {
             let raw = passphrase.withCString { cPass in
                 peerJson.withCString { cPeer in
-                    consumeString(fastdesk_mobile_connect_peer(cPass, cPeer))
+                    consumeString(fastdesk_mobile_connect_peer_with_kdf(cPass, cPeer, Int32(clamping: kdfVersion)))
                 }
             }
             let resp = try decodeJSON(raw, as: ConnectResp.self)
@@ -708,13 +709,14 @@ enum RustCoreBridge {
 
     static func discoverLanPeers(
         passphrase: String,
+        kdfVersion: Int,
         selfDeviceId: String,
         timeoutMs: UInt64 = 1500
     ) async throws -> [PeerDevice] {
         try await Task.detached(priority: .userInitiated) {
             let raw = passphrase.withCString { cPass in
                 selfDeviceId.withCString { cSelf in
-                    consumeString(fastdesk_mobile_discover_lan_peers(cPass, cSelf, timeoutMs))
+                    consumeString(fastdesk_mobile_discover_lan_peers_with_kdf(cPass, cSelf, timeoutMs, Int32(clamping: kdfVersion)))
                 }
             }
             let resp = try decodeJSON(raw, as: PeersResp.self)

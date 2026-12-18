@@ -3,6 +3,7 @@ package com.fastdesk.mobile
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,7 +38,7 @@ private val FastDeskDarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
-    private data class DeepLink(val uri: String, val kind: FastDeskUriKind)
+    private class DeepLink(val uri: String, val kind: FastDeskUriKind)
 
     private var incomingDeepLink by mutableStateOf<DeepLink?>(null)
 
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 ) "" else rawRelay
                 mutableStateOf(
                     WorkspaceConfig(
+                        kdfVersion = prefs.getInt("kdf_version", 1),
                         passphrase = prefs.getString("passphrase", "").orEmpty(),
                         rendezvousUrl = migratedRv,
                         relayUrl = migratedRelay,
@@ -128,36 +130,54 @@ class MainActivity : ComponentActivity() {
                 mergeKnownPeers(listOf(peer))
             }
 
-            // Offload initial 100k PBKDF2 key derivation off the main UI thread
+            fun canImport(link: DeepLink, original: WorkspaceConfig): Boolean {
+                if (incomingDeepLink !== link) return false
+                if (activeTunnel != null || activeTerminalTunnel != null) {
+                    Toast.makeText(this@MainActivity, "请先断开当前会话，再打开配对链接。", Toast.LENGTH_SHORT).show()
+                    incomingDeepLink = null
+                    return false
+                }
+                if (config != original) {
+                    incomingDeepLink = null
+                    return false
+                }
+                return true
+            }
+
+            // Offload initial workspace key derivation off the main UI thread
             LaunchedEffect(Unit) {
-                if (incomingDeepLink == null && config.passphrase.isNotBlank() && namespaceId == null) {
+                if (config.passphrase.isNotBlank() && namespaceId == null) {
+                    val version = config.kdfVersion
                     val pass = config.passphrase
                     val derived = withContext(Dispatchers.IO) {
                         runCatching {
                             NativeCore.json.decodeFromString(
                                 DeriveWorkspaceResp.serializer(),
-                                NativeCore.deriveWorkspaceJson(pass)
+                                NativeCore.deriveWorkspaceJsonWithKdf(pass, version)
                             ).namespace_id
                         }.getOrNull()
                     }
-                    if (config.passphrase == pass && incomingDeepLink == null) {
+                    if (config.passphrase == pass && config.kdfVersion == version && namespaceId == null) {
                         namespaceId = derived
                     }
                 }
             }
 
             LaunchedEffect(incomingDeepLink) {
-                val (uri, kind) = incomingDeepLink ?: return@LaunchedEffect
-                if (kind == FastDeskUriKind.RELAY) {
-                    val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(uri) }
+                val link = incomingDeepLink ?: return@LaunchedEffect
+                val original = config
+                if (!canImport(link, original)) return@LaunchedEffect
+                if (link.kind == FastDeskUriKind.RELAY) {
+                    val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(link.uri) }
+                    if (!canImport(link, original)) return@LaunchedEffect
                     val parsed = runCatching {
                         NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
                     }.getOrNull()
                     if (parsed?.ok == true) {
-                        val next = config.copy(
-                            relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                            inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
+                        val next = original.copy(
+                            relayUrl = parsed.relay_url?.ifBlank { null } ?: original.relayUrl,
+                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: original.rendezvousUrl,
+                            inviteCode = parsed.access_token?.ifBlank { null } ?: original.inviteCode
                         )
                         config = next
                         saveConfig(prefs, next)
@@ -165,27 +185,33 @@ class MainActivity : ComponentActivity() {
                     incomingDeepLink = null
                     return@LaunchedEffect
                 }
-                val raw = withContext(Dispatchers.IO) { NativeCore.parseQrUri(uri) }
+                val raw = withContext(Dispatchers.IO) { NativeCore.parseQrUri(link.uri) }
+                if (!canImport(link, original)) return@LaunchedEffect
                 val parsed = runCatching {
                     NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
                 }.getOrNull()
                 if (parsed?.ok == true && parsed.passphrase != null) {
-                    val next = config.copy(
+                    val next = original.copy(
+                        kdfVersion = parsed.v ?: 1,
                         passphrase = parsed.passphrase,
-                        rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                        relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                        inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
+                        rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: original.rendezvousUrl,
+                        relayUrl = parsed.relay_url?.ifBlank { null } ?: original.relayUrl,
+                        inviteCode = parsed.invite_code?.ifBlank { null } ?: original.inviteCode
                     )
-                    config = next
-                    saveConfig(prefs, next)
-                    PeerDevice.fromQrResp(parsed)?.let { mergeKnownPeer(it) }
-                    namespaceId = withContext(Dispatchers.IO) {
+                    val derived = withContext(Dispatchers.IO) {
                         runCatching {
                             NativeCore.json.decodeFromString(
                                 DeriveWorkspaceResp.serializer(),
-                                NativeCore.deriveWorkspaceJson(next.passphrase)
+                                NativeCore.deriveWorkspaceJsonWithKdf(next.passphrase, next.kdfVersion)
                             ).namespace_id
                         }.getOrNull()
+                    }
+                    if (!canImport(link, original)) return@LaunchedEffect
+                    if (derived != null) {
+                        config = next
+                        namespaceId = derived
+                        saveConfig(prefs, next)
+                        PeerDevice.fromQrResp(parsed)?.let { mergeKnownPeer(it) }
                     }
                 }
                 incomingDeepLink = null
@@ -236,21 +262,34 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else if (namespaceId != null) {
+                    val workspace = config
+                    val workspaceId = namespaceId!!
+                    fun acceptTunnel(tunnel: TunnelConnectResp): Boolean {
+                        if (config == workspace && namespaceId == workspaceId &&
+                            activeTunnel == null && activeTerminalTunnel == null
+                        ) return true
+                        scope.launch(Dispatchers.IO) { NativeCore.disconnectPeer(tunnel.session_id) }
+                        return false
+                    }
                     DeviceListScreen(
-                        config = config,
+                        config = workspace,
                         knownPeers = knownPeers,
-                        namespaceId = namespaceId!!,
+                        namespaceId = workspaceId,
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
                         onEditWorkspace = { namespaceId = null },
                         onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
                         onConnectPeer = { peer, tunnel ->
-                            activePeer = peer
-                            activeTunnel = tunnel
+                            if (acceptTunnel(tunnel)) {
+                                activePeer = peer
+                                activeTunnel = tunnel
+                            }
                         },
                         onOpenTerminal = { peer, tunnel ->
-                            activeTerminalPeer = peer
-                            activeTerminalTunnel = tunnel
+                            if (acceptTunnel(tunnel)) {
+                                activeTerminalPeer = peer
+                                activeTerminalTunnel = tunnel
+                            }
                         }
                     )
                 } else {
@@ -260,9 +299,13 @@ class MainActivity : ComponentActivity() {
                         onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
-                        onJoinWorkspace = { ns ->
-                            saveConfig(prefs, config)
-                            namespaceId = ns
+                        onJoinWorkspace = { ns, requested ->
+                            if (namespaceId == null && config.passphrase == requested.passphrase &&
+                                config.kdfVersion == requested.kdfVersion
+                            ) {
+                                saveConfig(prefs, config)
+                                namespaceId = ns
+                            }
                         }
                     )
                 }
@@ -284,6 +327,7 @@ class MainActivity : ComponentActivity() {
 
     private fun saveConfig(prefs: android.content.SharedPreferences, cfg: WorkspaceConfig) {
         prefs.edit()
+            .putInt("kdf_version", cfg.kdfVersion)
             .putString("passphrase", cfg.passphrase)
             .putString("rendezvous_url", cfg.rendezvousUrl)
             .putString("relay_url", cfg.relayUrl)

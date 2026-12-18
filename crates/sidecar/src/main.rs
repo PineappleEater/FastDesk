@@ -16,7 +16,7 @@ use base64::Engine;
 use fastdesk_clipboard::{
     clipboard_change_seq, read_clipboard, write_clipboard_with_receipt, ClipboardPayload,
 };
-use fastdesk_p2p::crypto::derive_workspace_keys;
+use fastdesk_p2p::crypto::workspace_keys;
 use fastdesk_p2p::lan::LanBeacon;
 use fastdesk_p2p::punch::PunchContext;
 use fastdesk_p2p::rendezvous::announce_self_via;
@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +63,8 @@ struct SidecarConfig {
     engine_user: String,
     #[serde(default)]
     engine_pass: String,
+    #[serde(default = "fastdesk_proto::default_kdf_version")]
+    kdf_version: u8,
     #[serde(default)]
     workspace_passphrase: String,
     #[serde(default)]
@@ -86,6 +89,7 @@ struct SidecarConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SidecarP2pConfig {
+    kdf_version: u8,
     workspace_passphrase: String,
     rendezvous_url: String,
     relay_url: String,
@@ -102,6 +106,7 @@ struct SidecarP2pConfig {
 impl SidecarP2pConfig {
     fn from_sidecar_config(cfg: &SidecarConfig) -> Self {
         Self {
+            kdf_version: cfg.kdf_version,
             workspace_passphrase: cfg.workspace_passphrase.trim().to_string(),
             rendezvous_url: cfg.rendezvous_url.trim().to_string(),
             relay_url: cfg.relay_url.trim().to_string(),
@@ -118,6 +123,7 @@ impl SidecarP2pConfig {
 
     fn to_workspace_relay_view(&self) -> WorkspaceConfig {
         WorkspaceConfig {
+            kdf_version: self.kdf_version,
             passphrase: self.workspace_passphrase.clone(),
             rendezvous_url: self.rendezvous_url.clone(),
             relay_url: self.relay_url.clone(),
@@ -198,6 +204,9 @@ struct SharedState {
     host_paused: Arc<AtomicBool>,
     host_ctrl_tx: tokio::sync::watch::Sender<bool>,
     p2p_cfg_tx: tokio::sync::watch::Sender<SidecarP2pConfig>,
+    p2p_cfg_lock: tokio::sync::Mutex<()>,
+    #[cfg(target_os = "windows")]
+    local_host_announcement: Arc<Mutex<Option<LocalHostAnnouncement>>>,
     #[cfg(target_os = "windows")]
     engine_child_pid: Arc<Mutex<Option<u32>>>,
     engine_cookie: tokio::sync::Mutex<Option<String>>,
@@ -212,6 +221,31 @@ struct SharedState {
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
     #[cfg(target_os = "windows")]
     win_host: Option<Arc<fastdesk_host_win::WinHostHandle>>,
+}
+
+#[cfg(target_os = "windows")]
+struct LocalHostAnnouncement {
+    announcement: DeviceAnnouncement,
+    direct_addrs: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    p2p_config: tokio::sync::watch::Receiver<SidecarP2pConfig>,
+    host_control: tokio::sync::watch::Receiver<bool>,
+}
+
+#[cfg(target_os = "windows")]
+struct LocalHostAnnouncementPublisher(Arc<Mutex<Option<LocalHostAnnouncement>>>);
+
+#[cfg(target_os = "windows")]
+impl LocalHostAnnouncementPublisher {
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for LocalHostAnnouncementPublisher {
+    fn drop(&mut self) {
+        self.clear();
+    }
 }
 
 async fn engine_login(st: &SharedState) -> Result<String, String> {
@@ -760,6 +794,7 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
         "accessibility_granted": accessibility_granted,
         "supports_virtual_display": st.engine_managed,
         "supports_privacy_screen": st.engine_managed,
+        "supports_workspace_kdf_v2": true,
         "supports_silent_update": self_update::supports_silent_update(),
     }))
 }
@@ -775,6 +810,56 @@ fn check_local_direct_only(
         ));
     }
     Ok(())
+}
+
+async fn get_local_host_announcement(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers).map_err(|(code, _)| {
+        (
+            code,
+            Json(json!({ "error": "host announcement requires a direct loopback request" })),
+        )
+    })?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    #[cfg(target_os = "windows")]
+    {
+        let current = st
+            .local_host_announcement
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let announcement = current
+            .as_ref()
+            .filter(|current| {
+                !st.host_paused.load(Ordering::Acquire)
+                    && matches!(current.p2p_config.has_changed(), Ok(false))
+                    && matches!(current.host_control.has_changed(), Ok(false))
+            })
+            .ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": "local host P2P is not active" })),
+                )
+            })?;
+        let mut live = announcement.announcement.clone();
+        // This reads the exact node that supplied the endpoint ID, including
+        // its current socket addresses after a network change.
+        live.direct_addrs = (announcement.direct_addrs)();
+        let mut response = Json(live).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok(response)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "local Windows host announcement is unavailable" })),
+        ))
+    }
 }
 
 async fn post_system_self_update(
@@ -864,6 +949,8 @@ async fn host_resume(
 #[derive(Deserialize)]
 struct UpdateP2pConfigReq {
     #[serde(default)]
+    kdf_version: Option<u8>,
+    #[serde(default)]
     workspace_passphrase: Option<String>,
     #[serde(default)]
     relay_url: String,
@@ -923,19 +1010,35 @@ fn validate_optional_http_url(
     Ok(trimmed.to_string())
 }
 
-fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
+fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) -> io::Result<()> {
+    // Router fixtures without a configuration file use an in-memory watch channel.
+    #[cfg(test)]
     if cfg_path.as_os_str().is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(raw_sc) = fs::read_to_string(cfg_path) else {
-        return;
-    };
-    let Ok(mut sc) = serde_json::from_str::<Value>(raw_sc.trim_start_matches('\u{feff}')) else {
-        return;
-    };
-    let Some(obj) = sc.as_object_mut() else {
-        return;
-    };
+
+    let cfg_path = fs::canonicalize(cfg_path)?;
+    let mut original = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&cfg_path)?;
+    let metadata = original.metadata()?;
+    if metadata.permissions().readonly() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sidecar configuration is read-only",
+        ));
+    }
+    let mut raw_sc = String::new();
+    original.read_to_string(&mut raw_sc)?;
+    let mut sc: Value = serde_json::from_str(raw_sc.trim_start_matches('\u{feff}'))?;
+    let obj = sc.as_object_mut().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sidecar configuration must be a JSON object",
+        )
+    })?;
+    obj.insert("kdf_version".into(), Value::from(next.kdf_version));
     obj.insert(
         "workspace_passphrase".into(),
         Value::String(next.workspace_passphrase.clone()),
@@ -945,15 +1048,20 @@ fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
         "rendezvous_url".into(),
         Value::String(next.rendezvous_url.clone()),
     );
-    obj.insert("invite_code".into(), Value::String(next.invite_code.clone()));
+    obj.insert(
+        "invite_code".into(),
+        Value::String(next.invite_code.clone()),
+    );
     obj.insert("direct_only".into(), Value::Bool(next.direct_only));
     obj.insert("enable_lan_mdns".into(), Value::Bool(next.enable_lan_mdns));
-    if let Ok(rs_val) = serde_json::to_value(&next.relay_servers) {
-        obj.insert("relay_servers".into(), rs_val);
-    }
-    if let Ok(db_val) = serde_json::to_value(&next.disabled_builtin_relays) {
-        obj.insert("disabled_builtin_relays".into(), db_val);
-    }
+    obj.insert(
+        "relay_servers".into(),
+        serde_json::to_value(&next.relay_servers)?,
+    );
+    obj.insert(
+        "disabled_builtin_relays".into(),
+        serde_json::to_value(&next.disabled_builtin_relays)?,
+    );
     obj.insert(
         "relay_selection_mode".into(),
         Value::String(next.relay_selection_mode.clone()),
@@ -962,8 +1070,137 @@ fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
         "selected_relay_url".into(),
         Value::String(next.selected_relay_url.clone()),
     );
-    if let Ok(pretty) = serde_json::to_string_pretty(&sc) {
-        let _ = fs::write(cfg_path, pretty);
+    let encoded = serde_json::to_vec_pretty(&sc)?;
+    let temp_path =
+        cfg_path.with_file_name(format!(".sidecar-p2p-{:016x}.tmp", rand::random::<u64>()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        options.access_mode(GENERIC_WRITE | WRITE_DAC).share_mode(0);
+    }
+    let mut temp = options.open(&temp_path)?;
+    let written = (|| -> io::Result<()> {
+        #[cfg(windows)]
+        copy_sidecar_dacl(&original, &temp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{fchown, MetadataExt};
+            let temporary = temp.metadata()?;
+            let uid = (metadata.uid() != temporary.uid()).then(|| metadata.uid());
+            let gid = (metadata.gid() != temporary.gid()).then(|| metadata.gid());
+            if uid.is_some() || gid.is_some() {
+                fchown(&temp, uid, gid)?;
+            }
+        }
+        temp.write_all(&encoded)?;
+        temp.set_permissions(metadata.permissions())?;
+        temp.sync_all()
+    })();
+    drop(temp);
+    drop(original);
+    let result = written.and_then(|()| fs::rename(&temp_path, &cfg_path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn copy_sidecar_dacl(original: &fs::File, temp: &fs::File) -> io::Result<()> {
+    use std::{ffi::c_void, os::windows::io::AsRawHandle, ptr};
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn GetSecurityDescriptorControl(
+            descriptor: *const c_void,
+            control: *mut u16,
+            revision: *mut u32,
+        ) -> i32;
+        fn SetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            info: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 4;
+    const SE_DACL_PROTECTED: u16 = 0x1000;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
+    let mut descriptor = ptr::null_mut();
+    let mut dacl = ptr::null_mut();
+
+    // Copy the original ACL before the replacement contains any credentials.
+    // Both handles are live, and the DACL pointer is valid until LocalFree.
+    unsafe {
+        let status = GetSecurityInfo(
+            original.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        );
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let mut control = 0;
+        let mut revision = 0;
+        let result = if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            let inheritance = if control & SE_DACL_PROTECTED != 0 {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            };
+            let status = SetSecurityInfo(
+                temp.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | inheritance,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            );
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(status as i32))
+            }
+        };
+        LocalFree(descriptor);
+        result
     }
 }
 
@@ -1031,7 +1268,15 @@ fn sync_p2p_fields_from_workspace_json(
         .map(normalize_relay_url)
         .unwrap_or_default();
 
-    let changed = cfg.workspace_passphrase != pass
+    let kdf_version = match ws.get("kdf_version") {
+        None => 1,
+        Some(value) => match value.as_u64() {
+            Some(v @ (1 | 2)) => v as u8,
+            _ => return false,
+        },
+    };
+    let changed = cfg.kdf_version != kdf_version
+        || cfg.workspace_passphrase != pass
         || cfg.rendezvous_url != next_rv
         || cfg.relay_url != next_relay
         || cfg.invite_code != next_invite
@@ -1044,18 +1289,26 @@ fn sync_p2p_fields_from_workspace_json(
     if !changed {
         return false;
     }
-    cfg.workspace_passphrase = pass.to_string();
-    cfg.rendezvous_url = next_rv;
-    cfg.relay_url = next_relay;
-    cfg.invite_code = next_invite;
-    cfg.direct_only = next_direct_only;
-    cfg.enable_lan_mdns = next_lan_mdns;
-    cfg.relay_servers = next_relay_servers;
-    cfg.disabled_builtin_relays = next_disabled_builtins;
-    cfg.relay_selection_mode = next_sel_mode;
-    cfg.selected_relay_url = next_sel_url;
-    let p2p_snap = SidecarP2pConfig::from_sidecar_config(cfg);
-    persist_p2p_fields_to_json(cfg_path, &p2p_snap);
+    let next = SidecarConfig {
+        kdf_version,
+        workspace_passphrase: pass.to_string(),
+        rendezvous_url: next_rv,
+        relay_url: next_relay,
+        invite_code: next_invite,
+        direct_only: next_direct_only,
+        enable_lan_mdns: next_lan_mdns,
+        relay_servers: next_relay_servers,
+        disabled_builtin_relays: next_disabled_builtins,
+        relay_selection_mode: next_sel_mode,
+        selected_relay_url: next_sel_url,
+        ..cfg.clone()
+    };
+    let p2p_snap = SidecarP2pConfig::from_sidecar_config(&next);
+    if let Err(err) = persist_p2p_fields_to_json(cfg_path, &p2p_snap) {
+        eprintln!("Failed to persist workspace P2P config: {err}");
+        return false;
+    }
+    *cfg = next;
     true
 }
 
@@ -1070,6 +1323,8 @@ async fn update_p2p_config(
     let relay_url = validate_optional_http_url("中继地址", &req.relay_url, true)?;
     let rendezvous_url = validate_optional_http_url("信令地址", &req.rendezvous_url, false)?;
 
+    // Serialize the previous snapshot, disk replacement and watch notification.
+    let _update = st.p2p_cfg_lock.lock().await;
     let prev = st.p2p_cfg_tx.borrow().clone();
     let relay_servers = if let Some(list) = req.relay_servers {
         let mut out = Vec::new();
@@ -1111,7 +1366,21 @@ async fn update_p2p_config(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| prev.workspace_passphrase.clone());
+    let kdf_version = req.kdf_version.unwrap_or_else(|| {
+        if next_pass == prev.workspace_passphrase {
+            prev.kdf_version
+        } else {
+            1
+        }
+    });
+    if !matches!(kdf_version, 1 | 2) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unsupported workspace version"})),
+        ));
+    }
     let next = SidecarP2pConfig {
+        kdf_version,
         workspace_passphrase: next_pass,
         rendezvous_url,
         relay_url,
@@ -1124,7 +1393,13 @@ async fn update_p2p_config(
         relay_selection_mode,
         selected_relay_url,
     };
-    persist_p2p_fields_to_json(&st.cfg_path, &next);
+    persist_p2p_fields_to_json(&st.cfg_path, &next).map_err(|err| {
+        eprintln!("Failed to persist sidecar P2P config: {err}");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "could not save sidecar P2P configuration"})),
+        )
+    })?;
     let changed = st.p2p_cfg_tx.send_if_modified(|cur| {
         if *cur != next {
             *cur = next.clone();
@@ -3711,6 +3986,10 @@ async fn echo_connection_close(req: Request, next: Next) -> Response {
 fn build_router(state: Arc<SharedState>) -> Router {
     Router::new()
         .route("/v1/health", get(health))
+        .route(
+            "/v1/local/host-announcement",
+            get(get_local_host_announcement),
+        )
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
         .route("/v1/p2p-config", post(update_p2p_config))
@@ -3792,22 +4071,6 @@ async fn async_main() {
         std::process::exit(1);
     }
 
-    #[cfg(target_os = "windows")]
-    if let Some(user) = local_username().filter(|u| !u.is_empty()) {
-        let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
-        let ws_path = PathBuf::from(root)
-            .join("Users")
-            .join(&user)
-            .join("AppData")
-            .join("Roaming")
-            .join("FastDesk")
-            .join("workspace.json");
-        if sync_p2p_fields_from_workspace_json(&mut cfg, &path, &ws_path) {
-            println!("Synced workspace P2P config from {}", ws_path.display());
-        }
-    }
-
     let listen_addr: SocketAddr = cfg.listen.parse().expect("invalid listen address");
     // Acquire the sidecar TCP listener FIRST as an atomic single-instance lock BEFORE starting
     // embedded native hosts (:37989). Prevents two concurrently launched sidecars (e.g. logon task
@@ -3820,6 +4083,36 @@ async fn async_main() {
             return;
         }
     };
+
+    // A duplicate instance must exit before synchronizing workspace credentials.
+    #[cfg(target_os = "windows")]
+    if let Some(user) = local_username().filter(|u| !u.is_empty()) {
+        let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let root = format!("{}\\", sys_drive.trim_end_matches(&['\\', '/'][..]));
+        let ws_path = PathBuf::from(root)
+            .join("Users")
+            .join(&user)
+            .join("AppData")
+            .join("Roaming")
+            .join("FastDesk")
+            .join("workspace.json");
+        // The portable smoke test uses a paired workspace next to its own
+        // sidecar config. Never import credentials from the installed app.
+        #[cfg(debug_assertions)]
+        let ws_path = if matches!(
+            std::env::var("FASTDESK_WIN_LAB").as_deref(),
+            Ok("host" | "client")
+        ) && std::env::var_os("FASTDESK_SIDECAR_CONFIG").is_some()
+        {
+            path.with_file_name("workspace.json")
+        } else {
+            ws_path
+        };
+        if sync_p2p_fields_from_workspace_json(&mut cfg, &path, &ws_path) {
+            println!("Synced workspace P2P config from {}", ws_path.display());
+        }
+    }
+
     let http = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .no_proxy()
@@ -3939,6 +4232,9 @@ async fn async_main() {
         host_paused: Arc::clone(&host_paused),
         host_ctrl_tx,
         p2p_cfg_tx,
+        p2p_cfg_lock: tokio::sync::Mutex::new(()),
+        #[cfg(target_os = "windows")]
+        local_host_announcement: Arc::new(Mutex::new(None)),
         #[cfg(target_os = "windows")]
         engine_child_pid,
         engine_cookie: tokio::sync::Mutex::new(None),
@@ -3960,6 +4256,8 @@ async fn async_main() {
         Arc::clone(&host_paused),
         host_ctrl_rx,
         p2p_cfg_rx,
+        #[cfg(target_os = "windows")]
+        LocalHostAnnouncementPublisher(Arc::clone(&state.local_host_announcement)),
     ));
 
     let app = build_router(state);
@@ -3978,10 +4276,11 @@ async fn run_sidecar_zk_p2p(
     host_paused: Arc<AtomicBool>,
     mut host_ctrl_rx: tokio::sync::watch::Receiver<bool>,
     mut p2p_cfg_rx: tokio::sync::watch::Receiver<SidecarP2pConfig>,
+    #[cfg(target_os = "windows")] local_host_announcement: LocalHostAnnouncementPublisher,
 ) {
     loop {
         let cfg = p2p_cfg_rx.borrow_and_update().clone();
-        let Ok(keys) = derive_workspace_keys(&cfg.workspace_passphrase) else {
+        let Ok(keys) = workspace_keys(&cfg.workspace_passphrase, cfg.kdf_version).await else {
             if !cfg.workspace_passphrase.trim().is_empty() {
                 eprintln!("Sidecar P2P waiting: invalid workspace_passphrase");
             }
@@ -4037,6 +4336,8 @@ async fn run_sidecar_zk_p2p(
                 continue;
             }
         };
+        #[cfg(target_os = "windows")]
+        let node = Arc::new(node);
 
         let (media_ready, media_engine, active_media_port) =
             tokio::task::spawn_blocking(detect_local_media_backend)
@@ -4243,6 +4544,8 @@ async fn run_sidecar_zk_p2p(
         loop {
             if host_paused.load(Ordering::Relaxed) {
                 if !was_paused {
+                    #[cfg(target_os = "windows")]
+                    local_host_announcement.clear();
                     was_paused = true;
                     *slot.lock().await = None;
                     *punch_ctx.lock().unwrap() = None;
@@ -4315,6 +4618,19 @@ async fn run_sidecar_zk_p2p(
                 }
             }
             let _ = &beacon;
+            #[cfg(target_os = "windows")]
+            {
+                let node = Arc::clone(&node);
+                *local_host_announcement
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(LocalHostAnnouncement {
+                    announcement: latest.clone(),
+                    direct_addrs: Box::new(move || node.direct_addrs()),
+                    p2p_config: p2p_cfg_rx.clone(),
+                    host_control: host_ctrl_rx.clone(),
+                });
+            }
 
             if let Err(e) = announce_self_via(
                 node.bypass_proxy_url(),
@@ -4345,6 +4661,8 @@ async fn run_sidecar_zk_p2p(
             }
         }
 
+        #[cfg(target_os = "windows")]
+        local_host_announcement.clear();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(ref srv) = core_server {
             srv.set_enabled(false);
@@ -4407,6 +4725,7 @@ mod tests {
             engine_web_url: default_engine_web_url(),
             engine_user: default_engine_user(),
             engine_pass: String::new(),
+            kdf_version: 1,
             workspace_passphrase: String::new(),
             rendezvous_url: String::new(),
             relay_url: String::new(),
@@ -4428,6 +4747,9 @@ mod tests {
             host_paused: Arc::new(AtomicBool::new(false)),
             host_ctrl_tx: tx,
             p2p_cfg_tx,
+            p2p_cfg_lock: tokio::sync::Mutex::new(()),
+            #[cfg(target_os = "windows")]
+            local_host_announcement: Arc::new(Mutex::new(None)),
             #[cfg(target_os = "windows")]
             engine_child_pid: Arc::new(Mutex::new(None)),
             engine_cookie: tokio::sync::Mutex::new(None),
@@ -4443,6 +4765,106 @@ mod tests {
             #[cfg(target_os = "windows")]
             win_host: None,
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn local_host_announcement_requires_direct_authenticated_access_and_live_host() {
+        const TOKEN: &str = "test-local-host-token-0123456789";
+        let state = test_shared_state(TOKEN);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let url = format!("http://{addr}/v1/local/host-announcement");
+        let authorized = || state.http.get(&url).header("x-fastdesk-token", TOKEN);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let port = Arc::new(std::sync::atomic::AtomicU16::new(30001));
+        let active_port = Arc::clone(&port);
+        *state.local_host_announcement.lock().unwrap() = Some(LocalHostAnnouncement {
+            announcement: DeviceAnnouncement {
+                device_id: "sidecar-endpoint".into(),
+                hostname: "test-host".into(),
+                os: OsKind::Windows,
+                endpoint_id: "sidecar-endpoint".into(),
+                direct_addrs: vec!["192.0.2.2:30000".into()],
+                relay_url: None,
+                relay_urls: Vec::new(),
+                media_port: 37989,
+                sidecar_port: 27995,
+                codec_summary: String::new(),
+                media_ready: Some(true),
+                media_engine: "fastdesk-host".into(),
+                ssh_user: None,
+                mac_addrs: Vec::new(),
+                updated_at: 0,
+            },
+            direct_addrs: Box::new(move || {
+                vec![format!("192.0.2.2:{}", active_port.load(Ordering::Relaxed))]
+            }),
+            p2p_config: state.p2p_cfg_tx.subscribe(),
+            host_control: state.host_ctrl_tx.subscribe(),
+        });
+        assert_eq!(
+            state.http.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            authorized()
+                .header("x-fastdesk-tunneled", "1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("x-fastdesk-token", HeaderValue::from_static(TOKEN));
+        let result = get_local_host_announcement(
+            ConnectInfo("192.0.2.20:12345".parse().unwrap()),
+            State(Arc::clone(&state)),
+            headers,
+        )
+        .await;
+        assert!(matches!(result, Err((StatusCode::FORBIDDEN, _))));
+
+        let result = authorized().send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(
+            result.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let announcement: DeviceAnnouncement = result.json().await.unwrap();
+        assert_eq!(announcement.endpoint_id, "sidecar-endpoint");
+        assert_eq!(announcement.direct_addrs, ["192.0.2.2:30001"]);
+        port.store(30002, Ordering::Relaxed);
+        let announcement: DeviceAnnouncement =
+            authorized().send().await.unwrap().json().await.unwrap();
+        assert_eq!(announcement.direct_addrs, ["192.0.2.2:30002"]);
+
+        state.host_paused.store(true, Ordering::Release);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        state.host_paused.store(false, Ordering::Release);
+        state.p2p_cfg_tx.send_modify(|cfg| cfg.direct_only = true);
+        assert_eq!(
+            authorized().send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        server_task.abort();
     }
 
     #[tokio::test]
@@ -4888,6 +5310,7 @@ mod tests {
             engine_web_url: default_engine_web_url(),
             engine_user: default_engine_user(),
             engine_pass: String::new(),
+            kdf_version: 1,
             workspace_passphrase: "old-passphrase-value".into(),
             rendezvous_url: "http://52.220.1.233:3341".into(),
             relay_url: "http://52.220.1.233:3340".into(),
@@ -4931,6 +5354,7 @@ mod tests {
             &ws_path,
             json!({
                 "passphrase": "NEW-VALID-WORKSPACE-KEY-2026",
+                "kdf_version": 2,
                 "relay_url": "",
                 "rendezvous_url": "",
                 "invite_code": "",
@@ -4945,6 +5369,9 @@ mod tests {
         assert_eq!(cfg.relay_url, "");
         assert_eq!(cfg.rendezvous_url, "");
         let p2p_hk = SidecarP2pConfig::from_sidecar_config(&cfg);
+        assert_eq!(p2p_hk.to_workspace_relay_view().kdf_version, 2);
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&sc_path).unwrap()).unwrap();
+        assert_eq!(saved["kdf_version"], 2);
         assert_eq!(
             p2p_hk.effective_relay_url().as_deref(),
             Some(fastdesk_proto::DEFAULT_PUBLIC_RELAY_URL)
@@ -4991,6 +5418,7 @@ mod tests {
         let state = test_shared_state_with_path(token, sc_path.clone());
         let mut rx = state.p2p_cfg_tx.subscribe();
         state.p2p_cfg_tx.send_replace(SidecarP2pConfig {
+            kdf_version: 1,
             workspace_passphrase: "EXISTING-SECRET-PASSPHRASE".into(),
             rendezvous_url: "http://52.220.1.233:3341".into(),
             relay_url: "http://52.220.1.233:3340".into(),
@@ -5096,6 +5524,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p2p_config_save_failure_preserves_disk_and_watch_state() {
+        let dir =
+            std::env::temp_dir().join(format!("fastdesk-sc-failed-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let cfg_path = dir.join("sidecar.json");
+        let token = "test-trust-token-0123456789abcdef";
+        let state = test_shared_state_with_path(token, cfg_path.clone());
+        state.p2p_cfg_tx.send_modify(|cfg| {
+            cfg.workspace_passphrase = "existing synthetic passphrase".into();
+        });
+        let rx = state.p2p_cfg_tx.subscribe();
+        let before = rx.borrow().clone();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-fastdesk-token", HeaderValue::from_static(token));
+        let submit = || {
+            let request = serde_json::from_value(json!({
+                "kdf_version": 2,
+                "workspace_passphrase": "new synthetic passphrase"
+            }))
+            .unwrap();
+            update_p2p_config(
+                ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+                headers.clone(),
+                State(Arc::clone(&state)),
+                Json(request),
+            )
+        };
+
+        let (status, _) = submit().await.unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!cfg_path.exists());
+
+        let disk = json!({
+            "trust_token": token,
+            "workspace_passphrase": before.workspace_passphrase
+        })
+        .to_string();
+        fs::write(&cfg_path, &disk).unwrap();
+        let permissions = fs::metadata(&cfg_path).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&cfg_path, readonly).unwrap();
+        let (status, _) = submit().await.unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        assert!(!rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow(), before);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), disk);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::set_permissions(&cfg_path, permissions).unwrap();
+        fs::remove_file(&cfg_path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn multi_relay_sync_from_workspace_json_and_p2p_config_endpoint() {
         let dir = std::env::temp_dir().join(format!("fastdesk-sc-multi-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
@@ -5140,6 +5623,7 @@ mod tests {
             engine_web_url: default_engine_web_url(),
             engine_user: default_engine_user(),
             engine_pass: String::new(),
+            kdf_version: 1,
             workspace_passphrase: "PASS-1".into(),
             rendezvous_url: String::new(),
             relay_url: String::new(),

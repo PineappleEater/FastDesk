@@ -7,6 +7,6 @@ mod vectors;
 fn workspace_kdf_v1_matches_fixed_vectors() {
     vectors::assert_workspace_kdf_v1(|passphrase| {
         derive_workspace_keys(passphrase)
-            .map(|keys| (keys.namespace_id, keys.meta_key, keys.auth_key))
+            .map(|keys| (keys.namespace_id.clone(), keys.meta_key, keys.auth_key))
     });
 }

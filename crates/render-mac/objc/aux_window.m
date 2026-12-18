@@ -113,6 +113,7 @@ static void fd_aux_extract_nals(const uint8_t *buf, size_t len, void (^handler)(
 - (void)setHudVisible:(BOOL)visible animated:(BOOL)animated;
 - (void)updateLocalCursorVisibility;
 - (void)restoreLocalCursorNow;
+- (void)resetCoreInput;
 @end
 
 @interface FastDeskAuxController : NSObject <NSWindowDelegate> {
@@ -442,11 +443,25 @@ static void fd_aux_extract_nals(const uint8_t *buf, size_t len, void (^handler)(
     [self.controller fireInputKind:3 a:2 b:0 c:0 d:0];
 }
 - (void)scrollWheel:(NSEvent *)ev {
+    if (ev.phase == NSEventPhaseCancelled) {
+        [self resetCoreInput];
+        return;
+    }
     int32_t dy = (int32_t)(ev.scrollingDeltaY * (ev.hasPreciseScrollingDeltas ? 2.5 : 40.0));
     int32_t dx = (int32_t)(ev.scrollingDeltaX * (ev.hasPreciseScrollingDeltas ? 2.5 : 40.0));
     if (dy != 0 || dx != 0) {
         [self.controller fireInputKind:4 a:dy b:dx c:0 d:0];
     }
+}
+
+- (void)resetCoreInput {
+    _prevMods = 0;
+    [self.controller fireInputKind:FASTDESK_CORE_INPUT_RESET a:0 b:0 c:0 d:0];
+}
+
+- (void)cancelOperation:(id)sender {
+    [self resetCoreInput];
+    [super cancelOperation:sender];
 }
 
 - (uint8_t)modsMaskFrom:(NSEventModifierFlags)flags {
@@ -505,11 +520,13 @@ static void fd_aux_extract_nals(const uint8_t *buf, size_t len, void (^handler)(
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     (void)notification;
+    [_view resetCoreInput];
     if (_view) [_view restoreLocalCursorNow];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    [_view resetCoreInput];
     atomic_store(&_alive, false);
     if (_view) [_view restoreLocalCursorNow];
     bool expected = false;

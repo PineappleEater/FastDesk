@@ -432,6 +432,22 @@ pub fn probe_hevc_444_decoder_available() -> bool {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn probe_hevc_444_test_adapter(vendor: &str) -> bool {
+    let Some((adapter, name)) = (unsafe { select_dxgi_adapter(Some(vendor)) }) else {
+        println!("[WIN_444_ADAPTER] vendor={vendor} found=0 y410=0 ayuv=0");
+        return false;
+    };
+    let (y410, ayuv) = unsafe { adapter_supports_hevc_444(&adapter) };
+    println!(
+        "[WIN_444_ADAPTER] vendor={vendor} found=1 y410={} ayuv={} name=\"{}\"",
+        u8::from(y410),
+        u8::from(ayuv),
+        name.escape_default(),
+    );
+    y410
+}
+
 struct WaitableHandle(HANDLE);
 
 impl Drop for WaitableHandle {

@@ -882,7 +882,6 @@ export default function ConsoleView({
   const [unlockPwdInput, setUnlockPwdInput] = useState("");
   const [unlockSaving, setUnlockSaving] = useState(false);
   const [wsSaving, setWsSaving] = useState(false);
-  const [wsQrUri, setWsQrUri] = useState("");
   const [wsQrSvg, setWsQrSvg] = useState("");
   const [wsImportText, setWsImportText] = useState("");
   const [quickJoinText, setQuickJoinText] = useState("");
@@ -1663,7 +1662,6 @@ export default function ConsoleView({
   async function renderWorkspaceQr() {
     try {
       const uri = await invoke<string>("get_workspace_qr");
-      setWsQrUri(uri);
       const svg = await QRCode.toString(uri, {
         type: "svg",
         margin: 1,
@@ -1672,7 +1670,6 @@ export default function ConsoleView({
       });
       setWsQrSvg(svg);
     } catch {
-      setWsQrUri("");
       setWsQrSvg("");
     }
   }
@@ -1779,6 +1776,9 @@ export default function ConsoleView({
         ...saved,
         device_name: "device_name" in patch ? saved.device_name : cur.device_name,
         passphrase: "passphrase" in patch ? saved.passphrase : cur.passphrase,
+        kdf_version: "passphrase" in patch || "kdf_version" in patch
+          ? saved.kdf_version
+          : cur.kdf_version,
         relay_url: "relay_url" in patch ? saved.relay_url : cur.relay_url,
         rendezvous_url:
           "rendezvous_url" in patch ? saved.rendezvous_url : cur.rendezvous_url,
@@ -2426,7 +2426,7 @@ export default function ConsoleView({
 
   async function copyPairLinkFromSelf() {
     try {
-      const uri = wsQrUri || (await invoke<string>("get_workspace_qr"));
+      const uri = await invoke<string>("get_workspace_qr");
       if (!uri) {
         showToast(tr("请先生成或配置工作区密钥", "Generate or configure workspace key first"));
         setDrawer("workspace");
@@ -6580,7 +6580,7 @@ export default function ConsoleView({
                                   const gen = await invoke<string>(
                                     "generate_workspace_passphrase"
                                   );
-                                  setWsConfig((c) => ({ ...c, passphrase: gen }));
+                                  setWsConfig((c) => ({ ...c, passphrase: gen, kdf_version: 1 }));
                                   setShowPassphrase(true);
                                 }}
                               >
@@ -7071,10 +7071,7 @@ export default function ConsoleView({
                       <button
                         className="fd-btn-primary"
                         style={{ height: 30, fontSize: 12 }}
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(wsQrUri);
-                          showToast(tr("已复制连接码", "Copied pairing link"));
-                        }}
+                        onClick={() => copyPairLinkFromSelf()}
                       >
                         <Copy size={12} />
                         {tr("复制连接码", "Copy Link")}
