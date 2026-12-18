@@ -1,0 +1,45 @@
+name: Mirror to Gitee
+
+# Pushes main and release tags to a Gitee mirror for users in mainland China.
+# Inactive until the repository variable GITEE_REPO (e.g. "owner/FastDesk")
+# and the secret GITEE_SSH_KEY (a key with push access to that repo) are set.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-gitee
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: ${{ vars.GITEE_REPO != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Push main and tags
+        env:
+          GITEE_SSH_KEY: ${{ secrets.GITEE_SSH_KEY }}
+          GITEE_REPO: ${{ vars.GITEE_REPO }}
+        run: |
+          if [ -z "$GITEE_SSH_KEY" ]; then
+            echo "GITEE_SSH_KEY is not set; skipping."
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$GITEE_SSH_KEY" > ~/.ssh/gitee
+          chmod 600 ~/.ssh/gitee
+          ssh-keyscan -t ed25519 gitee.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/gitee -o IdentitiesOnly=yes"
+          remote="git@gitee.com:${GITEE_REPO}.git"
+          git push --force "$remote" "origin/main:refs/heads/main"
+          git push --force "$remote" --tags

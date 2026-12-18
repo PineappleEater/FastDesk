@@ -13,6 +13,7 @@
     <a href="https://github.com/PineappleEater/FastDesk/releases"><img src="https://img.shields.io/github/downloads/PineappleEater/FastDesk/total?style=flat&labelColor=1f2328&color=57606a&label=downloads" alt="下载次数" /></a>
     <a href="#下载"><img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20iOS%20%C2%B7%20Android-57606a?style=flat&labelColor=1f2328" alt="支持平台：Windows、macOS、iOS、Android" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=1f2328" alt="开源协议：GPL-3.0" /></a>
+    <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=1f2328" alt="LINUX DO 社区" /></a>
   </p>
   <p>
     <a href="https://fastdesk.pages.dev">官网与在线演示</a>

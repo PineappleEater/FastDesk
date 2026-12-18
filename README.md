@@ -13,6 +13,7 @@
     <a href="https://github.com/PineappleEater/FastDesk/releases"><img src="https://img.shields.io/github/downloads/PineappleEater/FastDesk/total?style=flat&labelColor=1f2328&color=57606a&label=downloads" alt="Downloads" /></a>
     <a href="#download"><img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20iOS%20%C2%B7%20Android-57606a?style=flat&labelColor=1f2328" alt="Platforms: Windows, macOS, iOS, Android" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=1f2328" alt="License: GPL-3.0" /></a>
+    <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=1f2328" alt="LINUX DO community" /></a>
   </p>
   <p>
     <a href="https://fastdesk.pages.dev">Website and live demo</a>
