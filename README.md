@@ -63,11 +63,11 @@
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| macOS 13+ (Apple Silicon) | [FastDesk-macOS-arm64.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | The app is not notarized yet. On first launch, allow it in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
-| Windows 10/11 (x64) | [FastDesk-Setup-x64.exe](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) or [portable .zip](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer sets up the host service, the SudoVDA virtual display driver and firewall rules. The portable build works as a controller. To host from it, run the included `bootstrap_host.ps1`. |
-| iOS / iPadOS 16+ | [FastDesk-iOS.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | The `.ipa` is unsigned. Install it with AltStore, SideStore or Sideloadly and a free Apple ID, or build it with Xcode. |
-| Android 8.0+ | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Supports `arm64-v8a` and `x86_64`. If the signing certificate changes, follow [Android upgrades](apps/mobile/ANDROID_RELEASE.md) before reinstalling. |
-| Linux (relay only) | [fastdesk-server-linux-x64](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional relay and discovery server for your own VPS. There is no Linux desktop app yet. |
+| macOS 13+ (Apple Silicon) | [DMG](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | The app is not notarized yet. On first launch, allow it in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
+| Windows 10/11 (x64) | [Installer](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [Portable ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer sets up the host service, the SudoVDA virtual display driver and firewall rules. The portable build works as a controller. To host from it, run the included `bootstrap_host.ps1`. |
+| iOS / iPadOS 16+ | [IPA](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | The `.ipa` is unsigned. Install it with AltStore, SideStore or Sideloadly and a free Apple ID, or build it with Xcode. |
+| Android 8.0+ | [APK](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Supports `arm64-v8a` and `x86_64`. If the signing certificate changes, follow [Android upgrades](apps/mobile/ANDROID_RELEASE.md) before reinstalling. |
+| Linux (relay only) | [Server binary](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional relay and discovery server for your own VPS. There is no Linux desktop app yet. |
 
 Every release is built by GitHub Actions and ships with `SHA256SUMS.txt`. The desktop app checks for updates and verifies them before installing.
 

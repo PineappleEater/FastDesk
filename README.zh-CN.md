@@ -63,11 +63,11 @@
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| macOS 13+（Apple Silicon） | [FastDesk-macOS-arm64.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | 应用暂未经过 Apple 公证。首次打开时，请在「系统设置 → 隐私与安全性」中允许，或执行 `xattr -cr /Applications/FastDesk.app`。 |
-| Windows 10/11（x64） | [FastDesk-Setup-x64.exe](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) 或 [免安装压缩包](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | 安装包会配置被控端服务、SudoVDA 虚拟显示驱动和防火墙规则。免安装版可以直接作为主控端使用；要作为被控端，请运行包内的 `bootstrap_host.ps1`。 |
-| iOS / iPadOS 16+ | [FastDesk-iOS.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | `.ipa` 未签名。可以用免费 Apple ID 通过 AltStore、SideStore 或 Sideloadly 安装，也可以用 Xcode 自行编译。 |
-| Android 8.0+ | [FastDesk-Android-universal.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | 支持 `arm64-v8a` 和 `x86_64`。签名证书变化时，请先按[安卓升级说明](apps/mobile/ANDROID_RELEASE.md)操作再重新安装。 |
-| Linux（仅中继） | [fastdesk-server-linux-x64](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | 可选的中继与设备发现服务，部署在你自己的 VPS 上。暂无 Linux 桌面版。 |
+| macOS 13+（Apple Silicon） | [DMG](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | 应用暂未经过 Apple 公证。首次打开时，请在「系统设置 → 隐私与安全性」中允许，或执行 `xattr -cr /Applications/FastDesk.app`。 |
+| Windows 10/11（x64） | [安装包](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [免安装 ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | 安装包会配置被控端服务、SudoVDA 虚拟显示驱动和防火墙规则。免安装版可以直接作为主控端使用；要作为被控端，请运行包内的 `bootstrap_host.ps1`。 |
+| iOS / iPadOS 16+ | [IPA](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | `.ipa` 未签名。可以用免费 Apple ID 通过 AltStore、SideStore 或 Sideloadly 安装，也可以用 Xcode 自行编译。 |
+| Android 8.0+ | [APK](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | 支持 `arm64-v8a` 和 `x86_64`。签名证书变化时，请先按[安卓升级说明](apps/mobile/ANDROID_RELEASE.md)操作再重新安装。 |
+| Linux（仅中继） | [服务端程序](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | 可选的中继与设备发现服务，部署在你自己的 VPS 上。暂无 Linux 桌面版。 |
 
 所有安装包都由 GitHub Actions 构建，并附带 `SHA256SUMS.txt`。桌面端会自动检查更新，安装前先校验。
 
