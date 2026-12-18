@@ -372,7 +372,7 @@ struct QRGeneratorSheet: View {
             .onAppear {
                 do {
                     let payload = QrPayloadModel(
-                        v: 1,
+                        v: config.kdfVersion,
                         passphrase: config.passphrase,
                         rendezvous_url: config.rendezvousURL,
                         relay_url: config.relayURL,

@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=csrc/win_capture_encode.cpp");
+    println!("cargo:rerun-if-changed=csrc/win_cursor.h");
+    println!("cargo:rerun-if-changed=csrc/win_cursor_test.cpp");
     println!("cargo:rerun-if-changed=csrc/win_virtual_display.cpp");
+    println!("cargo:rerun-if-changed=csrc/win_desktop_controls.cpp");
     println!("cargo:rerun-if-changed=csrc/nvEncodeAPI.h");
     println!("cargo:rerun-if-changed=csrc/win_input.c");
     println!("cargo:rerun-if-changed=csrc/win_service.c");
@@ -15,7 +18,9 @@ fn main() {
     let mut cap = cc::Build::new();
     cap.cpp(true)
         .file("csrc/win_capture_encode.cpp")
+        .file("csrc/win_cursor_test.cpp")
         .file("csrc/win_virtual_display.cpp")
+        .file("csrc/win_desktop_controls.cpp")
         .flag_if_supported("/EHsc")
         .flag_if_supported("/std:c++17");
 
@@ -49,19 +54,8 @@ fn main() {
         .compile("fastdesk_host_win_input");
 
     for lib in [
-        "d3d11",
-        "dxgi",
-        "mfplat",
-        "mfuuid",
-        "ole32",
-        "user32",
-        "gdi32",
-        "avrt",
-        "winmm",
-        "advapi32",
-        "wtsapi32",
-        "userenv",
-        "setupapi",
+        "d3d11", "dxgi", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "dwmapi", "gdi32",
+        "avrt", "winmm", "advapi32", "wtsapi32", "userenv", "setupapi",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

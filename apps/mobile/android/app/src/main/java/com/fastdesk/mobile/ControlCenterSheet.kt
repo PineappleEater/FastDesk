@@ -31,6 +31,7 @@ fun ControlCenterSheet(
     linkBadge: String,
     engineBadge: String,
     isCoreEngine: Boolean,
+    physicalOnly: Boolean,
     sidecarBaseUrl: String,
     trustToken: String,
     options: StreamSessionOptions,
@@ -73,8 +74,8 @@ fun ControlCenterSheet(
     }
 
     LaunchedEffect(Unit) {
-        refreshCoreDisplays()
-        if (hostOs.contains("win", ignoreCase = true)) {
+        if (!physicalOnly) refreshCoreDisplays()
+        if (!physicalOnly && hostOs.contains("win", ignoreCase = true)) {
             val raw = withContext(Dispatchers.IO) {
                 NativeCore.sidecarGetDisplayScale(sidecarBaseUrl, trustToken)
             }
@@ -183,6 +184,7 @@ fun ControlCenterSheet(
                         val selected = options.displayMode == mode
                         FilterChip(
                             selected = selected,
+                            enabled = !physicalOnly,
                             onClick = {
                                 val nextPrivacy = mode == DisplayModeOption.SUPER_SCREEN ||
                                     mode == DisplayModeOption.PHYSICAL_PRIVACY
@@ -242,7 +244,7 @@ fun ControlCenterSheet(
 
             // Multi-Monitor Switcher & Per-Display Toggle
             val remoteDisplays = displaysSnapshot?.displays.orEmpty()
-            if (coreActive) {
+            if (coreActive && !physicalOnly) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -377,6 +379,7 @@ fun ControlCenterSheet(
                 StreamPreset.entries.forEach { preset ->
                     FilterChip(
                         selected = options.preset == preset,
+                        enabled = !physicalOnly,
                         onClick = {
                             val updated = options.copy(
                                 preset = preset,
@@ -406,6 +409,7 @@ fun ControlCenterSheet(
                     listOf(60, 120).forEach { fpsVal ->
                         FilterChip(
                             selected = options.fps == fpsVal,
+                            enabled = !physicalOnly,
                             onClick = { onOptionsChange(options.copy(fps = fpsVal)) },
                             label = { Text("${fpsVal}Hz") }
                         )
@@ -428,6 +432,7 @@ fun ControlCenterSheet(
                 }
                 Switch(
                     checked = options.chroma444,
+                    enabled = !physicalOnly,
                     onCheckedChange = { onOptionsChange(options.copy(chroma444 = it)) }
                 )
             }
@@ -447,6 +452,7 @@ fun ControlCenterSheet(
                 }
                 Switch(
                     checked = options.privacyScreen,
+                    enabled = !physicalOnly,
                     onCheckedChange = { enabled ->
                         val prev = options.privacyScreen
                         onOptionsChange(options.copy(privacyScreen = enabled))
@@ -528,7 +534,7 @@ fun ControlCenterSheet(
                 )
             }
 
-            if (hostOs.contains("win", ignoreCase = true)) {
+            if (!physicalOnly && hostOs.contains("win", ignoreCase = true)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Windows DPI 缩放", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

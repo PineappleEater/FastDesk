@@ -3,9 +3,11 @@ package com.fastdesk.mobile
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -37,7 +39,7 @@ private val FastDeskDarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
-    private data class DeepLink(val uri: String, val kind: FastDeskUriKind)
+    private class DeepLink(val uri: String, val kind: FastDeskUriKind)
 
     private var incomingDeepLink by mutableStateOf<DeepLink?>(null)
 
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
             val scope = rememberCoroutineScope()
+            val launchLink = remember { incomingDeepLink }
             var themePref by remember {
                 val saved = prefs.getString("theme", ThemePreference.SYSTEM.name)
                 mutableStateOf(
@@ -55,7 +58,7 @@ class MainActivity : ComponentActivity() {
                         .getOrDefault(ThemePreference.SYSTEM)
                 )
             }
-            var config by remember {
+            var savedConfig by remember {
                 val rawRv = prefs.getString("rendezvous_url", "").orEmpty().trim()
                 val migratedRv = if (
                     rawRv == "https://rv.fastdesk.app" ||
@@ -69,6 +72,7 @@ class MainActivity : ComponentActivity() {
                 ) "" else rawRelay
                 mutableStateOf(
                     WorkspaceConfig(
+                        kdfVersion = prefs.getInt("kdf_version", 1),
                         passphrase = prefs.getString("passphrase", "").orEmpty(),
                         rendezvousUrl = migratedRv,
                         relayUrl = migratedRelay,
@@ -77,115 +81,136 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             }
-            var knownPeers by remember {
-                val saved = prefs.getString("known_peers_json", "[]").orEmpty()
-                val decoded = runCatching {
-                    NativeCore.json.decodeFromString(ListSerializer(PeerDevice.serializer()), saved)
-                }.getOrDefault(emptyList())
-                mutableStateOf(decoded)
+            var config by remember { mutableStateOf(savedConfig) }
+            var workspaceLoaded by remember { mutableStateOf(false) }
+            var legacyNamespaceId by remember {
+                mutableStateOf(prefs.getString("legacy_workspace_namespace", null))
             }
+            var workspaceRevision by remember { mutableIntStateOf(0) }
+            var knownPeers by remember { mutableStateOf(emptyList<PeerDevice>()) }
+            var pendingPairing by remember { mutableStateOf<Pair<WorkspaceConfig, PeerDevice>?>(null) }
             var namespaceId by remember { mutableStateOf<String?>(null) }
+            var savedNamespaceId by remember { mutableStateOf<String?>(null) }
             var activePeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
+            var streamConnectionMode by remember { mutableStateOf(StreamConnectionMode.DEFAULT) }
             var activeTerminalPeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTerminalTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
 
-            fun mergeKnownPeers(incoming: List<PeerDevice>) {
-                if (incoming.isEmpty()) return
-                val byKey = LinkedHashMap<String, PeerDevice>()
-                for (existing in knownPeers) {
-                    val key = existing.endpoint_id.ifBlank { existing.device_id }
-                    byKey[key] = existing
-                }
-                for (peer in incoming) {
-                    val key = peer.endpoint_id.ifBlank { peer.device_id }
-                    val prev = byKey[key]
-                    val mergedMacs = linkedSetOf<String>().apply {
-                        peer.macAddrs.filter { it.isNotBlank() }.let(::addAll)
-                        prev?.macAddrs?.filter { it.isNotBlank() }?.let(::addAll)
-                    }.toList()
-                    val mergedAddrs = linkedSetOf<String>().apply {
-                        peer.direct_addrs.filter { it.isNotBlank() }.let(::addAll)
-                        if (peer.direct_addrs.isEmpty()) {
-                            prev?.direct_addrs?.filter { it.isNotBlank() }?.let(::addAll)
-                        }
-                    }.toList()
-                    byKey[key] = peer.copy(
-                        macAddrs = mergedMacs,
-                        direct_addrs = mergedAddrs,
-                        relay_url = peer.relay_url.ifBlank { prev?.relay_url.orEmpty() }
-                    )
-                }
-                val next = byKey.values.toList().take(32)
+            fun peerPreference(workspaceId: String): String = "known_peers_json/$workspaceId"
+
+            fun loadKnownPeers(workspaceId: String): List<PeerDevice> {
+                val saved = prefs.getString(peerPreference(workspaceId), null)
+                    ?: prefs.getString("known_peers_json", "[]").takeIf { workspaceId == legacyNamespaceId }
+                    ?: "[]"
+                return runCatching {
+                    NativeCore.json.decodeFromString(ListSerializer(PeerDevice.serializer()), saved)
+                }.getOrDefault(emptyList())
+            }
+
+            fun mergeKnownPeers(workspaceId: String, incoming: List<PeerDevice>) {
+                if (incoming.isEmpty() || namespaceId != workspaceId) return
+                val next = mergeWorkspacePeers(knownPeers, incoming)
+                if (next == knownPeers) return
                 knownPeers = next
                 runCatching {
                     val raw = NativeCore.json.encodeToString(ListSerializer(PeerDevice.serializer()), next)
-                    prefs.edit().putString("known_peers_json", raw).apply()
+                    prefs.edit().putString(peerPreference(workspaceId), raw).apply()
                 }
             }
 
-            fun mergeKnownPeer(peer: PeerDevice) {
-                mergeKnownPeers(listOf(peer))
+            fun openWorkspace(next: WorkspaceConfig, workspaceId: String, peer: PeerDevice? = null) {
+                val savedPeers = loadKnownPeers(workspaceId)
+                knownPeers = if (peer == null) savedPeers
+                    else mergeWorkspacePeers(savedPeers, listOf(peer), paired = true)
+                config = next
+                savedConfig = next
+                namespaceId = workspaceId
+                savedNamespaceId = workspaceId
+                workspaceRevision++
+                pendingPairing = null
+                saveConfig(prefs, next, workspaceId, knownPeers)
             }
 
-            // Offload initial 100k PBKDF2 key derivation off the main UI thread
+            suspend fun deriveNamespace(workspace: WorkspaceConfig): String? = withContext(Dispatchers.IO) {
+                runCatching {
+                    NativeCore.json.decodeFromString(
+                        DeriveWorkspaceResp.serializer(),
+                        NativeCore.deriveWorkspaceJsonWithKdf(workspace.passphrase, workspace.kdfVersion)
+                    ).namespace_id
+                }.getOrNull()
+            }
+
+            fun canImport(link: DeepLink, original: WorkspaceConfig): Boolean {
+                if (incomingDeepLink !== link) return false
+                if (activeTunnel != null || activeTerminalTunnel != null) {
+                    Toast.makeText(this@MainActivity, "请先断开当前会话，再打开配对链接。", Toast.LENGTH_SHORT).show()
+                    incomingDeepLink = null
+                    return false
+                }
+                if (config != original) {
+                    incomingDeepLink = null
+                    return false
+                }
+                return true
+            }
+
+            // Associate unscoped records with the saved workspace before importing a launch link.
             LaunchedEffect(Unit) {
-                if (incomingDeepLink == null && config.passphrase.isNotBlank() && namespaceId == null) {
-                    val pass = config.passphrase
-                    val derived = withContext(Dispatchers.IO) {
-                        runCatching {
-                            NativeCore.json.decodeFromString(
-                                DeriveWorkspaceResp.serializer(),
-                                NativeCore.deriveWorkspaceJson(pass)
-                            ).namespace_id
-                        }.getOrNull()
-                    }
-                    if (config.passphrase == pass && incomingDeepLink == null) {
-                        namespaceId = derived
+                if (savedConfig.passphrase.isNotBlank()) {
+                    deriveNamespace(savedConfig)?.let { workspaceId ->
+                        if (legacyNamespaceId == null && !prefs.contains("workspace_scoped_peers")) {
+                            legacyNamespaceId = workspaceId
+                            prefs.edit()
+                                .putString("legacy_workspace_namespace", workspaceId)
+                                .putString("trust_token/$workspaceId", savedConfig.trustToken)
+                                .apply()
+                        }
+                        namespaceId = workspaceId
+                        savedNamespaceId = workspaceId
+                        knownPeers = loadKnownPeers(workspaceId)
                     }
                 }
+                workspaceLoaded = true
             }
 
-            LaunchedEffect(incomingDeepLink) {
-                val (uri, kind) = incomingDeepLink ?: return@LaunchedEffect
-                if (kind == FastDeskUriKind.RELAY) {
-                    val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(uri) }
+            LaunchedEffect(incomingDeepLink, workspaceLoaded) {
+                if (!workspaceLoaded) return@LaunchedEffect
+                val link = incomingDeepLink ?: return@LaunchedEffect
+                val original = config
+                val originalRevision = workspaceRevision
+                if (!canImport(link, original)) return@LaunchedEffect
+                if (link.kind == FastDeskUriKind.RELAY) {
+                    val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(link.uri) }
+                    if (!canImport(link, original)) return@LaunchedEffect
                     val parsed = runCatching {
                         NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
                     }.getOrNull()
                     if (parsed?.ok == true) {
-                        val next = config.copy(
-                            relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                            rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                            inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
-                        )
+                        val next = original.importRelay(parsed)
                         config = next
-                        saveConfig(prefs, next)
+                        workspaceRevision++
+                        if (original.sameWorkspace(savedConfig)) {
+                            savedConfig = savedConfig.importRelay(parsed)
+                            saveConfig(prefs, savedConfig)
+                        }
                     }
                     incomingDeepLink = null
                     return@LaunchedEffect
                 }
-                val raw = withContext(Dispatchers.IO) { NativeCore.parseQrUri(uri) }
+                val raw = withContext(Dispatchers.IO) { NativeCore.parseQrUri(link.uri) }
+                if (!canImport(link, original)) return@LaunchedEffect
                 val parsed = runCatching {
                     NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
                 }.getOrNull()
                 if (parsed?.ok == true && parsed.passphrase != null) {
-                    val next = config.copy(
-                        passphrase = parsed.passphrase,
-                        rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
-                        relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
-                        inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
-                    )
-                    config = next
-                    saveConfig(prefs, next)
-                    PeerDevice.fromQrResp(parsed)?.let { mergeKnownPeer(it) }
-                    namespaceId = withContext(Dispatchers.IO) {
-                        runCatching {
-                            NativeCore.json.decodeFromString(
-                                DeriveWorkspaceResp.serializer(),
-                                NativeCore.deriveWorkspaceJson(next.passphrase)
-                            ).namespace_id
-                        }.getOrNull()
+                    val next = original.importPairing(parsed)
+                    val derived = deriveNamespace(next)
+                    if (!canImport(link, original)) return@LaunchedEffect
+                    if (derived != null && workspaceRevision == originalRevision) {
+                        val trustToken = if (derived == savedNamespaceId) savedConfig.trustToken
+                            else prefs.getString("trust_token/$derived", "").orEmpty()
+                        openWorkspace(next.copy(trustToken = trustToken), derived, PeerDevice.fromQrResp(parsed))
                     }
                 }
                 incomingDeepLink = null
@@ -205,15 +230,20 @@ class MainActivity : ComponentActivity() {
             }
 
             MaterialTheme(colorScheme = if (darkTheme) FastDeskDarkColors else FastDeskLightColors) {
-                if (activePeer != null && activeTunnel != null) {
+                if (!workspaceLoaded || (launchLink != null && incomingDeepLink === launchLink)) {
+                    CircularProgressIndicator()
+                } else if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
                         config = config,
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
+                        connectionMode = streamConnectionMode,
+                        unlockKey = workspaceUnlockKey(namespaceId!!, legacyNamespaceId, activePeer!!),
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             activePeer = null
                             activeTunnel = null
+                            streamConnectionMode = StreamConnectionMode.DEFAULT
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -225,7 +255,10 @@ class MainActivity : ComponentActivity() {
                         peer = activeTerminalPeer!!,
                         baseUrl = activeTerminalTunnel!!.sidecarBaseUrl(),
                         trustToken = config.trustToken,
-                        linkBadge = activeTerminalPeer!!.linkBadgeText(),
+                        linkBadge = mobileRouteLabel(
+                            activeTerminalTunnel!!.link_mode,
+                            activeTerminalTunnel!!.rtt_ms.takeIf { it > 0 }
+                        ),
                         onBack = {
                             val sid = activeTerminalTunnel!!.session_id
                             activeTerminalPeer = null
@@ -236,33 +269,70 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else if (namespaceId != null) {
+                    val workspace = config
+                    val workspaceId = namespaceId!!
+                    val revision = workspaceRevision
+                    fun acceptTunnel(tunnel: TunnelConnectResp): Boolean {
+                        if (config == workspace && namespaceId == workspaceId && workspaceRevision == revision &&
+                            activeTunnel == null && activeTerminalTunnel == null && incomingDeepLink == null
+                        ) return true
+                        scope.launch(Dispatchers.IO) { NativeCore.disconnectPeer(tunnel.session_id) }
+                        return false
+                    }
                     DeviceListScreen(
-                        config = config,
+                        config = workspace,
                         knownPeers = knownPeers,
-                        namespaceId = namespaceId!!,
+                        namespaceId = workspaceId,
+                        legacyNamespaceId = legacyNamespaceId,
+                        workspaceRevision = revision,
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
                         onEditWorkspace = { namespaceId = null },
-                        onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
-                        onConnectPeer = { peer, tunnel ->
-                            activePeer = peer
-                            activeTunnel = tunnel
+                        onPeersDiscovered = { discovered ->
+                            if (workspaceRevision == revision) mergeKnownPeers(workspaceId, discovered)
+                        },
+                        onConnectPeer = { peer, tunnel, mode ->
+                            if (acceptTunnel(tunnel)) {
+                                streamConnectionMode = mode
+                                activePeer = peer
+                                activeTunnel = tunnel
+                            }
                         },
                         onOpenTerminal = { peer, tunnel ->
-                            activeTerminalPeer = peer
-                            activeTerminalTunnel = tunnel
+                            if (acceptTunnel(tunnel)) {
+                                activeTerminalPeer = peer
+                                activeTerminalTunnel = tunnel
+                            }
                         }
                     )
                 } else {
                     OnboardingScreen(
                         config = config,
-                        onConfigChange = { config = it },
-                        onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
+                        onConfigChange = { next ->
+                            if (!config.sameWorkspace(next)) pendingPairing = null
+                            config = config.editingWorkspace(next, savedConfig)
+                        },
+                        onImportPairing = { pairing ->
+                            val draft = config
+                            val imported = draft.importPairing(pairing, savedConfig)
+                            val tokenEnteredBeforeWorkspace = draft.passphrase.isBlank() &&
+                                draft.trustToken != savedConfig.trustToken
+                            val trustToken = draft.trustToken.takeIf {
+                                draft.sameWorkspace(imported) || tokenEnteredBeforeWorkspace
+                            }.orEmpty()
+                            config = imported.copy(trustToken = trustToken)
+                            pendingPairing = PeerDevice.fromQrResp(pairing)?.let { config to it }
+                        },
+                        onImportRelay = { relay -> config = config.importRelay(relay) },
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
-                        onJoinWorkspace = { ns ->
-                            saveConfig(prefs, config)
-                            namespaceId = ns
+                        onJoinWorkspace = { ns, requested ->
+                            if (namespaceId == null && config.passphrase == requested.passphrase &&
+                                config.kdfVersion == requested.kdfVersion
+                            ) {
+                                val peer = pendingPairing?.takeIf { it.first.sameWorkspace(config) }?.second
+                                openWorkspace(config, ns, peer)
+                            }
                         }
                     )
                 }
@@ -282,13 +352,25 @@ class MainActivity : ComponentActivity() {
         incomingDeepLink = DeepLink(uri, kind)
     }
 
-    private fun saveConfig(prefs: android.content.SharedPreferences, cfg: WorkspaceConfig) {
-        prefs.edit()
+    private fun saveConfig(
+        prefs: android.content.SharedPreferences,
+        cfg: WorkspaceConfig,
+        workspaceId: String? = null,
+        peers: List<PeerDevice> = emptyList()
+    ) {
+        val edit = prefs.edit()
+            .putInt("kdf_version", cfg.kdfVersion)
             .putString("passphrase", cfg.passphrase)
             .putString("rendezvous_url", cfg.rendezvousUrl)
             .putString("relay_url", cfg.relayUrl)
             .putString("invite_code", cfg.inviteCode)
             .putString("trust_token", cfg.trustToken)
-            .apply()
+        if (workspaceId != null) {
+            val encoded = NativeCore.json.encodeToString(ListSerializer(PeerDevice.serializer()), peers)
+            edit.putBoolean("workspace_scoped_peers", true)
+                .putString("known_peers_json/$workspaceId", encoded)
+                .putString("trust_token/$workspaceId", cfg.trustToken)
+        }
+        edit.apply()
     }
 }

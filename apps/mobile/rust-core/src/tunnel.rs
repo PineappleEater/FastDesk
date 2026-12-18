@@ -307,6 +307,7 @@ pub struct TunnelSession {
     pub peer_endpoint_id: String,
     pub endpoint: Endpoint,
     pub conn: Connection,
+    remote_sidecar_port: u16,
     #[cfg(target_os = "android")]
     route_watch: crate::route_watch::RouteWatch,
     pub closed: Arc<AtomicBool>,
@@ -785,6 +786,7 @@ impl TunnelRegistry {
             route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, &conn),
             endpoint,
             conn,
+            remote_sidecar_port: sidecar_port,
             closed,
             shutdown,
             tx_bytes,
@@ -816,6 +818,16 @@ impl TunnelRegistry {
             local_control_udp_port,
             local_audio_udp_port,
         })
+    }
+
+    /// Hold the authenticated connection, never a potentially reused loopback port.
+    pub(crate) fn sidecar_target(&self, id: u64) -> Option<(Connection, u16)> {
+        let sessions = self.sessions.lock().ok()?;
+        let session = sessions.get(&id)?;
+        if session.closed.load(Ordering::Acquire) || session.conn.close_reason().is_some() {
+            return None;
+        }
+        Some((session.conn.clone(), session.remote_sidecar_port))
     }
 
     pub fn status(&self, session_id: u64) -> Option<TunnelStatus> {

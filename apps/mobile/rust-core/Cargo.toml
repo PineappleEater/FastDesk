@@ -11,17 +11,25 @@ description = "FastDesk mobile core: FastDesk Core QUIC streaming, zero-knowledg
 name = "fastdesk_mobile_core"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+android-mic-qa = []
+
 [dependencies]
+fastdesk-workspace-kdf = { path = "../../../crates/workspace-kdf" }
 aes = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
 blake3 = "1"
 bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 chacha20poly1305 = "0.10"
 hex = "0.4"
 hmac = "0.12"
 iroh = "1.6.0"
 mdns-sd = "0.22"
+miniz_oxide = "0.8.9"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 pem = "3"
 rand = "0.8"
@@ -47,3 +55,9 @@ jni = "0.21"
 
 [dev-dependencies]
 axum = "0.8"
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.test.package.argon2]
+opt-level = 2

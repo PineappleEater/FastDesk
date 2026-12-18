@@ -1,6 +1,14 @@
 package com.fastdesk.mobile
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.speech.RecognizerIntent
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -13,8 +21,12 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -24,37 +36,43 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -63,32 +81,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
@@ -450,6 +469,8 @@ fun StreamScreen(
     config: WorkspaceConfig,
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
+    connectionMode: StreamConnectionMode,
+    unlockKey: String,
     onDisconnect: () -> Unit
 ) = key(tunnel.session_id) {
     val context = LocalContext.current
@@ -457,7 +478,8 @@ fun StreamScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
-    var options by remember { mutableStateOf(StreamSessionOptions()) }
+    val physicalOnly = connectionMode == StreamConnectionMode.PHYSICAL_SCREEN
+    var options by remember { mutableStateOf(connectionMode.initialOptions()) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
@@ -465,7 +487,7 @@ fun StreamScreen(
     var imeWasVisibleDuringSession by remember { mutableStateOf(false) }
     var showFnRow by remember { mutableStateOf(false) }
     var showMacroRow by remember { mutableStateOf(false) }
-    var kbdFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
+    var kbdFieldValue by remember { mutableStateOf(emptyRemoteDraft()) }
     val kbdFocusRequester = remember { FocusRequester() }
     val canvasFocusRequester = remember { FocusRequester() }
     val softwareKeyboard = LocalSoftwareKeyboardController.current
@@ -476,7 +498,6 @@ fun StreamScreen(
     var stickyShift by remember { mutableStateOf(StickyModState.OFF) }
     val stickyLastTapMs = remember { HashMap<Int, Long>() }
 
-    var showQuickMenu by remember { mutableStateOf(false) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -489,24 +510,46 @@ fun StreamScreen(
     var showQuickUnlock by remember { mutableStateOf(false) }
     var quickUnlocking by remember { mutableStateOf(false) }
     var showAddMacroDialog by remember { mutableStateOf(false) }
-    val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
-        showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
-    // Edge-snapping Floating Ball state
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
-    var ballSnappedRight by remember { mutableStateOf(true) }
-    var ballYFraction by remember { mutableFloatStateOf(0.56f) }
-    var isDraggingBall by remember { mutableStateOf(false) }
-    var dragBallX by remember { mutableFloatStateOf(0f) }
-    var dragBallY by remember { mutableFloatStateOf(0f) }
-    var lastDragEndMs by remember { mutableLongStateOf(0L) }
-    var ballInteractionNonce by remember { mutableIntStateOf(0) }
-    var ballDimmed by remember { mutableStateOf(false) }
+    var padExpanded by remember { mutableStateOf(true) }
+    var padHeight by remember { mutableFloatStateOf(210f) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var showSessionMenu by remember { mutableStateOf(false) }
+    var showAgentIdentity by remember { mutableStateOf(false) }
+    var showDisplayMenu by remember { mutableStateOf(false) }
+    var profile by remember { mutableStateOf(MobileDisplayProfile.Native) }
+    var appliedProfile by remember { mutableStateOf(MobileDisplayProfile.Native) }
+    var currentWindow by remember { mutableStateOf<MobileWindow?>(null) }
+    var windows by remember { mutableStateOf(emptyList<MobileWindow>()) }
+    var pickingWindow by remember { mutableStateOf<MobileWindow?>(null) }
+    var windowSwipe by remember { mutableFloatStateOf(0f) }
+    var precisionDrag by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<MobileResponse?>(null) }
+    var cursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    var keyboardAnchor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    var originalDisplay by remember { mutableStateOf("") }
+    var windowsUpdatedAt by remember { mutableLongStateOf(0L) }
+    var magnetic by remember { mutableStateOf(false) }
+    val agent = remember { MobileAgentState() }
+    val actions = remember(tunnel, config.trustToken) { MobileActions(tunnel, config.trustToken) }
+    val displayRequests = remember { Mutex() }
+    val agentRequests = remember { Mutex() }
+    var agentEpoch by remember { mutableLongStateOf(0L) }
+    var agentSession by remember { mutableStateOf<AgentSession?>(null) }
+    val selectionRequests = remember { MobileSelectionQueue() }
+    var selectionRevision by remember { mutableIntStateOf(0) }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
+        showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect ||
+        showSessionMenu || showDisplayMenu || showAgentIdentity || agent.visible ||
+        agent.response.state == "confirm" || agent.pauseRequired
 
     var touchOverlayView by remember { mutableStateOf<android.view.View?>(null) }
     var resetTouchOverlayState by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -533,6 +576,9 @@ fun StreamScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var agentForeground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     val inputDispatcher = remember { MoonlightInputDispatcher() }
     val nativeSession = remember { nativeStreamSessions.Session() }
     val audioPlayer = remember {
@@ -615,6 +661,14 @@ fun StreamScreen(
             inputDispatcher.sendReleaseEvents(immediate)
             inputDispatcher.sendTextOrderedEvents(textOrdered)
         }
+    }
+
+    fun releasePrecisionDrag() {
+        if (!precisionDrag) return
+        precisionDrag = false
+        inputDispatcher.sendReleaseEvents(listOf(
+            MoonlightInputEventDto(kind = "mouse_button", action = BUTTON_ACTION_RELEASE, button = BUTTON_LEFT)
+        ))
     }
 
     fun releaseKeyboard(stoppingStream: Boolean = false) {
@@ -714,9 +768,11 @@ fun StreamScreen(
     DisposableEffect(inputDispatcher, videoDecoder, audioPlayer, nativeSession) {
         audioPlayer.start()
         onDispose {
+            streamGeneration = 0L
             nativeSession.close(
                 releaseInput = {
                     releaseKeyboard(stoppingStream = true)
+                    releasePrecisionDrag()
                     resetTouchOverlayState?.invoke()
                     resetTouchOverlayState = null
                     touchOverlayView = null
@@ -749,6 +805,7 @@ fun StreamScreen(
             showClipboard = false
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
+            releasePrecisionDrag()
             val touchReleases = buildList {
                 val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
                 if (dragRaw != "[]") {
@@ -775,7 +832,7 @@ fun StreamScreen(
             }
             options = options.copy(dragLock = false)
             systemKeyboardActive = false
-            kbdFieldValue = TextFieldValue(" ", TextRange(1))
+            kbdFieldValue = emptyRemoteDraft()
         }
 
         clearRemoteInput(flushBeforeStop = true)
@@ -805,14 +862,12 @@ fun StreamScreen(
             virtual_display = useVirtualDisplay,
             wire_format = 1
         )
-        val savedUnlockPw = SecurePasswordStore.getPassword(
-            context,
-            peer.endpoint_id.ifBlank { peer.device_id }
-        )
+        val savedUnlockPw = SecurePasswordStore.getPassword(context, unlockKey)
         val effectiveRelay = peer.relay_url.trim().ifEmpty {
             config.relayUrl.trim().ifEmpty { null }
         }
         val coreReq = CoreStreamStartRequestDto(
+            kdf_version = config.kdfVersion,
             passphrase = config.passphrase,
             peer_endpoint_id = peer.endpoint_id,
             direct_addrs = peer.direct_addrs,
@@ -850,7 +905,10 @@ fun StreamScreen(
             val launchResult = nativeSession.start(
                 prepare = {
                     videoDecoder.resetSession()
-                    NativeCore.json.encodeToString(CoreStreamStartRequestDto.serializer(), request)
+                    NativeCore.json.encodeToString(
+                        CoreStreamStartRequestDto.serializer(),
+                        connectionMode.applyTo(request).copy(secret_key_hex = LocalAgentIdentity.coreSecret(context))
+                    )
                 },
                 onStarted = { startJson ->
                     val parsed = runCatching {
@@ -942,10 +1000,6 @@ fun StreamScreen(
     val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
     val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: options.height
     val latestStreamSize by rememberUpdatedState(effectiveStreamW to effectiveStreamH)
-    val latestZoom by rememberUpdatedState(zoom)
-    val latestPanX by rememberUpdatedState(panX)
-    val latestPanY by rememberUpdatedState(panY)
-    val latestShowQuickMenu by rememberUpdatedState(showQuickMenu)
 
     LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
@@ -1005,14 +1059,13 @@ fun StreamScreen(
         if (showInputModal) {
             releaseKeyboard()
             systemKeyboardActive = false
-            kbdFieldValue = TextFieldValue(" ", TextRange(1))
+            kbdFieldValue = emptyRemoteDraft()
             showFnRow = false
             showMacroRow = false
             softwareKeyboard?.hide()
             return@LaunchedEffect
         }
         if (systemKeyboardActive) {
-            showQuickMenu = false
             runCatching { kbdFocusRequester.requestFocus() }
             softwareKeyboard?.show()
             delay(60)
@@ -1021,32 +1074,12 @@ fun StreamScreen(
                 softwareKeyboard?.show()
             }
         } else {
-            kbdFieldValue = TextFieldValue(" ", TextRange(1))
+            kbdFieldValue = emptyRemoteDraft()
             showFnRow = false
             showMacroRow = false
             releaseAllStickyModifiers()
             softwareKeyboard?.hide()
             runCatching { canvasFocusRequester.requestFocus() }
-        }
-    }
-
-    // Auto-dim the floating ball after 3s idle so the remote canvas stays unobstructed
-    LaunchedEffect(ballInteractionNonce, showQuickMenu, isDraggingBall, systemKeyboardActive) {
-        if (showQuickMenu || isDraggingBall || systemKeyboardActive) {
-            ballDimmed = false
-        } else {
-            ballDimmed = false
-            delay(3_000L)
-            ballDimmed = true
-        }
-    }
-
-    // Back dismisses native keyboard strip or quick-action bar before leaving stream
-    BackHandler(enabled = !showTerminal && (systemKeyboardActive || showQuickMenu)) {
-        if (systemKeyboardActive) {
-            systemKeyboardActive = false
-        } else if (showQuickMenu) {
-            showQuickMenu = false
         }
     }
 
@@ -1227,7 +1260,7 @@ fun StreamScreen(
 
     val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
     val isCoreEngine = streamStatus?.isCoreEngine() ?: true
-    val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
+    val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: tunnel.link_mode
     val liveRtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
     val liveLinkBadge = mobileRouteLabel(liveLinkMode, liveRtt)
     val linkDotColor = when (liveLinkMode) {
@@ -1284,29 +1317,579 @@ fun StreamScreen(
         }
     }
 
-    val latestToggleSystemKeyboard by rememberUpdatedState(newValue = {
-        showQuickMenu = false
-        systemKeyboardActive = !systemKeyboardActive
-        ballInteractionNonce++
-    })
-
-    // Keep the video, native touch overlay and external pointer in one coordinate space.
     val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val safeIme = WindowInsets.ime.exclude(safeInsets).getBottom(density)
     val keyboardVisible = systemKeyboardActive && !showTerminal
-    // Landscape IMEs can leave less than 100 dp above the keys. Use the
-    // letterbox space beside the video instead of stacking more rows under it.
-    val availableHeight = (rootSizePx.height - safeIme).coerceAtLeast(0)
-    val sideDock = keyboardVisible && safeIme > 0 && rootSizePx.width > 3 * availableHeight
-    val dockWidth = with(density) { (rootSizePx.width * 0.4f).toDp().coerceAtMost(320.dp) }
-    val viewport = Modifier.fillMaxSize()
-        .then(if (keyboardVisible) {
-            Modifier.imePadding().padding(
-                end = if (sideDock) dockWidth else 0.dp,
-                bottom = if (sideDock) 0.dp else with(density) { accessoryHeightPx.toDp() }
-            )
-        } else Modifier)
-        .clipToBounds()
+    val sideDock = keyboardVisible && landscape && rootSizePx.height - safeIme < with(density) { 160.dp.toPx() }
+    val dockWidth = with(density) { (rootSizePx.width * 0.36f).toDp().coerceAtMost(260.dp) }
+    val landscapePad = with(density) { (rootSizePx.width * 0.38f).toDp().coerceAtMost(268.dp) }
+    val portraitPad = with(density) { (rootSizePx.height * 0.48f).toDp().coerceIn(136.dp, 400.dp) }
+    val showPad = padExpanded && !keyboardVisible && !agent.visible && !showTerminal
+    val stageTop = if (keyboardVisible) 0.dp else StreamTopHeight
+    val stageEnd = when {
+        sideDock -> dockWidth
+        landscape && showPad -> landscapePad
+        else -> 0.dp
+    }
+    val stageBottom = when {
+        keyboardVisible && !sideDock -> with(density) { accessoryHeightPx.toDp() }
+        keyboardVisible || landscape -> 0.dp
+        showPad -> padHeight.dp.coerceAtMost(portraitPad) + StreamDeckHeight
+        else -> StreamDeckHeight
+    }
+    val thumbnailWidth = with(density) { (rootSizePx.width * 0.44f).toDp().coerceIn(140.dp, 240.dp) }
+    val thumbnailHeight = if (landscape) 72.dp else 118.dp
+    val normalViewport = Modifier.fillMaxSize().then(if (keyboardVisible) Modifier.imePadding() else Modifier)
+        .padding(top = stageTop, end = stageEnd, bottom = stageBottom)
+    val viewport = if (agent.visible) Modifier.padding(top = StreamTopHeight + 4.dp, start = 14.dp)
+        .size(thumbnailWidth, thumbnailHeight) else normalViewport
+    val connected = streamGeneration > 0L && streamStatus?.connected == true
+    val agentEnabled = connected && isCoreEngine &&
+        agentSession?.let { it.stream == streamGeneration && it.generation.isNotBlank() } == true
+    val activeDisplay = streamStatus?.activeDisplayId ?: options.activeDisplayId
+    val frames = Size(effectiveStreamW.toFloat(), effectiveStreamH.toFloat())
+    val stageSize = Size(surfaceSize.first, surfaceSize.second)
+    val mapping = MobileViewport(stageSize, frames)
+
+    val cameraTarget = when {
+        agent.visible -> MobileCamera()
+        agent.running && !agent.pauseRequired && agent.response.focus?.usable == true ->
+            mapping.crop(requireNotNull(agent.response.focus), 0.8f)
+        currentWindow != null -> mapping.crop(requireNotNull(currentWindow).bounds, if (keyboardVisible) 1.14f else 1f)
+        keyboardVisible -> mapping.focus(keyboardAnchor, if (profile == MobileDisplayProfile.Native) 1.55f else 1.14f)
+        else -> MobileCamera(zoom, panX, panY)
+    }
+    val cinematic = agent.visible || agent.running || currentWindow != null || keyboardVisible
+    val displayedZoom by animateFloatAsState(cameraTarget.zoom, if (cinematic) spring(stiffness = 160f) else snap(), label = "zoom")
+    val displayedX by animateFloatAsState(cameraTarget.panX + windowSwipe,
+        if (windowSwipe != 0f || !cinematic) snap() else spring(stiffness = 190f), label = "cameraX")
+    val displayedY by animateFloatAsState(cameraTarget.panY, if (cinematic) spring(stiffness = 190f) else snap(), label = "cameraY")
+    val displayedCamera = MobileCamera(displayedZoom, displayedX, displayedY)
+    val latestCamera by rememberUpdatedState(displayedCamera)
+    val latestCinematic by rememberUpdatedState(cinematic)
+    val clipShape = RoundedCornerShape(if (agent.visible) 10.dp else 0.dp)
+
+    fun endPressedInput() {
+        releaseKeyboard()
+        resetTouchOverlayState?.invoke()
+        releasePrecisionDrag()
+        val releases = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
+        if (releases != "[]") {
+            runCatching { NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(releases) }
+                .getOrNull()?.let(inputDispatcher::sendReleaseEvents)
+        }
+        options = options.copy(dragLock = false)
+    }
+
+    val onResetInput by rememberUpdatedState { endPressedInput() }
+    LaunchedEffect(systemKeyboardActive, showInputModal, currentWindow?.id, profile, options.touchMode, fullscreen, windowFocused) {
+        endPressedInput()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) onResetInput()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onResetInput()
+        }
+    }
+    val activity = context.streamActivity()
+    DisposableEffect(activity, fullscreen) {
+        val controller = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (fullscreen) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { if (fullscreen) controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    DisposableEffect(activity) {
+        val orientation = activity?.requestedOrientation
+        onDispose { if (orientation != null) activity.requestedOrientation = orientation }
+    }
+
+    // Apply only settled, usable viewport sizes. Pending requests never overtake an in-flight resize.
+    LaunchedEffect(profile, stageSize, activeDisplay, connected, isCoreEngine, agent.visible, keyboardVisible, streamGeneration) {
+        if (!connected || !isCoreEngine || agent.visible || keyboardVisible ||
+            stageSize.width < 64f || stageSize.height < 64f) return@LaunchedEffect
+        val generation = streamGeneration
+        val viewportJob = coroutineContext.job
+        delay(210)
+        displayRequests.withLock {
+            if (generation == 0L || generation != streamGeneration) return@withLock
+            if (profile == MobileDisplayProfile.Native && appliedProfile == MobileDisplayProfile.Native) return@withLock
+            val currentProfile = profile
+            if (appliedProfile == MobileDisplayProfile.Native && currentProfile == MobileDisplayProfile.LargeText) {
+                originalDisplay = activeDisplay.takeUnless { it == "fastdesk:mobile-super" }.orEmpty()
+            }
+            val response = actions.viewport(currentProfile, stageSize, originalDisplay.ifBlank { activeDisplay })
+            if (!viewportJob.isActive || generation != streamGeneration) return@withLock
+            if (!response.ok) {
+                toastMsg = response.error ?: "显示方式切换失败"
+                if (profile == currentProfile) profile = appliedProfile
+                return@withLock
+            }
+            val largeText = currentProfile == MobileDisplayProfile.LargeText
+            val target = if (largeText) response.target_display_id else originalDisplay.ifBlank { activeDisplay }
+            if (largeText && target != "fastdesk:mobile-super") {
+                toastMsg = "这台电脑无法使用手机大字屏"
+                if (profile == currentProfile) profile = appliedProfile
+                return@withLock
+            }
+            val wire = if (largeText) "super_screen" else "physical"
+            // Remember a resize already sent to the current stream even if a newer viewport supersedes it.
+            withContext(NonCancellable) applyDisplay@{
+                val display = withContext(Dispatchers.IO) sendDisplay@{
+                    if (!viewportJob.isActive || generation != streamGeneration) return@sendDisplay null
+                    runCatching {
+                        NativeCore.json.decodeFromString<GenericOkResp>(
+                            NativeCore.coreSetDisplayForGeneration(
+                                generation, wire, target.orEmpty(),
+                                if (largeText) response.width.takeIf { it > 0 } ?: options.width else options.width,
+                                if (largeText) response.height.takeIf { it > 0 } ?: options.height else options.height,
+                                options.fps,
+                                if (largeText) response.dpi_percent ?: options.dpiPercent else options.dpiPercent
+                            )
+                        )
+                    }.getOrElse { GenericOkResp(ok = false) }
+                } ?: return@applyDisplay
+                if (generation != streamGeneration) return@applyDisplay
+                if (display.ok) {
+                    appliedProfile = currentProfile
+                    windows = emptyList()
+                } else if (viewportJob.isActive) {
+                    toastMsg = display.error ?: "显示方式切换失败"
+                    if (profile == currentProfile) profile = appliedProfile
+                }
+            }
+        }
+    }
+
+    fun updateCursor(point: Offset) {
+        cursor = Offset(point.x.coerceIn(0f, 1f), point.y.coerceIn(0f, 1f))
+    }
+
+    LaunchedEffect(connected, showPad, agent.visible, activeDisplay) {
+        if (!connected || !showPad || agent.visible) return@LaunchedEffect
+        while (true) {
+            val query = cursor
+            delay(125)
+            if ((query - cursor).getDistance() > 0.025f) { magnetic = false; continue }
+            val result = actions.request("ui-hit", buildJsonObject {
+                put("x", query.x)
+                put("y", query.y)
+                if (activeDisplay.isNotBlank()) put("display_id", activeDisplay)
+            })
+            magnetic = result.error == null && result.bounds.usable &&
+                result.role?.lowercase() in setOf("button", "link", "hyperlink", "edit", "text", "tab", "checkbox")
+            if (result.error != null) break
+            delay(180)
+        }
+    }
+
+    fun refreshWindows(onLoaded: ((List<MobileWindow>) -> Unit)? = null) {
+        if (!connected) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (onLoaded == null && now - windowsUpdatedAt < 700L) return
+        windowsUpdatedAt = now
+        scope.launch {
+            val result = actions.request("windows", buildJsonObject {
+                if (activeDisplay.isNotBlank()) put("display_id", activeDisplay)
+            })
+            if (result.error != null && onLoaded != null) toastMsg = result.error
+            if (result.error == null) {
+                windows = result.windows.filter { it.bounds.usable }
+                onLoaded?.invoke(windows)
+            }
+        }
+    }
+
+    LaunchedEffect(connected, activeDisplay, profile) {
+        if (connected) refreshWindows()
+    }
+
+    // Dismiss only the phone overlay. Clearing the host selection would move the
+    // caret before the assistant can replace the quoted text in the editor.
+    fun dismissSelectionOverlay() {
+        selection = null
+        ++selectionRevision
+        selectionRequests.discardPending()
+    }
+
+    fun enterWindow(window: MobileWindow) {
+        endPressedInput()
+        windowSwipe = 0f
+        pickingWindow = null
+        val requestedDisplay = activeDisplay
+        val generation = streamGeneration
+        scope.launch {
+            val result = actions.viewport(MobileDisplayProfile.Window, stageSize, requestedDisplay, window.id, activateWindow = true)
+            if (streamGeneration != generation) return@launch
+            if (result.ok) {
+                dismissSelectionOverlay()
+                currentWindow = result.window ?: window
+                updateCursor(requireNotNull(currentWindow).bounds.center)
+                resetViewportZoom()
+            } else toastMsg = result.error ?: "窗口不可用"
+        }
+    }
+
+    fun selectText(action: String, point: Offset? = null) {
+        if (action == "word" || action == "clear") ++selectionRevision
+        selectionRequests.add(MobileSelectionRequest(action, point, selectionRevision))
+    }
+
+    val latestActiveDisplay by rememberUpdatedState(activeDisplay)
+    LaunchedEffect(actions) {
+        while (true) {
+            val request = selectionRequests.next()
+            val result = actions.request("text-selection", buildJsonObject {
+                put("action", request.action)
+                if (latestActiveDisplay.isNotBlank()) put("display_id", latestActiveDisplay)
+                request.point?.let { point -> put("x", point.x); put("y", point.y) }
+            })
+            if (selectionRevision != request.revision) continue
+            when (request.action) {
+                "clear" -> selection = null
+                "copy", "cut" -> {
+                    if (result.error != null) toastMsg = result.error
+                    else {
+                        val text = result.text ?: selection?.text
+                        if (!text.isNullOrEmpty()) {
+                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                .setPrimaryClip(ClipData.newPlainText("FastDesk", text))
+                        }
+                        if (request.action == "cut") selection = null
+                        toastMsg = if (request.action == "copy") "已复制" else "已剪切"
+                    }
+                }
+                else -> if (result.bounds.usable) {
+                    if (request.action in setOf("start", "end") && result.text != selection?.text) {
+                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    selection = result
+                } else if (request.action == "word") selection = null
+            }
+        }
+    }
+
+    fun mouseButton(button: Int, action: Int) = MoonlightInputEventDto(kind = "mouse_button", button = button, action = action)
+
+    fun clickPointer(button: Int, double: Boolean = false) {
+        if (!connected) return
+        if (button == BUTTON_LEFT && precisionDrag) {
+            endPressedInput()
+            return
+        }
+        if (selection != null && !double) {
+            selection = null
+            selectText("clear")
+        }
+        inputDispatcher.sendEvents(listOf(mouseButton(button, BUTTON_ACTION_PRESS), mouseButton(button, BUTTON_ACTION_RELEASE)))
+        if (double) selectText("word", cursor)
+    }
+
+    fun togglePrecisionDrag() {
+        if (!connected) return
+        precisionDrag = !precisionDrag
+        inputDispatcher.sendEvents(listOf(mouseButton(BUTTON_LEFT,
+            if (precisionDrag) BUTTON_ACTION_PRESS else BUTTON_ACTION_RELEASE)))
+    }
+
+    fun wheel(dx: Float, dy: Float) {
+        if (!connected) return
+        val horizontal = (dx * 5f).roundToInt().coerceIn(-32767, 32767).toShort()
+        val vertical = (-dy * 5f).roundToInt().coerceIn(-32767, 32767).toShort()
+        if (kotlin.math.abs(dx) >= 14f || kotlin.math.abs(dy) >= 14f) {
+            touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        if (horizontal != 0.toShort() || vertical != 0.toShort()) {
+            inputDispatcher.sendEvents(listOf(MoonlightInputEventDto(
+                kind = "high_res_scroll", delta_h = horizontal, delta_v = vertical)))
+        }
+    }
+
+    fun handlePrecision(result: PrecisionEvent) {
+        if (!connected) return
+        when (result.kind) {
+            "move" -> {
+                val dx = result.dx.roundToInt().coerceIn(-32767, 32767).toShort()
+                val dy = result.dy.roundToInt().coerceIn(-32767, 32767).toShort()
+                if (dx != 0.toShort() || dy != 0.toShort()) {
+                    inputDispatcher.sendEvents(listOf(MoonlightInputEventDto(kind = "mouse_move_rel", dx = dx, dy = dy)))
+                    updateCursor(cursor + Offset(result.dx / frames.width, result.dy / frames.height))
+                }
+            }
+            "tap" -> clickPointer(BUTTON_LEFT)
+            "double" -> clickPointer(BUTTON_LEFT, double = true)
+            "scroll" -> wheel(0f, result.dy)
+            "pick" -> {
+                val point = mapping.unproject(mapping.project(cursor, displayedCamera) +
+                    Offset(result.dx, result.dy) * density.density * 2f, displayedCamera)
+                val next = windows.firstOrNull { w ->
+                    point.x in w.x..(w.x + w.w) && point.y in w.y..(w.y + w.h)
+                } ?: windows.minByOrNull { (it.bounds.center - point).getDistance() }
+                if (next != pickingWindow) touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                pickingWindow = next
+                if (result.finished) {
+                    pickingWindow = null
+                    if (next != null) enterWindow(next)
+                }
+            }
+            "switch" -> {
+                windowSwipe = result.dx * density.density
+                if (result.finished) {
+                    windowSwipe = 0f
+                    if (windows.size > 1 && kotlin.math.abs(result.dx) >= 44f) {
+                        val index = windows.indexOfFirst { it.id == currentWindow?.id }
+                        val step = if (result.dx < 0f) 1 else -1
+                        if (index >= 0) enterWindow(windows[(index + step + windows.size) % windows.size])
+                    }
+                }
+            }
+            "cancel" -> {
+                pickingWindow = null
+                windowSwipe = 0f
+                endPressedInput()
+            }
+        }
+    }
+
+    fun requestAgent(action: String, text: String? = null) {
+        val session = agentSession?.takeIf { agentEnabled && it.stream == streamGeneration } ?: return
+        val isPause = action == "pause"
+        if (isPause) {
+            if (!agent.needsTakeover || agent.pausing) return
+            ++agentEpoch
+            agent.pauseRequired = true
+            agent.pausing = true
+            agent.busy = false
+            agent.starting = false
+            endPressedInput()
+        } else {
+            if (!agentForeground || agent.busy || agent.pauseRequired || agent.pausing) return
+            agent.busy = true
+            agent.starting = action == "start" || action == "allow"
+        }
+        val epoch = agentEpoch
+        val quote = agent.quote
+        val anchor = agent.anchor
+        scope.launch {
+            fun stillCurrent(): Boolean = streamGeneration == session.stream && agentEpoch == epoch
+
+            suspend fun perform() {
+                if (!stillCurrent() || (!isPause && !agentForeground)) return
+                val result = actions.request("agent", buildJsonObject {
+                    put("action", action)
+                    put("generation", session.generation)
+                    if (action != "ask") agent.response.id?.let { put("id", it) }
+                    if (action == "ask") {
+                        text?.let { put("text", it) }
+                        quote?.let { put("quote", it) }
+                        anchor?.let { point -> put("x", point.x); put("y", point.y) }
+                    }
+                })
+                if (!stillCurrent()) return
+                if (result.error != null) {
+                    toastMsg = result.error
+                    if (action == "ask") agent.messages = agent.messages + (false to result.error)
+                } else {
+                    if (action == "ask" && agent.quote == quote) agent.quote = null
+                    agent.update(result, !isPause)
+                    if (isPause) agent.pauseRequired = false
+                }
+            }
+
+            try {
+                if (isPause) perform() else agentRequests.withLock { perform() }
+            } finally {
+                if (stillCurrent()) {
+                    if (isPause) agent.pausing = false
+                    else {
+                        agent.busy = false
+                        agent.starting = false
+                    }
+                }
+            }
+        }
+    }
+
+    fun touchToPause(): Boolean {
+        if (!agent.needsTakeover && !agent.pausing) return false
+        requestAgent("pause")
+        return true
+    }
+
+    val setAgentForeground by rememberUpdatedState { foreground: Boolean ->
+        agentForeground = foreground
+        val shouldTakeOver = if (foreground) agent.pauseRequired else agent.needsTakeover
+        if (shouldTakeOver) requestAgent("pause")
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> setAgentForeground(true)
+                Lifecycle.Event.ON_PAUSE -> setAgentForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(streamGeneration, connected, isCoreEngine) {
+        val generation = streamGeneration
+        if (agentSession?.stream != generation) {
+            agentSession = null
+            ++agentEpoch
+            if (agent.response.id != null) toastMsg = "连接中断，AI 操作已结束"
+            agent.resetSession()
+            dismissSelectionOverlay()
+        }
+        if (generation > 0L && connected && isCoreEngine && agentSession == null) {
+            val key = withContext(Dispatchers.IO) { runCatching { NativeCore.agentGeneration() }.getOrDefault("") }
+            if (streamGeneration == generation) agentSession = AgentSession(generation, key)
+        }
+    }
+
+    LaunchedEffect(actions, agentForeground) {
+        if (!agentForeground) return@LaunchedEffect
+        while (true) {
+            delay(280)
+            if (!agent.canPoll(agentForeground)) continue
+            val session = agentSession?.takeIf { it.stream == streamGeneration && it.generation.isNotBlank() } ?: continue
+            val epoch = agentEpoch
+            val success = agentRequests.withLock {
+                val id = agent.response.id ?: return@withLock true
+                if (!agent.canPoll(agentForeground) || epoch != agentEpoch || session.stream != streamGeneration) {
+                    return@withLock true
+                }
+                val result = actions.request("agent", buildJsonObject {
+                    put("action", "poll")
+                    put("id", id)
+                    put("generation", session.generation)
+                })
+                if (agent.canPoll(agentForeground) && streamGeneration == session.stream &&
+                    agentEpoch == epoch && result.error == null
+                ) {
+                    agent.update(result, true)
+                }
+                result.error == null
+            }
+            if (!success) delay(500)
+        }
+    }
+
+    fun openAgent(quote: String? = null) {
+        if (!agentEnabled) {
+            endPressedInput()
+            showAgentIdentity = true
+            return
+        }
+        endPressedInput()
+        dismissSelectionOverlay()
+        if (quote != null) agent.quote = quote.take(6_000)
+        systemKeyboardActive = false
+        agent.visible = true
+    }
+
+    fun sendPrompt(text: String) {
+        if (text.isBlank() || agent.busy || agent.polling || agent.pauseRequired) return
+        if (!agentEnabled) {
+            toastMsg = "连接支持的电脑后可使用 AI"
+            return
+        }
+        openAgent()
+        agent.messages = agent.messages + (true to text)
+        requestAgent("ask", text)
+        agent.anchor = null
+    }
+
+    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::sendPrompt)
+        }
+    }
+    fun startVoice(anchored: Boolean = false) {
+        if (touchToPause()) return
+        if (!agentEnabled) {
+            toastMsg = "连接支持的电脑后可使用语音控机"
+            return
+        }
+        if (!anchored) agent.anchor = null
+        agent.pointing = false
+        endPressedInput()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "给 AI 的指令")
+        runCatching { voice.launch(intent) }.onFailure {
+            openAgent()
+            toastMsg = "语音输入暂不可用，请输入指令"
+        }
+    }
+
+    val (voiceCapture, beginVoiceCapture) = rememberStreamVoiceCapture(::sendPrompt) { toastMsg = it }
+    val startHeldSpeech: () -> Unit = {
+        if (!agentEnabled) toastMsg = "连接支持的电脑后可使用语音控机"
+        else if (!touchToPause()) {
+            agent.anchor = null
+            agent.pointing = false
+            endPressedInput()
+            beginVoiceCapture()
+        }
+    }
+    DisposableEffect(lifecycleOwner, voiceCapture) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) voiceCapture.cancel()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun toggleKeyboard() {
+        if (touchToPause()) return
+        endPressedInput()
+        if (!systemKeyboardActive) keyboardAnchor = cursor
+        systemKeyboardActive = !systemKeyboardActive
+    }
+
+    fun smartBack() {
+        endPressedInput()
+        when {
+            agent.visible -> { agent.visible = false; softwareKeyboard?.hide() }
+            systemKeyboardActive -> systemKeyboardActive = false
+            currentWindow != null -> { currentWindow = null; selection = null; selectText("clear"); resetViewportZoom() }
+            zoom > 1.02f -> resetViewportZoom()
+            fullscreen -> fullscreen = false
+            else -> showSessionMenu = true
+        }
+    }
+
+    val latestToggleSystemKeyboard by rememberUpdatedState(newValue = { toggleKeyboard() })
+    val latestPause by rememberUpdatedState(newValue = { touchToPause() })
+    val latestStagePoint by rememberUpdatedState<(Offset) -> Offset> { point -> mapping.unproject(point, displayedCamera) }
+    val latestCursor by rememberUpdatedState<(Offset) -> Unit> { point -> updateCursor(point) }
+    val latestDirectTap by rememberUpdatedState<(Offset, Boolean) -> Boolean> { point, double ->
+        when {
+            agent.pointing -> {
+                agent.pointing = false
+                agent.anchor = point
+                startVoice(anchored = true)
+                true
+            }
+            double -> { selectText("word", point); false }
+            selection?.bounds?.let { point.x !in it.x..(it.x + it.w) || point.y !in it.y..(it.y + it.h) } == true -> {
+                selection = null
+                selectText("clear")
+                false
+            }
+            else -> false
+        }
+    }
+    val latestPointing by rememberUpdatedState(agent.pointing)
+    BackHandler(enabled = !showTerminal && !showInputModal || agent.visible) { smartBack() }
+
 
     if (confirmDisconnect) {
         AlertDialog(
@@ -1315,6 +1898,7 @@ fun StreamScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmDisconnect = false
+                    endPressedInput()
                     onDisconnect()
                 }) {
                     Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error)
@@ -1332,7 +1916,7 @@ fun StreamScreen(
         AlertDialog(
             onDismissRequest = { showGestureHelp = false },
             title = { Text("手势指南") },
-            text = { Text("触控模式下轻点定位，长按右键。指针模式下滑动移动鼠标，开启拖拽后再点一次即可松开。\n\n双指平移滚动，捏合缩放。三指轻点可打开或收起键盘。") },
+            text = { Text("轻点远端画面定位，双击选字。触控板单指移动指针，双指移动可选窗。单窗中双指左右切窗，上下滚动。点击键盘后输入，回车换行，点发送注入文字。AI 执行时触屏可暂停。") },
             confirmButton = { TextButton(onClick = { showGestureHelp = false }) { Text("知道了") } }
         )
     }
@@ -1343,6 +1927,19 @@ fun StreamScreen(
             .background(Color.Black)
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    var takenOver = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed && !it.previousPressed }) {
+                            takenOver = takenOver || latestPause()
+                        }
+                        if (takenOver) event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) takenOver = false
+                    }
+                }
+            }
             .focusRequester(canvasFocusRequester)
             .onFocusChanged { if (!it.hasFocus) releaseKeyboard() }
             .focusable()
@@ -1406,7 +2003,7 @@ fun StreamScreen(
                     return@onPreviewKeyEvent false
                 }
 
-                if (showInputModal || !windowFocused) return@onPreviewKeyEvent false
+                if (showInputModal || !windowFocused || agent.running) return@onPreviewKeyEvent false
 
                 val mapped = mapAndroidKeyCodeToVk(
                     keyCode = keyCode,
@@ -1480,71 +2077,6 @@ fun StreamScreen(
                 true
             }
     ) {
-        // Composition-aware hidden native Android IME bridge (Gboard / Sogou / WeType / Baidu / Samsung / Voice / Emoji)
-        BasicTextField(
-            value = kbdFieldValue,
-            onValueChange = { next ->
-                val committed = when {
-                    next.text.startsWith(" ") -> next.text.substring(1)
-                    next.text.endsWith(" ") && next.text.length > 1 -> next.text.dropLast(1)
-                    else -> next.text
-                }
-
-                // When a sticky modifier (e.g. Ctrl) is active, intercept a single ASCII key immediately
-                // even if a Chinese Pinyin IME puts it into pre-edit composition (e.g. Ctrl+C in Pinyin mode)
-                if (activeStickyMask() != 0 && committed.length == 1 && committed[0].code in 0x20..0x7E) {
-                    sendTypedChar(committed[0])
-                    kbdFieldValue = TextFieldValue(" ", TextRange(1))
-                    return@BasicTextField
-                }
-
-                // Preserve IME Pinyin / CJK composing session until the user commits a candidate
-                if (next.composition != null) {
-                    kbdFieldValue = next
-                    return@BasicTextField
-                }
-
-                if (next.text.isEmpty()) {
-                    sendKeyTap(0x08)
-                } else if (committed.isNotEmpty()) {
-                    val hasNonAscii = committed.any { it.code > 0x7E }
-                    if (hasNonAscii || (committed.length > 1 && activeStickyMask() == 0)) {
-                        consumeOneShotStickyModifiers()
-                        sendUnicodeTextViaSidecar(committed)
-                    } else {
-                        committed.forEach { sendTypedChar(it) }
-                    }
-                }
-                kbdFieldValue = TextFieldValue(" ", TextRange(1))
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Text,
-                imeAction = ImeAction.Send
-            ),
-            keyboardActions = KeyboardActions(
-                onSend = {
-                    val pending = kbdFieldValue.text.removePrefix(" ")
-                    kbdFieldValue = TextFieldValue(" ", TextRange(1))
-                    if (pending.isNotEmpty()) {
-                        val hasNonAscii = pending.any { it.code > 0x7E }
-                        if (hasNonAscii) {
-                            sendUnicodeTextViaSidecar(pending)
-                        } else {
-                            pending.forEach { sendTypedChar(it) }
-                        }
-                    }
-                    sendKeyTap(0x0D)
-                }
-            ),
-            modifier = Modifier
-                .size(1.dp)
-                .alpha(0f)
-                .focusRequester(kbdFocusRequester)
-        )
-
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -1596,23 +2128,28 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport
+            modifier = viewport.clip(clipShape)
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
-                    scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
-                    scaleY = zoom * effectiveStreamH * fit / size.height.coerceAtLeast(1f)
-                    translationX = panX
-                    translationY = panY
+                    scaleX = displayedCamera.zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
+                    scaleY = displayedCamera.zoom * effectiveStreamH * fit / size.height.coerceAtLeast(1f)
+                    translationX = displayedCamera.panX
+                    translationY = displayedCamera.panY
                 }
         )
 
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
-        AndroidView(
+        if (!agent.visible) AndroidView(
             factory = { ctx ->
                 android.view.View(ctx).apply {
                     touchOverlayView = this
                     var heldMouseButtons = 0
-                    var swallowingQuickMenuDismiss = false
+                    var blockedTouch = false
+                    var directDown = Offset.Zero
+                    var directMoved = false
+                    var lastDirectTap = Offset.Unspecified
+                    var lastDirectTapTime = 0L
+                    val doubleTapSlop = 14f * ctx.resources.displayMetrics.density
 
                     var gestureStartMs = 0L
                     var maxPointersInGesture = 0
@@ -1657,7 +2194,8 @@ fun StreamScreen(
                             }
                         }
                         heldMouseButtons = 0
-                        swallowingQuickMenuDismiss = false
+                        blockedTouch = false
+                        lastDirectTap = Offset.Unspecified
                         gestureStartMs = 0L
                         maxPointersInGesture = 0
                         threeFingerCandidate = false
@@ -1677,10 +2215,11 @@ fun StreamScreen(
                             viewH = vh,
                             streamW = sw,
                             streamH = sh,
-                            curZoom = latestZoom,
-                            curPanX = latestPanX,
-                            curPanY = latestPanY
+                            curZoom = latestCamera.zoom,
+                            curPanX = latestCamera.panX,
+                            curPanY = latestCamera.panY
                         )
+                        latestCursor(Offset(sx.toFloat() / sw, sy.toFloat() / sh))
                         return MoonlightInputEventDto(
                             kind = "mouse_move_abs",
                             x = sx,
@@ -1693,11 +2232,6 @@ fun StreamScreen(
                     setOnGenericMotionListener { v, event ->
                         if (!inputDispatcher.enabled) {
                             resetLocalTouchState(sendMouseReleases = false)
-                            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && latestShowQuickMenu) {
-                                showQuickMenu = false
-                                ballInteractionNonce++
-                                return@setOnGenericMotionListener true
-                            }
                             return@setOnGenericMotionListener false
                         }
                         val isPointerSource = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
@@ -1734,11 +2268,7 @@ fun StreamScreen(
                                 true
                             }
                             MotionEvent.ACTION_BUTTON_PRESS -> {
-                                if (latestShowQuickMenu) {
-                                    showQuickMenu = false
-                                    ballInteractionNonce++
-                                    return@setOnGenericMotionListener true
-                                }
+                                if (latestPause()) return@setOnGenericMotionListener true
                                 val actBtn = event.actionButton
                                 val mlBtn = mapAndroidMouseButton(actBtn)
                                 if (mlBtn != null) {
@@ -1787,27 +2317,37 @@ fun StreamScreen(
                     setOnTouchListener { v, event ->
                         if (!inputDispatcher.enabled) {
                             resetLocalTouchState(sendMouseReleases = false)
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN && latestShowQuickMenu) {
-                                showQuickMenu = false
-                                ballInteractionNonce++
-                            }
                             return@setOnTouchListener false
                         }
                         val touchAction = event.actionMasked
                         if (touchAction == MotionEvent.ACTION_DOWN) {
-                            if (latestShowQuickMenu) {
-                                swallowingQuickMenuDismiss = true
-                                showQuickMenu = false
-                                ballInteractionNonce++
-                                return@setOnTouchListener true
-                            }
-                            swallowingQuickMenuDismiss = false
+                            blockedTouch = latestPause() || latestPointing
+                            directDown = Offset(event.x, event.y)
+                            directMoved = false
                         }
-                        if (swallowingQuickMenuDismiss) {
-                            if (touchAction == MotionEvent.ACTION_UP || touchAction == MotionEvent.ACTION_CANCEL) {
-                                swallowingQuickMenuDismiss = false
+                        if (blockedTouch) {
+                            if (latestPointing && touchAction == MotionEvent.ACTION_UP) {
+                                latestDirectTap(latestStagePoint(Offset(event.x, event.y)), false)
                             }
                             return@setOnTouchListener true
+                        }
+                        if (touchAction == MotionEvent.ACTION_CANCEL) {
+                            directMoved = true
+                            lastDirectTap = Offset.Unspecified
+                            onResetInput()
+                        }
+                        if ((Offset(event.x, event.y) - directDown).getDistance() > doubleTapSlop ||
+                            event.pointerCount > 1) directMoved = true
+                        if (touchAction == MotionEvent.ACTION_UP && !directMoved &&
+                            event.eventTime - event.downTime < 420L &&
+                            event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+                            val point = Offset(event.x, event.y)
+                            val isDouble = lastDirectTap != Offset.Unspecified &&
+                                event.eventTime - lastDirectTapTime in 1..420 &&
+                                (point - lastDirectTap).getDistance() <= doubleTapSlop
+                            lastDirectTap = if (isDouble) Offset.Unspecified else point
+                            lastDirectTapTime = event.eventTime
+                            latestDirectTap(latestStagePoint(point), isDouble)
                         }
                         val vw = v.width.toFloat().coerceAtLeast(1f)
                         val vh = v.height.toFloat().coerceAtLeast(1f)
@@ -2003,12 +2543,27 @@ fun StreamScreen(
                         }.getOrDefault(emptyList())
                         val forwarded = mutableListOf<MoonlightInputEventDto>()
                         for (ev in decoded) {
-                            if (ev.kind == "viewport_changed") {
-                                zoom = ev.zoom
-                                panX = ev.pan_x
-                                panY = ev.pan_y
-                            } else {
-                                forwarded.add(ev)
+                            when (ev.kind) {
+                                "viewport_changed" -> if (!latestCinematic) {
+                                    zoom = ev.zoom
+                                    panX = ev.pan_x
+                                    panY = ev.pan_y
+                                }
+                                "mouse_move_abs" -> {
+                                    if (latestCinematic) {
+                                        forwarded.add(buildMouseAbsEvent(v, event.x, event.y))
+                                    } else {
+                                        latestCursor(Offset(ev.x.toFloat() / latestStreamSize.first,
+                                            ev.y.toFloat() / latestStreamSize.second))
+                                        forwarded.add(ev)
+                                    }
+                                }
+                                "mouse_move_rel" -> {
+                                    val (sw, sh) = latestStreamSize
+                                    latestCursor(cursor + Offset(ev.dx.toFloat() / sw, ev.dy.toFloat() / sh))
+                                    forwarded.add(ev)
+                                }
+                                else -> forwarded.add(ev)
                             }
                         }
                         if (forwarded.isNotEmpty()) {
@@ -2022,7 +2577,7 @@ fun StreamScreen(
         )
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
-        if (failed || reconnectAttempt > 0 || (streamStatus?.frames_received ?: 0L) == 0L) {
+        if (!agent.visible && (failed || reconnectAttempt > 0 || (streamStatus?.frames_received ?: 0L) == 0L)) {
             Surface(
                 color = Color(0xCC151820),
                 shape = RoundedCornerShape(20.dp),
@@ -2088,182 +2643,245 @@ fun StreamScreen(
             }
         }
 
-        // Optional Top HUD Liquid Glass telemetry bar (hidden by default for UU-style unobstructed canvas)
-        if (options.showTopHud) {
-            Surface(
-                color = Color(0xBD1A1D24),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.20f)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp, start = 10.dp, end = 10.dp)
-                    .fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    IconButton(onClick = { confirmDisconnect = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.mobile_shortcuts_disconnect),
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                "${peer.hostname} · $liveLinkBadge",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (engineBadge.isNotBlank()) {
-                                Surface(
-                                    color = if (engineBadge == "Core") Color(0xFF2563EB) else Color(0xFFD97706),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        text = engineBadge,
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                        val telemetryLine = run {
-                            val st = streamStatus
-                            val codecLbl = st?.codec?.takeIf { it.isNotBlank() }
-                                ?: if (options.chroma444) "HEVC 10-bit 4:4:4" else "HEVC 4:2:0"
-                            if (st != null && st.live_fps > 0.5f) {
-                                val rtt = if (st.rtt_ms > 0) st.rtt_ms else tunnel.rtt_ms
-                                String.format(
-                                    "%d×%d · %.0f fps · %.1f Mbps · %dms · %s",
-                                    effectiveStreamW,
-                                    effectiveStreamH,
-                                    st.live_fps,
-                                    st.bitrate_mbps,
-                                    rtt,
-                                    codecLbl
-                                )
-                            } else {
-                                "${effectiveStreamW}×${effectiveStreamH} · ${options.fps}Hz · $codecLbl"
-                            }
-                        }
-                        Text(
-                            telemetryLine,
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            maxLines = 1
-                        )
-                    }
-
-                    if (streamStatus?.desktopState == "lock_screen") {
-                        Surface(
-                            color = Color(0xFF2563EB),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.clickable { showQuickUnlock = true }
-                        ) {
-                            Text(
-                                "解锁",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (zoom > 1.02f) {
-                        TextButton(
-                            onClick = { resetViewportZoom() },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 28.dp)
-                        ) {
-                            Text(String.format("%.1f×", zoom), color = Color.White, fontSize = 11.sp)
-                        }
-                    }
-
-                    IconButton(onClick = { showTerminal = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Outlined.Terminal,
-                            contentDescription = "终端",
-                            tint = Color(0xFF4ADE80),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(onClick = { showFiles = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Folder, contentDescription = "文件", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { showClipboard = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = "剪贴板", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { showControlCenter = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Tune, contentDescription = "控制中心", tint = Color(0xFF60A5FA), modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(
-                        onClick = { options = options.copy(showTopHud = false) },
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "收起顶栏", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
+        if (!keyboardVisible && !showTerminal) {
+            val backLabel = when {
+                agent.visible -> "返回桌面"
+                currentWindow != null -> "返回多窗"
+                zoom > 1.02f -> "退回全景"
+                else -> "会话菜单"
             }
-        } else if (zoom > 1.02f || streamStatus?.desktopState == "lock_screen") {
-            // Minimal contextual top pill only when zoomed or host is on lock screen
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (streamStatus?.desktopState == "lock_screen") {
-                    Surface(
-                        color = Color(0xD92563EB),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.clickable { showQuickUnlock = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                            Text("解锁桌面", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
+            StreamNavigation(
+                peer.hostname, liveLinkBadge, backLabel, zoom > 1.02f, fullscreen,
+                onBack = ::smartBack, onAi = { openAgent() }, onReset = ::resetViewportZoom,
+                onHelp = { showGestureHelp = true }, onFullscreen = { fullscreen = !fullscreen },
+                aiEnabled = agentEnabled
+            )
+
+            if (agent.visible) {
+                Box(
+                    Modifier.padding(top = StreamTopHeight + 4.dp, start = 14.dp)
+                        .size(thumbnailWidth, thumbnailHeight).clip(clipShape)
+                        .border(1.dp, StreamAccentColor, clipShape)
+                        .semantics { contentDescription = "返回实时桌面" }
+                        .clickable(role = Role.Button) { smartBack() },
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    Text("‹ 返回桌面", Modifier.background(StreamBarColor).padding(5.dp),
+                        color = Color.White, fontSize = 11.sp)
                 }
-                if (zoom > 1.02f) {
-                    Surface(
-                        color = Color(0xBD161922),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.clickable { resetViewportZoom() }
-                    ) {
+                MobileAgentPanel(
+                    Modifier.fillMaxSize().padding(top = StreamTopHeight + thumbnailHeight + 9.dp).imePadding(),
+                    agent, onSend = ::sendPrompt, onStart = {
+                        softwareKeyboard?.hide()
+                        agent.visible = false
+                        requestAgent("start")
+                    }, onVoice = { startVoice() }
+                )
+            } else {
+                if (options.showTopHud) {
+                    val fps = streamStatus?.live_fps?.takeIf { it > 0.5f }?.toInt() ?: options.fps
+                    Surface(Modifier.align(Alignment.TopStart).padding(top = StreamTopHeight + 5.dp, start = 6.dp),
+                        color = StreamBarColor, shape = RoundedCornerShape(8.dp)) {
                         Text(
-                            String.format("%.1f× 重置", zoom),
+                            "${effectiveStreamW}×${effectiveStreamH} · $fps fps · ${liveRtt} ms",
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            fontSize = 11.sp
                         )
                     }
+                }
+                if (showPad) {
+                    val panel = if (landscape) {
+                        Modifier.align(Alignment.TopEnd).padding(top = StreamTopHeight)
+                            .width(landscapePad).fillMaxHeight()
+                    } else Modifier.align(Alignment.BottomCenter).padding(bottom = StreamDeckHeight)
+                        .fillMaxWidth().height(padHeight.dp.coerceAtMost(portraitPad))
+                    PrecisionPad(
+                        panel.then(if (landscape) Modifier.padding(bottom = StreamDeckHeight) else Modifier),
+                        adjustable = !landscape, single = currentWindow != null,
+                        magnetic = magnetic, dragLocked = precisionDrag,
+                        onDragHeight = { delta ->
+                            val next = padHeight - delta
+                            if (next < 108f) {
+                                padExpanded = false
+                                padHeight = 210f
+                                endPressedInput()
+                            } else padHeight = next.coerceIn(125f, portraitPad.value)
+                        },
+                        onBegin = {
+                            val paused = touchToPause()
+                            if (!paused) refreshWindows()
+                            paused
+                        },
+                        // Local callable references compare equal across recompositions even
+                        // when their captured connection and viewport have changed.
+                        onResult = { handlePrecision(it) },
+                        onCancelInput = { endPressedInput() },
+                        onLeft = { clickPointer(BUTTON_LEFT, it) },
+                        onRight = { clickPointer(BUTTON_RIGHT) },
+                        onScroll = { dx, dy -> wheel(dx, dy) },
+                        onDragLock = { togglePrecisionDrag() }
+                    )
+                }
+                val togglePad: () -> Unit = {
+                    endPressedInput()
+                    padExpanded = !padExpanded
+                }
+                val togglePoint: () -> Unit = {
+                    if (!agentEnabled) toastMsg = "连接支持的电脑后可使用语音控机"
+                    else {
+                        endPressedInput()
+                        agent.pointing = !agent.pointing
+                        if (agent.pointing) toastMsg = "点击画面指定位置" else agent.anchor = null
+                    }
+                }
+                if (landscape) {
+                    if (showPad) {
+                        VoiceDeck(
+                            Modifier.align(Alignment.BottomEnd).width(landscapePad), agent.pointing,
+                            { startVoice() }, togglePoint, ::toggleKeyboard, togglePad, { showDisplayMenu = true },
+                            voiceActive = voiceCapture.active, onVoiceHold = startHeldSpeech,
+                            onVoiceRelease = voiceCapture::release, onVoiceCancel = voiceCapture::cancel,
+                            showTools = false
+                        )
+                    }
+                    Row(Modifier.align(Alignment.BottomStart).padding(6.dp)
+                        .background(StreamBarColor, RoundedCornerShape(12.dp))) {
+                        StreamTool(Icons.Outlined.ViewCarousel, "切换显示方式") { showDisplayMenu = true }
+                        StreamTool(Icons.Outlined.Keyboard, "打开键盘", onClick = ::toggleKeyboard)
+                        StreamTool(Icons.Outlined.MyLocation, "指哪说哪", agent.pointing, togglePoint)
+                        StreamTool(Icons.Outlined.TouchApp, "收起或展开触控板", showPad, togglePad)
+                        if (!showPad) StreamTool(Icons.Outlined.Mic, "语音", onClick = { startVoice() })
+                    }
+                } else {
+                    VoiceDeck(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth(), agent.pointing,
+                        { startVoice() }, togglePoint, ::toggleKeyboard, togglePad, { showDisplayMenu = true },
+                        voiceActive = voiceCapture.active, onVoiceHold = startHeldSpeech,
+                        onVoiceRelease = voiceCapture::release, onVoiceCancel = voiceCapture::cancel
+                    )
+                }
+                agent.anchor?.let { anchor ->
+                    val point = mapping.project(anchor, displayedCamera)
+                    Canvas(normalViewport) {
+                        drawCircle(StreamAccentColor, radius = 10.dp.toPx(), center = point,
+                            style = Stroke(2.dp.toPx()))
+                        drawCircle(Color.White, radius = 3.dp.toPx(), center = point)
+                    }
+                }
+                pickingWindow?.let { window ->
+                    WindowPickerOverlay(normalViewport, window, mapping.project(window.bounds, displayedCamera))
+                }
+                selection?.let { active ->
+                    SelectionOverlay(
+                        normalViewport, mapping.project(active.bounds, displayedCamera),
+                        onAction = { action ->
+                            if (action == "ask") openAgent(active.text) else selectText(action)
+                        },
+                        onHandle = { handle, point -> selectText(handle, mapping.unproject(point, displayedCamera)) },
+                        onCancel = ::endPressedInput, aiEnabled = agentEnabled
+                    )
+                }
+                if (agent.running || agent.pauseRequired || agent.response.state == "paused") {
+                    FocusRadar(
+                        Modifier.align(Alignment.TopEnd).padding(top = StreamTopHeight + 6.dp, end = stageEnd + 6.dp),
+                        agent.response.focus, when {
+                            agent.pausing -> "正在暂停"
+                            agent.pauseRequired -> "暂停尚未确认，轻触重试"
+                            agent.response.state == "paused" -> "已交回控制"
+                            else -> agent.response.focus?.step_label?.ifBlank { "触屏暂停" } ?: "触屏暂停"
+                        }
+                    )
                 }
             }
         }
+
+        if (showDisplayMenu) {
+            LaunchedEffect(Unit) { refreshWindows { } }
+            AlertDialog(
+                onDismissRequest = { showDisplayMenu = false },
+                title = { Text("显示方式") },
+                text = {
+                    Column(Modifier.heightIn(max = 275.dp).verticalScroll(rememberScrollState())) {
+                        TextButton(onClick = {
+                            showDisplayMenu = false; currentWindow = null
+                            profile = MobileDisplayProfile.Native
+                        }) { Text("原屏") }
+                        TextButton(enabled = !physicalOnly && connected && isCoreEngine, onClick = {
+                            showDisplayMenu = false; currentWindow = null
+                            profile = MobileDisplayProfile.LargeText
+                        }) { Text("手机大字屏") }
+                        for (window in windows) {
+                            TextButton(onClick = { showDisplayMenu = false; enterWindow(window) }) {
+                                Text(window.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showDisplayMenu = false }) { Text("完成") } }
+            )
+        }
+
+        if (showSessionMenu) {
+            AlertDialog(
+                onDismissRequest = { showSessionMenu = false },
+                title = { Text(peer.hostname) },
+                text = {
+                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                        TextButton(onClick = {
+                            showSessionMenu = false
+                            activity?.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        }) { Text(if (landscape) "切换竖屏" else "切换横屏") }
+                        TextButton(enabled = !physicalOnly, onClick = { showSessionMenu = false; togglePrivacyScreen() }) {
+                            Text(if (options.privacyScreen) "关闭防窥黑幕" else "开启防窥黑幕")
+                        }
+                        TextButton(onClick = {
+                            showSessionMenu = false
+                            endPressedInput()
+                            options = options.copy(touchMode = if (options.touchMode == TouchControlMode.TRACKPAD_RELATIVE)
+                                TouchControlMode.DIRECT_TOUCH else TouchControlMode.TRACKPAD_RELATIVE)
+                        }) { Text("切换画面触控方式") }
+                        TextButton(onClick = { showSessionMenu = false; showControlCenter = true }) { Text("控制中心") }
+                        TextButton(onClick = { showSessionMenu = false; showAgentIdentity = true }) {
+                            Text("AI 助手授权")
+                        }
+                        TextButton(onClick = { showSessionMenu = false; showTerminal = true }) { Text("终端") }
+                        TextButton(onClick = { showSessionMenu = false; showFiles = true }) { Text("文件") }
+                        TextButton(onClick = { showSessionMenu = false; showClipboard = true }) { Text("剪贴板") }
+                        if (streamStatus?.desktopState == "lock_screen") {
+                            TextButton(onClick = { showSessionMenu = false; showQuickUnlock = true }) { Text("解锁电脑") }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSessionMenu = false; confirmDisconnect = true }) { Text("返回设备列表") }
+                },
+                dismissButton = { TextButton(onClick = { showSessionMenu = false }) { Text("关闭") } }
+            )
+        }
+
+        if (showAgentIdentity) {
+            AgentIdentityDialog(onDismiss = { showAgentIdentity = false })
+        }
+
+        if (agent.response.state == "confirm" && !agent.pauseRequired) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("确认 AI 操作") },
+                text = { Text(agent.response.confirmation ?: agent.response.focus?.step_label ?: "需要确认才能执行。") },
+                confirmButton = { TextButton(enabled = !agent.busy, onClick = { requestAgent("allow") }) { Text("允许执行") } },
+                dismissButton = {
+                    Row {
+                        TextButton(enabled = !agent.busy, onClick = { agent.visible = false; requestAgent("manual") }) {
+                            Text("我自己改")
+                        }
+                        TextButton(enabled = !agent.busy, onClick = { requestAgent("cancel") }) { Text("取消") }
+                    }
+                }
+            )
+        }
+
 
         if (toastMsg != null) {
             Surface(
@@ -2272,8 +2890,7 @@ fun StreamScreen(
                 border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = if (options.showTopHud) 68.dp else 14.dp)
+                    .padding(top = 52.dp)
             ) {
                 Text(
                     toastMsg ?: "",
@@ -2303,22 +2920,54 @@ fun StreamScreen(
                 modifier = Modifier.fillMaxWidth().onSizeChanged { accessoryHeightPx = it.height },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val composingText = kbdFieldValue.text.removePrefix(" ")
-                if (composingText.isNotEmpty() && kbdFieldValue.composition != null &&
-                    !(sideDock && (showFnRow || showMacroRow))) {
-                    Surface(
-                        color = Color(0xDC161922),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.75.dp, Color(0xFF3B82F6).copy(alpha = 0.65f)),
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    ) {
-                        Text(
-                            text = composingText,
-                            maxLines = 1,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                Surface(color = StreamBarColor) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(
+                            value = kbdFieldValue,
+                            onValueChange = { next ->
+                                val content = next.text.removePrefix(REMOTE_IME_SENTINEL)
+                                if (next.composition == null && activeStickyMask() != 0 &&
+                                    content.length == 1 && content[0].code in 0x20..0x7E) {
+                                    sendTypedChar(content[0])
+                                    kbdFieldValue = emptyRemoteDraft()
+                                } else {
+                                    val update = updateRemoteDraft(kbdFieldValue, next)
+                                    kbdFieldValue = update.value
+                                    if (update.remoteBackspace) sendKeyTap(0x08)
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Default
+                            ),
+                            visualTransformation = RemoteDraftVisualTransformation,
+                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 15.sp),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(StreamAccentColor),
+                            modifier = Modifier.weight(1f).focusRequester(kbdFocusRequester)
+                                .semantics { contentDescription = "远端文本，回车换行" },
+                            minLines = 1,
+                            maxLines = if (sideDock) 2 else 3,
+                            decorationBox = { inner ->
+                                Box(Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.CenterStart) {
+                                    if (kbdFieldValue.text == REMOTE_IME_SENTINEL) {
+                                        Text("输入文字，回车换行", color = Color(0xFFA9BBDC), fontSize = 13.sp)
+                                    }
+                                    inner()
+                                }
+                            }
                         )
+                        IconButton(
+                            enabled = kbdFieldValue.composition == null &&
+                                kbdFieldValue.text.removePrefix(REMOTE_IME_SENTINEL).isNotEmpty(),
+                            onClick = {
+                                sendUnicodeTextViaSidecar(kbdFieldValue.text.removePrefix(REMOTE_IME_SENTINEL))
+                                kbdFieldValue = emptyRemoteDraft()
+                            }
+                        ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送文字", tint = StreamAccentColor) }
                     }
                 }
 
@@ -2513,296 +3162,6 @@ fun StreamScreen(
             }
         }
 
-        // UU-style Draggable Edge-Snapping Floating Ball & Expandable Frosted Quick-Action Bar
-        if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
-            // Insets have already been consumed by the stream root.
-            val ballSizeDp = 48.dp
-            val ballSizePx = with(density) { ballSizeDp.toPx() }
-            val edgeMarginDp = 10.dp
-            val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
-            val minX = edgeMarginPx
-            val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
-            val minY = with(density) { 12.dp.toPx() }
-            val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
-            val snappedX = if (ballSnappedRight) maxX else minX
-            val snappedY = (minY + (maxY - minY) * ballYFraction).coerceIn(minY, maxY)
-
-            val latestRootW by rememberUpdatedState(rootSizePx.width.toFloat())
-            val latestSnappedX by rememberUpdatedState(snappedX)
-            val latestSnappedY by rememberUpdatedState(snappedY)
-            val latestMinX by rememberUpdatedState(minX)
-            val latestMaxX by rememberUpdatedState(maxX)
-            val latestMinY by rememberUpdatedState(minY)
-            val latestMaxY by rememberUpdatedState(maxY)
-
-            val animateMotion = android.animation.ValueAnimator.areAnimatorsEnabled()
-            val ballPositionAnimation = if (isDraggingBall || !animateMotion) snap<Float>() else spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-            val animBallX by animateFloatAsState(
-                targetValue = if (isDraggingBall) dragBallX else snappedX,
-                animationSpec = ballPositionAnimation,
-                label = "floatingBallX"
-            )
-            val animBallY by animateFloatAsState(
-                targetValue = if (isDraggingBall) dragBallY else snappedY,
-                animationSpec = ballPositionAnimation,
-                label = "floatingBallY"
-            )
-            val ballAlpha by animateFloatAsState(
-                targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.76f else 0.96f,
-                animationSpec = if (animateMotion) tween(durationMillis = 320) else snap(),
-                label = "floatingBallAlpha"
-            )
-
-            val ballX = animBallX.coerceIn(minX, maxX)
-            val ballY = animBallY.coerceIn(minY, maxY)
-            val shortcutLabel = stringResource(
-                if (showQuickMenu) R.string.mobile_shortcuts_close else R.string.mobile_shortcuts_open
-            )
-            // Full-screen gesture-swallowing scrim: tap, press+drag, or long-press outside
-            // collapses the quick-action bar with zero input leaking to the remote canvas.
-            if (showQuickMenu) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    ev.changes.forEach { it.consume() }
-                                    if (ev.changes.none { it.pressed }) break
-                                }
-                                showQuickMenu = false
-                                ballInteractionNonce++
-                            }
-                        }
-                )
-
-                val isPointerMode = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
-                val keyboardLabel = stringResource(R.string.mobile_shortcuts_keyboard)
-                val pointerModeLabel = stringResource(R.string.mobile_shortcuts_pointer_mode)
-                val touchModeLabel = stringResource(R.string.mobile_shortcuts_touch_mode)
-                val modeLabel = stringResource(
-                    if (isPointerMode) R.string.mobile_shortcuts_pointer else R.string.mobile_shortcuts_touch
-                )
-                val moreLabel = stringResource(R.string.mobile_shortcuts_more)
-                StreamQuickBar(
-                    labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
-                    ballTop = ballY.roundToInt(),
-                    ballSize = ballSizePx.roundToInt(),
-                    ballOnRight = ballSnappedRight,
-                    route = liveLinkBadge
-                ) {
-                    QuickBarActionItem(
-                        icon = Icons.Outlined.Keyboard,
-                        label = keyboardLabel,
-                        onClick = { latestToggleSystemKeyboard() }
-                    )
-                    QuickBarActionItem(
-                        icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
-                        label = modeLabel,
-                        active = isPointerMode,
-                        spokenState = if (isPointerMode) pointerModeLabel else touchModeLabel,
-                        onClick = {
-                            val nextMode = if (isPointerMode) {
-                                TouchControlMode.DIRECT_TOUCH
-                            } else {
-                                TouchControlMode.TRACKPAD_RELATIVE
-                            }
-                            options = options.copy(
-                                touchMode = nextMode,
-                                dragLock = nextMode == TouchControlMode.TRACKPAD_RELATIVE && options.dragLock
-                            )
-                            toastMsg = if (isPointerMode) touchModeLabel else pointerModeLabel
-                            ballInteractionNonce++
-                        }
-                    )
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        QuickBarActionItem(
-                            icon = Icons.Outlined.MoreHoriz,
-                            label = moreLabel,
-                            onClick = { moreOpen = true }
-                        )
-                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            fun dismiss() {
-                                moreOpen = false
-                                showQuickMenu = false
-                            }
-                            if (isPointerMode) {
-                                val dragEnabledToast = stringResource(R.string.mobile_shortcuts_drag_enabled)
-                                val dragDisabledToast = stringResource(R.string.mobile_shortcuts_drag_disabled)
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(stringResource(
-                                            if (options.dragLock) R.string.mobile_shortcuts_drag_disable
-                                            else R.string.mobile_shortcuts_drag_enable
-                                        ))
-                                    },
-                                    onClick = {
-                                        dismiss()
-                                        val next = !options.dragLock
-                                        options = options.copy(dragLock = next)
-                                        val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
-                                        val evs = runCatching {
-                                            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-                                        }.getOrDefault(emptyList())
-                                        inputDispatcher.sendEvents(evs)
-                                        toastMsg = if (next) dragEnabledToast else dragDisabledToast
-                                        ballInteractionNonce++
-                                    }
-                                )
-                                HorizontalDivider()
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_terminal)) },
-                                onClick = {
-                                    dismiss()
-                                    showTerminal = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_files)) },
-                                onClick = {
-                                    dismiss()
-                                    showFiles = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_clipboard)) },
-                                onClick = {
-                                    dismiss()
-                                    showClipboard = true
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(
-                                        if (options.privacyScreen) R.string.mobile_shortcuts_privacy_disable
-                                        else R.string.mobile_shortcuts_privacy_enable
-                                    ))
-                                },
-                                onClick = { dismiss(); togglePrivacyScreen() }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(if (options.showTopHud) R.string.mobile_shortcuts_hud_hide else R.string.mobile_shortcuts_hud_show))
-                                },
-                                onClick = { dismiss(); options = options.copy(showTopHud = !options.showTopHud) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_control_center)) },
-                                onClick = {
-                                    dismiss()
-                                    showControlCenter = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
-                                onClick = {
-                                    dismiss()
-                                    showGestureHelp = true
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = { dismiss(); confirmDisconnect = true }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Floating shortcuts with a live link status dot.
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(ballX.roundToInt(), ballY.roundToInt()) }
-                    .size(ballSizeDp)
-                    .alpha(ballAlpha)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = {
-                                showQuickMenu = false
-                                isDraggingBall = true
-                                dragBallX = latestSnappedX
-                                dragBallY = latestSnappedY
-                                ballInteractionNonce++
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragBallX = (dragBallX + dragAmount.x).coerceIn(latestMinX, latestMaxX)
-                                dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
-                            },
-                            onDragEnd = {
-                                val centerX = dragBallX + ballSizePx * 0.5f
-                                ballSnappedRight = centerX >= (latestRootW * 0.5f)
-                                val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
-                                ballYFraction = ((dragBallY - latestMinY) / spanY).coerceIn(0f, 1f)
-                                isDraggingBall = false
-                                lastDragEndMs = System.currentTimeMillis()
-                                ballInteractionNonce++
-                            },
-                            onDragCancel = {
-                                isDraggingBall = false
-                                lastDragEndMs = System.currentTimeMillis()
-                                ballInteractionNonce++
-                            }
-                        )
-                    }
-            ) {
-                Surface(
-                    color = Color(0xD9161922),
-                    shape = CircleShape,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (showQuickMenu) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.26f)
-                    ),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .semantics {
-                            contentDescription = shortcutLabel
-                            stateDescription = liveLinkBadge
-                        }
-                        .clickable(role = Role.Button) {
-                            if (!isDraggingBall && System.currentTimeMillis() - lastDragEndMs > 180L) {
-                                showQuickMenu = !showQuickMenu
-                                ballInteractionNonce++
-                            }
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Apps,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-                // Live connection status dot (Green LAN / Blue P2P / Amber Relay)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(3.dp)
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF12151C))
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(linkDotColor)
-                )
-            }
-        }
-
         // Full-screen embedded persistent terminal overlay (keeps desktop stream alive underneath)
         if (showTerminal) {
             TerminalScreen(
@@ -2823,6 +3182,7 @@ fun StreamScreen(
             linkBadge = liveLinkBadge,
             engineBadge = engineBadge,
             isCoreEngine = isCoreEngine,
+            physicalOnly = physicalOnly,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
             options = options,
@@ -2870,17 +3230,16 @@ fun StreamScreen(
     }
 
     if (showQuickUnlock) {
-        val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
         UnlockDesktopDialog(
             hostName = peer.hostname,
-            peerKey = peerKey,
+            peerKey = unlockKey,
             unlocking = quickUnlocking,
             onDismiss = { if (!quickUnlocking) showQuickUnlock = false },
             onUnlock = { password, rememberLocally ->
                 scope.launch {
                     quickUnlocking = true
                     if (rememberLocally) {
-                        SecurePasswordStore.savePassword(context, peerKey, password)
+                        SecurePasswordStore.savePassword(context, unlockKey, password)
                     }
                     val res = withContext(Dispatchers.IO) {
                         val coreAttempt = if (isCoreEngine) {
@@ -3200,4 +3559,21 @@ private fun StickyModifierKeyButton(
             }
         }
     }
+}
+
+
+private data class AgentSession(val stream: Long, val generation: String)
+
+private tailrec fun Context.streamActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.streamActivity()
+    else -> null
+}
+
+private val RemoteDraftVisualTransformation = VisualTransformation { content ->
+    if (!content.text.startsWith(REMOTE_IME_SENTINEL)) TransformedText(content, OffsetMapping.Identity)
+    else TransformedText(AnnotatedString(content.text.removePrefix(REMOTE_IME_SENTINEL)), object : OffsetMapping {
+        override fun originalToTransformed(offset: Int) = (offset - 1).coerceAtLeast(0)
+        override fun transformedToOriginal(offset: Int) = offset + 1
+    })
 }

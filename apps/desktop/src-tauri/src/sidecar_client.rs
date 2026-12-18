@@ -73,7 +73,7 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     if token.trim().is_empty() {
         return false;
     }
-    let Ok(client) = build_http(3) else {
+    let Ok(client) = build_local_http(3) else {
         return false;
     };
     let path = if active {
@@ -92,6 +92,22 @@ pub async fn set_local_host_active(token: &str, active: bool, persist_pause: boo
     }
 }
 
+fn build_local_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
+pub async fn supports_workspace_v2() -> bool {
+    fetch_sidecar_health("127.0.0.1", 27995)
+        .await
+        .and_then(|v| v["supports_workspace_kdf_v2"].as_bool())
+        .unwrap_or(false)
+}
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub async fn sync_local_p2p_config(
     token: &str,
@@ -100,11 +116,16 @@ pub async fn sync_local_p2p_config(
     if token.trim().is_empty() {
         return false;
     }
-    let Ok(client) = build_http(3) else {
+    let Ok(client) = build_local_http(3) else {
         return false;
     };
     let url = sidecar_url("127.0.0.1", 27995, "/v1/p2p-config");
-    let body = json!({
+    let supports_v2 =
+        fastdesk_p2p::windows_user_host_dir().is_some() || supports_workspace_v2().await;
+    if cfg.kdf_version != 1 && (!supports_v2 || cfg.kdf_version != 2) {
+        return false;
+    }
+    let mut body = json!({
         "workspace_passphrase": cfg.passphrase,
         "relay_url": cfg.relay_url,
         "rendezvous_url": cfg.rendezvous_url,
@@ -116,6 +137,9 @@ pub async fn sync_local_p2p_config(
         "relay_selection_mode": cfg.relay_selection_mode,
         "selected_relay_url": cfg.selected_relay_url,
     });
+    if supports_v2 {
+        body["kdf_version"] = json!(cfg.kdf_version);
+    }
     match client
         .post(&url)
         .header("X-FastDesk-Token", token.trim())

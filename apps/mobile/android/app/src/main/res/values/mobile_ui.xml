@@ -10,6 +10,9 @@
     <string name="mobile_device_wake_supported">Wake-on-LAN · %1$s</string>
     <string name="mobile_device_video_paused">Video is paused. Terminal, files, and clipboard are available.</string>
     <string name="mobile_device_connect">Connect</string>
+    <string name="mobile_device_connect_physical">Connect to physical screen</string>
+    <string name="mobile_device_connect_physical_notice">%1$s’s screen will stay visible during this session. Anyone near the computer can see your actions. This uses the existing display at its current size and text scaling.</string>
+    <string name="mobile_device_connect_physical_confirm">Connect this time</string>
     <string name="mobile_device_connecting">Connecting…</string>
     <string name="mobile_device_wake">Wake</string>
     <string name="mobile_device_waking">Waking…</string>

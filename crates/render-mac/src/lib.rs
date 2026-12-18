@@ -3,6 +3,9 @@ use fastdesk_input_map::{
     display::{DisplayShortcutStep, DisplayShortcuts},
     KeyAction, Modifiers, ShortcutMapper,
 };
+pub use fastdesk_render_api::{
+    NativeAuxStreamHandle, NativeMediaFeeder, NativeStreamHandle, NativeVideoFeeder,
+};
 use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -151,7 +154,11 @@ extern "C" {
         fs_pin_topbar: bool,
     );
     fn fastdesk_mac_set_topbar_hover(handle: *mut c_void, hovered: bool);
-    fn fastdesk_mac_set_mouse_mode(handle: *mut c_void, locked_relative: bool);
+    fn fastdesk_mac_set_input_mode(
+        handle: *mut c_void,
+        locked_relative: bool,
+        keymap_changed: bool,
+    );
     fn fastdesk_mac_send_special_combo(combo_id: i32);
     fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
@@ -257,6 +264,10 @@ extern "C" {
 
 type CoreInputFn = Arc<dyn Fn(CoreInputEvent) + Send + Sync>;
 
+// Local callback kind from fastdesk_mac_internal.h.
+#[cfg(target_os = "macos")]
+const CORE_INPUT_RESET: u8 = 7;
+
 fn core_input_slot() -> &'static RwLock<Option<CoreInputFn>> {
     static SLOT: OnceLock<RwLock<Option<CoreInputFn>>> = OnceLock::new();
     SLOT.get_or_init(|| RwLock::new(None))
@@ -294,6 +305,7 @@ extern "C" fn on_mac_core_input(kind: u8, a: i32, b: i32, c: i32, d: i32) {
             scancode: 0,
         },
         6 => CoreInputEvent::SpecialCombo { combo_id: a as u8 },
+        CORE_INPUT_RESET => CoreInputEvent::ResetInput,
         _ => return,
     };
     cb(ev);
@@ -584,8 +596,8 @@ extern "C" fn release_cb_state(ctx: *mut c_void) {
 #[derive(Clone, Default)]
 pub struct CoreMediaFeeder;
 
-impl CoreMediaFeeder {
-    pub fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
+impl NativeVideoFeeder for CoreMediaFeeder {
+    fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
         #[cfg(target_os = "macos")]
         unsafe {
             fd_core_submit_video(annexb.as_ptr(), annexb.len(), is_idr, frame_id, pts_us) != 0
@@ -596,20 +608,16 @@ impl CoreMediaFeeder {
             false
         }
     }
+}
 
-    pub fn submit_audio(&self, opus_payload: &[u8]) {
+impl NativeMediaFeeder for CoreMediaFeeder {
+    fn submit_audio(&self, opus_payload: &[u8]) {
         #[cfg(target_os = "macos")]
         unsafe {
             fd_core_submit_audio(opus_payload.as_ptr(), opus_payload.len());
         }
         #[cfg(not(target_os = "macos"))]
         let _ = opus_payload;
-    }
-}
-
-impl MacStreamHandle {
-    pub fn core_feeder(&self) -> CoreMediaFeeder {
-        CoreMediaFeeder
     }
 }
 
@@ -762,21 +770,62 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn resize_orb(&self, expanded: bool, width: f64, height: f64) {
+    pub fn raw_ptr(&self) -> *mut c_void {
+        self.raw
+    }
+
+    /// Submit an assembled Annex-B video frame from `fastdesk-core-proto`.
+    /// Returns `true` if VideoToolbox / AVSampleBufferDisplayLayer requests an immediate IDR.
+    pub fn submit_core_video(
+        &self,
+        annexb: &[u8],
+        is_idr: bool,
+        frame_id: u32,
+        pts_us: u64,
+    ) -> bool {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fd_core_submit_video(annexb.as_ptr(), annexb.len(), is_idr, frame_id, pts_us) != 0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (annexb, is_idr, frame_id, pts_us);
+            false
+        }
+    }
+
+    pub fn submit_core_audio(&self, opus_payload: &[u8]) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fd_core_submit_audio(opus_payload.as_ptr(), opus_payload.len());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = opus_payload;
+    }
+}
+
+impl NativeStreamHandle for MacStreamHandle {
+    type Feeder = CoreMediaFeeder;
+
+    fn core_feeder(&self) -> Self::Feeder {
+        CoreMediaFeeder
+    }
+
+    fn resize_orb(&self, expanded: bool, width: f64, height: f64) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_resize_orb(self.raw, expanded, width, height);
         }
     }
 
-    pub fn toggle_fullscreen(&self) {
+    fn toggle_fullscreen(&self) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_toggle_fullscreen(self.raw);
         }
     }
 
-    pub fn set_topbar_dragging(&self, dragging: bool) {
+    fn set_topbar_dragging(&self, dragging: bool) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_topbar_dragging(self.raw, dragging);
@@ -785,14 +834,14 @@ impl MacStreamHandle {
         let _ = dragging;
     }
 
-    pub fn move_stream_by(&self, dx: f64, dy: f64) {
+    fn move_stream_by(&self, dx: f64, dy: f64) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_move_stream_by(self.raw, dx, dy);
         }
     }
 
-    pub fn update_options(
+    fn update_options(
         &self,
         keymap_mode: KeymapMode,
         mouse_mode: MouseMode,
@@ -802,9 +851,12 @@ impl MacStreamHandle {
         show_hud: bool,
         audio_muted: bool,
     ) {
-        self.cb_holder
+        let encoded_keymap = encode_keymap_mode(keymap_mode);
+        let keymap_changed = self
+            .cb_holder
             .keymap_mode
-            .store(encode_keymap_mode(keymap_mode), Ordering::Relaxed);
+            .swap(encoded_keymap, Ordering::Relaxed)
+            != encoded_keymap;
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.keymap_mode = keymap_mode;
             g.mouse_mode = mouse_mode;
@@ -817,11 +869,17 @@ impl MacStreamHandle {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_visual_flags(self.raw, privacy_screen, chroma444, show_hud, audio_muted);
-            fastdesk_mac_set_mouse_mode(self.raw, mouse_mode == MouseMode::LockedRelative);
+            fastdesk_mac_set_input_mode(
+                self.raw,
+                mouse_mode == MouseMode::LockedRelative,
+                keymap_changed,
+            );
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = keymap_changed;
     }
 
-    pub fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
+    fn set_hud_prefs(&self, show_hud: Option<bool>, opacity: Option<f32>) {
         let flags = if let Ok(mut g) = self.cb_holder.state.lock() {
             if let Some(vis) = show_hud {
                 g.show_hud = vis;
@@ -843,7 +901,7 @@ impl MacStreamHandle {
         let _ = (flags, opacity);
     }
 
-    pub fn set_display_filter(&self, mode: i32, strength: f32) {
+    fn set_display_filter(&self, mode: i32, strength: f32) {
         let clean_mode = if (0..=5).contains(&mode) { mode } else { 0 };
         let clean_strength = strength.clamp(0.0, 1.0);
         #[cfg(target_os = "macos")]
@@ -854,14 +912,14 @@ impl MacStreamHandle {
         let _ = (clean_mode, clean_strength);
     }
 
-    pub fn set_appearance(&self, theme_mode: i32) {
+    fn set_appearance(&self, theme_mode: i32) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_appearance(self.raw, theme_mode);
         }
     }
 
-    pub fn set_window_options(
+    fn set_window_options(
         &self,
         scale_mode: i32,
         always_on_top: bool,
@@ -883,14 +941,14 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn set_topbar_hover(&self, hovered: bool) {
+    fn set_topbar_hover(&self, hovered: bool) {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_topbar_hover(self.raw, hovered);
         }
     }
 
-    pub fn restart_stream(
+    fn restart_stream(
         &self,
         virtual_display: bool,
         chroma444: bool,
@@ -948,7 +1006,7 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn set_route_info(
+    fn set_route_info(
         &self,
         link_mode: String,
         relay_region: String,
@@ -981,7 +1039,7 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn set_target_bitrate_kbps(&self, bitrate_kbps: u32) {
+    fn set_target_bitrate_kbps(&self, bitrate_kbps: u32) {
         let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.target_bitrate_kbps = bitrate_kbps;
             let badge = hud_transport_badge(&g.active_route_kind, &g.link_mode, &g.active_route_label);
@@ -1003,7 +1061,7 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn set_display_mode(&self, display_mode: DisplayMode) {
+    fn set_display_mode(&self, display_mode: DisplayMode) {
         let flags = if let Ok(mut g) = self.cb_holder.state.lock() {
             g.display_mode = display_mode;
             g.virtual_display = display_mode.uses_virtual_display();
@@ -1022,14 +1080,14 @@ impl MacStreamHandle {
         let _ = flags;
     }
 
-    pub fn set_stream_engine(&self, engine: &str) {
+    fn set_stream_engine(&self, engine: &str) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.stream_engine = engine.to_string();
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn attach_core_session(
+    fn attach_core_session(
         &self,
         width: u32,
         height: u32,
@@ -1064,36 +1122,7 @@ impl MacStreamHandle {
         let _ = (width, height, fps, is_hevc, chroma444, ten_bit);
     }
 
-    /// Submit an assembled Annex-B video frame from `fastdesk-core-proto`.
-    /// Returns `true` if VideoToolbox / AVSampleBufferDisplayLayer requests an immediate IDR.
-    pub fn submit_core_video(
-        &self,
-        annexb: &[u8],
-        is_idr: bool,
-        frame_id: u32,
-        pts_us: u64,
-    ) -> bool {
-        #[cfg(target_os = "macos")]
-        unsafe {
-            fd_core_submit_video(annexb.as_ptr(), annexb.len(), is_idr, frame_id, pts_us) != 0
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (annexb, is_idr, frame_id, pts_us);
-            false
-        }
-    }
-
-    pub fn submit_core_audio(&self, opus_payload: &[u8]) {
-        #[cfg(target_os = "macos")]
-        unsafe {
-            fd_core_submit_audio(opus_payload.as_ptr(), opus_payload.len());
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = opus_payload;
-    }
-
-    pub fn update_core_rtt(&self, rtt_ms: u32) {
+    fn update_core_rtt(&self, rtt_ms: u32) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.active_rtt_ms = Some(rtt_ms);
         }
@@ -1103,25 +1132,25 @@ impl MacStreamHandle {
         }
     }
 
-    pub fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+    fn set_on_closed_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.on_closed_hook = Some(hook);
         }
     }
 
-    pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
+    fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
         if let Ok(mut state) = self.cb_holder.state.lock() {
             state.display_shortcuts.install(hook);
         }
     }
 
-    pub fn set_orb_state_hook(&self, hook: Arc<dyn Fn(bool, bool) + Send + Sync>) {
+    fn set_orb_state_hook(&self, hook: Arc<dyn Fn(bool, bool) + Send + Sync>) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.orb_state_hook = Some(hook);
         }
     }
 
-    pub fn set_hide_local_cursor(&self, hide: bool) {
+    fn set_hide_local_cursor(&self, hide: bool) {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             g.hide_local_cursor = hide;
         }
@@ -1133,7 +1162,7 @@ impl MacStreamHandle {
         let _ = hide;
     }
 
-    pub fn update_video_size(&self, width: u32, height: u32) {
+    fn update_video_size(&self, width: u32, height: u32) {
         #[cfg(target_os = "macos")]
         if width > 0 && height > 0 {
             unsafe {
@@ -1144,11 +1173,11 @@ impl MacStreamHandle {
         let _ = (width, height);
     }
 
-    pub fn set_core_color_full_range(&self, _full_range: bool) {
+    fn set_core_color_full_range(&self, _full_range: bool) {
         // VideoToolbox reads bitstream VUI full-range flags directly on macOS.
     }
 
-    pub fn take_cancel_on_close(&self) -> Option<(String, u16)> {
+    fn take_cancel_on_close(&self) -> Option<(String, u16)> {
         if let Ok(mut g) = self.cb_holder.state.lock() {
             let was_closed = g.closed;
             g.closed = true;
@@ -1161,11 +1190,7 @@ impl MacStreamHandle {
         None
     }
 
-    pub fn raw_ptr(&self) -> *mut c_void {
-        self.raw
-    }
-
-    pub fn telemetry(&self) -> StreamTelemetry {
+    fn telemetry(&self) -> StreamTelemetry {
         let mut stats = FastDeskMacStats::default();
         #[cfg(target_os = "macos")]
         unsafe {
@@ -1338,6 +1363,7 @@ extern "C" fn on_mac_aux_input(ctx: *mut c_void, kind: u8, a: i32, b: i32, c: i3
             mods: c as u8,
             scancode: 0,
         },
+        CORE_INPUT_RESET => CoreInputEvent::ResetInput,
         _ => return,
     };
     (st.input_cb)(ev);
@@ -1385,8 +1411,8 @@ pub struct MacAuxMediaFeeder {
     inner: Arc<MacAuxInner>,
 }
 
-impl MacAuxMediaFeeder {
-    pub fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
+impl NativeVideoFeeder for MacAuxMediaFeeder {
+    fn submit_video(&self, annexb: &[u8], is_idr: bool, frame_id: u32, pts_us: u64) -> bool {
         let g = self.inner.raw.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_null() {
             return false;
@@ -1494,14 +1520,18 @@ impl MacAuxStreamHandle {
             }),
         }
     }
+}
 
-    pub fn feeder(&self) -> MacAuxMediaFeeder {
+impl NativeAuxStreamHandle for MacAuxStreamHandle {
+    type Feeder = MacAuxMediaFeeder;
+
+    fn feeder(&self) -> Self::Feeder {
         MacAuxMediaFeeder {
             inner: Arc::clone(&self.inner),
         }
     }
 
-    pub fn close(&self) {
+    fn close(&self) {
         if let Ok(mut g) = self.inner._cb_state.on_closed.lock() {
             *g = None;
         }
@@ -1554,6 +1584,32 @@ impl Drop for MacStreamHandle {
             }
             self.cb_state_ptr = std::ptr::null();
         }
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    #[test]
+    fn closed_aux_window_suppresses_hook_and_rejects_late_video() {
+        // A null native pointer models a window already destroyed by AppKit.
+        let handle = MacAuxStreamHandle {
+            inner: Arc::new(MacAuxInner {
+                raw: Mutex::new(std::ptr::null_mut()),
+                _cb_state: Arc::new(AuxCbState {
+                    input_cb: Arc::new(|_| panic!("unexpected input")),
+                    on_closed: Mutex::new(Some(Arc::new(|| panic!("unexpected callback")))),
+                }),
+            }),
+        };
+        let feeder = handle.feeder();
+        let window: Box<dyn NativeAuxStreamHandle> = Box::new(handle);
+        window.close();
+        window.close();
+        drop(window);
+        assert!(feeder.inner._cb_state.on_closed.lock().unwrap().is_none());
+        assert!(!feeder.submit_video(&[0; 4], false, 1, 0));
     }
 }
 

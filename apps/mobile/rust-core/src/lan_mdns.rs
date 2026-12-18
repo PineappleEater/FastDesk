@@ -171,6 +171,14 @@ pub fn discover_lan_peers(
     timeout_ms: u64,
 ) -> Result<Vec<DiscoveredPeer>, String> {
     let keys = derive_workspace_keys(passphrase)?;
+    discover_with_keys(&keys, self_device_id, timeout_ms)
+}
+
+pub(crate) fn discover_with_keys(
+    keys: &WorkspaceKeys,
+    self_device_id: &str,
+    timeout_ms: u64,
+) -> Result<Vec<DiscoveredPeer>, String> {
     let ns_prefix: String = keys.namespace_id().chars().take(16).collect();
     let meta_key = *keys.meta_key();
     let self_id = self_device_id.trim();

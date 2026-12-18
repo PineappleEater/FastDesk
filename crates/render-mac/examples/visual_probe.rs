@@ -1,20 +1,27 @@
-use fastdesk_moonlight_client::{cancel_session, launch_desktop_session_with_https};
-use fastdesk_p2p::crypto::derive_workspace_keys;
-use fastdesk_p2p::tunnel::{NodeOptions, P2pNode, TunnelBridge, TunnelDialMode};
-use fastdesk_proto::{KeymapMode, MouseMode, OsKind, WorkspaceConfig};
-use fastdesk_render_mac::{stop_moonlight_sync, MacStreamHandle};
-use std::ffi::c_void;
-use std::process::Command;
-
-extern "C" {
-    fn fastdesk_mac_pump_app(seconds: f64);
-    fn fastdesk_mac_get_window_id(handle: *mut c_void) -> u32;
-    fn fd_ml_send_mouse_pos(x: i16, y: i16, ref_w: i16, ref_h: i16);
-    fn fd_ml_send_mouse_btn(pressed: bool, button: i32);
-    fn fd_ml_send_key(vk: i16, down: bool, mods: i8);
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("visual_probe requires macOS and VideoToolbox");
+    std::process::exit(1);
 }
 
+#[cfg(target_os = "macos")]
 fn main() {
+    use fastdesk_moonlight_client::{cancel_session, launch_desktop_session_with_https};
+    use fastdesk_p2p::crypto::derive_workspace_keys;
+    use fastdesk_p2p::tunnel::{NodeOptions, P2pNode, TunnelBridge, TunnelDialMode};
+    use fastdesk_proto::{KeymapMode, MouseMode, OsKind, WorkspaceConfig};
+    use fastdesk_render_mac::{stop_moonlight_sync, MacStreamHandle, NativeStreamHandle};
+    use std::ffi::c_void;
+    use std::process::Command;
+
+    extern "C" {
+        fn fastdesk_mac_pump_app(seconds: f64);
+        fn fastdesk_mac_get_window_id(handle: *mut c_void) -> u32;
+        fn fd_ml_send_mouse_pos(x: i16, y: i16, ref_w: i16, ref_h: i16);
+        fn fd_ml_send_mouse_btn(pressed: bool, button: i32);
+        fn fd_ml_send_key(vk: i16, down: bool, mods: i8);
+    }
+
     // Run as a Dock-less background Accessory agent so automated acceptance tests
     // never steal focus, spawn a Dock icon, or trigger macOS Stage Manager exit.
     std::env::set_var("FASTDESK_PROBE_ACCESSORY", "1");

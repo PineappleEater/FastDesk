@@ -100,13 +100,71 @@ enum RustCoreBridge {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    static func agentIdentity(secret: String) throws -> (secret: String, publicID: String) {
+        struct Response: Decodable {
+            let secret: String
+            let public_id: String
+        }
+
+        let raw = secret.withCString { consumeString(fastdesk_mobile_agent_identity($0)) }
+        let response = try decodeMobileResponse(raw, as: Response.self)
+        guard MobileAgentIdentityStore.isIdentityHex(response.secret),
+              MobileAgentIdentityStore.isIdentityHex(response.public_id),
+              secret.isEmpty || response.secret.caseInsensitiveCompare(secret) == .orderedSame else {
+            throw RustBridgeError.message(mobileActionLabel("助手身份格式有误", "Invalid assistant identity"))
+        }
+        return (response.secret, response.public_id)
+    }
+
+    static func agentGeneration() -> String? {
+        let generation = consumeString(fastdesk_mobile_agent_generation()).trimmingCharacters(in: .whitespacesAndNewlines)
+        return generation.isEmpty ? nil : generation
+    }
+
+    static func mobileAction<Payload: Encodable, Result: Decodable & Sendable>(
+        baseURL: String,
+        trustToken: String,
+        operation: String,
+        payload: Payload,
+        as type: Result.Type
+    ) async throws -> Result {
+        let request = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+        return try await Task.detached(priority: .userInitiated) {
+            let raw = baseURL.withCString { base in
+                trustToken.withCString { token in
+                    operation.withCString { action in
+                        request.withCString { body in
+                            consumeString(fastdesk_mobile_action(base, token, action, body))
+                        }
+                    }
+                }
+            }
+            return try decodeMobileResponse(raw, as: type)
+        }.value
+    }
+
+    static func precisionUpdate(_ handle: UnsafeMutableRawPointer, event: MobilePrecisionEvent) -> MobilePrecisionResult? {
+        guard let data = try? JSONEncoder().encode(event) else { return nil }
+        let raw = String(decoding: data, as: UTF8.self).withCString {
+            consumeString(fastdesk_mobile_precision_process(handle, $0))
+        }
+        return try? decodeMobileResponse(raw, as: MobilePrecisionResult.self)
+    }
+
+    private static func decodeMobileResponse<Result: Decodable>(_ raw: String, as type: Result.Type) throws -> Result {
+        if let problem = try? decodeJSON(raw, as: MobileActionFailure.self), let error = problem.error {
+            throw RustBridgeError.message(error)
+        }
+        return try decodeJSON(raw, as: type)
+    }
+
     static func generatePassphrase() -> String {
         consumeString(fastdesk_mobile_generate_passphrase())
     }
 
-    static func deriveNamespaceId(passphrase: String) throws -> String {
+    static func deriveNamespaceId(passphrase: String, kdfVersion: Int) throws -> String {
         let raw = passphrase.withCString { cPass in
-            consumeString(fastdesk_mobile_derive_workspace_json(cPass))
+            consumeString(fastdesk_mobile_derive_workspace_json_with_kdf(cPass, Int32(clamping: kdfVersion)))
         }
         let resp = try decodeJSON(raw, as: DeriveResp.self)
         guard resp.ok, let ns = resp.namespace_id else {
@@ -115,9 +173,9 @@ enum RustCoreBridge {
         return ns
     }
 
-    static func deriveNamespaceIdAsync(passphrase: String) async throws -> String {
+    static func deriveNamespaceIdAsync(passphrase: String, kdfVersion: Int) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
-            try deriveNamespaceId(passphrase: passphrase)
+            try deriveNamespaceId(passphrase: passphrase, kdfVersion: kdfVersion)
         }.value
     }
 
@@ -182,7 +240,7 @@ enum RustCoreBridge {
                 config.inviteCode.withCString { cInv in
                     config.passphrase.withCString { cPass in
                         selfDeviceId.withCString { cSelf in
-                            consumeString(fastdesk_mobile_rendezvous_peers(cRv, cInv, cPass, cSelf))
+                            consumeString(fastdesk_mobile_rendezvous_peers_with_kdf(cRv, cInv, cPass, cSelf, Int32(clamping: config.kdfVersion)))
                         }
                     }
                 }
@@ -197,6 +255,7 @@ enum RustCoreBridge {
 
     static func connectPeer(
         passphrase: String,
+        kdfVersion: Int,
         peer: PeerDevice,
         inviteCode: String = "",
         workspaceRelayURL: String = ""
@@ -218,7 +277,7 @@ enum RustCoreBridge {
         return try await Task.detached(priority: .userInitiated) {
             let raw = passphrase.withCString { cPass in
                 peerJson.withCString { cPeer in
-                    consumeString(fastdesk_mobile_connect_peer(cPass, cPeer))
+                    consumeString(fastdesk_mobile_connect_peer_with_kdf(cPass, cPeer, Int32(clamping: kdfVersion)))
                 }
             }
             let resp = try decodeJSON(raw, as: ConnectResp.self)
@@ -616,6 +675,7 @@ enum RustCoreBridge {
     }
 
     static func coreSetDisplay(
+        generation: UInt64? = nil,
         displayMode: String,
         targetDisplayId: String? = nil,
         width: UInt32 = 0,
@@ -626,7 +686,12 @@ enum RustCoreBridge {
         try await Task.detached(priority: .userInitiated) {
             let raw = displayMode.withCString { cMode in
                 withOptionalCString(targetDisplayId) { cTarget in
-                    consumeString(
+                    if let generation {
+                        return consumeString(fastdesk_mobile_core_set_display_for_generation(
+                            generation, cMode, cTarget, width, height, fps, dpiPercent
+                        ))
+                    }
+                    return consumeString(
                         fastdesk_mobile_core_set_display(
                             cMode,
                             cTarget,
@@ -708,13 +773,14 @@ enum RustCoreBridge {
 
     static func discoverLanPeers(
         passphrase: String,
+        kdfVersion: Int,
         selfDeviceId: String,
         timeoutMs: UInt64 = 1500
     ) async throws -> [PeerDevice] {
         try await Task.detached(priority: .userInitiated) {
             let raw = passphrase.withCString { cPass in
                 selfDeviceId.withCString { cSelf in
-                    consumeString(fastdesk_mobile_discover_lan_peers(cPass, cSelf, timeoutMs))
+                    consumeString(fastdesk_mobile_discover_lan_peers_with_kdf(cPass, cSelf, timeoutMs, Int32(clamping: kdfVersion)))
                 }
             }
             let resp = try decodeJSON(raw, as: PeersResp.self)

@@ -12,7 +12,10 @@
 //!   iOS `AVSampleBufferDisplayLayer` (HVCC/AVCC) and Android `MediaCodec` (Annex-B) render
 //!   frames seamlessly with zero decoder changes.
 
-use crate::crypto::{compute_tunnel_hmac, derive_workspace_keys, WorkspaceKeys};
+use crate::crypto::{compute_tunnel_hmac, WorkspaceKeys};
+use crate::cursor::MAGIC_CURSOR_STREAM;
+use crate::cursor_stream::CursorTarget;
+use crate::mic::MicPacket;
 use crate::shared_runtime;
 use crate::stream_engine::{
     self, StreamStartRequest,
@@ -42,6 +45,26 @@ pub const CORE_PROTOCOL_VERSION: u16 = 1;
 /// Maximum JSON control frame size (256 KiB, matches `crates/core-proto::control::MAX_CONTROL_FRAME_BYTES`).
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 
+#[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/cursor_session.rs"]
+mod cursor_session_tests;
+
+#[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/gamepad_session.rs"]
+mod gamepad_session_tests;
+#[cfg(test)]
+#[path = "../../../../crates/core-proto/tests/fixtures/mic_session.rs"]
+mod mic_session_tests;
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    const SERIALIZES_INPUT_SEQ_CAPABILITY: bool = false;
+
+    include!("../../../../crates/core-proto/tests/fixtures/core_v1.rs");
+}
+
 // ================= Wire Constants (exact match with crates/core-proto/src/wire.rs) =================
 
 pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
@@ -68,6 +91,8 @@ fn clipboard_ack_timeout(payload_len: usize) -> Duration {
 pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
 pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
+// Existing v1 upstream kind. Mobile receives only the downstream media.
+const DGRAM_KIND_VIDEO_NACK: u8 = 0x04;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
@@ -313,8 +338,62 @@ impl StreamSpec {
     }
 }
 
+/// Core v1 extensions are opt-in on both ends. Keep the fields flat on the wire
+/// and omit disabled flags so an unextended hello retains its v1 encoding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCapabilities {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_cursor_sync: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_multipath_attach: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_mic_passthrough: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_gamepad: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_focus: bool,
+}
+
+impl ExtensionCapabilities {
+    #[must_use]
+    pub fn intersection(self, peer: Self) -> Self {
+        Self {
+            supports_cursor_sync: self.supports_cursor_sync && peer.supports_cursor_sync,
+            supports_multipath_attach: self.supports_multipath_attach
+                && peer.supports_multipath_attach,
+            supports_mic_passthrough: self.supports_mic_passthrough
+                && peer.supports_mic_passthrough,
+            supports_gamepad: self.supports_gamepad && peer.supports_gamepad,
+            supports_agent_focus: self.supports_agent_focus && peer.supports_agent_focus,
+        }
+    }
+}
+
+/// Counts unknown extensions only. Malformed frames are not extensions.
+#[derive(Default)]
+pub struct ExtensionStats {
+    unknown_controls: AtomicU64,
+    unknown_datagrams: AtomicU64,
+}
+
+impl ExtensionStats {
+    pub fn unknown_controls(&self) -> u64 {
+        self.unknown_controls.load(Ordering::Relaxed)
+    }
+
+    pub fn unknown_datagrams(&self) -> u64 {
+        self.unknown_datagrams.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_unknown_datagram(&self) {
+        self.unknown_datagrams.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCapabilities {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub codecs: Vec<VideoCodec>,
     pub supports_444: bool,
     pub supports_10bit: bool,
@@ -329,6 +408,7 @@ pub struct HostCapabilities {
 impl Default for HostCapabilities {
     fn default() -> Self {
         Self {
+            extensions: ExtensionCapabilities::default(),
             codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             supports_444: false,
             supports_10bit: false,
@@ -364,6 +444,8 @@ impl DesktopState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClientHello {
+    #[serde(default, flatten)]
+    pub extensions: ExtensionCapabilities,
     pub protocol_version: u16,
     pub client_name: String,
     pub client_os: OsKind,
@@ -420,6 +502,21 @@ pub struct ServerHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlMessage {
+    /// Only after both peers opt in on the authenticated primary connection.
+    AgentAction {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    AgentResult {
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        payload: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<crate::agent::AgentFocusRoi>,
+    },
     // Client -> Host
     SetBitrate {
         bitrate_kbps: u32,
@@ -514,6 +611,25 @@ pub enum ControlMessage {
         height: u32,
         desktop_state: DesktopState,
     },
+    /// Receive-only. Never serialize a placeholder back to a v1 peer.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+/// Only the live control stream tolerates future tags. Hello frames, framing
+/// errors and invalid payloads for known tags still fail closed.
+pub(crate) async fn read_control_message<R: AsyncRead + Unpin>(
+    r: &mut R,
+    stats: &ExtensionStats,
+) -> Result<ControlMessage, String> {
+    loop {
+        match read_json_frame(r).await? {
+            ControlMessage::Unknown => {
+                stats.unknown_controls.fetch_add(1, Ordering::Relaxed);
+            }
+            msg => return Ok(msg),
+        }
+    }
 }
 
 pub async fn write_json_frame<W, T>(w: &mut W, msg: &T) -> Result<(), String>
@@ -897,6 +1013,13 @@ pub enum ParsedMediaDatagram {
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
+    parse_media_datagram_with_stats(raw, None)
+}
+
+fn parse_media_datagram_with_stats(
+    raw: Bytes,
+    stats: Option<&ExtensionStats>,
+) -> Option<ParsedMediaDatagram> {
     if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
         return None;
     }
@@ -945,7 +1068,13 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
                 opus_payload: raw.slice(AUDIO_DGRAM_HEADER_LEN..),
             }))
         }
-        _ => None,
+        DGRAM_KIND_VIDEO_NACK => None,
+        _ => {
+            if let Some(stats) = stats {
+                stats.record_unknown_datagram();
+            }
+            None
+        }
     }
 }
 
@@ -1519,8 +1648,58 @@ impl Drop for PendingHeaderGuard {
     }
 }
 
+struct MicUplinkCloseGuard(Arc<Mutex<bool>>);
+
+impl Drop for MicUplinkCloseGuard {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+}
+
+type AgentReplies =
+    Arc<Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>>;
+
+struct PendingAgentReply(AgentReplies, u64);
+impl Drop for PendingAgentReply {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+pub fn agent_generation() -> String {
+    active_handle()
+        .ok()
+        .filter(|h| {
+            h.session
+                .server_hello
+                .capabilities
+                .extensions
+                .supports_agent_focus
+        })
+        .map(|h| h.session_gen.to_string())
+        .unwrap_or_default()
+}
+pub async fn agent_action(mut payload: serde_json::Value) -> Result<serde_json::Value, String> {
+    let h = active_handle().map_err(|_| "尚未连接电脑")?;
+    let generation = payload.as_object_mut().and_then(|o| o.remove("generation"));
+    if generation.as_ref().and_then(|g| g.as_str()) != Some(&h.session_gen.to_string()) {
+        return Err("连接已切换，请重新开启助手".into());
+    }
+    h.session.agent_request(payload).await
+}
+
 pub struct CoreClientSession {
+    agent_seq: std::sync::atomic::AtomicU64,
+    agent_replies: AgentReplies,
+    gamepad: Mutex<Option<crate::gamepad::GamepadClient>>,
+    gamepad_feedback: Option<crate::gamepad::Feedback>,
     pub server_hello: ServerHello,
+    cursor_target: Option<CursorTarget>,
+    mic_negotiated: Arc<Mutex<bool>>,
+    pub extension_stats: Arc<ExtensionStats>,
     conn: Connection,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
@@ -1541,6 +1720,117 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_cursor(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+        )
+        .await
+    }
+
+    /// A caller must supply a live absolute-pointer consumer to opt in.
+    /// Legacy, view-only and locked-relative clients keep the original attach API.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_with_cursor(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            cursor_target,
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// Explicit microphone opt-in. Existing mobile entry points continue to use attach.
+    pub async fn attach_with_mic(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+            true,
+            false,
+        )
+        .await
+    }
+
+    /// Gamepad is explicitly scoped to one primary transport. Hot migration
+    /// retires the handle. A new attachment requires another mutual handshake.
+    pub async fn attach_with_gamepad(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            false,
+            true,
+        )
+        .await
+    }
+
+    pub fn take_gamepad(&self) -> Option<crate::gamepad::GamepadClient> {
+        self.gamepad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_with_extensions(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+        mic_opt_in: bool,
+        gamepad_opt_in: bool,
+    ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         // CRITICAL: mobile crypto::compute_tunnel_hmac takes minute_bucket = unix_secs / 60!
@@ -1556,6 +1846,13 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
 
         let hello = ClientHello {
+            extensions: ExtensionCapabilities {
+                supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_agent_focus: !requested.secondary_display,
+                supports_gamepad: gamepad_opt_in && !requested.secondary_display,
+                supports_mic_passthrough: mic_opt_in && !requested.secondary_display,
+                ..Default::default()
+            },
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name,
             client_os,
@@ -1572,7 +1869,7 @@ impl CoreClientSession {
         } else {
             Duration::from_secs(10)
         };
-        let server_hello: ServerHello =
+        let mut server_hello: ServerHello =
             tokio::time::timeout(hello_timeout, read_json_frame(&mut ctrl_recv))
                 .await
                 .map_err(|_| "Core handshake timeout".to_string())??;
@@ -1584,6 +1881,29 @@ impl CoreClientSession {
                 server_hello.reject_reason
             });
         }
+
+        // Never enable unsolicited capabilities, even from a newer host.
+        server_hello.capabilities.extensions = hello
+            .extensions
+            .intersection(server_hello.capabilities.extensions);
+        server_hello
+            .capabilities
+            .extensions
+            .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_agent_focus &=
+            !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_gamepad &=
+            !server_hello.negotiated.secondary_display;
+        let (gamepad, gamepad_feedback) = crate::gamepad::GamepadClient::negotiated(
+            conn.clone(),
+            server_hello.capabilities.extensions.supports_gamepad,
+        );
+        let mic_negotiated = Arc::new(Mutex::new(
+            server_hello
+                .capabilities
+                .extensions
+                .supports_mic_passthrough,
+        ));
 
         let input_send = conn
             .open_uni()
@@ -1598,16 +1918,58 @@ impl CoreClientSession {
         let last_idr_req = Arc::new(Mutex::new(None));
 
         let mut tasks = Vec::new();
+        let extension_stats = Arc::new(ExtensionStats::default());
+        let ctrl_stats = Arc::clone(&extension_stats);
+        let dg_stats = Arc::clone(&extension_stats);
 
         // Control reader task (Stream 0)
+        let agent_enabled = server_hello.capabilities.extensions.supports_agent_focus;
+        let agent_replies: AgentReplies = Arc::default();
+        let agent_rx = Arc::clone(&agent_replies);
         let ctrl_tx_bg = control_tx.clone();
         let clipboard_acks = Arc::new(Mutex::new(ClipboardAcks::default()));
         let acks_bg = Arc::clone(&clipboard_acks);
         let acks_close_guard = ClipboardAcksCloseGuard(Arc::clone(&clipboard_acks));
+        let pad_feedback = gamepad_feedback.clone();
+        let pad_guard = pad_feedback.as_ref().map(|p| p.guard());
+        let mic_close_guard = MicUplinkCloseGuard(Arc::clone(&mic_negotiated));
         tasks.push(tokio::spawn(async move {
             let _close_guard = acks_close_guard;
-            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
-                if let ControlMessage::ClipboardAck { sha256 } = msg {
+            struct CloseReplies(AgentReplies);
+            impl Drop for CloseReplies {
+                fn drop(&mut self) {
+                    self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+            }
+            let _agent_close_guard = CloseReplies(Arc::clone(&agent_rx));
+            let _mic_close_guard = mic_close_guard;
+            let _pad_guard = pad_guard;
+            while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
+                if let ControlMessage::AgentResult {
+                    seq,
+                    mut payload,
+                    focus,
+                } = msg
+                {
+                    if agent_enabled && payload.is_object() {
+                        if let Some(tx) = agent_rx
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&seq)
+                        {
+                            if let Some(obj) = payload.as_object_mut() {
+                                obj.insert("seq".into(), seq.into());
+                                obj.remove("focus");
+                                if let Some(value) = focus.and_then(|f| f.native()) {
+                                    obj.insert("focus".into(), value);
+                                }
+                            }
+                            let _ = tx.send(payload);
+                        }
+                    }
+                } else if matches!(msg, ControlMessage::AgentAction { .. }) {
+                    continue;
+                } else if let ControlMessage::ClipboardAck { sha256 } = msg {
                     acks_bg
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1627,7 +1989,13 @@ impl CoreClientSession {
         let idr_dg = Arc::clone(&last_idr_req);
         tasks.push(tokio::spawn(async move {
             while let Ok(raw) = conn_dg.read_datagram().await {
-                match parse_media_datagram(raw) {
+                if raw.starts_with(&[crate::gamepad::MAGIC, crate::gamepad::RUMBLE]) {
+                    if let Some(p) = &pad_feedback {
+                        p.route(&raw);
+                        continue;
+                    }
+                }
+                match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                     Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                         let need_idr_reason: Option<&'static str> = {
                             let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1658,6 +2026,10 @@ impl CoreClientSession {
             }
         }));
 
+        let cursor_route = cursor_target
+            .as_ref()
+            .and_then(|t| t.bind(server_hello.capabilities.extensions.supports_cursor_sync));
+
         // Uni-stream reader task (persistent GOP stream 0xFB + one-shot giant IDR 0xFE)
         let conn_uni = conn.clone();
         let v_tx_uni = video_tx;
@@ -1666,6 +2038,9 @@ impl CoreClientSession {
         let idr_uni = Arc::clone(&last_idr_req);
         tasks.push(tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
+                let cursor = cursor_route
+                    .as_ref()
+                    .map(|route| (route.clone(), conn_uni.clone()));
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_uni);
@@ -1673,6 +2048,14 @@ impl CoreClientSession {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((cursor, conn)) = cursor {
+                            cursor.receive(recv, conn).await;
+                        } else {
+                            let _ = recv.stop(1u32.into());
+                        }
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
@@ -1731,10 +2114,17 @@ impl CoreClientSession {
         Ok((
             Self {
                 server_hello,
+                cursor_target,
+                mic_negotiated,
+                gamepad: Mutex::new(gamepad),
+                gamepad_feedback,
+                extension_stats,
                 conn,
                 ctrl_send: ctrl_send_arc,
                 input_send: Arc::new(AsyncMutex::new(input_send)),
                 clipboard_seq: AsyncMutex::new(1),
+                agent_seq: std::sync::atomic::AtomicU64::new(1),
+                agent_replies,
                 clipboard_acks,
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
@@ -1752,7 +2142,91 @@ impl CoreClientSession {
         &self.conn
     }
 
+    /// Queue an unreliable microphone packet on this negotiated connection.
+    pub fn send_mic(&self, packet: &MicPacket) -> Result<(), String> {
+        let negotiated = self
+            .mic_negotiated
+            .try_lock()
+            .map_err(|_| "Microphone route is changing")?;
+        if !*negotiated {
+            return Err("Microphone uplink is inactive".into());
+        }
+        self.conn
+            .send_datagram(packet.encode()?)
+            .map_err(|e| format!("send microphone datagram: {e}"))
+    }
+
+    /// Revoke the local send gate for the lifetime of this connection.
+    pub fn stop_mic(&self) {
+        *self
+            .mic_negotiated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
+    async fn agent_request(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        if !self
+            .server_hello
+            .capabilities
+            .extensions
+            .supports_agent_focus
+            || self.server_hello.negotiated.secondary_display
+        {
+            return Err("当前电脑没有为本设备开启助手".into());
+        }
+        let seq = self
+            .agent_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if matches!(
+            payload["action"].as_str(),
+            Some("pause" | "cancel" | "manual")
+        ) {
+            // Priority takeover does not queue behind slow display reconfiguration.
+            let conn = self.conn.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(1), async move {
+                    if let Ok(mut stream) = conn.open_uni().await {
+                        let _ = stream.set_priority(16);
+                        let mut bytes = [crate::agent::MAGIC_TAKEOVER; 9];
+                        bytes[1..].copy_from_slice(&seq.to_be_bytes());
+                        let _ = stream.write_all(&bytes).await;
+                        let _ = stream.finish();
+                    }
+                })
+                .await;
+            });
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut map = self.agent_replies.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 16 && payload["action"] != "pause" {
+                return Err("请求过多".into());
+            }
+            if map.len() >= 20 {
+                return Err("助手连接繁忙".into());
+            }
+            map.insert(seq, tx);
+        }
+        let _pending = PendingAgentReply(Arc::clone(&self.agent_replies), seq);
+        self.send_control(ControlMessage::AgentAction { seq, payload })
+            .await?;
+        tokio::time::timeout(Duration::from_secs(3), rx)
+            .await
+            .map_err(|_| "助手响应超时")?
+            .map_err(|_| "助手已断开".into())
+    }
+
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
+        if matches!(msg, ControlMessage::AgentResult { .. })
+            || (matches!(msg, ControlMessage::AgentAction { .. })
+                && !self
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_agent_focus)
+        {
+            return Err("agent control not negotiated".into());
+        }
         let mut w = self.ctrl_send.lock().await;
         write_json_frame(&mut *w, &msg).await
     }
@@ -1800,6 +2274,13 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        self.stop_mic();
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
+        if let Some(target) = &self.cursor_target {
+            target.clear();
+        }
         self.clipboard_acks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1930,7 +2411,10 @@ fn fire_idr_throttled(
     };
     if should {
         let ctrl_c = Arc::clone(ctrl_arc);
-        tokio::spawn(async move {
+        // Surface callbacks can arrive on a platform UI thread with no Tokio
+        // context. Dispatch on the mobile runtime so the JNI/C boundary stays
+        // nonblocking when a decoder surface is recreated during a live stream.
+        shared_runtime().spawn(async move {
             let mut w = ctrl_c.lock().await;
             let _ = write_json_frame(
                 &mut *w,
@@ -1947,6 +2431,8 @@ fn fire_idr_throttled(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreStreamStartRequest {
+    #[serde(default = "default_kdf_version")]
+    pub kdf_version: u8,
     pub passphrase: String,
     pub peer_endpoint_id: String,
     #[serde(default)]
@@ -1998,6 +2484,10 @@ pub struct CoreStreamStartRequest {
     /// Optional Moonlight/Apollo fallback config used automatically when the peer rejects `fastdesk-core/1`.
     #[serde(default)]
     pub fallback_moonlight: Option<StreamStartRequest>,
+}
+
+fn default_kdf_version() -> u8 {
+    1
 }
 
 impl CoreStreamStartRequest {
@@ -2227,6 +2717,25 @@ async fn build_core_iroh_endpoint(
     Ok(ep)
 }
 
+/// Device opt-in only. The private seed stays in the native platform keystore.
+/// Nothing from this helper is added to a pairing URI or a ClientHello.
+pub fn agent_identity(raw: &str) -> serde_json::Value {
+    let key = if raw.is_empty() {
+        let mut key = [0; 32];
+        if rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng, &mut key).is_err() {
+            return serde_json::json!({"error":"无法创建本机标识"});
+        }
+        key
+    } else if let Some(key) = decode_secret_key_hex(Some(raw)).filter(|k| *k != [0; 32]) {
+        key
+    } else {
+        return serde_json::json!({"error":"本机标识无效"});
+    };
+    let secret = zeroize::Zeroizing::new(key);
+    let public_id = SecretKey::from_bytes(&secret).public().to_string();
+    serde_json::json!({"secret":hex::encode(secret.as_slice()),"public_id":public_id})
+}
+
 fn decode_secret_key_hex(raw: Option<&str>) -> Option<[u8; 32]> {
     let s = raw?.trim();
     let bytes = hex::decode(s).ok()?;
@@ -2238,12 +2747,12 @@ async fn establish_core_session(
     req: &CoreStreamStartRequest,
     my_gen: u64,
 ) -> Result<CoreConnectResult, CoreConnectError> {
-    let keys: WorkspaceKeys = derive_workspace_keys(&req.passphrase).map_err(|e| {
-        CoreConnectError {
+    let keys: WorkspaceKeys = WorkspaceKeys::cached(&req.passphrase, req.kdf_version)
+        .await
+        .map_err(|e| CoreConnectError {
             message: e,
             fallback_recommended: false,
-        }
-    })?;
+        })?;
     let explicit_relay = req
         .relay_url
         .as_deref()
@@ -2813,6 +3322,11 @@ fn active_handle() -> Result<Arc<ActiveCoreHandle>, String> {
     Ok(Arc::clone(h))
 }
 
+#[cfg(test)]
+pub(crate) fn active_test_session() -> Arc<CoreClientSession> {
+    Arc::clone(&active_handle().unwrap().session)
+}
+
 fn clipboard_handle(session_gen: u64) -> Result<Arc<ActiveCoreHandle>, String> {
     let handle = active_handle()?;
     if session_gen == 0 || handle.session_gen != session_gen {
@@ -2848,7 +3362,31 @@ pub async fn core_set_display(
     fps: u32,
     dpi_percent: Option<u32>,
 ) -> Result<(), String> {
+    core_set_display_for_generation(
+        None,
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+    )
+    .await
+}
+
+pub async fn core_set_display_for_generation(
+    expected: Option<u64>,
+    display_mode: &str,
+    target_display_id: Option<&str>,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: Option<u32>,
+) -> Result<(), String> {
     let h = active_handle()?;
+    if expected.is_some_and(|generation| generation == 0 || h.session_gen != generation) {
+        return Err("FastDesk Core display session changed".into());
+    }
     let (cur_w, cur_h, cur_fps, cur_mode) = {
         let ds = manager()
             .display_state
@@ -3103,6 +3641,7 @@ mod clipboard_tests {
     }
 
     async fn attach_loopback_clipboard_session_without_ack(
+        idr_received: Option<Arc<tokio::sync::Notify>>,
     ) -> (
         Endpoint,
         Endpoint,
@@ -3111,7 +3650,7 @@ mod clipboard_tests {
         Arc<tokio::sync::Notify>,
         tokio::task::JoinHandle<()>,
     ) {
-        let keys = derive_workspace_keys("clipboard-close-test-pass").unwrap();
+        let keys = crate::crypto::derive_workspace_keys("clipboard-close-test-pass").unwrap();
         let auth_key = *keys.auth_key();
         let host_ep = Endpoint::builder(presets::Minimal)
             .alpns(vec![CORE_ALPN.to_vec()])
@@ -3192,10 +3731,14 @@ mod clipboard_tests {
                 }
             });
 
-            while read_json_frame::<_, ControlMessage>(&mut ctrl_recv)
-                .await
-                .is_ok()
-            {}
+            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+                if matches!(msg, ControlMessage::ForceIdr { reason } if reason == "client_request")
+                {
+                    if let Some(notify) = &idr_received {
+                        notify.notify_one();
+                    }
+                }
+            }
             uni_task.abort();
             drop(ctrl_send);
         });
@@ -3226,10 +3769,33 @@ mod clipboard_tests {
     }
 
     #[test]
+    fn surface_rebind_can_request_a_keyframe_from_a_native_ui_thread() {
+        shared_runtime().block_on(async {
+            let received = Arc::new(tokio::sync::Notify::new());
+            let (host, client, session, _streams, _, reader) =
+                attach_loopback_clipboard_session_without_ack(Some(Arc::clone(&received))).await;
+            let callback = Arc::clone(&session);
+            std::thread::spawn(move || {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                callback.request_idr_throttled("client_request");
+            })
+            .join()
+            .expect("native surface callback panicked");
+            tokio::time::timeout(Duration::from_secs(3), received.notified())
+                .await
+                .expect("host did not receive the requested keyframe control");
+            session.close(false).await;
+            reader.abort();
+            client.close().await;
+            host.close().await;
+        });
+    }
+
+    #[test]
     fn session_close_immediately_wakes_pending_clipboard_push() {
         shared_runtime().block_on(async {
             let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
-                attach_loopback_clipboard_session_without_ack().await;
+                attach_loopback_clipboard_session_without_ack(None).await;
 
             let push = session.push_clipboard_text("wake on close");
             tokio::pin!(push);
@@ -3270,7 +3836,7 @@ mod clipboard_tests {
     fn aborting_control_reader_task_wakes_pending_clipboard_push() {
         shared_runtime().block_on(async {
             let (host_ep, client_ep, session, _streams, clipboard_received, host_task) =
-                attach_loopback_clipboard_session_without_ack().await;
+                attach_loopback_clipboard_session_without_ack(None).await;
 
             let push = session.push_clipboard_text("wake on reader abort");
             tokio::pin!(push);
@@ -3312,5 +3878,132 @@ mod clipboard_tests {
             client_ep.close().await;
             host_ep.close().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    #[test]
+    fn enrollment_roundtrips_and_corruption_never_replaces_a_phone_identity() {
+        let first = super::agent_identity("");
+        let public = first["public_id"].as_str().unwrap();
+        assert_eq!(public.len(), 64);
+        let secret = first["secret"].as_str().unwrap();
+        assert_ne!(secret, public);
+        assert_eq!(super::agent_identity(secret)["public_id"], public);
+        assert_ne!(super::agent_identity("")["public_id"], public);
+        assert!(super::agent_identity("invalid").get("error").is_some());
+    }
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn agent_rpc_is_bound_to_the_negotiated_primary_and_correlates_focus() {
+        let host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .alpns(vec![CORE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .bind()
+            .await
+            .unwrap();
+        for (offered, secondary) in [(false, false), (true, false), (true, true)] {
+            let connect = async {
+                let conn = client.connect(host.addr(), CORE_ALPN).await.unwrap();
+                CoreClientSession::attach(
+                    conn,
+                    *client.id().as_bytes(),
+                    [3; 32],
+                    "phone".into(),
+                    OsKind::Windows,
+                    StreamSpec {
+                        secondary_display: secondary,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap()
+            };
+            let accept = async {
+                let conn = host.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let hello: ClientHello = read_json_frame(&mut recv).await.unwrap();
+                assert_eq!(hello.extensions.supports_agent_focus, !secondary);
+                let mut capabilities = HostCapabilities::default();
+                capabilities.extensions.supports_agent_focus = offered;
+                write_json_frame(
+                    &mut send,
+                    &ServerHello {
+                        accepted: true,
+                        reject_reason: String::new(),
+                        session_id: 7,
+                        resumed: false,
+                        host_name: "test".into(),
+                        host_os: OsKind::Windows,
+                        capabilities,
+                        negotiated: hello.requested,
+                        displays: vec![],
+                        active_display_id: String::new(),
+                        pre_unlock_attempted: false,
+                        pre_unlock_ok: false,
+                        deferred_display_pending: false,
+                    },
+                )
+                .await
+                .unwrap();
+                (conn, send, recv)
+            };
+            let ((session, _streams), (_conn, mut send, mut recv)) = tokio::join!(connect, accept);
+            if !offered || secondary {
+                assert!(session
+                    .agent_request(json!({"action":"ask"}))
+                    .await
+                    .is_err());
+                assert!(tokio::time::timeout(
+                    Duration::from_millis(50),
+                    read_json_frame::<_, ControlMessage>(&mut recv)
+                )
+                .await
+                .is_err());
+                continue;
+            }
+            let driver = async {
+                let ControlMessage::AgentAction { seq, payload } =
+                    read_json_frame(&mut recv).await.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(payload["text"], "分析这段内容");
+                for reply in [seq + 1, seq] {
+                    write_json_frame(
+                        &mut send,
+                        &ControlMessage::AgentResult {
+                            seq: reply,
+                            payload: json!({"id":reply,"state":"ready"}),
+                            focus: Some(crate::agent::AgentFocusRoi {
+                                x: 10,
+                                y: 20,
+                                w: 200,
+                                h: 300,
+                                step_label: "检查".into(),
+                                requires_confirm: false,
+                            }),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+            let (result, _) = tokio::join!(
+                session.agent_request(json!({"action":"ask","text":"分析这段内容"})),
+                driver
+            );
+            let result = result.unwrap();
+            assert_eq!(result["id"], 1);
+            assert_eq!(result["focus"]["step_label"], "检查");
+            assert!(session.agent_replies.lock().unwrap().is_empty());
+        }
     }
 }

@@ -1,3 +1,4 @@
+use crate::control::ExtensionStats;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
 pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
 pub const DGRAM_KIND_VIDEO_NACK: u8 = 0x04;
+pub use crate::mic::DGRAM_KIND_MIC_OPUS;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
@@ -268,6 +270,13 @@ pub enum ParsedMediaDatagram {
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
+    parse_media_datagram_with_stats(raw, None)
+}
+
+pub(crate) fn parse_media_datagram_with_stats(
+    raw: Bytes,
+    stats: Option<&ExtensionStats>,
+) -> Option<ParsedMediaDatagram> {
     if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
         return None;
     }
@@ -335,7 +344,12 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
                 missing_shards,
             }))
         }
-        _ => None,
+        _ => {
+            if let Some(stats) = stats {
+                stats.record_unknown_datagram();
+            }
+            None
+        }
     }
 }
 

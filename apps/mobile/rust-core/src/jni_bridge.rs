@@ -1,15 +1,14 @@
 #![cfg(target_os = "android")]
 
 use crate::core_client::{
-    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
-    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
-    CoreStreamStartRequest,
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display_enabled,
+    core_set_privacy, core_unlock_desktop, start_core_stream, CoreStreamStartRequest,
 };
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
     QrPairingPayload, WorkspaceKeys,
 };
-use crate::lan_mdns::discover_lan_peers;
+use crate::lan_mdns::discover_with_keys;
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
     build_text_clipboard_payload, download_remote_file, fetch_health, fetch_preview, get_clipboard,
@@ -66,12 +65,22 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_notifyNetworkChange(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJson(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJsonWithKdf(env, _cls, passphrase, 1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deriveWorkspaceJsonWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
-    match WorkspaceKeys::from_passphrase(&pass) {
+    match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => json_ok(
             &mut env,
             json!({
@@ -164,7 +173,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_buildQrUri(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     rendezvous_url: JString,
     invite_code: JString,
@@ -172,11 +181,34 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
     announcement_json: JString,
     ttl_secs: jlong,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounceWithKdf(
+        env,
+        _cls,
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        announcement_json,
+        ttl_secs,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounceWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    announcement_json: JString,
+    ttl_secs: jlong,
+    kdf_version: jint,
+) -> jstring {
     let rv_url = get_str(&mut env, &rendezvous_url);
     let invite = get_str(&mut env, &invite_code);
     let pass = get_str(&mut env, &passphrase);
     let ann_raw = get_str(&mut env, &announcement_json);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -194,18 +226,39 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousAnnounce(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeers(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     rendezvous_url: JString,
     invite_code: JString,
     passphrase: JString,
     self_device_id: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_rendezvousPeersWithKdf(
+        env,
+        _cls,
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        self_device_id,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_rendezvousPeersWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    rendezvous_url: JString,
+    invite_code: JString,
+    passphrase: JString,
+    self_device_id: JString,
+    kdf_version: jint,
+) -> jstring {
     let rv_url = get_str(&mut env, &rendezvous_url);
     let invite = get_str(&mut env, &invite_code);
     let pass = get_str(&mut env, &passphrase);
     let self_id = get_str(&mut env, &self_device_id);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -231,14 +284,25 @@ struct ConnectPeerEnvelope {
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeer(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
     peer_json: JString,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_connectPeerWithKdf(env, _cls, passphrase, peer_json, 1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_connectPeerWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    peer_json: JString,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
     let peer_raw = get_str(&mut env, &peer_json);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(&mut env, e),
     };
@@ -880,7 +944,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreConnect(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     display_mode: JString,
     target_display_id: JString,
@@ -888,6 +952,52 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
     height: jint,
     fps: jint,
     dpi_percent: jint,
+) -> jstring {
+    set_display(
+        env,
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplayForGeneration(
+    env: JNIEnv,
+    _cls: JClass,
+    expected_gen: jlong,
+    display_mode: JString,
+    target_display_id: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    dpi_percent: jint,
+) -> jstring {
+    set_display(
+        env,
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        Some(expected_gen.max(0) as u64),
+    )
+}
+
+fn set_display(
+    mut env: JNIEnv,
+    display_mode: JString,
+    target_display_id: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    dpi_percent: jint,
+    expected: Option<u64>,
 ) -> jstring {
     let mode = get_str(&mut env, &display_mode);
     let target = get_str(&mut env, &target_display_id);
@@ -901,7 +1011,8 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
     } else {
         None
     };
-    match shared_runtime().block_on(core_set_display(
+    match shared_runtime().block_on(crate::core_client::core_set_display_for_generation(
+        expected,
         &mode,
         target_opt,
         width.max(0) as u32,
@@ -994,15 +1105,36 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreUnlockDesktop(
 
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_discoverLanPeers(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _cls: JClass,
     passphrase: JString,
     self_device_id: JString,
     timeout_ms: jlong,
 ) -> jstring {
+    Java_com_fastdesk_mobile_NativeCore_discoverLanPeersWithKdf(
+        env,
+        _cls,
+        passphrase,
+        self_device_id,
+        timeout_ms,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_discoverLanPeersWithKdf(
+    mut env: JNIEnv,
+    _cls: JClass,
+    passphrase: JString,
+    self_device_id: JString,
+    timeout_ms: jlong,
+    kdf_version: jint,
+) -> jstring {
     let pass = get_str(&mut env, &passphrase);
     let self_id = get_str(&mut env, &self_device_id);
-    match discover_lan_peers(&pass, &self_id, timeout_ms.max(0) as u64) {
+    match WorkspaceKeys::from_native(&pass, kdf_version)
+        .and_then(|keys| discover_with_keys(&keys, &self_id, timeout_ms.max(0) as u64))
+    {
         Ok(peers) => json_ok(&mut env, json!({ "ok": true, "peers": peers })),
         Err(e) => json_err(&mut env, e),
     }
@@ -1225,4 +1357,79 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarWol(
         Ok(val) => json_ok(&mut env, val),
         Err(e) => json_err(&mut env, e),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionCreate(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jlong {
+    crate::ffi::fastdesk_mobile_precision_create() as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionDestroy(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+) {
+    crate::ffi::fastdesk_mobile_precision_destroy(handle as *mut crate::touch::PrecisionPad);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_precisionProcess(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    payload: JString,
+) -> jstring {
+    let Some(pad) = (unsafe { (handle as *mut crate::touch::PrecisionPad).as_mut() }) else {
+        return json_err(&mut env, "pad closed");
+    };
+    let raw = get_str(&mut env, &payload);
+    ret_str(&mut env, pad.process_json(&raw))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_mobileAction(
+    mut env: JNIEnv,
+    _cls: JClass,
+    base_url: JString,
+    trust_token: JString,
+    operation: JString,
+    payload: JString,
+) -> jstring {
+    let result = shared_runtime().block_on(crate::sidecar::mobile_action(
+        &get_str(&mut env, &base_url),
+        &get_str(&mut env, &trust_token),
+        &get_str(&mut env, &operation),
+        &get_str(&mut env, &payload),
+    ));
+    match result {
+        Ok(v) => json_ok(&mut env, v),
+        Err(err) => json_err(&mut env, err),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_agentGeneration(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    ret_str(&mut env, crate::core_client::agent_generation())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_agentIdentity(
+    mut env: JNIEnv,
+    _cls: JClass,
+    secret: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&secret).map(String::from) else {
+        return json_err(&mut env, "无效标识");
+    };
+    json_ok(
+        &mut env,
+        crate::core_client::agent_identity(&zeroize::Zeroizing::new(raw)),
+    )
 }

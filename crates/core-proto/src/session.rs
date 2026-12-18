@@ -1,17 +1,22 @@
 //! Single-QUIC FastDesk Core host & client session engine with <50ms hot path migration.
 
 use crate::control::{
-    read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
-    HostCapabilities, ServerHello, StreamSpec,
+    read_control_message, read_json_frame, write_json_frame, ClientHello, ControlMessage,
+    CoreInputEvent, DesktopState, ExtensionCapabilities, ExtensionStats, HostCapabilities,
+    ServerHello, StreamSpec,
 };
+use crate::cursor::MAGIC_CURSOR_STREAM;
+use crate::cursor_stream::CursorTarget;
+use crate::held_input::HeldInput;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
+use crate::mic::{MicPacket, DGRAM_KIND_MIC_OPUS};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
     encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
-    encode_video_nack_datagram, packetize_video_frame, parse_media_datagram,
+    encode_video_nack_datagram, packetize_video_frame, parse_media_datagram_with_stats,
     read_clipboard_stream_after_magic, video_shard_capacity, AudioPacket, CoreClipboardPacket,
     ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler, DGRAM_KIND_VIDEO_DATA,
-    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
+    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_MEDIA_DGRAM, MAGIC_UNI_VIDEO,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
@@ -25,6 +30,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+#[path = "../tests/fixtures/cursor_session.rs"]
+mod cursor_session_tests;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/gamepad_session.rs"]
+mod gamepad_session_tests;
+#[cfg(test)]
+#[path = "../tests/fixtures/mic_session.rs"]
+mod mic_session_tests;
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -130,6 +146,16 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     fn host_name(&self) -> String;
     fn host_os(&self) -> OsKind;
     fn capabilities(&self) -> HostCapabilities;
+    /// Provide a fresh device scope only for explicit gamepad consumers.
+    fn open_gamepad_backend(&self) -> Option<Box<dyn crate::gamepad::VirtualGamepadBackend>> {
+        None
+    }
+
+    /// Supply a fresh bounded receive queue for one primary connection.
+    /// Runs only on an authenticated opt-in connection. Keep setup nonblocking.
+    fn open_mic_sink(&self) -> Option<mpsc::Sender<MicPacket>> {
+        None
+    }
 
     /// Enumerate all active physical and virtual displays on the host.
     fn list_displays(&self) -> Vec<RemoteDisplayInfo> {
@@ -189,6 +215,7 @@ pub struct CoreFrameSink {
 }
 
 struct CoreFrameSinkInner {
+    cursor: Arc<crate::cursor_host::CursorPublisher>,
     conn: RwLock<Connection>,
     conn_gen: AtomicU32,
     rt: tokio::runtime::Handle,
@@ -221,6 +248,7 @@ impl CoreFrameSink {
         let rt = tokio::runtime::Handle::current();
         let (tx_queue, mut rx_queue) = mpsc::channel::<(VideoFrameMeta, Bytes)>(12);
         let inner = Arc::new(CoreFrameSinkInner {
+            cursor: Arc::default(),
             conn: RwLock::new(conn),
             conn_gen: AtomicU32::new(1),
             rt: rt.clone(),
@@ -414,11 +442,41 @@ impl CoreFrameSink {
         }
     }
 
+    /// Zero means that capture must keep its legacy embedded pointer. A new
+    /// epoch requests a full snapshot, even when the shape has not changed.
+    pub fn cursor_sync_epoch(&self) -> u64 {
+        self.inner.cursor.epoch()
+    }
+
+    pub fn cursor_sync_enabled(&self) -> bool {
+        self.cursor_sync_epoch() != 0
+    }
+
+    /// Capture may relinquish the embedded cursor after the first receipt.
+    pub fn cursor_client_ready(&self) -> bool {
+        self.inner.cursor.confirmed()
+    }
+
+    pub fn submit_cursor(&self, shape: crate::cursor::CursorShape) -> bool {
+        self.inner.cursor.submit(shape)
+    }
+
+    fn activate_cursor(&self, conn: &Connection) {
+        let current = self.inner.conn.read().unwrap_or_else(|e| e.into_inner());
+        if current.stable_id() == conn.stable_id() {
+            self.inner.cursor.enable(
+                conn.clone(),
+                u64::from(self.inner.conn_gen.load(Ordering::Acquire)) + 1,
+            );
+        }
+    }
+
     /// Atomically swap the active QUIC connection for <50ms hot path migration.
     /// Marks `awaiting_clean_idr` so stale pre-switch P-frames are skipped and the new
     /// path's persistent GOP stream opens directly on the freshly forced IDR keyframe.
     pub fn swap_connection(&self, new_conn: Connection) -> Connection {
         let mut g = self.inner.conn.write().unwrap_or_else(|e| e.into_inner());
+        self.inner.cursor.disable();
         let old = std::mem::replace(&mut *g, new_conn);
         self.inner.awaiting_clean_idr.store(true, Ordering::Release);
         self.inner.conn_gen.fetch_add(1, Ordering::Release);
@@ -565,7 +623,7 @@ struct ActiveHostSession {
     sink: CoreFrameSink,
     encoder: Arc<Box<dyn CoreEncoderSession>>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
-    input_deduper: Arc<Mutex<HostInputDeduper>>,
+    input: Arc<Mutex<HostWindowInput>>,
     active_conn: Arc<RwLock<Connection>>,
     clip_echo: Arc<Mutex<HostClipboardEchoState>>,
     clip_op_lock: Arc<AsyncMutex<()>>,
@@ -573,12 +631,62 @@ struct ActiveHostSession {
     clip_stop: Arc<AtomicBool>,
 }
 
+// Input uni-streams and the disconnect control frame can arrive in either order.
+// Serialize injection and teardown, including readers already spawned before close.
+#[derive(Default)]
+struct HostWindowInput {
+    deduper: HostInputDeduper,
+    held: HeldInput,
+    closed: bool,
+    gamepad: Arc<crate::gamepad_host::WindowGamepads>,
+}
+
+impl ActiveHostSession {
+    fn stop(self, backend: &impl CoreMediaBackend) {
+        self.clip_stop.store(true, Ordering::Release);
+        self.clip_sync_hint.notify_one();
+        let (releases, gamepad) = {
+            let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            input.closed = true;
+            (input.held.take_releases(), Arc::clone(&input.gamepad))
+        };
+        gamepad.stop();
+        // An auxiliary window must not reset keys belonging to the primary.
+        for event in releases {
+            if !self.encoder.handle_input(event) {
+                backend.handle_input(event);
+            }
+        }
+        self.sink.inner.cursor.disable();
+        self.encoder.stop();
+    }
+}
+
+/// A session is created only for an authorized primary connection. Dispatch
+/// must return quickly; slow inference belongs on a worker owned by the session.
+pub trait AgentSession: Send + Sync {
+    fn interrupt(&self, seq: u64);
+    fn dispatch(&self, request: serde_json::Value) -> serde_json::Value;
+}
+
+pub type AgentFactory =
+    fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>;
+
+type ScopedAgentFactory = Arc<
+    dyn Fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>
+        + Send
+        + Sync,
+>;
+
 /// Native FastDesk Core host session manager.
 ///
 /// Accepts `CORE_ALPN` connections on an `iroh::Endpoint`, validates 1-RTT workspace HMAC,
 /// runs the active `CoreMediaBackend`, and supports zero-restart hot path migration whenever
 /// the authenticated client reconnects with its existing `resume_session_id`.
 pub struct CoreHostServer<B: CoreMediaBackend> {
+    agent_factory: RwLock<Option<ScopedAgentFactory>>,
+    /// Aggregated over all authenticated connections handled by this server.
+    pub extension_stats: Arc<ExtensionStats>,
     backend: Arc<B>,
     cfg: Arc<RwLock<CoreHostConfig>>,
     enabled: AtomicBool,
@@ -591,11 +699,31 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     pub fn new(backend: Arc<B>, cfg: CoreHostConfig) -> Arc<Self> {
         Arc::new(Self {
             backend,
+            extension_stats: Arc::new(ExtensionStats::default()),
+            agent_factory: RwLock::new(None),
             cfg: Arc::new(RwLock::new(cfg)),
             enabled: AtomicBool::new(true),
             active: Arc::new(AsyncMutex::new(None)),
             aux_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
         })
+    }
+
+    pub fn set_agent_factory(&self, factory: AgentFactory) {
+        self.set_scoped_agent_factory(factory);
+    }
+
+    /// Bind enrollment to this server's authenticated workspace, never to fields supplied by a client.
+    pub fn set_scoped_agent_factory(
+        &self,
+        factory: impl Fn(&str, Arc<dyn Fn() -> bool + Send + Sync>) -> Option<Box<dyn AgentSession>>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        *self
+            .agent_factory
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = Some(Arc::new(factory));
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -616,16 +744,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         {
             let mut aux = self.aux_sessions.lock().await;
             for (_, sess) in aux.drain() {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
             }
         }
         let mut g = self.active.lock().await;
         if let Some(sess) = g.take() {
-            sess.clip_stop.store(true, Ordering::Release);
-            sess.clip_sync_hint.notify_one();
-            sess.encoder.stop();
+            sess.stop(self.backend.as_ref());
         }
     }
 
@@ -653,6 +777,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             return;
         };
 
+        let capabilities_for = |offered: ExtensionCapabilities| {
+            let mut caps = self.backend.capabilities();
+            caps.extensions = caps.extensions.intersection(offered);
+            caps
+        };
         if !self.is_enabled() {
             let _ = write_json_frame(
                 &mut ctrl_send,
@@ -663,7 +792,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     resumed: false,
                     host_name: self.backend.host_name(),
                     host_os: self.backend.host_os(),
-                    capabilities: self.backend.capabilities(),
+                    capabilities: capabilities_for(Default::default()),
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
@@ -694,7 +823,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         resumed: false,
                         host_name: self.backend.host_name(),
                         host_os: self.backend.host_os(),
-                        capabilities: self.backend.capabilities(),
+                        capabilities: capabilities_for(Default::default()),
                         negotiated: hello.requested,
                         displays: Vec::new(),
                         active_display_id: String::new(),
@@ -736,7 +865,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     resumed: false,
                     host_name: self.backend.host_name(),
                     host_os: self.backend.host_os(),
-                    capabilities: self.backend.capabilities(),
+                    capabilities: capabilities_for(Default::default()),
                     negotiated: hello.requested,
                     displays: Vec::new(),
                     active_display_id: String::new(),
@@ -764,7 +893,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             prev_conn_to_close,
             pre_unlock_attempted,
             pre_unlock_ok,
-            input_deduper,
+            window_input,
             active_conn_arc,
             clip_echo,
             clip_op_lock,
@@ -786,7 +915,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     let enc_idr = Arc::clone(&enc_arc);
                     sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                     let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
-                    let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                    let input = Arc::new(Mutex::new(HostWindowInput::default()));
                     let conn_arc = Arc::new(RwLock::new(conn.clone()));
                     let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
                     let op_lock = Arc::new(AsyncMutex::new(()));
@@ -801,7 +930,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
-                            input_deduper: Arc::clone(&deduper),
+                            input: Arc::clone(&input),
                             active_conn: Arc::clone(&conn_arc),
                             clip_echo: Arc::clone(&echo),
                             clip_op_lock: Arc::clone(&op_lock),
@@ -810,7 +939,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         },
                     );
                     (
-                        sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false, deduper,
+                        sid, false, neg, sink, enc_arc, ctrl_arc, None, false, false, input,
                         conn_arc, echo, op_lock, hint, cstop,
                     )
                 }
@@ -824,7 +953,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             resumed: false,
                             host_name: self.backend.host_name(),
                             host_os: self.backend.host_os(),
-                            capabilities: self.backend.capabilities(),
+                            capabilities: capabilities_for(Default::default()),
                             negotiated: hello.requested,
                             displays: Vec::new(),
                             active_display_id: String::new(),
@@ -871,7 +1000,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     Some(old_conn),
                     false,
                     false,
-                    Arc::clone(&sess.input_deduper),
+                    Arc::clone(&sess.input),
                     Arc::clone(&sess.active_conn),
                     Arc::clone(&sess.clip_echo),
                     Arc::clone(&sess.clip_op_lock),
@@ -883,15 +1012,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 {
                     let mut aux = self.aux_sessions.lock().await;
                     for (_, s) in aux.drain() {
-                        s.clip_stop.store(true, Ordering::Release);
-                        s.clip_sync_hint.notify_one();
-                        s.encoder.stop();
+                        s.stop(self.backend.as_ref());
                     }
                 }
                 if let Some(old) = active_guard.take() {
-                    old.clip_stop.store(true, Ordering::Release);
-                    old.clip_sync_hint.notify_one();
-                    old.encoder.stop();
+                    old.stop(self.backend.as_ref());
                 }
                 let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
                 let sink = CoreFrameSink::new(conn.clone(), hello.requested.fec_group_size);
@@ -926,7 +1051,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         let enc_idr = Arc::clone(&enc_arc);
                         sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
                         let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
-                        let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
+                        let input = Arc::new(Mutex::new(HostWindowInput::default()));
                         let conn_arc = Arc::new(RwLock::new(conn.clone()));
                         let echo = Arc::new(Mutex::new(HostClipboardEchoState::default()));
                         let op_lock = Arc::new(AsyncMutex::new(()));
@@ -939,7 +1064,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
                             ctrl_send: Arc::clone(&ctrl_arc),
-                            input_deduper: Arc::clone(&deduper),
+                            input: Arc::clone(&input),
                             active_conn: Arc::clone(&conn_arc),
                             clip_echo: Arc::clone(&echo),
                             clip_op_lock: Arc::clone(&op_lock),
@@ -956,7 +1081,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             None,
                             pre_attempted,
                             pre_ok,
-                            deduper,
+                            input,
                             conn_arc,
                             echo,
                             op_lock,
@@ -974,7 +1099,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 resumed: false,
                                 host_name: self.backend.host_name(),
                                 host_os: self.backend.host_os(),
-                                capabilities: self.backend.capabilities(),
+                                capabilities: capabilities_for(Default::default()),
                                 negotiated: hello.requested,
                                 displays: Vec::new(),
                                 active_display_id: String::new(),
@@ -1001,6 +1126,66 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         } else {
             encoder.has_deferred_display()
         };
+        let mut capabilities = capabilities_for(hello.extensions);
+        // An unsuccessful resume is a new session and requires a fresh opt-in.
+        let mic_sink = (capabilities.extensions.supports_mic_passthrough
+            && !is_secondary
+            && !negotiated.secondary_display
+            && (hello.resume_session_id.is_none() || resumed))
+            .then(|| self.backend.open_mic_sink())
+            .flatten()
+            .filter(|tx| !tx.is_closed());
+        capabilities.extensions.supports_mic_passthrough = mic_sink.is_some();
+        let pad_backend = (capabilities.extensions.supports_gamepad
+            && !is_secondary
+            && !negotiated.secondary_display
+            && hello.resume_session_id.is_none())
+        .then(|| self.backend.open_gamepad_backend())
+        .flatten();
+        capabilities.extensions.supports_gamepad = pad_backend.is_some();
+        // AI cannot inherit a prior operator's grant on an auxiliary or resumed stream.
+        let agent = if hello.extensions.supports_agent_focus
+            && !is_secondary
+            && !negotiated.secondary_display
+            && hello.resume_session_id.is_none()
+        {
+            let factory = self
+                .agent_factory
+                .read()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            factory.and_then(|open| {
+                let owner = Arc::clone(&active_conn_arc);
+                let conn_id = conn.stable_id();
+                let surface = displays
+                    .iter()
+                    .find(|d| d.is_primary && d.enabled && d.id == active_display_id)?
+                    .id
+                    .clone();
+                let capture = Arc::downgrade(&encoder);
+                let gate = Arc::clone(&window_input);
+                let host = Arc::downgrade(&self);
+                open(
+                    &remote_ep_str,
+                    Arc::new(move || {
+                        let connected = {
+                            let current = owner.read().unwrap_or_else(|e| e.into_inner());
+                            current.stable_id() == conn_id && current.close_reason().is_none()
+                        };
+                        connected
+                            && host.upgrade().is_some_and(|h| h.is_enabled())
+                            && capture
+                                .upgrade()
+                                .is_some_and(|e| e.active_display_id() == surface)
+                            && !gate.lock().unwrap_or_else(|e| e.into_inner()).closed
+                    }),
+                )
+            })
+        } else {
+            None
+        };
+        let agent: Option<Arc<dyn AgentSession>> = agent.map(Arc::from);
+        capabilities.extensions.supports_agent_focus = agent.is_some();
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -1008,7 +1193,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             resumed,
             host_name: self.backend.host_name(),
             host_os: self.backend.host_os(),
-            capabilities: self.backend.capabilities(),
+            capabilities,
             negotiated,
             displays,
             active_display_id,
@@ -1022,6 +1207,15 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             if write_json_frame(&mut *w, &reply).await.is_err() {
                 conn.close(6u32.into(), b"hello_reply_failed");
                 return;
+            }
+        }
+
+        // The optional stream may only be opened after an accepted, authenticated
+        // ServerHello has been written on this exact connection.
+        if reply.capabilities.extensions.supports_cursor_sync {
+            let input = window_input.lock().unwrap_or_else(|e| e.into_inner());
+            if !input.closed {
+                sink.activate_cursor(&conn);
             }
         }
 
@@ -1048,7 +1242,6 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let backend_in = Arc::clone(&self.backend);
         let enc_in = Arc::clone(&encoder);
         let conn_in = conn.clone();
-        let deduper_in = Arc::clone(&input_deduper);
         let clip_echo_in = Arc::clone(&clip_echo);
         let clip_op_in = Arc::clone(&clip_op_lock);
         let ctrl_ack_base = Arc::clone(&ctrl_send_arc);
@@ -1074,11 +1267,20 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 }
             }
         });
+        let cursor_receipt = reply
+            .capabilities
+            .extensions
+            .supports_cursor_sync
+            .then(|| (sink.inner.cursor.clone(), conn.stable_id()));
+        let mic_window = Arc::clone(&window_input);
+        let takeover = agent.as_ref().map(Arc::downgrade);
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
+                let takeover = takeover.clone();
+                let cursor = cursor_receipt.clone();
                 let backend_c = Arc::clone(&backend_in);
                 let enc_c = Arc::clone(&enc_in);
-                let deduper_c = Arc::clone(&deduper_in);
+                let input_c = Arc::clone(&window_input);
                 let clip_echo_c = Arc::clone(&clip_echo_in);
                 let clip_op_c = Arc::clone(&clip_op_in);
                 let ctrl_clip_c = Arc::clone(&ctrl_ack_base);
@@ -1087,6 +1289,38 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv_uni.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == crate::agent::MAGIC_TAKEOVER {
+                        if let Some(weak) = takeover {
+                            if let Ok(Ok(bytes)) = tokio::time::timeout(
+                                Duration::from_secs(1),
+                                recv_uni.read_to_end(8),
+                            )
+                            .await
+                            {
+                                if let (Some(agent), Ok(raw)) =
+                                    (weak.upgrade(), <[u8; 8]>::try_from(bytes))
+                                {
+                                    agent.interrupt(u64::from_be_bytes(raw));
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((publisher, connection)) = cursor {
+                            if let Ok(Ok(bytes)) = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                recv_uni.read_to_end(4),
+                            )
+                            .await
+                            {
+                                if let Ok(raw) = <[u8; 4]>::try_from(bytes) {
+                                    publisher.acknowledge(connection, u32::from_be_bytes(raw));
+                                }
+                            }
+                        }
                         return;
                     }
                     if magic[0] == MAGIC_CLIPBOARD_STREAM {
@@ -1146,11 +1380,21 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         else {
                             break;
                         };
-                        let accept = deduper_c
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .accept(seq_opt);
-                        if accept {
+                        if !matches!(ev, CoreInputEvent::ResetInput) {
+                            if let Some(agent) =
+                                takeover.as_ref().and_then(std::sync::Weak::upgrade)
+                            {
+                                agent.interrupt(0);
+                            }
+                        }
+                        let mut input = input_c.lock().unwrap_or_else(|e| e.into_inner());
+                        if input.closed {
+                            break;
+                        }
+                        if input.deduper.accept(seq_opt) {
+                            if is_secondary {
+                                input.held.record(ev);
+                            }
                             if !enc_c.handle_input(ev) {
                                 backend_c.handle_input(ev);
                             }
@@ -1167,20 +1411,102 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         // 4b. Spawn fast NACK datagram responder for selective shard recovery
         let conn_nack = conn.clone();
         let sink_nack = sink.clone();
+        let dg_stats = Arc::clone(&self.extension_stats);
+        let (pad_tx, pad_guard) = pad_backend
+            .map(|backend| {
+                let scope = Arc::clone(
+                    &mic_window
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .gamepad,
+                );
+                crate::gamepad_host::spawn(
+                    backend,
+                    conn.clone(),
+                    Arc::clone(&active_conn_arc),
+                    scope,
+                )
+            })
+            .unzip();
+        let mic_conn = Arc::clone(&active_conn_arc);
         let nack_task = tokio::spawn(async move {
             while let Ok(raw) = conn_nack.read_datagram().await {
-                if let Some(ParsedMediaDatagram::VideoNack(nack)) = parse_media_datagram(raw) {
+                if raw.starts_with(&[MAGIC_MEDIA_DGRAM, crate::gamepad::STATE]) {
+                    if let Some(tx) = &pad_tx {
+                        if let Some(s) = crate::gamepad::GamepadState::from_datagram(&raw) {
+                            let _ = tx.try_send(s);
+                        }
+                        continue;
+                    }
+                }
+                if raw.starts_with(&[MAGIC_MEDIA_DGRAM, DGRAM_KIND_MIC_OPUS]) {
+                    if let Some((tx, packet)) = mic_sink
+                        .as_ref()
+                        .and_then(|tx| MicPacket::decode(raw).map(|packet| (tx, packet)))
+                    {
+                        let Ok(window) = mic_window.try_lock() else {
+                            continue;
+                        };
+                        let Ok(active) = mic_conn.try_read() else {
+                            continue;
+                        };
+                        if !window.closed && active.stable_id() == conn_nack.stable_id() {
+                            // Never stall NACK handling or catch up by queueing stale audio.
+                            let _ = tx.try_send(packet);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(ParsedMediaDatagram::VideoNack(nack)) =
+                    parse_media_datagram_with_stats(raw, Some(&dg_stats))
+                {
                     let _ = sink_nack.retransmit_shards(nack.frame_id, &nack.missing_shards);
                 }
             }
         });
 
         // 5. Pump Stream 0 live control messages
+        let mut last_agent_seq = 0;
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
         let promote_busy = Arc::new(AtomicBool::new(false));
-        while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+        while let Ok(msg) = read_control_message(&mut ctrl_recv, &self.extension_stats).await {
             match msg {
+                ControlMessage::AgentAction { seq, payload } => {
+                    let Some(agent) = &agent else {
+                        continue;
+                    };
+                    if seq <= last_agent_seq
+                        || !payload.is_object()
+                        || !self.is_enabled()
+                        || payload.to_string().len() > 32 * 1024
+                    {
+                        continue;
+                    }
+                    last_agent_seq = seq;
+                    let mut request = payload;
+                    request["_seq"] = seq.into();
+                    let mut result = agent.dispatch(request);
+                    let focus = result
+                        .as_object_mut()
+                        .and_then(|o| o.remove("focus"))
+                        .and_then(|v| crate::agent::AgentFocusRoi::from_native(&v));
+                    let mut w = ctrl_send_arc.lock().await;
+                    if write_json_frame(
+                        &mut *w,
+                        &ControlMessage::AgentResult {
+                            seq,
+                            payload: result,
+                            focus,
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+                ControlMessage::AgentResult { .. } => {}
                 ControlMessage::SetBitrate { bitrate_kbps } => {
                     if encoder.set_bitrate(bitrate_kbps).is_ok() {
                         let mut w = ctrl_send_arc.lock().await;
@@ -1208,6 +1534,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     } else {
                         DisplayMode::Physical
                     });
+                    if let Some(control) = &agent {
+                        control.interrupt(0);
+                    }
                     let enc_sd = Arc::clone(&encoder);
                     let sd_res = tokio::task::spawn_blocking(move || {
                         enc_sd.set_display(
@@ -1257,6 +1586,33 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         }
                         Err(err) => {
                             eprintln!("[FastDesk Core] set_display failed: {err}");
+                            // Still send current DisplayChanged snapshot so client unblocks immediately
+                            // and sees the authoritative state instead of waiting for a timeout.
+                            let cur_spec = {
+                                let ag = self.active.lock().await;
+                                ag.as_ref()
+                                    .filter(|s| s.session_id == session_id)
+                                    .map(|s| s.spec.clone())
+                            };
+                            let displays = self.backend.list_displays();
+                            let active_id = encoder.active_display_id();
+                            if let Some(sp) = cur_spec {
+                                let mut w = ctrl_send_arc.lock().await;
+                                let _ = write_json_frame(
+                                    &mut *w,
+                                    &ControlMessage::DisplayChanged {
+                                        width: sp.width,
+                                        height: sp.height,
+                                        fps: sp.fps,
+                                        virtual_display: sp.display_mode.uses_virtual_display(),
+                                        display_mode: sp.display_mode,
+                                        dpi_percent: sp.dpi_percent,
+                                        active_display_id: active_id,
+                                        displays,
+                                    },
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
@@ -1264,6 +1620,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     display_id,
                     enabled,
                 } => {
+                    if let Some(control) = &agent {
+                        control.interrupt(0);
+                    }
                     let enc_se = Arc::clone(&encoder);
                     let did_clone = display_id.clone();
                     let se_res = tokio::task::spawn_blocking(move || {
@@ -1526,7 +1885,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 ControlMessage::ClipboardSyncHint { .. } => {
                     clip_sync_hint.notify_one();
                 }
-                ControlMessage::ClientTelemetry { .. }
+                ControlMessage::Unknown
+                | ControlMessage::ClientTelemetry { .. }
                 | ControlMessage::InputAck { .. }
                 | ControlMessage::ClipboardAck { .. }
                 | ControlMessage::Pong { .. }
@@ -1538,16 +1898,18 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        if let Some(agent) = agent {
+            agent.interrupt(u64::MAX);
+        }
         input_task.abort();
         input_ack_task.abort();
+        drop(pad_guard);
         nack_task.abort();
 
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
             if let Some(sess) = aux.remove(&session_id) {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
             }
             conn.close(0u32.into(), b"aux_session_ended");
             return;
@@ -1570,16 +1932,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     .collect();
                 for vid in victim_ids {
                     if let Some(aux_sess) = aux.remove(&vid) {
-                        aux_sess.clip_stop.store(true, Ordering::Release);
-                        aux_sess.clip_sync_hint.notify_one();
-                        aux_sess.encoder.stop();
+                        aux_sess.stop(self.backend.as_ref());
                     }
                 }
             }
             if let Some(sess) = active_guard.take() {
-                sess.clip_stop.store(true, Ordering::Release);
-                sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                sess.stop(self.backend.as_ref());
                 self.backend.handle_input(CoreInputEvent::ResetInput);
                 if disconnect_requested && lock_on_disconnect {
                     self.backend.lock_host_screen();
@@ -1726,9 +2084,20 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     }
 }
 
+struct MicSendState {
+    opted_in: bool,
+    negotiated: bool,
+}
+
 /// Client-side native FastDesk Core session with seamless hot path cutover.
 pub struct CoreClientSession {
+    gamepad: Mutex<Option<crate::gamepad::GamepadClient>>,
+    gamepad_feedback: Option<crate::gamepad::Feedback>,
     pub server_hello: ServerHello,
+    cursor_target: Option<CursorTarget>,
+    mic: Mutex<MicSendState>,
+    /// Retained across connection migrations within this session.
+    pub extension_stats: Arc<ExtensionStats>,
     session_id: AtomicU64,
     auth_key: [u8; 32],
     client_ep_bytes: [u8; 32],
@@ -1736,7 +2105,8 @@ pub struct CoreClientSession {
     client_os: OsKind,
     conn: Arc<RwLock<Connection>>,
     conn_gen: Arc<AtomicU64>,
-    conn_broken: Arc<AtomicBool>,
+    /// Highest generation whose reader observed terminal failure.
+    failed_conn_gen: Arc<AtomicU64>,
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
@@ -1794,6 +2164,119 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_cursor(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            None,
+        )
+        .await
+    }
+
+    /// A caller must supply a live absolute-pointer consumer to opt in.
+    /// Legacy, view-only and locked-relative clients keep the original attach API.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_with_cursor(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            cursor_target,
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// Explicitly opt in to microphone uplink for this primary session.
+    /// A peer without the capability still connects with microphone sending disabled.
+    pub async fn attach_with_mic(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            true,
+            false,
+        )
+        .await
+    }
+
+    /// Gamepad is explicitly scoped to one primary transport. Hot migration
+    /// retires the handle. A new attachment requires another mutual handshake.
+    pub async fn attach_with_gamepad(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_with_extensions(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            None,
+            None,
+            false,
+            true,
+        )
+        .await
+    }
+
+    pub fn take_gamepad(&self) -> Option<crate::gamepad::GamepadClient> {
+        self.gamepad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_with_extensions(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        cursor_target: Option<CursorTarget>,
+        mic_opt_in: bool,
+        gamepad_opt_in: bool,
+    ) -> Result<(Self, CoreClientStreams), String> {
+        let mic_opt_in = mic_opt_in && !requested.secondary_display;
+        let gamepad_opt_in = gamepad_opt_in && !requested.secondary_display;
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -1803,6 +2286,12 @@ impl CoreClientSession {
             None,
             requested,
             unlock_password,
+            ExtensionCapabilities {
+                supports_cursor_sync: cursor_target.as_ref().is_some_and(CursorTarget::available),
+                supports_gamepad: gamepad_opt_in,
+                supports_mic_passthrough: mic_opt_in,
+                ..Default::default()
+            },
         )
         .await?;
 
@@ -1814,17 +2303,33 @@ impl CoreClientSession {
         let supports_input_seq = server_hello.capabilities.supports_input_seq;
         let supports_clipboard = server_hello.capabilities.supports_clipboard;
         let init_session_id = server_hello.session_id;
+        let (gamepad, gamepad_feedback) = crate::gamepad::GamepadClient::negotiated(
+            conn.clone(),
+            server_hello.capabilities.extensions.supports_gamepad,
+        );
+        let mic = Mutex::new(MicSendState {
+            opted_in: mic_opt_in,
+            negotiated: server_hello
+                .capabilities
+                .extensions
+                .supports_mic_passthrough,
+        });
 
         let sess = Self {
             server_hello,
+            cursor_target,
+            mic,
+            gamepad: Mutex::new(gamepad),
+            gamepad_feedback,
+            extension_stats: Arc::new(ExtensionStats::default()),
             session_id: AtomicU64::new(init_session_id),
             auth_key,
             client_ep_bytes,
             client_name,
             client_os,
             conn: Arc::new(RwLock::new(conn.clone())),
-            conn_gen: Arc::new(AtomicU64::new(0)),
-            conn_broken: Arc::new(AtomicBool::new(false)),
+            conn_gen: Arc::new(AtomicU64::new(1)),
+            failed_conn_gen: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
@@ -1844,7 +2349,12 @@ impl CoreClientSession {
             reassembler,
             last_idr_req: Arc::new(Mutex::new(None)),
         };
-        sess.spawn_connection_readers(conn, ctrl_recv);
+        let cursor_sync = sess
+            .server_hello
+            .capabilities
+            .extensions
+            .supports_cursor_sync;
+        sess.spawn_connection_readers(conn, ctrl_recv, cursor_sync, 1);
 
         Ok((
             sess,
@@ -1867,7 +2377,9 @@ impl CoreClientSession {
         resume_session_id: Option<u64>,
         requested: StreamSpec,
         unlock_password: Option<String>,
+        mut extensions: ExtensionCapabilities,
     ) -> Result<(ServerHello, SendStream, RecvStream, SendStream), String> {
+        extensions.supports_mic_passthrough &= !requested.secondary_display;
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
         let hmac_tag = compute_tunnel_hmac(auth_key, &client_ep_bytes, host_ep.as_bytes(), now);
@@ -1879,6 +2391,7 @@ impl CoreClientSession {
             .map_err(|e| format!("open core control stream: {e}"))?;
         let _ = ctrl_send.set_priority(8);
         let hello = ClientHello {
+            extensions,
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: client_name.to_string(),
             client_os,
@@ -1895,7 +2408,7 @@ impl CoreClientSession {
         } else {
             Duration::from_secs(10)
         };
-        let server_hello: ServerHello = tokio::time::timeout(
+        let mut server_hello: ServerHello = tokio::time::timeout(
             hello_timeout,
             read_json_frame(&mut ctrl_recv),
         )
@@ -1910,6 +2423,17 @@ impl CoreClientSession {
             });
         }
 
+        // Recompute on every handshake, including hot path migration.
+        server_hello.capabilities.extensions = hello
+            .extensions
+            .intersection(server_hello.capabilities.extensions);
+        server_hello
+            .capabilities
+            .extensions
+            .supports_mic_passthrough &= !server_hello.negotiated.secondary_display;
+        server_hello.capabilities.extensions.supports_gamepad &=
+            !server_hello.negotiated.secondary_display;
+
         let input_send = conn
             .open_uni()
             .await
@@ -1919,17 +2443,30 @@ impl CoreClientSession {
         Ok((server_hello, ctrl_send, ctrl_recv, input_send))
     }
 
-    fn spawn_connection_readers(&self, conn: Connection, mut ctrl_recv: RecvStream) {
-        let my_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    fn spawn_connection_readers(
+        &self,
+        conn: Connection,
+        mut ctrl_recv: RecvStream,
+        cursor_sync: bool,
+        my_gen: u64,
+    ) {
+        let cursor_route = self
+            .cursor_target
+            .as_ref()
+            .and_then(|t| t.bind(cursor_sync));
         let gen_arc_ctrl = Arc::clone(&self.conn_gen);
-        let broken_ctrl = Arc::clone(&self.conn_broken);
+        let broken_ctrl = Arc::clone(&self.failed_conn_gen);
         let started_at_ctrl = self.started_at;
         let last_ctrl_rx = Arc::clone(&self.last_control_rx_ms);
         let ctrl_tx = self.control_tx.clone();
         let journal_ack = Arc::clone(&self.input_journal);
         let clip_acks = Arc::clone(&self.pending_clip_acks);
+        let ctrl_stats = Arc::clone(&self.extension_stats);
+        let pad_feedback = self.gamepad_feedback.clone().filter(|_| my_gen == 1);
+        let pad_guard = pad_feedback.as_ref().map(|p| p.guard());
         let t_ctrl = tokio::spawn(async move {
-            while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+            let _pad_guard = pad_guard;
+            while let Ok(msg) = read_control_message(&mut ctrl_recv, &ctrl_stats).await {
                 last_ctrl_rx.store(
                     started_at_ctrl.elapsed().as_millis() as u64,
                     Ordering::Relaxed,
@@ -1963,13 +2500,13 @@ impl CoreClientSession {
                 }
             }
             if gen_arc_ctrl.load(Ordering::Acquire) == my_gen {
-                broken_ctrl.store(true, Ordering::Release);
+                broken_ctrl.fetch_max(my_gen, Ordering::Release);
             }
         });
 
         let conn_dg = conn.clone();
         let gen_arc_dg = Arc::clone(&self.conn_gen);
-        let broken_dg = Arc::clone(&self.conn_broken);
+        let broken_dg = Arc::clone(&self.failed_conn_gen);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
         let vid_bytes_dg = Arc::clone(&self.video_rx_bytes);
@@ -2006,6 +2543,7 @@ impl CoreClientSession {
                     });
                 }
             };
+        let dg_stats = Arc::clone(&self.extension_stats);
         let t_dg = tokio::spawn(async move {
             let mut nack_tick = tokio::time::interval(Duration::from_millis(2));
             nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2015,11 +2553,14 @@ impl CoreClientSession {
                     dg_res = conn_dg.read_datagram() => {
                         let Ok(raw) = dg_res else {
                             if gen_arc_dg.load(Ordering::Acquire) == my_gen {
-                                broken_dg.store(true, Ordering::Release);
+                                broken_dg.fetch_max(my_gen, Ordering::Release);
                             }
                             break;
                         };
-                        match parse_media_datagram(raw) {
+                        if raw.starts_with(&[crate::gamepad::MAGIC,crate::gamepad::RUMBLE]) {
+                            if let Some(p)=&pad_feedback {p.route(&raw);continue;}
+                        }
+                        match parse_media_datagram_with_stats(raw, Some(&dg_stats)) {
                             Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
                                 last_vid_dg.store(
                                     started_at_dg.elapsed().as_millis() as u64,
@@ -2078,7 +2619,7 @@ impl CoreClientSession {
 
         let conn_uni = conn;
         let gen_arc_uni = Arc::clone(&self.conn_gen);
-        let broken_uni = Arc::clone(&self.conn_broken);
+        let broken_uni = Arc::clone(&self.failed_conn_gen);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
         let vid_bytes_uni = Arc::clone(&self.video_rx_bytes);
@@ -2089,6 +2630,9 @@ impl CoreClientSession {
         let clip_tx_uni = self.clipboard_tx.clone();
         let t_uni = tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
+                let cursor = cursor_route
+                    .as_ref()
+                    .map(|route| (route.clone(), conn_uni.clone()));
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_send_uni);
@@ -2099,6 +2643,14 @@ impl CoreClientSession {
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
+                        return;
+                    }
+                    if magic[0] == MAGIC_CURSOR_STREAM {
+                        if let Some((cursor, conn)) = cursor {
+                            cursor.receive(recv, conn).await;
+                        } else {
+                            let _ = recv.stop(1u32.into());
+                        }
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
@@ -2190,7 +2742,7 @@ impl CoreClientSession {
                 });
             }
             if gen_arc_uni.load(Ordering::Acquire) == my_gen {
-                broken_uni.store(true, Ordering::Release);
+                broken_uni.fetch_max(my_gen, Ordering::Release);
             }
         });
 
@@ -2209,7 +2761,12 @@ impl CoreClientSession {
     }
 
     pub fn is_connection_broken(&self) -> bool {
-        self.conn_broken.load(Ordering::Acquire) || self.current_connection().close_reason().is_some()
+        let conn = self.conn.read().unwrap_or_else(|e| e.into_inner());
+        self.current_generation_failed() || conn.close_reason().is_some()
+    }
+
+    fn current_generation_failed(&self) -> bool {
+        self.failed_conn_gen.load(Ordering::Acquire) == self.conn_gen.load(Ordering::Acquire)
     }
 
     pub fn ms_since_last_control(&self) -> u64 {
@@ -2238,7 +2795,9 @@ impl CoreClientSession {
         updated_spec: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<ServerHello, String> {
-        let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
+        let mic_opt_in = self.mic.lock().unwrap_or_else(|e| e.into_inner()).opted_in
+            && new_conn.remote_id() == self.current_connection().remote_id();
+        let (mut new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
             Self::handshake_on_conn(
                 &new_conn,
                 self.client_ep_bytes,
@@ -2248,6 +2807,14 @@ impl CoreClientSession {
                 Some(self.current_session_id()),
                 updated_spec,
                 unlock_password,
+                ExtensionCapabilities {
+                    supports_cursor_sync: self
+                        .cursor_target
+                        .as_ref()
+                        .is_some_and(CursorTarget::available),
+                    supports_mic_passthrough: mic_opt_in,
+                    ..Default::default()
+                },
             )
             .await?;
 
@@ -2278,19 +2845,35 @@ impl CoreClientSession {
             }
         }
 
-        let old_conn = {
+        let mut ctrl_guard = self.ctrl_send.lock().await;
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
+        let (old_conn, new_gen) = {
+            // Pair the new transport with its negotiated gate before a sender can use it.
+            let mut mic = self.mic.lock().unwrap_or_else(|e| e.into_inner());
+            mic.opted_in &=
+                mic_opt_in && new_hello.resumed && !new_hello.negotiated.secondary_display;
+            new_hello.capabilities.extensions.supports_mic_passthrough &= mic.opted_in;
+            mic.negotiated = new_hello.capabilities.extensions.supports_mic_passthrough;
             let mut g = self.conn.write().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *g, new_conn.clone())
+            let generation = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            (std::mem::replace(&mut *g, new_conn.clone()), generation)
         };
-        *self.ctrl_send.lock().await = new_ctrl_send;
+        *ctrl_guard = new_ctrl_send;
         *input_guard = new_input_send;
-        drop(input_guard);
 
         let now_ms = self.started_at.elapsed().as_millis() as u64;
         self.last_control_rx_ms.store(now_ms, Ordering::Relaxed);
         self.last_video_rx_ms.store(now_ms, Ordering::Relaxed);
-        self.conn_broken.store(false, Ordering::Release);
-        self.spawn_connection_readers(new_conn, new_ctrl_recv);
+        self.spawn_connection_readers(
+            new_conn,
+            new_ctrl_recv,
+            new_hello.capabilities.extensions.supports_cursor_sync,
+            new_gen,
+        );
+        drop(ctrl_guard);
+        drop(input_guard);
 
         tokio::spawn(async move {
             old_conn.close(0u32.into(), b"client_hot_switched");
@@ -2316,6 +2899,30 @@ impl CoreClientSession {
         self.conn.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Queue an unreliable microphone packet on the current negotiated connection.
+    /// Callers may drop packets when switching paths or when the transport rejects a datagram.
+    pub fn send_mic(&self, packet: &MicPacket) -> Result<(), String> {
+        let mic = self
+            .mic
+            .try_lock()
+            .map_err(|_| "Microphone route is changing")?;
+        if !mic.negotiated || self.current_generation_failed() {
+            return Err("Microphone uplink is inactive".into());
+        }
+        self.conn
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_datagram(packet.encode()?)
+            .map_err(|e| format!("send microphone datagram: {e}"))
+    }
+
+    /// Stop local microphone sending and withdraw the offer from future handshakes.
+    pub fn stop_mic(&self) {
+        let mut mic = self.mic.lock().unwrap_or_else(|e| e.into_inner());
+        mic.opted_in = false;
+        mic.negotiated = false;
+    }
+
     pub fn unacked_input_count(&self) -> usize {
         self.input_journal
             .lock()
@@ -2324,6 +2931,12 @@ impl CoreClientSession {
     }
 
     pub async fn send_control(&self, msg: ControlMessage) -> Result<(), String> {
+        if matches!(
+            msg,
+            ControlMessage::AgentAction { .. } | ControlMessage::AgentResult { .. }
+        ) {
+            return Err("desktop client does not negotiate agent control".into());
+        }
         let mut w = self.ctrl_send.lock().await;
         write_json_frame(&mut *w, &msg).await
     }
@@ -2492,6 +3105,13 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
+        self.stop_mic();
+        if let Some(p) = &self.gamepad_feedback {
+            p.revoke();
+        }
+        if let Some(target) = &self.cursor_target {
+            target.clear();
+        }
         let _ = self
             .send_control(ControlMessage::Disconnect { lock_host })
             .await;
@@ -2607,6 +3227,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct MockBackend {
         starts: Arc<AtomicU32>,
         bitrate: Arc<AtomicU32>,
@@ -2624,6 +3245,11 @@ mod tests {
         }
         fn capabilities(&self) -> HostCapabilities {
             HostCapabilities {
+                extensions: ExtensionCapabilities {
+                    supports_cursor_sync: true,
+                    supports_multipath_attach: true,
+                    ..Default::default()
+                },
                 codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 supports_444: true,
                 supports_10bit: true,
@@ -2670,6 +3296,615 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum GamepadTestEvent {
+        Arrived(crate::gamepad::GamepadArrival),
+        State(crate::gamepad::GamepadState),
+        Unplugged(u8),
+    }
+
+    struct GamepadTestBackend {
+        media: MockBackend,
+        events: mpsc::UnboundedSender<GamepadTestEvent>,
+    }
+
+    struct GamepadTestDevice(mpsc::UnboundedSender<GamepadTestEvent>);
+
+    impl crate::gamepad::VirtualGamepadBackend for GamepadTestDevice {
+        fn arrive(&mut self, arrival: crate::gamepad::GamepadArrival) -> Result<(), String> {
+            let _ = self.0.send(GamepadTestEvent::Arrived(arrival));
+            Ok(())
+        }
+
+        fn inject(&mut self, state: crate::gamepad::GamepadState) -> Result<(), String> {
+            let _ = self.0.send(GamepadTestEvent::State(state));
+            Ok(())
+        }
+
+        fn unplug(&mut self, slot: u8) {
+            let _ = self.0.send(GamepadTestEvent::Unplugged(slot));
+        }
+
+        fn poll_rumble(&mut self) -> Option<crate::gamepad::GamepadRumble> {
+            None
+        }
+    }
+
+    impl CoreMediaBackend for GamepadTestBackend {
+        fn host_name(&self) -> String {
+            self.media.host_name()
+        }
+
+        fn host_os(&self) -> OsKind {
+            self.media.host_os()
+        }
+
+        fn capabilities(&self) -> HostCapabilities {
+            let mut caps = self.media.capabilities();
+            caps.extensions.supports_gamepad = true;
+            caps
+        }
+
+        fn open_gamepad_backend(&self) -> Option<Box<dyn crate::gamepad::VirtualGamepadBackend>> {
+            Some(Box::new(GamepadTestDevice(self.events.clone())))
+        }
+
+        fn start_session(
+            &self,
+            spec: StreamSpec,
+            sink: CoreFrameSink,
+        ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+            self.media.start_session(spec, sink)
+        }
+
+        fn handle_input(&self, event: CoreInputEvent) {
+            self.media.handle_input(event);
+        }
+    }
+
+    async fn gamepad_event(
+        events: &mut mpsc::UnboundedReceiver<GamepadTestEvent>,
+        wait: Duration,
+    ) -> GamepadTestEvent {
+        tokio::time::timeout(wait, events.recv())
+            .await
+            .expect("gamepad event timeout")
+            .expect("gamepad event channel closed")
+    }
+
+    async fn gamepad_release(events: &mut mpsc::UnboundedReceiver<GamepadTestEvent>, slot: u8) {
+        use crate::gamepad::GamepadState;
+
+        let GamepadTestEvent::State(state) =
+            gamepad_event(events, Duration::from_millis(500)).await
+        else {
+            panic!("expected a neutral gamepad state");
+        };
+        assert_eq!(
+            state,
+            GamepadState {
+                slot,
+                flags: state.flags,
+                seq: state.seq,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            gamepad_event(events, Duration::from_millis(500)).await,
+            GamepadTestEvent::Unplugged(slot)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gamepad_expired_slot_recovers_and_primary_stop_releases_devices() {
+        use crate::gamepad::{mapping::buttons, GamepadKind, GamepadState, WATCHDOG_MS};
+
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let server = CoreHostServer::new(
+            Arc::new(GamepadTestBackend {
+                media: MockBackend::default(),
+                events: events_tx,
+            }),
+            CoreHostConfig {
+                auth_key: [73; 32],
+                allowed_clients: None,
+            },
+        );
+        let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client = bind_local_endpoint(None).await;
+        let endpoint = host.clone();
+        let server_loop = server.clone();
+        let accept = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let conn = incoming.await.unwrap();
+                let host_id = *endpoint.id().as_bytes();
+                tokio::spawn(server_loop.clone().handle_connection(conn, host_id));
+            }
+        });
+        let attach = |name: &'static str| {
+            let address = host.addr();
+            let client = client.clone();
+            async move {
+                let conn = client.connect(address, crate::CORE_ALPN).await.unwrap();
+                CoreClientSession::attach_with_gamepad(
+                    conn,
+                    *client.id().as_bytes(),
+                    [73; 32],
+                    name.into(),
+                    OsKind::Linux,
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = attach("gamepad-first").await;
+        let mut pad = first.0.take_gamepad().unwrap();
+        pad.arrive(0, GamepadKind::Xbox360, 0).await.unwrap();
+        let wait = Duration::from_secs(3);
+        let GamepadTestEvent::Arrived(first_arrival) = gamepad_event(&mut events, wait).await
+        else {
+            panic!("missing first arrival");
+        };
+        let held = GamepadState {
+            buttons: buttons::A,
+            ..Default::default()
+        };
+        pad.send(held).unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::State(state) if state.buttons == buttons::A
+        ));
+        assert!(matches!(
+            gamepad_event(&mut events, Duration::from_millis(WATCHDOG_MS + 1_000)).await,
+            GamepadTestEvent::State(state) if state.slot == 0 && state.buttons == 0
+        ));
+        assert_eq!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Unplugged(0)
+        );
+
+        pad.arrive(1, GamepadKind::Xbox360, 0).await.unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival) if arrival.slot == 1
+        ));
+        assert!(pad.refresh(0).await.unwrap_err().contains("slot expired"));
+        pad.refresh(1).await.unwrap();
+        pad.arrive(0, GamepadKind::Xbox360, 0).await.unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival)
+                if arrival.slot == 0 && arrival.tag > first_arrival.tag
+        ));
+
+        // A fresh primary takes over without relying on the first client's
+        // transport closing or its watchdog expiring.
+        let second = attach("gamepad-second").await;
+        gamepad_release(&mut events, 0).await;
+        gamepad_release(&mut events, 1).await;
+        assert!(pad.refresh(0).await.is_err());
+
+        let mut replacement = second.0.take_gamepad().unwrap();
+        replacement
+            .arrive(0, GamepadKind::Xbox360, 0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::Arrived(arrival) if arrival.slot == 0
+        ));
+        replacement.send(held).unwrap();
+        assert!(matches!(
+            gamepad_event(&mut events, wait).await,
+            GamepadTestEvent::State(state) if state.buttons == buttons::A
+        ));
+
+        server.stop_active_session().await;
+        gamepad_release(&mut events, 0).await;
+        assert!(replacement.refresh(0).await.is_err());
+        first.0.close(false).await;
+        second.0.close(false).await;
+        accept.abort();
+        client.close().await;
+        host.close().await;
+    }
+
+    struct MicTestBackend {
+        media: MockBackend,
+        allow_mic: AtomicBool,
+        routes: mpsc::Sender<mpsc::Receiver<MicPacket>>,
+    }
+
+    impl CoreMediaBackend for MicTestBackend {
+        fn host_name(&self) -> String {
+            self.media.host_name()
+        }
+
+        fn host_os(&self) -> OsKind {
+            self.media.host_os()
+        }
+
+        fn capabilities(&self) -> HostCapabilities {
+            let mut caps = self.media.capabilities();
+            caps.extensions.supports_mic_passthrough = true;
+            caps
+        }
+
+        fn open_mic_sink(&self) -> Option<mpsc::Sender<MicPacket>> {
+            if !self.allow_mic.load(Ordering::Acquire) {
+                return None;
+            }
+            let (tx, rx) = mpsc::channel(1);
+            self.routes.try_send(rx).ok()?;
+            Some(tx)
+        }
+
+        fn start_session(
+            &self,
+            spec: StreamSpec,
+            sink: CoreFrameSink,
+        ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+            self.media.start_session(spec, sink)
+        }
+
+        fn handle_input(&self, event: CoreInputEvent) {
+            self.media.handle_input(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn mic_host_drops_overflow_and_isolates_migration() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+            let client = bind_local_endpoint(None).await;
+            let (route_tx, mut routes) = mpsc::channel(4);
+            let backend = Arc::new(MicTestBackend {
+                media: MockBackend::default(),
+                allow_mic: AtomicBool::new(false),
+                routes: route_tx,
+            });
+            let auth_key = [32; 32];
+            let server = CoreHostServer::new(
+                Arc::clone(&backend),
+                CoreHostConfig {
+                    auth_key,
+                    allowed_clients: None,
+                },
+            );
+            let accept = host.clone();
+            let server_accept = Arc::clone(&server);
+            let accept_task = tokio::spawn(async move {
+                while let Some(incoming) = accept.accept().await {
+                    let conn = incoming.await.unwrap();
+                    tokio::spawn(
+                        Arc::clone(&server_accept).handle_connection(conn, *accept.id().as_bytes()),
+                    );
+                }
+            });
+            let attach = || async {
+                CoreClientSession::attach_with_mic(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    *client.id().as_bytes(),
+                    auth_key,
+                    "mic-test".into(),
+                    OsKind::Windows,
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap()
+            };
+            let packet = MicPacket {
+                seq: 1,
+                capture_ts_us: 20_000,
+                flags: 0,
+                opus_payload: Bytes::from_static(&[0x98, 0xaa]),
+            };
+            let (without_sink, _streams) = attach().await;
+            assert!(
+                !without_sink
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_mic_passthrough
+            );
+            assert!(without_sink.send_mic(&packet).is_err());
+            assert!(routes.try_recv().is_err());
+            without_sink.close(false).await;
+            backend.allow_mic.store(true, Ordering::Release);
+
+            let (session, _streams) = attach().await;
+            let mut old_route = routes.recv().await.unwrap();
+            let old_conn = session.current_connection();
+            let old_gen = session.conn_gen.load(Ordering::Acquire);
+            // This recognizable but truncated datagram must not reach an opted-in backend.
+            old_conn
+                .send_datagram(Bytes::from_static(&[0xfd, 0x05]))
+                .unwrap();
+            session.send_mic(&packet).unwrap();
+            while old_route.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            session
+                .send_mic(&MicPacket {
+                    seq: 2,
+                    ..packet.clone()
+                })
+                .unwrap();
+            // Unknown media is counted by the same task. Seeing the marker while
+            // the receive queue remains full proves the mic packet did not block it.
+            let marker = Bytes::from_static(&[0xfd, 0xfa, 0]);
+            while server.extension_stats.unknown_datagrams() == 0 {
+                old_conn.send_datagram(marker.clone()).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(old_route.recv().await, Some(packet.clone()));
+            assert!(old_route.try_recv().is_err());
+
+            let resumed = session
+                .hot_switch_connection(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap();
+            assert!(resumed.resumed && resumed.capabilities.extensions.supports_mic_passthrough);
+            let mut new_route = routes.recv().await.unwrap();
+            // An old reader can observe failure before cutover and publish its
+            // notification after the new generation is already active.
+            session
+                .failed_conn_gen
+                .fetch_max(old_gen, Ordering::Release);
+            assert!(!session.is_connection_broken());
+            let _ = old_conn.send_datagram(packet.encode().unwrap());
+            let after_switch = MicPacket {
+                seq: 3,
+                ..packet.clone()
+            };
+            session.send_mic(&after_switch).unwrap();
+            assert_eq!(new_route.recv().await, Some(after_switch));
+            assert_eq!(old_route.recv().await, None);
+
+            session.stop_mic();
+            let resumed = session
+                .hot_switch_connection(
+                    client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                    StreamSpec::default(),
+                )
+                .await
+                .unwrap();
+            assert!(resumed.resumed && !resumed.capabilities.extensions.supports_mic_passthrough);
+            assert!(session.send_mic(&packet).is_err());
+            assert!(routes.try_recv().is_err());
+            assert_eq!(new_route.recv().await, None);
+            session.close(false).await;
+            client.close().await;
+            host.close().await;
+            accept_task.abort();
+        })
+        .await
+        .expect("microphone host loopback timed out");
+    }
+
+    #[tokio::test]
+    async fn cursor_publisher_reseeds_after_migration_and_stops_on_consumer_loss() {
+        use crate::cursor::{CursorBitmap, CursorShape};
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+            let client = bind_local_endpoint(None).await;
+            let backend = Arc::new(MockBackend::default());
+            let auth_key = [23; 32];
+            let server = CoreHostServer::new(
+                backend.clone(),
+                CoreHostConfig {
+                    auth_key,
+                    allowed_clients: None,
+                },
+            );
+            let accept = host.clone();
+            let task = tokio::spawn(async move {
+                while let Some(inc) = accept.accept().await {
+                    let conn = inc.await.unwrap();
+                    tokio::spawn(
+                        server
+                            .clone()
+                            .handle_connection(conn, *accept.id().as_bytes()),
+                    );
+                }
+            });
+            let (target, mut rx) = CursorTarget::free_absolute();
+            let (session, _streams) = CoreClientSession::attach_with_cursor(
+                client.connect(host.addr(), crate::CORE_ALPN).await.unwrap(),
+                *client.id().as_bytes(),
+                auth_key,
+                "absolute".into(),
+                OsKind::Windows,
+                StreamSpec::default(),
+                None,
+                Some(target),
+            )
+            .await
+            .unwrap();
+            assert!(
+                session
+                    .server_hello
+                    .capabilities
+                    .extensions
+                    .supports_cursor_sync
+            );
+            let sink = backend.last_sink.lock().unwrap().clone().unwrap();
+            let bitmap = CursorShape::Custom(Arc::new(CursorBitmap {
+                width: 32,
+                height: 32,
+                hot_x: 16,
+                hot_y: 7,
+                dpi: 144,
+                rgba: vec![127; 32 * 32 * 4],
+            }));
+            let mut epoch = 0;
+            for path in 0..2 {
+                if path > 0 {
+                    let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+                    let reply = session
+                        .hot_switch_connection(conn, StreamSpec::default())
+                        .await
+                        .unwrap();
+                    assert!(reply.resumed && reply.capabilities.extensions.supports_cursor_sync);
+                    assert!(rx.borrow_and_update().is_none());
+                }
+                while !sink.cursor_sync_enabled() || sink.cursor_sync_epoch() == epoch {
+                    tokio::task::yield_now().await;
+                }
+                epoch = sink.cursor_sync_epoch();
+                assert!(!sink.cursor_client_ready());
+                assert!(!sink.submit_cursor(CursorShape::Standard(255)));
+                assert!(sink.submit_cursor(CursorShape::Hidden));
+                rx.changed().await.unwrap();
+                assert_eq!(*rx.borrow_and_update(), Some(CursorShape::Hidden));
+                assert!(!sink.cursor_client_ready());
+                // A bitmap must be sent in full again on the next path. A reference
+                // to the old connection's LRU would make the fresh decoder fail.
+                for shape in [
+                    bitmap.clone(),
+                    CursorShape::Standard(2),
+                    bitmap.clone(),
+                    CursorShape::Hidden,
+                ] {
+                    assert!(sink.submit_cursor(shape.clone()));
+                    rx.changed().await.unwrap();
+                    assert_eq!(*rx.borrow_and_update(), Some(shape));
+                    while !sink.cursor_client_ready() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+            drop(rx);
+            while sink.cursor_sync_enabled() {
+                tokio::task::yield_now().await;
+            }
+            assert!(!sink.submit_cursor(CursorShape::Standard(1)));
+            let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+            let reply = session
+                .hot_switch_connection(conn, StreamSpec::default())
+                .await
+                .unwrap();
+            assert!(reply.resumed && !reply.capabilities.extensions.supports_cursor_sync);
+            assert_eq!(sink.cursor_sync_epoch(), 0);
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+            session.close(false).await;
+            task.abort();
+            client.close().await;
+            host.close().await;
+        })
+        .await
+        .expect("cursor hot migration stalled");
+    }
+
+    #[tokio::test]
+    async fn host_replies_with_only_mutual_extensions_and_renegotiates_on_resume() {
+        let host = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client = bind_local_endpoint(None).await;
+        let auth_key = [42; 32];
+        let server = CoreHostServer::new(
+            Arc::new(MockBackend::default()),
+            CoreHostConfig {
+                auth_key,
+                allowed_clients: None,
+            },
+        );
+        let accept = host.clone();
+        let task = tokio::spawn(async move {
+            while let Some(inc) = accept.accept().await {
+                let conn = inc.await.unwrap();
+                let host_id = *accept.id().as_bytes();
+                tokio::spawn(server.clone().handle_connection(conn, host_id));
+            }
+        });
+
+        // Inspect the actual host reply before a client's own intersection can mask a bug.
+        let mut paths = Vec::new();
+        let mut resume_session_id = None;
+        for offer in [true, false] {
+            let conn = client.connect(host.addr(), crate::CORE_ALPN).await.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            let now = now_unix_secs();
+            let tag =
+                compute_tunnel_hmac(&auth_key, client.id().as_bytes(), host.id().as_bytes(), now);
+            let hello = ClientHello {
+                protocol_version: CORE_PROTOCOL_VERSION,
+                client_name: "extension-test".into(),
+                client_os: OsKind::Linux,
+                timestamp_secs: now,
+                hmac_hex: hex::encode(tag),
+                resume_session_id,
+                requested: StreamSpec::default(),
+                unlock_password: None,
+                extensions: ExtensionCapabilities {
+                    supports_cursor_sync: offer,
+                    supports_gamepad: offer,
+                    ..Default::default()
+                },
+            };
+            write_json_frame(&mut send, &hello).await.unwrap();
+            let reply: ServerHello =
+                tokio::time::timeout(Duration::from_secs(3), read_json_frame(&mut recv))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(reply.accepted);
+            assert_eq!(reply.resumed, resume_session_id.is_some());
+            assert_eq!(
+                reply.capabilities.extensions,
+                ExtensionCapabilities {
+                    supports_cursor_sync: offer,
+                    ..Default::default()
+                }
+            );
+            resume_session_id = Some(reply.session_id);
+            paths.push((conn, send, recv));
+        }
+        drop(paths);
+        task.abort();
+        client.close().await;
+        host.close().await;
+    }
+
+    async fn inject_unknown_extensions(
+        server: &CoreHostServer<MockBackend>,
+        client: &CoreClientSession,
+        expected: u64,
+    ) {
+        let (host_ctrl, host_conn) = {
+            let active = server.active.lock().await;
+            let host = active.as_ref().unwrap();
+            (Arc::clone(&host.ctrl_send), Arc::clone(&host.active_conn))
+        };
+        let future = serde_json::json!({"type":"future_notification","payload":[1, 2]});
+        for ctrl in [&client.ctrl_send, &host_ctrl] {
+            write_json_frame(&mut *ctrl.lock().await, &future)
+                .await
+                .unwrap();
+        }
+        let host_conn = host_conn.read().unwrap().clone();
+        for conn in [client.current_connection(), host_conn] {
+            conn.send_datagram(Bytes::from_static(&[0xfd, 0xf0, 1]))
+                .unwrap();
+        }
+        // Datagram and control delivery have no ordering relationship.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for stats in [&server.extension_stats, &client.extension_stats] {
+                while stats.unknown_controls() < expected || stats.unknown_datagrams() < expected {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(stats.unknown_controls(), expected);
+                assert_eq!(stats.unknown_datagrams(), expected);
+            }
+        })
+        .await
+        .expect("both readers should ignore and count extensions");
+        assert!(!client.is_connection_broken());
     }
 
     #[tokio::test]
@@ -2752,6 +3987,7 @@ mod tests {
         assert!(client.server_hello.accepted);
         assert!(!client.server_hello.resumed);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+        inject_unknown_extensions(&server, &client, 1).await;
 
         // 3. Push video frame (datagram), giant IDR frame (uni-stream fallback), audio & input
         let sink = last_sink.lock().unwrap().clone().unwrap();
@@ -2834,6 +4070,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert!(idr_count.load(Ordering::SeqCst) >= 1);
         assert!(cutover_ms < 500, "hot cutover took {cutover_ms}ms");
+        inject_unknown_extensions(&server, &client, 2).await;
 
         // Receive immediate post-switch IDR frame on the EXACT SAME video_rx!
         let rx_after = tokio::time::timeout(Duration::from_secs(3), streams.video_rx.recv())
@@ -2960,11 +4197,51 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 2);
         assert_ne!(primary.server_hello.session_id, aux.server_hello.session_id);
 
-        // Closing auxiliary window must leave primary session alive!
+        // Simulate losing the aux window before it can write key/button ups.
+        // The host must clean up only that window's applied inputs.
+        let key = |down| CoreInputEvent::Key {
+            vk: 0xa2,
+            scancode: 0x1d,
+            down,
+            mods: if down { 2 } else { 0 },
+        };
+        let button = |down| CoreInputEvent::MouseButton { button: 1, down };
+        let wait_for_inputs = |count: usize| {
+            let inputs = Arc::clone(&backend.inputs);
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while inputs.lock().unwrap().len() < count {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("host input delivery");
+            }
+        };
+        let primary_button = CoreInputEvent::MouseButton {
+            button: 2,
+            down: true,
+        };
+        primary.send_input(primary_button).await.unwrap();
+        wait_for_inputs(1).await;
+        aux.send_input_batch(&[key(true), button(true)])
+            .await
+            .unwrap();
+        wait_for_inputs(3).await;
         aux.close(false).await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        wait_for_inputs(5).await;
         assert!(server.active.lock().await.is_some());
         assert!(server.aux_sessions.lock().await.is_empty());
+        assert_eq!(
+            *backend.inputs.lock().unwrap(),
+            [
+                primary_button,
+                key(true),
+                button(true),
+                button(false),
+                key(false)
+            ]
+        );
 
         primary.close(false).await;
         accept_task.abort();

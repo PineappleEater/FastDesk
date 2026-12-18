@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+fastdesk-render-api = { path = "../render-api" }
 fastdesk-proto = { path = "../proto" }
 fastdesk-core-proto = { path = "../core-proto" }
 fastdesk-input-map = { path = "../input-map" }

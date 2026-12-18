@@ -1,13 +1,12 @@
 use crate::core_client::{
-    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display,
-    core_set_display_enabled, core_set_privacy, core_unlock_desktop, start_core_stream,
-    CoreStreamStartRequest,
+    connect_core, core_force_idr, core_get_displays, core_set_bitrate, core_set_display_enabled,
+    core_set_privacy, core_unlock_desktop, start_core_stream, CoreStreamStartRequest,
 };
 use crate::crypto::{
     build_qr_uri, generate_passphrase, parse_qr_uri, parse_relay_uri, DeviceAnnouncement,
     QrPairingPayload, WorkspaceKeys,
 };
-use crate::lan_mdns::discover_lan_peers;
+use crate::lan_mdns::discover_with_keys;
 use crate::rendezvous::{announce_self, fetch_peers, DiscoveredPeer};
 use crate::sidecar::{
     build_png_clipboard_payload, build_text_clipboard_payload, download_remote_file, fetch_health,
@@ -123,10 +122,18 @@ pub extern "C" fn fastdesk_mobile_free_bytes(buf: FdByteBuffer) {
 
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_derive_workspace_json(passphrase: *const c_char) -> *mut c_char {
+    fastdesk_mobile_derive_workspace_json_with_kdf(passphrase, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_derive_workspace_json_with_kdf(
+    passphrase: *const c_char,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase string");
     };
-    match WorkspaceKeys::from_passphrase(&pass) {
+    match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(keys) => json_ok(json!({
             "ok": true,
             "namespace_id": keys.namespace_id(),
@@ -204,13 +211,22 @@ pub extern "C" fn fastdesk_mobile_encrypt_announcement(
     passphrase: *const c_char,
     announcement_json: *const c_char,
 ) -> *mut c_char {
+    fastdesk_mobile_encrypt_announcement_with_kdf(passphrase, announcement_json, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_encrypt_announcement_with_kdf(
+    passphrase: *const c_char,
+    announcement_json: *const c_char,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
     };
     let Ok(ann_raw) = c_str_to_string(announcement_json) else {
         return json_err("invalid announcement_json");
     };
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -229,13 +245,22 @@ pub extern "C" fn fastdesk_mobile_decrypt_announcement(
     passphrase: *const c_char,
     ciphertext_b64: *const c_char,
 ) -> *mut c_char {
+    fastdesk_mobile_decrypt_announcement_with_kdf(passphrase, ciphertext_b64, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_decrypt_announcement_with_kdf(
+    passphrase: *const c_char,
+    ciphertext_b64: *const c_char,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
     };
     let Ok(ct) = c_str_to_string(ciphertext_b64) else {
         return json_err("invalid ciphertext_b64");
     };
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -253,6 +278,25 @@ pub extern "C" fn fastdesk_mobile_rendezvous_announce(
     announcement_json: *const c_char,
     ttl_secs: u64,
 ) -> *mut c_char {
+    fastdesk_mobile_rendezvous_announce_with_kdf(
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        announcement_json,
+        ttl_secs,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_rendezvous_announce_with_kdf(
+    rendezvous_url: *const c_char,
+    invite_code: *const c_char,
+    passphrase: *const c_char,
+    announcement_json: *const c_char,
+    ttl_secs: u64,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(rv_url) = c_str_to_string(rendezvous_url) else {
         return json_err("invalid rendezvous_url");
     };
@@ -264,7 +308,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_announce(
     let Ok(ann_raw) = c_str_to_string(announcement_json) else {
         return json_err("invalid announcement_json");
     };
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -286,6 +330,23 @@ pub extern "C" fn fastdesk_mobile_rendezvous_peers(
     passphrase: *const c_char,
     self_device_id: *const c_char,
 ) -> *mut c_char {
+    fastdesk_mobile_rendezvous_peers_with_kdf(
+        rendezvous_url,
+        invite_code,
+        passphrase,
+        self_device_id,
+        1,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_rendezvous_peers_with_kdf(
+    rendezvous_url: *const c_char,
+    invite_code: *const c_char,
+    passphrase: *const c_char,
+    self_device_id: *const c_char,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(rv_url) = c_str_to_string(rendezvous_url) else {
         return json_err("invalid rendezvous_url");
     };
@@ -295,7 +356,7 @@ pub extern "C" fn fastdesk_mobile_rendezvous_peers(
         return json_err("invalid passphrase");
     };
     let self_id = c_str_opt(self_device_id);
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -329,13 +390,22 @@ pub extern "C" fn fastdesk_mobile_connect_peer(
     passphrase: *const c_char,
     peer_json: *const c_char,
 ) -> *mut c_char {
+    fastdesk_mobile_connect_peer_with_kdf(passphrase, peer_json, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_connect_peer_with_kdf(
+    passphrase: *const c_char,
+    peer_json: *const c_char,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
     };
     let Ok(peer_raw) = c_str_to_string(peer_json) else {
         return json_err("invalid peer_json");
     };
-    let keys = match WorkspaceKeys::from_passphrase(&pass) {
+    let keys = match WorkspaceKeys::from_native(&pass, kdf_version) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -1140,6 +1210,47 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
     fps: u32,
     dpi_percent: i32,
 ) -> *mut c_char {
+    set_display(
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_display_for_generation(
+    expected_gen: u64,
+    display_mode: *const c_char,
+    target_display_id: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: i32,
+) -> *mut c_char {
+    set_display(
+        display_mode,
+        target_display_id,
+        width,
+        height,
+        fps,
+        dpi_percent,
+        Some(expected_gen),
+    )
+}
+
+fn set_display(
+    display_mode: *const c_char,
+    target_display_id: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dpi_percent: i32,
+    expected: Option<u64>,
+) -> *mut c_char {
     let mode = c_str_opt(display_mode).unwrap_or_default();
     let target = c_str_opt(target_display_id);
     let dpi = if dpi_percent > 0 {
@@ -1147,7 +1258,8 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
     } else {
         None
     };
-    match shared_runtime().block_on(core_set_display(
+    match shared_runtime().block_on(crate::core_client::core_set_display_for_generation(
+        expected,
         &mode,
         target.as_deref(),
         width,
@@ -1225,11 +1337,23 @@ pub extern "C" fn fastdesk_mobile_discover_lan_peers(
     self_device_id: *const c_char,
     timeout_ms: u64,
 ) -> *mut c_char {
+    fastdesk_mobile_discover_lan_peers_with_kdf(passphrase, self_device_id, timeout_ms, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_discover_lan_peers_with_kdf(
+    passphrase: *const c_char,
+    self_device_id: *const c_char,
+    timeout_ms: u64,
+    kdf_version: i32,
+) -> *mut c_char {
     let Ok(pass) = c_str_to_string(passphrase) else {
         return json_err("invalid passphrase");
     };
     let self_id = c_str_opt(self_device_id).unwrap_or_default();
-    match discover_lan_peers(&pass, &self_id, timeout_ms) {
+    match WorkspaceKeys::from_native(&pass, kdf_version)
+        .and_then(|keys| discover_with_keys(&keys, &self_id, timeout_ms))
+    {
         Ok(peers) => json_ok(json!({ "ok": true, "peers": peers })),
         Err(e) => json_err(e),
     }
@@ -1451,4 +1575,63 @@ pub extern "C" fn fastdesk_mobile_sidecar_wol(
         Ok(val) => json_ok(val),
         Err(e) => json_err(e),
     }
+}
+
+// The UI owns this handle on the main thread. Never retain samples across sessions.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_create() -> *mut crate::touch::PrecisionPad {
+    Box::into_raw(Box::default())
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_destroy(ptr: *mut crate::touch::PrecisionPad) {
+    if !ptr.is_null() {
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_precision_process(
+    ptr: *mut crate::touch::PrecisionPad,
+    payload: *const c_char,
+) -> *mut c_char {
+    let Some(pad) = (unsafe { ptr.as_mut() }) else {
+        return json_err("pad closed");
+    };
+    to_c_string(pad.process_json(&c_str_opt(payload).unwrap_or_default()))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_action(
+    base_url: *const c_char,
+    trust_token: *const c_char,
+    operation: *const c_char,
+    payload: *const c_char,
+) -> *mut c_char {
+    match shared_runtime().block_on(crate::sidecar::mobile_action(
+        &c_str_opt(base_url).unwrap_or_default(),
+        &c_str_opt(trust_token).unwrap_or_default(),
+        &c_str_opt(operation).unwrap_or_default(),
+        &c_str_opt(payload).unwrap_or_default(),
+    )) {
+        Ok(v) => json_ok(v),
+        Err(err) => json_err(err),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_agent_generation() -> *mut c_char {
+    to_c_string(crate::core_client::agent_generation())
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_agent_identity(secret: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(secret) else {
+        return json_err("无效标识");
+    };
+    json_ok(crate::core_client::agent_identity(
+        &zeroize::Zeroizing::new(raw),
+    ))
 }

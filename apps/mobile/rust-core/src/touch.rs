@@ -156,6 +156,7 @@ pub struct TouchInputTranslator {
     pub pan_x: f32,
     pub pan_y: f32,
     pub trackpad_sensitivity: f32,
+    last_motion_ms: u64,
     pub scroll_sensitivity: f32,
     pub drag_lock_active: bool,
 
@@ -184,7 +185,8 @@ impl TouchInputTranslator {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-            trackpad_sensitivity: 1.45,
+            trackpad_sensitivity: 1.0,
+            last_motion_ms: 0,
             scroll_sensitivity: 2.4,
             drag_lock_active: false,
             fingers: HashMap::new(),
@@ -209,7 +211,7 @@ impl TouchInputTranslator {
 
     pub fn set_mode_releasing(&mut self, mode: TouchMode) -> Vec<MoonlightInputEvent> {
         let mut out = self.release_active_drag_events();
-        if mode == TouchMode::DirectTouch && self.drag_lock_active {
+        if self.drag_lock_active {
             self.drag_lock_active = false;
             out.push(MoonlightInputEvent::MouseButton {
                 action: BUTTON_ACTION_RELEASE,
@@ -382,6 +384,10 @@ impl TouchInputTranslator {
         now_ms: u64,
     ) -> Vec<MoonlightInputEvent> {
         let mut out = Vec::new();
+        if points.iter().any(|p| p.phase == TouchPhase::Cancelled) {
+            // A platform cancellation terminates the entire chord, including locked drags.
+            return self.set_mode_releasing(self.mode);
+        }
         let tap_slop_sq = 10.0_f32 * 10.0_f32;
 
         // Track deltas per incoming frame
@@ -391,6 +397,7 @@ impl TouchInputTranslator {
             match pt.phase {
                 TouchPhase::Began => {
                     if self.fingers.is_empty() {
+                        self.last_motion_ms = now_ms;
                         self.max_fingers_in_gesture = 1;
                         self.two_finger_moved = false;
                         self.last_two_finger_dist = None;
@@ -455,7 +462,8 @@ impl TouchInputTranslator {
                         }
                     }
                 }
-                TouchPhase::Ended | TouchPhase::Cancelled => {
+                TouchPhase::Cancelled => unreachable!("cancellation handled before the batch"),
+                TouchPhase::Ended => {
                     let removed = self.fingers.remove(&pt.id);
                     if let Some(f) = removed {
                         if pt.phase == TouchPhase::Ended && self.fingers.is_empty() {
@@ -530,24 +538,6 @@ impl TouchInputTranslator {
                             self.two_finger_moved = false;
                             self.last_two_finger_dist = None;
                             self.last_two_finger_mid = None;
-                        } else if pt.phase == TouchPhase::Cancelled {
-                            // A surviving finger must not complete the cancelled pair as a tap.
-                            self.two_finger_moved = true;
-                            self.last_tap_up_ms = None;
-                            if self.direct_dragging && !self.drag_lock_active {
-                                out.push(MoonlightInputEvent::MouseButton {
-                                    action: BUTTON_ACTION_RELEASE,
-                                    button: BUTTON_LEFT,
-                                });
-                            }
-                            self.direct_dragging = false;
-                            self.double_tap_drag_holding = false;
-                            if self.fingers.is_empty() {
-                                self.max_fingers_in_gesture = 0;
-                                self.two_finger_moved = false;
-                                self.last_two_finger_dist = None;
-                                self.last_two_finger_mid = None;
-                            }
                         }
                     }
                 }
@@ -577,8 +567,12 @@ impl TouchInputTranslator {
                                 });
                             }
                         }
-                        self.accum_dx += dx * self.trackpad_sensitivity;
-                        self.accum_dy += dy * self.trackpad_sensitivity;
+                        let elapsed = now_ms.saturating_sub(self.last_motion_ms).max(4) as f32;
+                        self.last_motion_ms = now_ms;
+                        let gain =
+                            pointer_gain(dx.hypot(dy) / elapsed, false) * self.trackpad_sensitivity;
+                        self.accum_dx += dx * gain;
+                        self.accum_dy += dy * gain;
                         let ix = self.accum_dx.trunc() as i16;
                         let iy = self.accum_dy.trunc() as i16;
                         if ix != 0 || iy != 0 {
@@ -695,6 +689,199 @@ fn pan_y_adjust(v: f32) -> f32 {
     v
 }
 
+/// v9 precision pad. Coordinates are logical dp/pt, independently of stream DPI.
+fn pointer_gain(speed: f32, near_target: bool) -> f32 {
+    let base = (0.55 + 1.9 * speed.max(0.).powf(1.25)).clamp(0.55, 2.8);
+    if near_target && speed < 0.45 {
+        base * 0.55
+    } else {
+        base
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum PadPhase {
+    Begin,
+    Move,
+    End,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct PadSample {
+    phase: PadPhase,
+    fingers: u8,
+    x: f32,
+    y: f32,
+    time_ms: u64,
+    #[serde(default)]
+    single: bool,
+    #[serde(default)]
+    magnet: bool,
+}
+
+impl PadSample {
+    fn delta(self, prior: Self) -> (f32, f32) {
+        (self.x - prior.x, self.y - prior.y)
+    }
+}
+
+#[derive(Default, Clone, Copy, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Gesture {
+    #[default]
+    None,
+    Move,
+    Tap,
+    Double,
+    Pick,
+    Switch,
+    Scroll,
+    Cancel,
+}
+
+#[derive(Default, Serialize)]
+struct PadAction {
+    kind: Gesture,
+    dx: f32,
+    dy: f32,
+    finished: bool,
+}
+
+#[derive(Default)]
+pub struct PrecisionPad {
+    anchor: Option<PadSample>,
+    previous: Option<PadSample>,
+    tap: Option<PadSample>,
+    axis: Gesture,
+    fraction: (f32, f32),
+}
+
+impl PrecisionPad {
+    fn cancel(&mut self) -> PadAction {
+        *self = Self::default();
+        PadAction {
+            kind: Gesture::Cancel,
+            finished: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn process_json(&mut self, raw: &str) -> String {
+        let action = match serde_json::from_str(raw) {
+            Ok(sample) => self.process(sample),
+            Err(_) => self.cancel(),
+        };
+        serde_json::to_string(&action).unwrap_or_default()
+    }
+
+    fn process(&mut self, p: PadSample) -> PadAction {
+        use Gesture::*;
+        if p.phase == PadPhase::Cancel
+            || p.fingers > 2
+            || (p.phase != PadPhase::End && p.fingers == 0)
+            || !p.x.is_finite()
+            || !p.y.is_finite()
+            || p.x.abs() > 100_000.
+            || p.y.abs() > 100_000.
+        {
+            return self.cancel();
+        }
+        let finished = p.phase == PadPhase::End;
+        if p.phase == PadPhase::Begin
+            || (!finished
+                && self
+                    .anchor
+                    .is_some_and(|a| a.fingers == 1 && p.fingers == 2))
+        {
+            self.anchor = Some(p);
+            self.previous = Some(p);
+            self.axis = None;
+            if p.fingers == 2 {
+                self.tap = Option::None;
+            }
+            return PadAction::default();
+        }
+        let (Some(a), Some(prev)) = (self.anchor, self.previous) else {
+            return PadAction::default();
+        };
+        if a.single != p.single || p.time_ms < prev.time_ms || (!finished && a.fingers != p.fingers)
+        {
+            return self.cancel();
+        }
+        let (dx, dy) = p.delta(prev);
+        let (x, y) = p.delta(a);
+        let distance = x.hypot(y);
+        self.previous = Some(p);
+        let mut result = PadAction {
+            finished,
+            ..Default::default()
+        };
+        if a.fingers == 2 {
+            // An up event can contain the surviving finger instead of the centroid.
+            // Do not introduce a jump or classify a new axis while releasing.
+            if !finished && self.axis == None {
+                if !a.single && distance >= 5. {
+                    self.axis = Pick;
+                } else if a.single && x.abs().max(y.abs()) >= 10. {
+                    self.axis = if x.abs() > y.abs() { Switch } else { Scroll };
+                }
+            }
+            result.kind = self.axis;
+            match self.axis {
+                Pick | Switch => {
+                    (result.dx, result.dy) = if finished { prev.delta(a) } else { (x, y) };
+                    if self.axis == Switch {
+                        result.dy = 0.;
+                    }
+                }
+                Scroll if !finished => result.dy = dy,
+                _ => {}
+            }
+        } else {
+            if self.axis == None && distance >= 5. {
+                self.axis = Move;
+            }
+            if distance > 14. {
+                self.tap = Option::None;
+            }
+            if !finished && self.axis == Move {
+                let dt = p.time_ms.saturating_sub(prev.time_ms).max(4) as f32;
+                let gain = pointer_gain(dx.hypot(dy) / dt, p.magnet);
+                self.fraction.0 += dx * gain;
+                self.fraction.1 += dy * gain;
+                result.dx = self.fraction.0.trunc().clamp(-32767., 32767.);
+                result.dy = self.fraction.1.trunc().clamp(-32767., 32767.);
+                self.fraction.0 = self.fraction.0.fract();
+                self.fraction.1 = self.fraction.1.fract();
+                result.kind = Move;
+            } else if finished && distance <= 14. && p.time_ms.saturating_sub(a.time_ms) <= 420 {
+                let double = self.tap.take().is_some_and(|first| {
+                    let (u, v) = p.delta(first);
+                    first.single == p.single
+                        && p.time_ms
+                            .checked_sub(first.time_ms)
+                            .is_some_and(|dt| dt <= 420)
+                        && u.hypot(v) <= 14.
+                });
+                if double {
+                    result.kind = Double;
+                } else if self.axis == None {
+                    self.tap = Some(p);
+                    result.kind = Tap;
+                }
+            }
+        }
+        if finished {
+            self.anchor = Option::None;
+            self.previous = Option::None;
+            self.axis = None;
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod gesture_tests {
     use super::*;
@@ -756,5 +943,132 @@ mod gesture_tests {
         assert_eq!(tr.view_to_stream_coords(713. + edge, 307.), (1920, 900));
         tr.set_viewport(1200., 2377., 1920, 1080);
         assert_eq!(tr.view_to_stream_coords(600., 1188.5), (960, 540));
+    }
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+    use PadPhase::*;
+
+    fn sample(phase: PadPhase, fingers: u8, x: f32, y: f32, time_ms: u64) -> PadSample {
+        PadSample {
+            phase,
+            fingers,
+            x,
+            y,
+            time_ms,
+            single: true,
+            magnet: false,
+        }
+    }
+
+    #[test]
+    fn gain_is_monotonic_and_magnet_only_slows_fine_motion() {
+        for magnet in [true, false] {
+            let mut last = 0.;
+            for i in 0..3001 {
+                let v = pointer_gain(i as f32 / 1000., magnet);
+                assert!(v >= last && v <= 2.8);
+                last = v;
+            }
+            assert_eq!(last, 2.8);
+        }
+        assert_eq!(pointer_gain(0., false), 0.55);
+        assert!(pointer_gain(0.44, true) < pointer_gain(0.44, false));
+        assert_eq!(pointer_gain(0.45, true), pointer_gain(0.45, false));
+    }
+
+    #[test]
+    fn axis_locks_at_ten_and_never_flips_before_lift() {
+        let mut pad = PrecisionPad::default();
+        pad.process(sample(Begin, 2, 0., 0., 0));
+        assert_eq!(pad.process(sample(Move, 2, 9., 6., 10)).kind, Gesture::None);
+        assert_eq!(
+            pad.process(sample(Move, 2, 10., 6., 18)).kind,
+            Gesture::Switch
+        );
+        let movement = pad.process(sample(Move, 2, 11., 100., 30));
+        assert_eq!(
+            (movement.kind, movement.dx, movement.dy),
+            (Gesture::Switch, 11., 0.)
+        );
+        let release = pad.process(sample(End, 1, 90., 30., 45));
+        assert!(release.finished && release.dx == 11.);
+        assert_eq!(
+            pad.process(sample(End, 1, 90., 30., 50)).kind,
+            Gesture::None
+        );
+        pad.process(sample(Begin, 2, 20., 10., 60));
+        assert_eq!(
+            pad.process(sample(Move, 2, 20., 0., 70)).kind,
+            Gesture::Scroll
+        );
+        assert_eq!(pad.process(sample(Move, 2, 99., 1., 75)).dy, 1.);
+    }
+
+    #[test]
+    fn second_finger_reanchors_and_cancel_never_commits_selection() {
+        let mut pad = PrecisionPad::default();
+        let multi = |phase, fingers, x, t| PadSample {
+            single: false,
+            ..sample(phase, fingers, x, 10., t)
+        };
+        pad.process(multi(Begin, 1, 1., 1));
+        assert_eq!(pad.process(multi(Move, 2, 60., 2)).kind, Gesture::None);
+        assert_eq!(pad.process(multi(Move, 2, 88., 3)).kind, Gesture::Pick);
+        assert_eq!(pad.process(multi(Cancel, 2, 90., 4)).kind, Gesture::Cancel);
+        assert_eq!(pad.process(multi(End, 1, 90., 5)).kind, Gesture::None);
+        pad.process(multi(Begin, 1, 90., 6));
+        pad.process(multi(Cancel, 1, 90., 7));
+        assert_eq!(pad.process(multi(End, 1, 90., 8)).kind, Gesture::None);
+    }
+
+    #[test]
+    fn tap_slop_timing_and_fractional_motion() {
+        let mut pad = PrecisionPad::default();
+        pad.process(sample(Begin, 1, 0., 0., 0));
+        assert_eq!(pad.process(sample(Move, 1, 4., 0., 2)).kind, Gesture::None);
+        assert_eq!(pad.process(sample(End, 1, 0., 0., 10)).kind, Gesture::Tap);
+        pad.process(sample(Begin, 1, 14., 0., 385));
+        assert_eq!(
+            pad.process(sample(End, 1, 14., 0., 430)).kind,
+            Gesture::Double
+        );
+        pad.process(sample(Begin, 1, 0., 0., 450));
+        pad.process(sample(Move, 1, 5., 0., 700));
+        let sent: f32 = (1..=100)
+            .map(|i| {
+                pad.process(sample(Move, 1, 5. + 0.1 * i as f32, 0., 700 + i * 10))
+                    .dx
+            })
+            .sum();
+        assert!(sent >= 5. && sent <= 6.);
+        assert_eq!(
+            pad.process(sample(End, 1, 15., 0., 1710)).kind,
+            Gesture::None
+        );
+    }
+
+    #[test]
+    fn cancelled_locked_drag_releases_exactly_once_even_when_batch_includes_up() {
+        let mut tr = TouchInputTranslator::new(TouchMode::TrackpadRelative, 320., 640., 1920, 1080);
+        tr.set_drag_lock(true);
+        let pt = |phase| TouchPoint {
+            id: 1,
+            x: 5.,
+            y: 1.,
+            phase,
+        };
+        tr.process_touches(&[pt(TouchPhase::Began)], 10);
+        let e = tr.process_touches(&[pt(TouchPhase::Ended), pt(TouchPhase::Cancelled)], 20);
+        assert_eq!(
+            e,
+            vec![MoonlightInputEvent::MouseButton {
+                action: BUTTON_ACTION_RELEASE,
+                button: BUTTON_LEFT
+            }]
+        );
+        assert!(tr.set_drag_lock(false).is_empty());
     }
 }

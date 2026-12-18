@@ -11,6 +11,7 @@ final class HardwareSampleVideoDecoder {
     private var _formatDescription: CMVideoFormatDescription?
     private var lastConfigSignature: Int = 0
     private var resetGeneration: UInt64 = 0
+    weak var magnifierLayer: AVSampleBufferDisplayLayer?
 
     var formatDescription: CMVideoFormatDescription? {
         stateLock.lock()
@@ -165,6 +166,14 @@ final class HardwareSampleVideoDecoder {
             if displayLayer.isReadyForMoreMediaData {
                 displayLayer.enqueue(sampleBuffer)
             }
+            if let magnifierLayer = self.magnifierLayer {
+                if magnifierLayer.status == .failed || magnifierLayer.requiresFlushToResumeDecoding {
+                    magnifierLayer.flush()
+                }
+                if magnifierLayer.isReadyForMoreMediaData {
+                    magnifierLayer.enqueue(sampleBuffer)
+                }
+            }
         }
     }
 
@@ -275,6 +284,20 @@ final class VideoCanvasUIView: UIView {
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
     var dismissOverlayMenuIfOpen: (() -> Bool)?
+    var claimDirectTouch: (() -> Bool)?
+    var onDesktopTap: ((CGPoint, Bool, Bool) -> Void)?
+    var onGeometryChanged: ((MobileCanvasGeometry) -> Void)?
+    var onInputCancelled: (() -> Void)?
+
+    private var camera: MobileCamera?
+    private var useSpring = false
+    private var geometry = MobileCanvasGeometry()
+    private var magnifier: UIView?
+    private var magnifierLayer: AVSampleBufferDisplayLayer?
+    private var magnifierPoint: CGPoint?
+    private var tapStart: (touch: UITouch, point: CGPoint, claimed: Bool, moved: Bool)?
+    private var lastDirectTap: (CGPoint, TimeInterval)?
+    private var claimedTouches = Set<UITouch>()
 
     private struct WeakTouch {
         weak var value: UITouch?
@@ -380,6 +403,8 @@ final class VideoCanvasUIView: UIView {
         if window == nil {
             dismissSwallowedTouches.removeAll()
             ignoredTouches.removeAll()
+            claimedTouches.removeAll()
+            tapStart = nil
             activeTouchRefs.removeAll()
             touchIds.removeAll()
             indirectButtonMap.removeAll()
@@ -450,29 +475,73 @@ final class VideoCanvasUIView: UIView {
         return CGSize(width: max(w * scale, 1), height: max(h * scale, 1))
     }
 
+    func setCamera(_ next: MobileCamera?, spring: Bool) {
+        guard next != camera else { return }
+        camera = next
+        useSpring = spring
+        layoutDisplayLayer()
+    }
+
+    func setMagnifier(_ point: CGPoint?) {
+        guard point != magnifierPoint else { return }
+        magnifierPoint = point
+        guard point != nil else {
+            magnifier?.removeFromSuperview()
+            magnifier = nil
+            magnifierLayer = nil
+            decoder.magnifierLayer = nil
+            return
+        }
+        if magnifier == nil {
+            let lens = UIView()
+            lens.backgroundColor = .black
+            lens.isUserInteractionEnabled = false
+            lens.layer.cornerRadius = 18
+            lens.layer.borderWidth = 2
+            lens.layer.borderColor = UIColor.systemCyan.cgColor
+            lens.clipsToBounds = true
+
+            let image = AVSampleBufferDisplayLayer()
+            image.videoGravity = .resizeAspect
+            lens.layer.addSublayer(image)
+            addSubview(lens)
+            magnifier = lens
+            magnifierLayer = image
+            decoder.magnifierLayer = image
+            RustCoreBridge.requestIdrFrame()
+        }
+        layoutMagnifier()
+    }
+
+    private func layoutMagnifier() {
+        guard let lens = magnifier, let image = magnifierLayer, let point = magnifierPoint else { return }
+        let center = geometry.project(point)
+        let width = min(bounds.width, 108)
+        let height = min(bounds.height, 65)
+        let x = min(max(center.x - width / 2, 0), bounds.width - width)
+        let above = center.y - height - 36
+        let y = above >= 0 ? above : min(center.y + 36, bounds.height - height)
+        lens.frame = CGRect(x: x, y: max(y, 0), width: width, height: height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let zoom: CGFloat = 2.6
+        image.frame = CGRect(
+            x: width / 2 - point.x * geometry.image.width * zoom,
+            y: height / 2 - point.y * geometry.image.height * zoom,
+            width: geometry.image.width * zoom,
+            height: geometry.image.height * zoom
+        )
+        CATransaction.commit()
+    }
+
+    private func streamCoords(_ point: CGPoint) -> (x: Int16, y: Int16, refW: Int16, refH: Int16) {
+        let width = min(max(streamSize.width, 1), CGFloat(Int16.max))
+        let height = min(max(streamSize.height, 1), CGFloat(Int16.max))
+        return (Int16((point.x * width).rounded()), Int16((point.y * height).rounded()), Int16(width), Int16(height))
+    }
+
     private func viewToStreamCoords(_ point: CGPoint) -> (x: Int16, y: Int16, refW: Int16, refH: Int16) {
-        let eff = effectiveCanvasSize
-        let sw = max(streamSize.width, 1)
-        let sh = max(streamSize.height, 1)
-        let fit = fittedVideoSize(in: eff)
-        let fitW = fit.width
-        let fitH = fit.height
-        let fitX = (eff.width - fitW) * 0.5
-        let fitY = (eff.height - fitH) * 0.5
-
-        let cx = eff.width * 0.5
-        let cy = eff.height * 0.5
-        let zoom = max(currentZoom, 0.01)
-        let ux = cx + (point.x - currentPan.x - cx) / zoom
-        let uy = cy + (point.y - currentPan.y - cy) / zoom
-        let u = min(max((ux - fitX) / fitW, 0), 1)
-        let v = min(max((uy - fitY) / fitH, 0), 1)
-
-        let maxRefW = min(sw, CGFloat(Int16.max))
-        let maxRefH = min(sh, CGFloat(Int16.max))
-        let rx = Int16(min(max((u * maxRefW).rounded(), 0), maxRefW))
-        let ry = Int16(min(max((v * maxRefH).rounded(), 0), maxRefH))
-        return (rx, ry, Int16(maxRefW), Int16(maxRefH))
+        streamCoords(geometry.desktopPoint(at: point))
     }
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
@@ -566,7 +635,8 @@ final class VideoCanvasUIView: UIView {
                 if self.containsRightClickPress(evs) {
                     self.rightClickHaptic.impactOccurred()
                 }
-                self.dispatchEvents(evs)
+                let point = self.activeTouchRefs.values.compactMap { $0.value }.first?.location(in: self)
+                self.dispatchEvents(evs, directPoint: point)
             }
         }
     }
@@ -582,6 +652,8 @@ final class VideoCanvasUIView: UIView {
     }
 
     func releaseInput() {
+        tapStart = nil
+        lastDirectTap = nil
         pruneSwallowedTouches()
         if !touchIds.isEmpty { suppressThreeFingerTap = true }
         // Only ignore future Moved/Ended/Cancelled callbacks for touches that were live
@@ -630,9 +702,54 @@ final class VideoCanvasUIView: UIView {
     }
 
     private func applyViewportTransform() {
-        let t = CGAffineTransform(translationX: currentPan.x, y: currentPan.y)
-            .scaledBy(x: currentZoom, y: currentZoom)
+        let size = effectiveCanvasSize
+        let fit = fittedVideoSize(in: size)
+        var zoom = currentZoom
+        var pan = currentPan
+        if let camera {
+            if let crop = camera.crop, crop.width > 0.001, crop.height > 0.001 {
+                zoom = min(12, max(size.width / (crop.width * fit.width), size.height / (crop.height * fit.height)))
+            } else {
+                zoom = max(1, camera.zoom)
+            }
+            let maxX = max(0, (fit.width * zoom - size.width) / 2)
+            let maxY = max(0, (fit.height * zoom - size.height) / 2)
+            pan = CGPoint(
+                x: min(max((0.5 - camera.center.x) * fit.width * zoom, -maxX), maxX),
+                y: min(max((0.5 - camera.center.y) * fit.height * zoom, -maxY), maxY)
+            )
+        }
+        let t = CGAffineTransform(translationX: pan.x, y: pan.y).scaledBy(x: zoom, y: zoom)
+        if useSpring {
+            let animation = CASpringAnimation(keyPath: "transform")
+            animation.fromValue = displayLayer.presentation()?.transform ?? displayLayer.transform
+            animation.toValue = CATransform3DMakeAffineTransform(t)
+            animation.stiffness = 200
+            animation.damping = 27
+            animation.duration = animation.settlingDuration
+            displayLayer.add(animation, forKey: "mobileCamera")
+        } else {
+            displayLayer.removeAnimation(forKey: "mobileCamera")
+        }
+        useSpring = false
         displayLayer.setAffineTransform(t)
+        let next = MobileCanvasGeometry(
+            bounds: CGRect(origin: .zero, size: size),
+            image: CGRect(
+                x: (size.width - fit.width * zoom) / 2 + pan.x,
+                y: (size.height - fit.height * zoom) / 2 + pan.y,
+                width: fit.width * zoom,
+                height: fit.height * zoom
+            )
+        )
+        if next != geometry {
+            geometry = next
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.geometry == next else { return }
+                self.onGeometryChanged?(next)
+            }
+        }
+        layoutMagnifier()
     }
 
     private func id(for touch: UITouch) -> UInt32 {
@@ -710,7 +827,7 @@ final class VideoCanvasUIView: UIView {
         if containsRightClickPress(events) {
             rightClickHaptic.impactOccurred()
         }
-        dispatchEvents(events)
+        dispatchEvents(events, directPoint: touches.first?.location(in: self))
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
@@ -731,7 +848,7 @@ final class VideoCanvasUIView: UIView {
         }
     }
 
-    private func dispatchEvents(_ events: [DecodedInputEvent]) {
+    private func dispatchEvents(_ events: [DecodedInputEvent], directPoint: CGPoint? = nil) {
         guard !events.isEmpty else { return }
         var forwarded: [DecodedInputEvent] = []
         for ev in events {
@@ -743,6 +860,9 @@ final class VideoCanvasUIView: UIView {
                 applyViewportTransform()
                 CATransaction.commit()
                 onZoomChanged?(currentZoom)
+            } else if camera != nil, let directPoint, case .mouseMoveAbs = ev {
+                let mapped = viewToStreamCoords(directPoint)
+                forwarded.append(.mouseMoveAbs(x: mapped.x, y: mapped.y, refW: mapped.refW, refH: mapped.refH))
             } else {
                 forwarded.append(ev)
             }
@@ -753,6 +873,21 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !claimedTouches.isEmpty {
+            claimedTouches.formUnion(touches)
+            tapStart = nil
+            return
+        }
+        if touches.count == 1, let touch = touches.first, touch.type == .direct, tapStart == nil, touchIds.isEmpty {
+            let claimed = claimDirectTouch?() == true
+            tapStart = (touch, touch.location(in: self), claimed, false)
+            if claimed {
+                claimedTouches.insert(touch)
+                return
+            }
+        } else {
+            tapStart = nil
+        }
         pruneSwallowedTouches(event: event)
         for t in touches {
             ignoredTouches.removeValue(forKey: ObjectIdentifier(t))
@@ -776,6 +911,15 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if var tap = tapStart, touches.contains(tap.touch) {
+            let point = tap.touch.location(in: self)
+            if !tap.moved && hypot(point.x - tap.point.x, point.y - tap.point.y) < 5 {
+                return
+            }
+            tap.moved = true
+            tapStart = tap
+        }
+        if !claimedTouches.isEmpty { return }
         let active: Set<UITouch>
         if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
             active = touches.filter { touch in
@@ -791,6 +935,23 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let tap = tapStart.flatMap { touches.contains($0.touch) ? $0 : nil }
+        if tap != nil { tapStart = nil }
+        defer {
+            if let tap, !tap.moved, tap.claimed || !suppressThreeFingerTap {
+                let time = tap.touch.timestamp
+                var double = false
+                if !tap.claimed, let (previous, lastTime) = lastDirectTap {
+                    double = time - lastTime <= 0.42 && hypot(previous.x - tap.point.x, previous.y - tap.point.y) <= 14
+                }
+                lastDirectTap = double || tap.claimed ? nil : (tap.point, time)
+                onDesktopTap?(geometry.desktopPoint(at: tap.point), double, tap.claimed)
+            }
+        }
+        if !claimedTouches.isEmpty {
+            claimedTouches.subtract(touches)
+            return
+        }
         let active: Set<UITouch>
         if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
             active = touches.filter { touch in
@@ -808,6 +969,10 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        tapStart = nil
+        lastDirectTap = nil
+        claimedTouches.subtract(touches)
+        defer { onInputCancelled?() }
         let active: Set<UITouch>
         if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
             active = touches.filter { touch in
@@ -830,6 +995,13 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var streamSize: CGSize
     var dragLock: Bool
     var resetZoomToken: Int
+    var camera: MobileCamera? = nil
+    var spring = false
+    var magnifierPoint: CGPoint? = nil
+    var claimDirectTouch: (() -> Bool)? = nil
+    var onDesktopTap: ((CGPoint, Bool, Bool) -> Void)? = nil
+    var onGeometryChanged: ((MobileCanvasGeometry) -> Void)? = nil
+    var onInputCancelled: (() -> Void)? = nil
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
@@ -849,6 +1021,11 @@ struct MetalVideoCanvas: UIViewRepresentable {
         let v = VideoCanvasUIView(frame: .zero)
         v.touchMode = touchMode
         v.streamSize = streamSize
+        v.onGeometryChanged = onGeometryChanged
+        v.onDesktopTap = onDesktopTap
+        v.claimDirectTouch = claimDirectTouch
+        v.onInputCancelled = onInputCancelled
+        v.setCamera(camera, spring: spring)
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
@@ -860,6 +1037,12 @@ struct MetalVideoCanvas: UIViewRepresentable {
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
+        uiView.onGeometryChanged = onGeometryChanged
+        uiView.onDesktopTap = onDesktopTap
+        uiView.claimDirectTouch = claimDirectTouch
+        uiView.onInputCancelled = onInputCancelled
+        uiView.setCamera(camera, spring: spring)
+        uiView.setMagnifier(magnifierPoint)
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap

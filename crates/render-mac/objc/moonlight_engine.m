@@ -1194,6 +1194,13 @@ static FastDeskCoreInputCallback load_core_input_cb(void) {
     return (FastDeskCoreInputCallback)atomic_load_explicit(&g_core_input_cb_ptr, memory_order_acquire);
 }
 
+bool fd_core_reset_input(id<FastDeskVideoTarget> view) {
+    FastDeskCoreInputCallback cb = load_core_input_cb();
+    if (!cb || g_view != view) return false;
+    cb(FASTDESK_CORE_INPUT_RESET, 0, 0, 0, 0);
+    return true;
+}
+
 void fd_core_start(id<FastDeskVideoTarget> view,
                    int width,
                    int height,
