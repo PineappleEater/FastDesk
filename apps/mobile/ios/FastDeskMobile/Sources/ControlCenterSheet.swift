@@ -349,7 +349,7 @@ struct ControlCenterSheet: View {
 
     private var displaySecuritySection: some View {
         Section("显示与安全") {
-            Toggle("远端隐私屏 (黑屏防窥)", isOn: Binding(
+            Toggle("防窥", isOn: Binding(
                 get: { options.privacyScreen },
                 set: { val in
                     let prev = options.privacyScreen
@@ -365,10 +365,10 @@ struct ControlCenterSheet: View {
                                     enabled: val
                                 )
                             }
-                            statusNotice = val ? "已开启远端隐私屏" : "已恢复远端显示器"
+                            statusNotice = val ? "防窥已开启" : "防窥已关闭"
                         } catch {
                             options.privacyScreen = prev
-                            statusNotice = "隐私屏切换失败: \(error.localizedDescription)"
+                            statusNotice = "防窥切换失败: \(error.localizedDescription)"
                         }
                     }
                 }
@@ -464,7 +464,7 @@ struct ControlCenterSheet: View {
                     triggerUnlock()
                 } label: {
                     HStack {
-                        Label("Win11 一键免密解锁", systemImage: "lock.open.fill")
+                        Label("解锁 Windows", systemImage: "lock.open.fill")
                             .foregroundColor(.orange)
                         Spacer()
                         if isUnlocking {
@@ -595,7 +595,7 @@ struct ControlCenterSheet: View {
                 Section("输入 Windows 登录密码") {
                     SecureField("账户密码 / PIN", text: $unlockPasswordInput)
                         .textContentType(.password)
-                    Toggle("存入本机钥匙串（下次一键免密）", isOn: $unlockSaveToKeychain)
+                    Toggle("存入本机钥匙串，下次自动解锁", isOn: $unlockSaveToKeychain)
                 }
                 Section {
                     Button {
@@ -614,7 +614,7 @@ struct ControlCenterSheet: View {
                     .disabled(unlockPasswordInput.isEmpty)
                 }
             }
-            .navigationTitle("Win11 一键解锁")
+            .navigationTitle("解锁 Windows")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -744,7 +744,7 @@ struct ControlCenterSheet: View {
                     if saveToKeychain {
                         KeychainPasswordStore.save(password: password, for: peerEndpointId)
                     }
-                    statusNotice = "已通过 FastDesk Core 发送免密解锁指令"
+                    statusNotice = "已发送解锁请求"
                     return
                 } catch {
                     // Fall back to authenticated Sidecar unlock

@@ -35,7 +35,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/demo-dark.webp" />
       <source media="(prefers-color-scheme: light)" srcset="assets/github/demo-light.webp" />
-      <img src="assets/github/demo-light.webp" alt="Connecting to a Windows host, opening Control Center and switching from Super Screen to the physical display" width="100%" />
+      <img src="assets/github/demo-light.webp" alt="Connecting to a Windows host, opening Control Center and switching from the virtual display to the physical display" width="100%" />
     </picture>
   </a>
 </p>
@@ -47,7 +47,7 @@
 
 - **Sharp text at 120 Hz.** The stream is HEVC 10-bit 4:4:4 at up to 120 fps, so code, small fonts and Chinese characters stay crisp. Devices that cannot decode 4:4:4 fall back to 4:2:0 or H.264 on their own.
 - **Direct and encrypted.** Devices find each other on the local network or connect peer-to-peer over QUIC. Traffic is end-to-end encrypted with keys created on your devices, and there is no account. A relay is used only when a direct path fails, and you can run your own.
-- **A display that fits the client.** On Windows hosts, Super Screen adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
+- **A display that fits the client.** On Windows hosts, FastDesk adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
 - **Several monitors.** Switch between remote monitors from the toolbar or with `Ctrl+Alt+1..9` (`⌃⌘1..9` on a Mac), or open two monitors in separate windows.
 - **Everyday tools.** Two-way clipboard for text and images, file transfer, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
 - **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with a row of PC keys (Esc, Tab, Ctrl, Alt, Win and arrows). They also work with hardware keyboards and mice and include a terminal for the host.
@@ -133,7 +133,7 @@ FastDesk checks the encoders and decoders of both devices when a session starts.
 
 | Role / platform | Status | Details |
 | --- | :---: | --- |
-| Windows 11 host, NVIDIA RTX (NVENC) | Verified | `DXGI → NVENC` zero-copy on the same GPU, and packed RGB transfer for hybrid-graphics laptops (111+ fps). Up to `2560×1600 @ 120 Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264. Super Screen, privacy curtain (`WDA_EXCLUDEFROMCAPTURE`), per-display switches, monitor tabs, second window, Session 0 service and lock-screen unlock. |
+| Windows 11 host, NVIDIA RTX (NVENC) | Verified | `DXGI → NVENC` zero-copy on the same GPU, and packed RGB transfer for hybrid-graphics laptops (111+ fps). Up to `2560×1600 @ 120 Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264. Virtual display, privacy screen (`WDA_EXCLUDEFROMCAPTURE`), per-display switches, monitor tabs, second window, Session 0 service and lock-screen unlock. |
 | Windows 10/11 host, Intel or AMD GPU | Intel verified, AMD not yet tested | Media Foundation hardware HEVC/H.264 with live bitrate control, verified on an Intel Core Ultra iGPU. AMD reports are welcome. |
 | macOS 13+ host, Apple Silicon | Verified | In-process `ScreenCaptureKit → VideoToolbox`, full-range BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264 and multi-monitor capture. Needs Screen Recording and Accessibility permissions. |
 | macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |

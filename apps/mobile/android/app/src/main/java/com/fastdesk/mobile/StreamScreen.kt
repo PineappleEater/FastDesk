@@ -1264,10 +1264,10 @@ fun StreamScreen(
                 }
             }
             if (res?.ok == true) {
-                toastMsg = if (next) "远端隐私屏已开启" else "远端显示器已恢复"
+                toastMsg = if (next) "防窥已开启" else "防窥已关闭"
             } else {
                 options = options.copy(privacyScreen = prev)
-                toastMsg = res?.error ?: "远端隐私屏切换失败"
+                toastMsg = res?.error ?: "防窥切换失败"
             }
         }
     }
@@ -2934,7 +2934,7 @@ fun StreamScreen(
                     OutlinedTextField(
                         value = textInput,
                         onValueChange = { textInput = it },
-                        label = { Text("一键输入的文本或代码片段") },
+                        label = { Text("要输入到远端的文本") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

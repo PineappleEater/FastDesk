@@ -35,7 +35,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/demo-zh-dark.webp" />
       <source media="(prefers-color-scheme: light)" srcset="assets/github/demo-zh-light.webp" />
-      <img src="assets/github/demo-zh-light.webp" alt="连接 Windows 主机，打开控制中心，从超级屏切换到物理屏" width="100%" />
+      <img src="assets/github/demo-zh-light.webp" alt="连接 Windows 主机，打开控制中心，从虚拟屏切换到物理屏" width="100%" />
     </picture>
   </a>
 </p>
@@ -47,7 +47,7 @@
 
 - **120 Hz 下文字依然清楚。** 画面以 HEVC 10-bit 4:4:4 传输，最高 120 帧，代码、小字号和中文笔画都不发虚。设备解不了 4:4:4 时，会自动改用 4:2:0 或 H.264。
 - **直连，端到端加密。** 设备在局域网内互相发现，或经 QUIC 点对点直连。传输内容用设备本地生成的密钥端到端加密，不需要注册账号。只有直连失败时才走中继，中继也可以自己部署。
-- **按客户端尺寸出画面。** Windows 被控端默认使用超级屏：新建一块与客户端分辨率、刷新率一致的虚拟显示器，同时关闭本地物理屏。随时可以切回物理屏，并让被控端屏幕保持黑屏，旁人看不到你在操作什么。
+- **按客户端尺寸出画面。** Windows 被控端默认使用虚拟屏：新建一块与客户端分辨率、刷新率一致的虚拟显示器，同时关闭本地物理屏。随时可以切回物理屏，并让被控端屏幕保持黑屏，旁人看不到你在操作什么。
 - **多显示器。** 在顶栏或用 `Ctrl+Alt+1..9`（Mac 上为 `⌃⌘1..9`）切换远端显示器，也可以把两块显示器分别放在两个窗口里同时操作。
 - **常用工具都在。** 双向剪贴板（文字和图片）、文件传输、Cmd↔Ctrl 映射、约 0.7 秒的 Windows 11 锁屏解锁、网络唤醒，以及 5 种 GPU 显示滤镜。
 - **手机和平板。** iOS、iPadOS 和 Android 应用使用系统键盘，可以直接输入中文，键盘上方有一排电脑按键（Esc、Tab、Ctrl、Alt、Win 和方向键）。也支持外接键盘和鼠标，并且能打开被控端的终端。
@@ -96,8 +96,8 @@
 | --- | :---: | :---: | :---: |
 | 免费使用 120 Hz HEVC 10-bit 4:4:4 | 支持，设备不支持时自动降级 | 支持 | 需付费，或默认 4:2:0 |
 | 自带 Windows 和 macOS 被控端 | 是 | 需另装被控端 | 是 |
-| 虚拟显示器、防窥黑屏、多屏切换与第二窗口 | 内置 | 仅被控端侧，单窗口 | 部分支持或需付费 |
-| 无账号配对、自建中继 | 内置 | 需自行配置 VPN 或端口映射 | 官方中继或自建 |
+| 虚拟显示器、防窥、多屏切换与第二窗口 | 内置 | 仅被控端侧，单窗口 | 部分支持或需付费 |
+| 无账号配对、自建中继 | 内置 | 需自行配置 VPN 或端口转发 | 官方中继或自建 |
 | 剪贴板、文件传输、Cmd↔Ctrl | 内置 | 被控端侧或手动配置 | 部分支持 |
 
 ## 10-bit 4:4:4 与 4:2:0
@@ -133,7 +133,7 @@ FastDesk 把视频和界面分开处理。桌面端的画面由硬件解码器�
 
 | 角色 / 平台 | 状态 | 说明 |
 | --- | :---: | --- |
-| Windows 11 被控端，NVIDIA RTX（NVENC） | 已验证 | 同一显卡上 `DXGI → NVENC` 零拷贝；双显卡笔记本使用 RGB 紧凑打包传输（111+ fps）。最高 `2560×1600 @ 120 Hz`，支持 HEVC 10-bit 4:4:4 / 4:2:0 / H.264。支持超级屏、防窥黑屏（`WDA_EXCLUDEFROMCAPTURE`）、逐屏开关、多屏切换、第二窗口、Session 0 系统服务和锁屏解锁。 |
+| Windows 11 被控端，NVIDIA RTX（NVENC） | 已验证 | 同一显卡上 `DXGI → NVENC` 零拷贝；双显卡笔记本使用 RGB 紧凑打包传输（111+ fps）。最高 `2560×1600 @ 120 Hz`，支持 HEVC 10-bit 4:4:4 / 4:2:0 / H.264。支持虚拟屏、防窥（`WDA_EXCLUDEFROMCAPTURE`）、逐屏开关、多屏切换、第二窗口、Session 0 系统服务和锁屏解锁。 |
 | Windows 10/11 被控端，Intel 或 AMD 显卡 | Intel 已验证，AMD 尚未测试 | 使用 Media Foundation 硬件 HEVC/H.264 编码，可实时调整码率，已在 Intel Core Ultra 核显上验证。欢迎反馈 AMD 显卡的使用情况。 |
 | macOS 13+ 被控端，Apple Silicon | 已验证 | 进程内 `ScreenCaptureKit → VideoToolbox`，输出全范围 BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264，支持多显示器采集。需要授予录屏和辅助功能权限。 |
 | macOS 主控端，Apple Silicon | 已验证 | `VideoToolbox → AVSampleBufferDisplayLayer`，120 Hz HEVC 10-bit 4:4:4，支持第二窗口。 |

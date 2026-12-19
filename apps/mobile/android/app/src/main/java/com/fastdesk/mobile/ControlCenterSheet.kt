@@ -438,7 +438,7 @@ fun ControlCenterSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("远端隐私屏 (黑屏防窥)")
+                    Text("防窥")
                     Text(
                         "被控端物理显示器关闭显示",
                         style = MaterialTheme.typography.bodySmall,
@@ -474,10 +474,10 @@ fun ControlCenterSheet(
                                 }
                             }
                             if (res?.ok == true) {
-                                notice = if (enabled) "远端隐私屏已开启" else "远端显示器已恢复"
+                                notice = if (enabled) "防窥已开启" else "防窥已关闭"
                             } else {
                                 onOptionsChange(options.copy(privacyScreen = prev))
-                                notice = res?.error ?: "远端隐私屏切换失败"
+                                notice = res?.error ?: "防窥切换失败"
                             }
                         }
                     }
@@ -660,7 +660,7 @@ fun ControlCenterSheet(
                 ) {
                     Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("一键解锁", fontSize = 12.sp)
+                    Text("解锁", fontSize = 12.sp)
                 }
                 OutlinedButton(
                     onClick = {

@@ -61,19 +61,19 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .superScreen: return "超级屏"
+        case .superScreen: return "虚拟屏"
         case .physical: return "物理屏"
-        case .physicalPrivacy: return "物理防窥"
-        case .virtualExtended: return "虚拟扩展"
+        case .physicalPrivacy: return "物理屏防窥"
+        case .virtualExtended: return "虚拟扩展屏"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .superScreen: return "独立虚拟主屏并开启物理防窥"
-        case .physical: return "镜像被控主机当前物理显示器"
-        case .physicalPrivacy: return "镜像物理屏并隐藏被控端画面"
-        case .virtualExtended: return "独立虚拟扩展屏，不干扰主机物理屏"
+        case .superScreen: return "在远端新增一块屏幕，物理屏熄灭"
+        case .physical: return "使用远端现有屏幕"
+        case .physicalPrivacy: return "使用远端现有屏幕，远端显示器熄灭"
+        case .virtualExtended: return "物理屏保持点亮，另加一块虚拟屏"
         }
     }
 
@@ -104,9 +104,9 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .trueColorOffice: return "真彩办公"
-        case .smoothLowBandwidth: return "低带宽流畅"
-        case .lowLatencyGaming: return "低延迟高帧"
+        case .trueColorOffice: return "办公"
+        case .smoothLowBandwidth: return "省流量"
+        case .lowLatencyGaming: return "高帧率"
         }
     }
 

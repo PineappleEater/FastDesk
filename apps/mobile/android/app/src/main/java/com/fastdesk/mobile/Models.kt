@@ -24,16 +24,16 @@ enum class TouchControlMode(val code: Int, val title: String) {
 }
 
 enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean) {
-    TRUE_COLOR_OFFICE("真彩办公 (4:4:4 10-bit)", 120, true),
-    SMOOTH_LOW_BANDWIDTH("低带宽流畅 (4:2:0)", 60, false),
-    LOW_LATENCY_GAMING("低延迟高帧 (120Hz)", 120, false)
+    TRUE_COLOR_OFFICE("办公 (4:4:4 10-bit)", 120, true),
+    SMOOTH_LOW_BANDWIDTH("省流量 (4:2:0)", 60, false),
+    LOW_LATENCY_GAMING("高帧率 (120Hz)", 120, false)
 }
 
 enum class DisplayModeOption(val wireValue: String, val title: String, val subtitle: String) {
-    SUPER_SCREEN("super_screen", "超级屏", "自适应虚拟屏 + 物理防窥黑屏"),
-    PHYSICAL("physical", "物理屏", "镜像控制宿主机物理显示器"),
-    PHYSICAL_PRIVACY("physical_privacy", "物理防窥", "控制物理屏并熄灭远端实体显示"),
-    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展", "独立虚拟副屏，不影响实体屏幕");
+    SUPER_SCREEN("super_screen", "虚拟屏", "在远端新增一块屏幕，物理屏熄灭"),
+    PHYSICAL("physical", "物理屏", "使用远端现有屏幕"),
+    PHYSICAL_PRIVACY("physical_privacy", "物理屏防窥", "使用远端现有屏幕，远端显示器熄灭"),
+    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "物理屏保持点亮，另加一块虚拟屏");
 
     companion object {
         fun fromWire(raw: String?): DisplayModeOption =

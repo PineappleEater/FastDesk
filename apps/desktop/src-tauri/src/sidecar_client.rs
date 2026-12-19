@@ -534,7 +534,7 @@ pub async fn unlock_remote_desktop(
         .json(&json!({ "password": password }))
         .send()
         .await
-        .map_err(|e| format!("发送免密解锁请求失败: {e}"))?;
+        .map_err(|e| format!("发送解锁请求失败: {e}"))?;
     let ok = resp.status().is_success();
     let val = resp
         .json::<Value>()

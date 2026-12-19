@@ -936,7 +936,7 @@ fun UnlockDesktopDialog(
                         onCheckedChange = { rememberPw = it }
                     )
                     Text(
-                        "仅在本机加密保存（用于一键解锁）",
+                        "仅在本机加密保存，用于解锁",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

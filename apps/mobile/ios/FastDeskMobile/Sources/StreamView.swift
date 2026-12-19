@@ -1617,7 +1617,7 @@ struct StreamView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "lock.open.fill")
                                 .font(.caption2.weight(.bold))
-                            Text("检测到锁屏 · 点此一键免密解锁")
+                            Text("远端已锁屏，点此解锁")
                                 .font(.caption2.weight(.semibold))
                         }
                         .foregroundColor(.white)
@@ -2673,7 +2673,7 @@ struct StreamView: View {
                         password: saved
                     )
                 }
-                flash("已发送免密解锁指令")
+                flash("已发送解锁请求")
             } catch {
                 flash("解锁失败: \(error.localizedDescription)")
             }

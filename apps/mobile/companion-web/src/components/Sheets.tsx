@@ -28,9 +28,9 @@ export function ControlCenterSheet({
   onNotice,
 }: ControlCenterSheetProps) {
   const presets: { key: StreamPreset; label: string; fps: 60 | 120; c444: boolean }[] = [
-    { key: "true_color_office", label: "真彩办公 4:4:4", fps: 120, c444: true },
-    { key: "smooth_low_bandwidth", label: "低带宽流畅", fps: 60, c444: false },
-    { key: "low_latency_gaming", label: "低延迟 120Hz", fps: 120, c444: false },
+    { key: "true_color_office", label: "办公 4:4:4", fps: 120, c444: true },
+    { key: "smooth_low_bandwidth", label: "省流量", fps: 60, c444: false },
+    { key: "low_latency_gaming", label: "高帧率 120Hz", fps: 120, c444: false },
   ];
   const resolutions = ["2560×1600", "1920×1200", "1920×1080", "3024×1890"];
   const dpiList = [100, 125, 150, 175, 200];
@@ -116,7 +116,7 @@ export function ControlCenterSheet({
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ fontWeight: 500 }}>远端隐私屏 (黑屏防窥)</div>
+            <div style={{ fontWeight: 500 }}>防窥</div>
             <div style={{ fontSize: 11, color: "var(--text-2)" }}>被控端物理屏幕关闭输出</div>
           </div>
           <button
@@ -124,7 +124,7 @@ export function ControlCenterSheet({
             onClick={() => {
               const next = !options.privacyScreen;
               onChangeOptions({ ...options, privacyScreen: next });
-              onNotice(next ? "远端隐私屏已开启" : "远端物理屏已恢复");
+              onNotice(next ? "防窥已开启" : "防窥已关闭");
             }}
           >
             <span className="switch-knob" />
@@ -323,7 +323,7 @@ export function ClipboardSheet({
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-handle" />
         <div className="sheet-header">
-          <div style={{ fontWeight: 700, fontSize: 15 }}>剪贴板同步 · {peer.hostname}</div>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>剪贴板 · {peer.hostname}</div>
           <button className="icon-btn" style={{ width: 28, height: 28 }} onClick={onClose}>
             <X size={14} />
           </button>
