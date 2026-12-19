@@ -324,22 +324,12 @@ export function applyAccentTokens(accent: string, theme: "light" | "dark"): void
 
   const softAlpha = theme === "dark" ? 0.18 : 0.11;
   const borderAlpha = theme === "dark" ? 0.36 : 0.28;
-  const shadowAlpha = theme === "dark" ? 0.34 : 0.26;
 
   root.setProperty("--accent", hex);
   root.setProperty("--accent-soft", `rgba(${r}, ${g}, ${b}, ${softAlpha})`);
   root.setProperty("--accent-border", `rgba(${r}, ${g}, ${b}, ${borderAlpha})`);
-  root.setProperty("--accent-shadow", `rgba(${r}, ${g}, ${b}, ${shadowAlpha})`);
   root.setProperty("--accent-fg", fg);
   root.setProperty("--switch-on", hex);
-
-  if (norm === "graphite") {
-    root.setProperty("--pill-bg", theme === "dark" ? "#eef0f4" : "#18191e");
-    root.setProperty("--pill-text", theme === "dark" ? "#16181d" : "#ffffff");
-  } else {
-    root.setProperty("--pill-bg", hex);
-    root.setProperty("--pill-text", fg);
-  }
 }
 
 const SURFACE_CSS_VARS = [
@@ -354,14 +344,11 @@ const SURFACE_CSS_VARS = [
   "--text-1",
   "--text-2",
   "--text-3",
-  "--drawer-bg",
   "--topbar-bg",
   "--topbar-border",
   "--glass-bg",
   "--glass-sub-bg",
   "--capsule-glass-bg",
-  "--c-canvas-bg",
-  "--c-grid-line",
   "--c-wire-muted",
   "--c-wire-probe",
   "--c-wire-win",
@@ -416,7 +403,6 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     const borderRgb = mixRgb(mainRgb, [255, 255, 255], 0.13);
     const borderStrongRgb = mixRgb(mainRgb, [255, 255, 255], 0.22);
     const glassTop = mixRgb(surfaceRgb, [255, 255, 255], 0.05);
-    const glassBot = mixRgb(mainRgb, [0, 0, 0], 0.12);
 
     root.setProperty("--bg-sidebar", rgbToHex(sidebarRgb));
     root.setProperty("--bg-main", rgbToHex(mainRgb));
@@ -429,34 +415,19 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     root.setProperty("--text-1", "#eef0f4");
     root.setProperty("--text-2", "#a5acb9");
     root.setProperty("--text-3", "#788090");
-    root.setProperty("--drawer-bg", rgbaStr(surfaceRgb, 0.86));
     root.setProperty("--topbar-bg", rgbaStr(sidebarRgb, 0.82));
     root.setProperty("--topbar-border", "rgba(255, 255, 255, 0.10)");
-    root.setProperty(
-      "--glass-bg",
-      `linear-gradient(180deg, ${rgbaStr(glassTop, 0.90)} 0%, ${rgbaStr(glassBot, 0.86)} 100%)`
-    );
-    root.setProperty(
-      "--glass-sub-bg",
-      `linear-gradient(180deg, ${rgbaStr(glassTop, 0.93)} 0%, ${rgbaStr(glassBot, 0.89)} 100%)`
-    );
-    root.setProperty(
-      "--capsule-glass-bg",
-      `linear-gradient(180deg, ${rgbaStr(surfaceRgb, 0.95)} 0%, ${rgbaStr(mainRgb, 0.93)} 48%, ${rgbaStr(sidebarRgb, 0.92)} 100%)`
-    );
-    root.setProperty("--c-canvas-bg", rgbaStr(mainRgb, 0.91));
-    root.setProperty("--c-grid-line", "rgba(255, 255, 255, 0.035)");
+    root.setProperty("--glass-bg", rgbaStr(glassTop, 0.88));
+    root.setProperty("--glass-sub-bg", rgbaStr(glassTop, 0.92));
+    root.setProperty("--capsule-glass-bg", rgbaStr(surfaceRgb, 0.92));
     root.setProperty("--c-wire-muted", "rgba(255, 255, 255, 0.12)");
     root.setProperty("--c-wire-probe", "rgba(255, 255, 255, 0.36)");
     root.setProperty("--c-wire-win", "#eef0f4");
     root.setProperty("--lg-track-bg", "rgba(255, 255, 255, 0.08)");
     root.setProperty("--lg-track-border", "rgba(255, 255, 255, 0.12)");
-    root.setProperty("--lg-hover-bg", "rgba(255, 255, 255, 0.12)");
-    root.setProperty(
-      "--lg-active-bg",
-      "linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.14) 100%)"
-    );
-    root.setProperty("--lg-active-rim", "rgba(255, 255, 255, 0.26)");
+    root.setProperty("--lg-hover-bg", "rgba(255, 255, 255, 0.08)");
+    root.setProperty("--lg-active-bg", "rgba(255, 255, 255, 0.14)");
+    root.setProperty("--lg-active-rim", "rgba(255, 255, 255, 0.10)");
     root.setProperty("--liquid-pill-bg", "rgba(255, 255, 255, 0.09)");
     root.setProperty("--liquid-pill-hover", "rgba(255, 255, 255, 0.16)");
     root.setProperty("--liquid-well-bg", "rgba(0, 0, 0, 0.26)");
@@ -466,7 +437,6 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     const activeRgb = mixRgb(mainRgb, [15, 23, 42], 0.12);
     const borderRgb = mixRgb(mainRgb, [15, 23, 42], 0.105);
     const borderStrongRgb = mixRgb(mainRgb, [15, 23, 42], 0.185);
-    const glassBot = mixRgb(mainRgb, [15, 23, 42], 0.04);
 
     root.setProperty("--bg-sidebar", rgbToHex(sidebarRgb));
     root.setProperty("--bg-main", rgbToHex(mainRgb));
@@ -479,34 +449,19 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     root.setProperty("--text-1", "#16181d");
     root.setProperty("--text-2", "#4b5260");
     root.setProperty("--text-3", "#747b89");
-    root.setProperty("--drawer-bg", rgbaStr(surfaceRgb, 0.86));
     root.setProperty("--topbar-bg", rgbaStr(sidebarRgb, 0.84));
     root.setProperty("--topbar-border", "rgba(15, 23, 42, 0.08)");
-    root.setProperty(
-      "--glass-bg",
-      `linear-gradient(180deg, ${rgbaStr(surfaceRgb, 0.88)} 0%, ${rgbaStr(glassBot, 0.80)} 100%)`
-    );
-    root.setProperty(
-      "--glass-sub-bg",
-      `linear-gradient(180deg, ${rgbaStr(surfaceRgb, 0.92)} 0%, ${rgbaStr(glassBot, 0.85)} 100%)`
-    );
-    root.setProperty(
-      "--capsule-glass-bg",
-      `linear-gradient(180deg, ${rgbaStr(surfaceRgb, 0.95)} 0%, ${rgbaStr(mainRgb, 0.91)} 48%, ${rgbaStr(sidebarRgb, 0.90)} 100%)`
-    );
-    root.setProperty("--c-canvas-bg", rgbaStr(mainRgb, 0.92));
-    root.setProperty("--c-grid-line", "rgba(15, 23, 42, 0.032)");
+    root.setProperty("--glass-bg", rgbaStr(surfaceRgb, 0.90));
+    root.setProperty("--glass-sub-bg", rgbaStr(surfaceRgb, 0.94));
+    root.setProperty("--capsule-glass-bg", rgbaStr(surfaceRgb, 0.92));
     root.setProperty("--c-wire-muted", "rgba(15, 23, 42, 0.10)");
     root.setProperty("--c-wire-probe", "rgba(15, 23, 42, 0.34)");
     root.setProperty("--c-wire-win", "#181a20");
     root.setProperty("--lg-track-bg", "rgba(15, 23, 42, 0.055)");
     root.setProperty("--lg-track-border", "rgba(15, 23, 42, 0.08)");
-    root.setProperty("--lg-hover-bg", "rgba(255, 255, 255, 0.56)");
-    root.setProperty(
-      "--lg-active-bg",
-      `linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, ${rgbaStr(mainRgb, 0.90)} 100%)`
-    );
-    root.setProperty("--lg-active-rim", "rgba(255, 255, 255, 0.95)");
+    root.setProperty("--lg-hover-bg", "rgba(15, 23, 42, 0.04)");
+    root.setProperty("--lg-active-bg", "#ffffff");
+    root.setProperty("--lg-active-rim", "rgba(15, 23, 42, 0.10)");
     root.setProperty("--liquid-pill-bg", "rgba(255, 255, 255, 0.64)");
     root.setProperty("--liquid-pill-hover", "rgba(255, 255, 255, 0.88)");
     root.setProperty("--liquid-well-bg", "rgba(15, 23, 42, 0.055)");

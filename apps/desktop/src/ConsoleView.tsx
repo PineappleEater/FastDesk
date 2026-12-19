@@ -3085,7 +3085,7 @@ export default function ConsoleView({
                                 </div>
                               </div>
                               <div className="fd-route-row-right">
-                                <span className="fd-route-rtt fd-mono">
+                                <span className="fd-route-rtt fd-num">
                                   {!r.available
                                     ? routeStatusShort(r, isEn)
                                     : r.rtt_ms != null
@@ -3330,7 +3330,7 @@ export default function ConsoleView({
                     <strong>{tr("正在发现工作区设备", "Discovering Workspace Devices")}</strong>
                     <span>{bootPhase}</span>
                   </div>
-                  <span className="fd-boot-pct fd-mono">{bootProgress}%</span>
+                  <span className="fd-boot-pct fd-num">{bootProgress}%</span>
                 </div>
                 <div className="fd-boot-track" role="progressbar" aria-valuenow={bootProgress} aria-valuemin={0} aria-valuemax={100}>
                   <div
@@ -3430,7 +3430,7 @@ export default function ConsoleView({
                       </div>
 
                       <div className="fd-self-copy">
-                        <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>
+                        <span style={{ fontSize: "var(--fs-md)", color: "var(--text-2)" }}>
                           {devices.some((d) => !d.is_self)
                             ? tr("从左侧选择设备即可远控，或复制连接码配对新设备。", "Pick any peer on the left to connect, or share your link to pair another.")
                             : tr("在另一台设备粘贴连接码或扫码即可建立加密直连。", "Paste the pairing link or scan the QR code on another device.")}
@@ -3534,7 +3534,7 @@ export default function ConsoleView({
                               </div>
                             </div>
                             <div className="fd-perm-footer">
-                              <span style={{ fontSize: 11, color: "var(--text-3)", lineHeight: 1.45, flex: 1, minWidth: 180 }}>
+                              <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)", lineHeight: 1.45, flex: 1, minWidth: 180 }}>
                                 {tr(
                                   "勾选 FastDesk 后点右侧重启即可生效；若开关已是蓝色仍未识别，请先点左下角「−」移除后重新添加",
                                   "Check FastDesk then click Restart on the right; if already toggled on, remove with \"−\" and re-add it."
@@ -3542,7 +3542,7 @@ export default function ConsoleView({
                               </span>
                               <button
                                 className="fd-btn-primary"
-                                style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                                style={{ height: 27, padding: "0 10px", fontSize: "var(--fs-sm)", flexShrink: 0 }}
                                 onClick={() =>
                                   invoke("relaunch_app").catch((e) =>
                                     showToast(tr(`重启失败: ${String(e)}`, `Relaunch failed: ${String(e)}`))
@@ -3665,7 +3665,7 @@ export default function ConsoleView({
                   <section>
                     <div className="fd-section-head">
                       <div className="fd-section-title">{tr("本机与网络", "Host & Network")}</div>
-                      <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                      <span style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
                         {hostStatus?.media_ready ? tr("引擎就绪", "Engine Ready") : tr("引擎准备中", "Starting Engine")}
                       </span>
                     </div>
@@ -3674,7 +3674,7 @@ export default function ConsoleView({
                         className="fd-quick-item"
                         onClick={() => openSettings("network")}
                       >
-                        <strong style={{ fontSize: 13 }}>{tr("中继与网络", "Relay & Network")}</strong>
+                        <strong style={{ fontSize: "var(--fs-md)" }}>{tr("中继与网络", "Relay & Network")}</strong>
                         <span className="fd-quick-sub">
                           {wsConfig.direct_only
                             ? tr("仅点对点直连", "P2P Direct Only")
@@ -3694,7 +3694,7 @@ export default function ConsoleView({
                           showToast(tr("已刷新设备与网络状态", "Refreshed devices & network"));
                         }}
                       >
-                        <strong style={{ fontSize: 13 }}>{tr("刷新设备", "Refresh Devices")}</strong>
+                        <strong style={{ fontSize: "var(--fs-md)" }}>{tr("刷新设备", "Refresh Devices")}</strong>
                         <span className="fd-quick-sub">
                           {wsConfig.enable_lan_mdns
                             ? tr("局域网发现已开 · 点击重新扫描", "LAN mDNS on · Click to rescan")
@@ -3873,7 +3873,7 @@ export default function ConsoleView({
                                 : tr(`正在接入 ${getDeviceDisplayName(currentDevice)}`, `Connecting to ${getDeviceDisplayName(currentDevice)}`)}
                             </span>
                           </div>
-                          <span className="fd-c-route-summary fd-mono">
+                          <span className="fd-c-route-summary">
                             {!connectProbe || connectProbe.link_mode === "probing"
                               ? tr("正在探测路由", "Probing routes")
                               : connectProbe.link_mode === "lan"
@@ -4107,7 +4107,7 @@ export default function ConsoleView({
                                 )}
                                 <span className="fd-c-step-name">{st.label}</span>
                               </div>
-                              <span className="fd-c-step-ms fd-mono">
+                              <span className="fd-c-step-ms fd-num">
                                 {st.ms != null
                                   ? `${st.ms} ms`
                                   : st.state === "active"
@@ -4226,7 +4226,7 @@ export default function ConsoleView({
                         <span className="fd-dock-msg">
                           {connectProbe?.protocol_line || tr("正在建立远控连接...", "Establishing connection...")}
                         </span>
-                        <span className="fd-dock-metrics fd-mono">
+                        <span className="fd-dock-metrics fd-num">
                           {fpsOption}Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
                           <strong>{connectProbe?.percent ?? 0}%</strong>
                           {connectProbe ? ` (${connectProbe.elapsed_ms} ms)` : ""}
@@ -4289,7 +4289,7 @@ export default function ConsoleView({
                         onClick={() => probeCurrentDeviceLatency(currentDevice)}
                       >
                         <div className="fd-quick-head">
-                          <strong style={{ fontSize: 13 }}>{tr("链路延迟", "Route Latency")}</strong>
+                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("链路延迟", "Route Latency")}</strong>
                           <span className="fd-quick-meta">
                             <span
                               className={`fd-quick-updated ${
@@ -4322,7 +4322,7 @@ export default function ConsoleView({
                         onClick={() => openSettings("stream")}
                       >
                         <div className="fd-quick-head">
-                          <strong style={{ fontSize: 13 }}>{tr("画质与显示", "Display & Quality")}</strong>
+                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("画质与显示", "Display & Quality")}</strong>
                         </div>
                         <span className="fd-quick-sub">
                           {resOption === "match"
@@ -4344,7 +4344,7 @@ export default function ConsoleView({
                         }}
                       >
                         <div className="fd-quick-head">
-                          <strong style={{ fontSize: 13 }}>{tr("端口映射", "Port Forwarding")}</strong>
+                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("端口映射", "Port Forwarding")}</strong>
                         </div>
                         <span className="fd-quick-sub">
                           {forwards.length > 0
@@ -4370,7 +4370,7 @@ export default function ConsoleView({
                             }}
                           >
                             <div className="fd-quick-head">
-                              <strong style={{ fontSize: 13 }}>{tr("免密解锁", "Auto-Unlock")}</strong>
+                              <strong style={{ fontSize: "var(--fs-md)" }}>{tr("免密解锁", "Auto-Unlock")}</strong>
                               <KeyRound size={12.5} strokeWidth={1.8} />
                             </div>
                             <span className="fd-quick-sub">
@@ -4408,7 +4408,7 @@ export default function ConsoleView({
                                 marginBottom: 8,
                               }}
                             >
-                              <strong style={{ fontSize: 13 }}>
+                              <strong style={{ fontSize: "var(--fs-md)" }}>
                                 {getDeviceDisplayName(unlockModalPeer)} · {tr("锁屏免密凭据", "Lock-Screen Credentials")}
                               </strong>
                               <button
@@ -4424,7 +4424,7 @@ export default function ConsoleView({
                             </div>
                             <p
                               style={{
-                                fontSize: 11.5,
+                                fontSize: "var(--fs-sm)",
                                 color: "var(--text-3)",
                                 margin: "0 0 10px 0",
                                 lineHeight: 1.5,
@@ -4585,7 +4585,7 @@ export default function ConsoleView({
                               </span>
                               <LiquidTabs
                                 size="xs"
-                                className="fd-mono"
+                                className="fd-num"
                                 ariaLabel={tr("滤镜强度", "Filter Intensity")}
                                 activeId={String(displayFilterStrength)}
                                 items={FILTER_STRENGTH_STOPS.map((pct) => ({
@@ -4624,7 +4624,7 @@ export default function ConsoleView({
                 )}
                 <button
                   className="fd-btn-primary"
-                  style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+                  style={{ height: 28, padding: "0 10px", fontSize: "var(--fs-sm)" }}
                   onClick={() => {
                     setDrawer("workspace");
                     refreshLocalHostStatus();
@@ -4676,7 +4676,7 @@ export default function ConsoleView({
                         </span>
                         <strong
                           style={{
-                            fontSize: 14,
+                            fontSize: "var(--fs-md)",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -4699,14 +4699,14 @@ export default function ConsoleView({
                     </div>
                     <div
                       className="fd-mono"
-                      style={{ fontSize: 12, color: "var(--text-2)" }}
+                      style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)" }}
                     >
                       {formatDeviceAddress(dev, isEn)}
                     </div>
                     <div className="fd-all-card-footer">
                       <span
                         style={{
-                          fontSize: 12,
+                          fontSize: "var(--fs-sm)",
                           color: "var(--text-3)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -4738,7 +4738,7 @@ export default function ConsoleView({
               {(wsConfig.hidden_peers?.length ?? 0) > 0 && (
                 <div className="fd-hidden-peers-section">
                   <div className="fd-section-head" style={{ marginBottom: 8 }}>
-                    <div className="fd-section-title" style={{ fontSize: 12.5 }}>
+                    <div className="fd-section-title" style={{ fontSize: "var(--fs-md)" }}>
                       {tr(
                         `已移除设备（${wsConfig.hidden_peers?.length}）`,
                         `Removed Devices (${wsConfig.hidden_peers?.length})`
@@ -4758,10 +4758,10 @@ export default function ConsoleView({
                         key={`${hp.id}-${hp.name}`}
                         className="fd-hidden-peer-chip"
                       >
-                        <span style={{ fontWeight: 500 }}>{hp.name}</span>
+                        <span style={{ fontWeight: "var(--fw-regular)" }}>{hp.name}</span>
                         <button
                           className="fd-btn-sm"
-                          style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                          style={{ height: 22, padding: "0 8px", fontSize: "var(--fs-xs)" }}
                           onClick={() =>
                             handleRestoreHiddenDevices(hp.name, hp.name)
                           }
@@ -4888,7 +4888,7 @@ export default function ConsoleView({
                               }}
                             >
                               <span>{tr("刷新率", "Refresh Rate")}</span>
-                              <span className="fd-settings-sub fd-mono">
+                              <span className="fd-settings-sub">
                                 {tr(
                                   `${fpsOption} Hz · Win 最高 144 / Mac 最高 120`,
                                   `${fpsOption} Hz · Win up to 144 / Mac 120`
@@ -4898,7 +4898,7 @@ export default function ConsoleView({
                             <LiquidTabs
                               size="xs"
                               fullWidth
-                              className="fd-mono"
+                              className="fd-num"
                               ariaLabel={tr("刷新率", "Refresh Rate")}
                               activeId={String(fpsOption)}
                               items={[30, 60, 90, 120, 144].map((hz) => ({
@@ -5211,7 +5211,7 @@ export default function ConsoleView({
                           >
                             <div className="fd-accent-meta-row">
                               <span>{tr("滤镜强度", "Intensity")}</span>
-                              <span className="fd-settings-sub fd-mono">
+                              <span className="fd-settings-sub fd-num">
                                 {displayFilterMode === 0
                                   ? tr("未启用", "Off")
                                   : `${displayFilterStrength}%`}
@@ -5220,7 +5220,7 @@ export default function ConsoleView({
                             <LiquidTabs
                               size="xs"
                               fullWidth
-                              className="fd-mono"
+                              className="fd-num"
                               ariaLabel={tr("滤镜强度", "Filter Intensity")}
                               activeId={String(displayFilterStrength)}
                               items={FILTER_STRENGTH_STOPS.map((pct) => ({
@@ -5474,7 +5474,7 @@ export default function ConsoleView({
                               </button>
                               <button
                                 type="button"
-                                className="fd-zoom-val fd-mono"
+                                className="fd-zoom-val fd-num"
                                 aria-label={tr("点击恢复 100%", "Click to reset to 100%")}
                                 title={tr("点击恢复 100% (Ctrl/⌘ 0)", "Click to reset to 100% (Ctrl/⌘ 0)")}
                                 onClick={() => applyZoomStep(1.0)}
@@ -5559,7 +5559,7 @@ export default function ConsoleView({
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col">
                             <div className="fd-accent-meta-row">
-                              <span style={{ fontWeight: 520 }}>{tr("界面背景色调", "Surface Background")}</span>
+                              <span style={{ fontWeight: "var(--fw-strong)" }}>{tr("界面背景色调", "Surface Background")}</span>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                                 <span className="fd-surface-hex-chip fd-mono">
                                   {resolveSurfaceHex(surfaceColor, resolvedTheme)}
@@ -5642,7 +5642,7 @@ export default function ConsoleView({
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col">
                             <div className="fd-accent-meta-row">
-                              <span style={{ fontWeight: 520 }}>{tr("主题强调色", "Button & Highlight Color")}</span>
+                              <span style={{ fontWeight: "var(--fw-strong)" }}>{tr("主题强调色", "Button & Highlight Color")}</span>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                                 <span className="fd-accent-hex-chip fd-mono">
                                   {resolveAccentHex(accentColor, resolvedTheme)}
@@ -5717,7 +5717,7 @@ export default function ConsoleView({
                           </div>
 
                           <div className="fd-settings-item col">
-                            <span style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                            <span style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
                               {tr("实时效果预览", "Live Preview")}
                             </span>
                             <div className="fd-accent-preview-strip">
@@ -6057,7 +6057,7 @@ export default function ConsoleView({
                                 </span>
                                 <button
                                   className="fd-btn-primary"
-                                  style={{ height: 27, fontSize: 11.5 }}
+                                  style={{ height: 27, fontSize: "var(--fs-sm)" }}
                                   onClick={() =>
                                     invoke("relaunch_app").catch((e) =>
                                       showToast(tr(`重启失败: ${String(e)}`, `Relaunch failed: ${String(e)}`))
@@ -6104,7 +6104,7 @@ export default function ConsoleView({
                                 gap: 8,
                               }}
                             >
-                              <span style={{ fontWeight: 500 }}>
+                              <span style={{ fontWeight: "var(--fw-regular)" }}>
                                 {tr(
                                   `已配对设备（${wsConfig.known_peers.length}）`,
                                   `Paired Devices (${wsConfig.known_peers.length})`
@@ -6126,13 +6126,13 @@ export default function ConsoleView({
                                 {tr("暂无跨网配对设备", "No remote paired devices yet")}
                               </span>
                             ) : (
-                              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                 {wsConfig.known_peers.map((kp) => (
                                   <div key={kp.endpoint_id} className="fd-peer-mgmt-row">
                                     <div style={{ minWidth: 0, flex: 1 }}>
                                       <div
                                         style={{
-                                          fontWeight: 550,
+                                          fontWeight: "var(--fw-strong)",
                                           overflow: "hidden",
                                           textOverflow: "ellipsis",
                                           whiteSpace: "nowrap",
@@ -6222,7 +6222,7 @@ export default function ConsoleView({
                           </span>
                           <button
                             className="fd-btn-sm"
-                            style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                            style={{ height: 22, padding: "0 8px", fontSize: "var(--fs-xs)" }}
                             disabled={relayLoading || wsConfig.direct_only}
                             onClick={() => void loadRelayServers(true)}
                           >
@@ -6334,14 +6334,14 @@ export default function ConsoleView({
                                       </div>
 
                                       <div className="fd-relay-card-actions">
-                                        <span className={`fd-relay-rtt fd-mono ${rttCls}`}>
+                                        <span className={`fd-relay-rtt fd-num ${rttCls}`}>
                                           {rttLabel}
                                         </span>
                                         {srv.enabled && !wsConfig.direct_only && (
                                           <button
                                             type="button"
                                             className="fd-btn-sm"
-                                            style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                                            style={{ height: 24, padding: "0 6px", fontSize: "var(--fs-xs)" }}
                                             disabled={
                                               relayMutating ||
                                               (relayMode === "manual" && isSelected)
@@ -6438,7 +6438,7 @@ export default function ConsoleView({
                                   <button
                                     type="button"
                                     className="fd-btn-primary"
-                                    style={{ height: 30, fontSize: 12 }}
+                                    style={{ height: 30, fontSize: "var(--fs-sm)" }}
                                     disabled={relayMutating || !relayNewUrl.trim()}
                                     onClick={() => void handleAddCustomRelay()}
                                   >
@@ -6479,7 +6479,7 @@ export default function ConsoleView({
                                 />
                                 <button
                                   className="fd-btn-primary"
-                                  style={{ height: 30, fontSize: 12 }}
+                                  style={{ height: 30, fontSize: "var(--fs-sm)" }}
                                   disabled={quickJoining || !relayImportText.trim()}
                                   onClick={() => quickImportPairCode(relayImportText)}
                                 >
@@ -6600,7 +6600,7 @@ export default function ConsoleView({
                         <div className="fd-advanced-body">
                           <div className="fd-advanced-inline-row">
                             <div className="fd-settings-copy">
-                              <span style={{ fontSize: 12.5 }}>{tr("Apollo 兼容模式", "Apollo Legacy Mode")}</span>
+                              <span style={{ fontSize: "var(--fs-md)" }}>{tr("Apollo 兼容模式", "Apollo Legacy Mode")}</span>
                               <span className="fd-settings-sub">
                                 {tr("仅排查兼容问题时回退旧内核", "Fallback engine for legacy troubleshooting")}
                               </span>
@@ -6618,7 +6618,7 @@ export default function ConsoleView({
                           {!hostStatus?.vpn_active && (
                             <div className="fd-advanced-inline-row">
                               <div className="fd-settings-copy">
-                                <span style={{ fontSize: 12.5 }}>{tr("物理网卡直连", "Physical NIC Binding")}</span>
+                                <span style={{ fontSize: "var(--fs-md)" }}>{tr("物理网卡直连", "Physical NIC Binding")}</span>
                                 <span className="fd-settings-sub">
                                   {hostStatus?.bound_physical_nic || tr("默认网卡", "Default NIC")}
                                   {hostStatus?.bound_physical_ip
@@ -6840,9 +6840,8 @@ export default function ConsoleView({
                 </div>
 
                 <div
-                  className="fd-mono"
                   style={{
-                    fontSize: 11,
+                    fontSize: "var(--fs-xs)",
                     color: "var(--text-2)",
                     wordBreak: "break-all",
                   }}
@@ -6865,12 +6864,12 @@ export default function ConsoleView({
                   }}
                 >
                   <Upload size={16} color="var(--text-2)" />
-                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                  <span style={{ fontSize: "var(--fs-md)", fontWeight: "var(--fw-regular)" }}>
                     {uploadingFile
                       ? tr(`正在上传 ${uploadingFile}...`, `Uploading ${uploadingFile}...`)
                       : tr("拖拽文件到此处或点击选择上传", "Drop files here or click to upload")}
                   </span>
-                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>
+                  <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}>
                     {uploadingFile
                       ? tr("请稍候，上传完成后将自动刷新目录", "Directory refreshes once upload finishes")
                       : tr("将保存到当前打开的远端目录", "Files upload to current remote folder")}
@@ -6889,14 +6888,14 @@ export default function ConsoleView({
 
                 <div className="fd-list-col">
                   {filesLoading && (
-                    <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                    <span style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
                       {tr("加载目录中...", "Loading...")}
                     </span>
                   )}
                   {!filesLoading && dirListing && dirListing.entries.length === 0 && (
                     <span
                       style={{
-                        fontSize: 12,
+                        fontSize: "var(--fs-sm)",
                         color: "var(--text-3)",
                         padding: "12px 4px",
                         textAlign: "center",
@@ -6939,8 +6938,8 @@ export default function ConsoleView({
                             }}
                           >
                             <span
-                              className="fd-mono"
-                              style={{ fontSize: 11, color: "var(--text-3)" }}
+                              className="fd-num"
+                              style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}
                             >
                               {formatBytes(entry.size)}
                             </span>
@@ -6962,9 +6961,9 @@ export default function ConsoleView({
             {renderedDrawer === "clipboard" && (
               <>
                 <div className="fd-drawer-header">
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <span className="fd-drawer-title">{tr("剪贴板同步", "Clipboard Sync")}</span>
-                    <span className="fd-clip-count fd-mono">{clipItems.length}</span>
+                    <span className="fd-clip-count fd-num">{clipItems.length}</span>
                   </div>
                   <div className="fd-clip-head-actions">
                     {clipItems.length > 0 && (
@@ -7081,11 +7080,11 @@ export default function ConsoleView({
                                   ? tr("远端 → 本机", "Remote → Local")
                                   : tr("本机 → 远端", "Local → Remote")}
                               </span>
-                              <span className="fd-clip-kind fd-mono">
+                              <span className="fd-clip-kind">
                                 {kindMeta}
                               </span>
                             </div>
-                            <span className="fd-clip-time fd-mono">
+                            <span className="fd-clip-time fd-num">
                               {formatClipTime(item.timestamp)}
                             </span>
                           </div>
@@ -7152,7 +7151,7 @@ export default function ConsoleView({
                       className="fd-qr-svg"
                       dangerouslySetInnerHTML={{ __html: wsQrSvg }}
                     />
-                    <div style={{ fontSize: 11.5, color: "var(--text-2)", textAlign: "center" }}>
+                    <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr(
                         "扫码或复制连接码给另一台设备，自动端到端加密直连",
                         "Scan QR or copy link to another device for E2E encrypted pairing"
@@ -7161,7 +7160,7 @@ export default function ConsoleView({
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         className="fd-btn-primary"
-                        style={{ height: 30, fontSize: 12 }}
+                        style={{ height: 30, fontSize: "var(--fs-sm)" }}
                         onClick={async () => {
                           await navigator.clipboard.writeText(wsQrUri);
                           showToast(tr("已复制连接码", "Copied pairing link"));
@@ -7198,7 +7197,7 @@ export default function ConsoleView({
                     />
                     <button
                       className="fd-btn-primary"
-                      style={{ height: 32, padding: "0 12px", fontSize: 12 }}
+                      style={{ height: 32, padding: "0 12px", fontSize: "var(--fs-sm)" }}
                       disabled={quickJoining || !wsImportText.trim()}
                       onClick={() => quickImportPairCode(wsImportText)}
                     >
@@ -7291,7 +7290,7 @@ export default function ConsoleView({
                   {forwards.length === 0 ? (
                     <span
                       style={{
-                        fontSize: 12,
+                        fontSize: "var(--fs-sm)",
                         color: "var(--text-3)",
                         padding: "10px 4px",
                       }}
@@ -7308,8 +7307,8 @@ export default function ConsoleView({
                       return (
                         <div key={f.id} className="fd-file-row">
                           <span
-                            className="fd-mono fd-file-name"
-                            style={{ fontSize: 11.5, minWidth: 0, flex: 1 }}
+                            className="fd-num fd-file-name"
+                            style={{ fontSize: "var(--fs-sm)", minWidth: 0, flex: 1 }}
                             title={`127.0.0.1:${f.local_port} → ${f.host_ip}:${f.remote_port}`}
                           >
                             :{f.local_port} → {peerLabel}:{f.remote_port}
@@ -7355,9 +7354,9 @@ export default function ConsoleView({
                     <div className="fd-update-logo" aria-hidden="true">
                       <FastDeskLogo size={42} />
                     </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-                        <strong style={{ fontSize: 14 }}>FastDesk</strong>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: "var(--fs-md)" }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
                           v{appVer?.version || updateInfo?.current_version || "0.3.14"}
                         </span>
@@ -7368,7 +7367,7 @@ export default function ConsoleView({
                       <span
                         className="fd-mono"
                         style={{
-                          fontSize: 11,
+                          fontSize: "var(--fs-xs)",
                           color: "var(--text-3)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -7391,9 +7390,9 @@ export default function ConsoleView({
                   ) : updateInfo?.update_available ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                       <div className="fd-update-row" style={{ justifyContent: "space-between" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <span className="fd-status-dot online" />
-                          <strong style={{ fontSize: 13.5 }}>
+                          <strong style={{ fontSize: "var(--fs-md)" }}>
                             {tr(
                               `发现新版本 v${updateInfo.latest_version}`,
                               `New Version v${updateInfo.latest_version} Available`
@@ -7401,7 +7400,7 @@ export default function ConsoleView({
                           </strong>
                         </div>
                         {updateInfo.asset_size > 0 && (
-                          <span className="fd-mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
+                          <span className="fd-num" style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)" }}>
                             {formatBytes(updateInfo.asset_size)}
                           </span>
                         )}
@@ -7428,7 +7427,7 @@ export default function ConsoleView({
                         <div className="fd-progress-wrap">
                           <div className="fd-progress-meta">
                             <span>{updateProgress.message}</span>
-                            <span className="fd-mono">
+                            <span className="fd-num">
                               {updateProgress.percent.toFixed(0)}%
                             </span>
                           </div>
@@ -7458,8 +7457,8 @@ export default function ConsoleView({
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       <div className="fd-update-row">
-                        <CheckCircle2 size={15} color="#10b981" />
-                        <span style={{ fontWeight: 550 }}>
+                        <CheckCircle2 size={15} className="fd-ok-icon" />
+                        <span style={{ fontWeight: "var(--fw-strong)" }}>
                           {tr(
                             `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.14"}）`,
                             `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.14"})`
@@ -7467,7 +7466,7 @@ export default function ConsoleView({
                         </span>
                       </div>
                       {lastCheckedTime && (
-                        <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                        <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}>
                           {tr("上次检查：", "Last checked: ")}{lastCheckedTime}
                         </span>
                       )}
@@ -7526,7 +7525,7 @@ export default function ConsoleView({
                   gap: 8,
                 }}
               >
-                <strong style={{ fontSize: 14.5 }}>
+                <strong style={{ fontSize: "var(--fs-lg)" }}>
                   {tr(
                     `删除设备「${getDeviceDisplayName(renderedDeleteTarget)}」？`,
                     `Remove "${getDeviceDisplayName(renderedDeleteTarget)}"?`
@@ -7542,7 +7541,7 @@ export default function ConsoleView({
               </div>
               <div
                 style={{
-                  fontSize: 12.5,
+                  fontSize: "var(--fs-md)",
                   color: "var(--text-2)",
                   lineHeight: 1.55,
                 }}
@@ -7553,9 +7552,8 @@ export default function ConsoleView({
                 )}
               </div>
               <div
-                className="fd-mono"
                 style={{
-                  fontSize: 11.5,
+                  fontSize: "var(--fs-sm)",
                   color: "var(--text-3)",
                   padding: "6px 10px",
                   borderRadius: 6,
@@ -7602,7 +7600,7 @@ export default function ConsoleView({
           <div className={`fd-modal-mask ${pairModal ? "" : "closing"}`}>
             <div className="fd-modal">
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 14 }}>
+                <strong style={{ fontSize: "var(--fs-md)" }}>
                   {tr("首次配对", "Pair")} {getDeviceDisplayName(renderedPairModal.dev)}
                 </strong>
                 <button
@@ -7615,7 +7613,7 @@ export default function ConsoleView({
                   {tr("取消", "Cancel")}
                 </button>
               </div>
-              <div style={{ fontSize: 12.5, color: "var(--text-2)" }}>
+              <div style={{ fontSize: "var(--fs-md)", color: "var(--text-2)" }}>
                 {tr(
                   "请在被控电脑上确认以下 4 位安全配对码以完成首次授权：",
                   "Confirm this 4-digit PIN on the remote computer to authorize:"
@@ -7634,14 +7632,14 @@ export default function ConsoleView({
                   <span>{tr("打开远端配对页", "Open Pairing Page")} ({renderedPairModal.webUrl})</span>
                 </button>
               ) : (
-                <div style={{ fontSize: 11.5, color: "var(--text-3)", lineHeight: 1.5 }}>
+                <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)", lineHeight: 1.5 }}>
                   {tr(
                     "提示：在对方电脑复制「本机连接码」并粘贴加入同一工作区，即可自动免密配对，无需手动输入配对码。",
                     "Tip: Paste either device's workspace pairing link into the other to pair automatically without a PIN."
                   )}
                 </div>
               )}
-              <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+              <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
                 {renderedPairModal.status}
               </div>
             </div>
