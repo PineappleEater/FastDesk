@@ -249,13 +249,13 @@ select {
 .fd-sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   padding: 6px 16px 12px;
   flex-shrink: 0;
 }
 
 .fd-brand-name {
-  font-size: var(--fs-lg);
+  font-size: var(--fs-xl);
   font-weight: var(--fw-strong);
   color: var(--text-1);
 }
@@ -460,7 +460,7 @@ select {
 
 .fd-header-left {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
   min-width: 0;
 }
@@ -480,6 +480,8 @@ select {
   font-size: var(--fs-lg);
   font-weight: var(--fw-strong);
   color: var(--text-1);
+  flex-shrink: 0;
+  max-width: 280px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3814,7 +3816,21 @@ select {
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
   transition: background-color var(--dur-fast) ease-out, border-color var(--dur-fast) ease-out;
+}
+
+.fd-route-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 900px) {
+  .fd-route-pill-mode {
+    display: none;
+  }
 }
 
 .fd-route-pill:hover,
@@ -3870,13 +3886,6 @@ select {
   font-size: var(--fs-xs);
   font-weight: var(--fw-strong);
   color: var(--text-3);
-}
-
-.fd-route-pop-hint {
-  margin-left: 6px;
-  font-weight: var(--fw-regular);
-  color: var(--text-3);
-  opacity: 0.8;
 }
 
 .fd-route-reprobe-btn {
@@ -4291,7 +4300,7 @@ select {
 .cc-mini-tag {
   font-size: var(--fs-xs);
   color: var(--text-3);
-  max-width: 82px;
+  max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

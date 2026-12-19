@@ -100,9 +100,9 @@ function hidesPhysicalDisplays(mode: DisplayMode): boolean {
 function displayModeLabel(mode: DisplayMode, isEn = false): string {
   switch (mode) {
     case "super_screen":
-      return isEn ? "Super Screen" : "超级屏";
+      return isEn ? "Virtual" : "虚拟屏";
     case "virtual_extended":
-      return isEn ? "Extended Virtual" : "虚拟扩展屏";
+      return isEn ? "Extended" : "虚拟扩展屏";
     case "physical":
     case "physical_privacy":
       return isEn ? "Physical" : "物理屏";
@@ -454,7 +454,7 @@ export default function OrbView() {
       const rl = loc(res?.route_label || label || kind);
       flashNotice(
         res?.seamless
-          ? tr(`已无感切换至 ${rl}${rttTxt}`, `Seamlessly switched to ${rl}${rttTxt}`)
+          ? tr(`已切换到 ${rl}${rttTxt}`, `Switched to ${rl}${rttTxt}`)
           : tr(`已平滑切换至 ${rl}${rttTxt}${mbpsTxt}`, `Switched to ${rl}${rttTxt}${mbpsTxt}`)
       );
       refreshSessionRoutes(false);
@@ -466,7 +466,7 @@ export default function OrbView() {
         flashNotice(tr(`当前已处于 ${loc(label || kind)}`, `Already on ${loc(label || kind)}`));
         refreshSessionRoutes(false);
       } else {
-        flashNotice(tr(`切换失败（原链路保持）：${msg}`, `Switch failed (kept current): ${msg}`));
+        flashNotice(tr(`切换失败，继续使用原线路：${msg}`, `Switch failed (kept current): ${msg}`));
       }
     } finally {
       setSwitchingRoute(null);
@@ -483,8 +483,8 @@ export default function OrbView() {
       } else {
         flashNotice(
           enabled
-            ? tr("已开启：发现更优链路时自动热切换", "Auto-upgrade enabled for faster routes")
-            : tr("已关闭自动切换：发现更优链路时弹出提示", "Auto-upgrade off: will prompt instead")
+            ? tr("已开启：发现更快的线路时自动切换", "Switches automatically when a faster route appears")
+            : tr("已关闭自动切换：发现更快的线路时提示", "Auto-switch off: you will be asked first")
         );
       }
     } catch (e) {
@@ -799,7 +799,7 @@ export default function OrbView() {
         const rl = loc(info.route_label);
         flashNotice(
           info.seamless
-            ? tr(`已无感升级至 ${rl}${rttTxt}`, `Upgraded route to ${rl}${rttTxt}`)
+            ? tr(`已切换到更快的线路：${rl}${rttTxt}`, `Switched to a faster route: ${rl}${rttTxt}`)
             : tr(`已自动切换至 ${rl}${rttTxt}`, `Switched route to ${rl}${rttTxt}`)
         );
       }
@@ -843,7 +843,7 @@ export default function OrbView() {
         const p = ev.payload;
         if (!p) return;
         if (p.phase === "unlocking") {
-          flashNotice(tr("正在免密解锁...", "Unlocking remote session..."));
+          flashNotice(tr("正在自动解锁...", "Unlocking..."));
         } else if (!p.ok) {
           flashNotice(tr("自动解锁未成功，请手动输入或核对密码", "Auto-unlock failed; check password"));
         } else {
@@ -965,8 +965,8 @@ export default function OrbView() {
         } else if (payload.status === "busy") {
           flashNotice(
             tr(
-              "已有切换或重协商操作进行中，请稍候…",
-              "Another display or stream operation is in progress…"
+              "正在切换，请稍候…",
+              "Switching, please wait…"
             )
           );
         } else if (payload.status === "error") {
@@ -1013,8 +1013,8 @@ export default function OrbView() {
             if (switchingDisplayId || togglingDisplayId || reconfiguring) {
               flashNotice(
                 tr(
-                  "已有切换或重协商操作进行中，请稍候…",
-                  "Another display or stream operation is in progress…"
+                  "正在切换，请稍候…",
+                  "Switching, please wait…"
                 )
               );
             } else {
@@ -1512,7 +1512,7 @@ export default function OrbView() {
             : targetFec === 2
             ? tr("强", "Strong")
             : tr("均衡", "Balanced");
-        flashNotice(tr(`抗丢包 FEC：${fecLbl}`, `FEC: ${fecLbl}`));
+        flashNotice(tr(`丢包恢复：${fecLbl}`, `Loss recovery: ${fecLbl}`));
       } else if (patch.vfrEnabledVal !== undefined) {
         flashNotice(
           targetVfr
@@ -1527,11 +1527,11 @@ export default function OrbView() {
         flashNotice(tr("编解码偏好已更新", "Codec preferences updated"));
       } else if (patch.displayModeVal) {
         if (appliedMode === "physical_privacy" && prev.displayMode === "physical") {
-          flashNotice(tr("已开启远端物理屏防窥黑幕", "Privacy blackout enabled"));
+          flashNotice(tr("已开启防窥", "Privacy screen on"));
         } else if (appliedMode === "physical" && prev.displayMode === "physical_privacy") {
-          flashNotice(tr("已关闭远端防窥黑幕（物理屏亮屏）", "Privacy blackout off (screen lit)"));
+          flashNotice(tr("已关闭防窥", "Privacy screen off"));
         } else if (appliedMode === "physical_privacy") {
-          flashNotice(tr("已切换至 物理屏（防窥黑幕已开启）", "Switched to Physical (Privacy on)"));
+          flashNotice(tr("已切换到物理屏，防窥已开启", "Switched to Physical Display; privacy screen on"));
         } else {
           flashNotice(
             tr(
@@ -1886,7 +1886,7 @@ export default function OrbView() {
         {!isCoreEngine && (
           <span
             className="topbar-link-pill"
-            title={tr("Apollo 兼容内核", "Apollo Compatible Engine")}
+            title={tr("兼容模式 (Apollo)", "Compatibility Mode (Apollo)")}
           >
             Apollo
           </span>
@@ -2032,9 +2032,9 @@ export default function OrbView() {
           ) : notice || reconfiguring || switchingRoute || switchingDisplayId || tel?.last_shortcut ? (
             <span className="topbar-shortcut-flash">
               {switchingRoute
-                ? tr("正在后台预热并切换链路...", "Prewarming & switching route...")
+                ? tr("正在切换线路...", "Switching route...")
                 : reconfiguring
-                ? tr("正在重协商画面...", "Reconfiguring stream...")
+                ? tr("正在调整画面...", "Adjusting video...")
                 : notice
                 ? notice
                 : switchingDisplayId
@@ -2046,11 +2046,11 @@ export default function OrbView() {
               className={`topbar-status-mid topbar-route-trigger ${
                 isRelayLink ? "relay" : ""
               } ${menuOpen && submenu === "network" ? "active" : ""}`}
-              aria-label={tr("点击查看全部链路延迟并实时切换", "View all route latencies and switch live")}
+              aria-label={tr("查看并切换线路", "View and switch routes")}
               onMouseEnter={(e) =>
                 showTopbarTip(
                   e.currentTarget,
-                  tr("网络链路与流畅度诊断", "Route & Smoothness Diagnostics"),
+                  tr("线路与画面诊断", "Route & Stream Diagnostics"),
                   tr("点击查看 P2P/中继延迟、1% 低帧率并实时切换", "View P2P/relay latency, 1% low FPS & switch live")
                 )
               }
@@ -2076,25 +2076,25 @@ export default function OrbView() {
         <div className="topbar-right">
           {canPrivacyScreen && (() => {
             const shieldTitle = isSuperMode
-              ? tr("远端物理屏防窥已自动开启", "Host physical privacy dim active")
+              ? tr("防窥已自动开启", "Privacy screen on")
               : isPhysicalMode
               ? displayMode === "physical_privacy"
-                ? tr("远端防窥黑幕已开启", "Host privacy blackout active")
-                : tr("远端物理屏防窥黑幕", "Host privacy blackout")
+                ? tr("防窥已开启", "Privacy screen on")
+                : tr("防窥", "Privacy screen")
               : isVirtualExtMode
-              ? tr("扩展屏下物理屏保持亮屏", "Physical monitors lit in Extended mode")
+              ? tr("扩展屏模式下物理屏保持点亮", "Monitors stay on in Extended mode")
               : privacyScreen
-              ? tr("防窥隐私屏已开启", "Privacy screen active")
-              : tr("开启防窥隐私屏", "Enable privacy screen");
+              ? tr("防窥已开启", "Privacy screen on")
+              : tr("开启防窥", "Turn on privacy screen");
             const shieldSub = isSuperMode
-              ? tr("超级屏模式下自动熄灭被控端物理显示器", "Super Screen dims host monitors automatically")
+              ? tr("虚拟屏模式下远端物理屏自动熄灭", "Host monitors turn off in Virtual Display mode")
               : isPhysicalMode
               ? displayMode === "physical_privacy"
                 ? tr("点击恢复被控端物理显示器亮屏", "Click to wake host physical monitors")
-                : tr("点击开启远端物理屏防窥黑幕", "Click to black out host physical screens")
+                : tr("开启防窥，远端物理屏熄灭", "Turn on privacy screen; host monitors go dark")
               : isVirtualExtMode
-              ? tr("点击切换至超级屏并开启防窥", "Click to switch to Super Screen privacy")
-              : tr("切换远端隐私防窥保护", "Toggle remote privacy protection");
+              ? tr("切换到虚拟屏并开启防窥", "Switch to Virtual Display with privacy screen")
+              : tr("开关防窥", "Toggle privacy screen");
             return (
               <button
                 data-testid="topbar-shield-btn"
@@ -2251,11 +2251,11 @@ export default function OrbView() {
             <button
               data-testid="topbar-disconnect-btn"
               className="topbar-icon-btn"
-              aria-label={tr("退出远控", "Disconnect")}
+              aria-label={tr("断开连接", "Disconnect")}
               onMouseEnter={(e) =>
                 showTopbarTip(
                   e.currentTarget,
-                  tr("退出远控", "Disconnect"),
+                  tr("断开连接", "Disconnect"),
                   tr("断开会话并恢复远端声音与显示状态", "End session and restore host audio & display")
                 )
               }
@@ -2327,7 +2327,7 @@ export default function OrbView() {
               <span className="route-upgrade-dot" />
               <div className="route-upgrade-copy">
                 <span className="route-upgrade-title">
-                  {tr("发现更优链路：", "Faster Route Available: ")}
+                  {tr("发现更快的线路：", "Faster Route Available: ")}
                   <strong>
                     {loc(betterRouteOffer.route_label)}
                     {betterRouteOffer.rtt_ms != null
@@ -2360,14 +2360,14 @@ export default function OrbView() {
               <button
                 className="route-upgrade-btn"
                 disabled={Boolean(switchingRoute)}
-                title={tr("开启自动切换并立即升级到该链路", "Enable auto-upgrade and switch now")}
+                title={tr("开启自动切换并立即切换", "Turn on auto-switch and switch now")}
                 onClick={() => handleToggleAutoSwitch(true, betterRouteOffer)}
               >
                 <span>{tr("自动切换", "Auto")}</span>
               </button>
               <button
                 className="route-upgrade-close"
-                title={tr("本次会话暂不提示该链路", "Dismiss for this session")}
+                title={tr("本次连接不再提示", "Dismiss for this session")}
                 onClick={dismissBetterRouteOffer}
               >
                 <X size={12.5} />
@@ -2404,7 +2404,7 @@ export default function OrbView() {
               >
                 <div className="cc-section-head-row">
                   <span className="cc-section-label" style={{ padding: 0 }}>
-                    {tr("网络链路", "Network Routes")}
+                    {tr("连接线路", "Route")}
                   </span>
                   <button
                     className="cc-inline-refresh"
@@ -2420,7 +2420,7 @@ export default function OrbView() {
                 </div>
 
                 {sessionRoutes.length === 0 ? (
-                  <div className="cc-route-empty">{tr("正在检测可用链路...", "Probing available routes...")}</div>
+                  <div className="cc-route-empty">{tr("正在检测可用线路...", "Probing available routes...")}</div>
                 ) : (
                   sessionRoutes.map((r) => {
                     const isCurrent =
@@ -2480,7 +2480,7 @@ export default function OrbView() {
                   className="cc-item"
                   onClick={() => handleToggleAutoSwitch(!autoSwitchBetter)}
                 >
-                  <span>{tr("更优链路自动切换", "Auto Switch Better Route")}</span>
+                  <span>{tr("自动切换到更快线路", "Switch to Faster Routes")}</span>
                   {autoSwitchBetter && <Check size={13.5} />}
                 </button>
                 {tel &&
@@ -2543,7 +2543,7 @@ export default function OrbView() {
                             type="button"
                             className="cc-inline-refresh"
                             disabled={reconfiguring || Boolean(togglingDisplayId)}
-                            title={tr("关闭多屏并切回单个超级屏", "Collapse to single Super Screen")}
+                            title={tr("关闭其他屏幕，只保留一块虚拟屏", "Close other displays and keep one virtual display")}
                             onClick={() => {
                               applyStreamReconfigure({
                                 displayModeVal: "super_screen",
@@ -2551,7 +2551,7 @@ export default function OrbView() {
                               setControlCenter(false);
                             }}
                           >
-                            <span>{tr("单超级屏", "Single Virt")}</span>
+                            <span>{tr("单块虚拟屏", "One Virtual")}</span>
                           </button>
                         )}
                     </div>
@@ -2660,7 +2660,7 @@ export default function OrbView() {
                                     </span>
                                     <span className="cc-route-detail">
                                       {disp.is_virtual
-                                        ? tr("外部虚拟屏 · 已关闭", "Virtual Display · Off")
+                                        ? tr("外部虚拟屏 · 已关闭", "External virtual display · Off")
                                         : tr("已关闭", "Disabled")}
                                     </span>
                                   </div>
@@ -2706,9 +2706,9 @@ export default function OrbView() {
                       }}
                     >
                       <div className="cc-route-copy">
-                        <span className="cc-route-name">{tr("超级屏", "Super Screen")}</span>
+                        <span className="cc-route-name">{tr("虚拟屏", "Virtual Display")}</span>
                         <span className="cc-route-detail">
-                          {tr("独享虚拟屏 · 远端物理屏熄灭防窥", "Dedicated virtual display · Host privacy on")}
+                          {tr("在远端新增一块屏幕，物理屏熄灭", "Adds a display on the host; its monitors turn off")}
                         </span>
                       </div>
                       {displayMode === "super_screen" && <Check size={13.5} />}
@@ -2729,7 +2729,7 @@ export default function OrbView() {
                       <div className="cc-route-copy">
                         <span className="cc-route-name">{tr("物理屏", "Physical Display")}</span>
                         <span className="cc-route-detail">
-                          {tr("同步物理显示器 · 顶栏盾牌可开关防窥", "Mirror monitors · Shield toggles blackout")}
+                          {tr("使用远端现有屏幕，可开启防窥", "Uses the host's monitors; privacy screen available")}
                         </span>
                       </div>
                       {isPhysicalMode && <Check size={13.5} />}
@@ -2765,7 +2765,7 @@ export default function OrbView() {
                           <div className="cc-route-copy">
                             <span className="cc-route-name">{tr("虚拟扩展屏", "Extended Virtual")}</span>
                             <span className="cc-route-detail">
-                              {tr("物理屏亮屏 · 新增独立虚拟屏", "Monitors lit · Extra virtual display")}
+                              {tr("物理屏保持点亮，另加一块虚拟屏", "Monitors stay on; adds a virtual display")}
                             </span>
                           </div>
                           {displayMode === "virtual_extended" && <Check size={13.5} />}
@@ -2858,7 +2858,7 @@ export default function OrbView() {
                     })
                   }
                 >
-                  <span>{tr("4:4:4 原生锐利", "4:4:4 Crisp Text")}</span>
+                  <span>{"4:4:4"}</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
@@ -2974,12 +2974,12 @@ export default function OrbView() {
                   <div className="cc-collapse-inner">
                     <div className="cc-pro-panel">
                       <div className="cc-pro-block">
-                        <span className="cc-pro-label">{tr("抗丢包 FEC", "FEC Protection")}</span>
+                        <span className="cc-pro-label">{tr("丢包恢复 (FEC)", "Loss Recovery (FEC)")}</span>
                         <LiquidTabs
                           size="xs"
                           fullWidth
                           className="cc-lg-tabs"
-                          ariaLabel={tr("抗丢包 FEC", "FEC Protection")}
+                          ariaLabel={tr("丢包恢复 (FEC)", "Loss Recovery (FEC)")}
                           activeId={String(fecGroupSize)}
                           items={[
                             { id: "0", label: tr("关闭", "Off"), disabled: reconfiguring },
@@ -3265,9 +3265,9 @@ export default function OrbView() {
                     className={`cc-item ${isSuperMode ? "steady" : ""}`}
                     title={
                       isSuperMode
-                        ? tr("超级屏已自带远端物理屏防窥熄灭", "Super Screen dims host monitors automatically")
+                        ? tr("虚拟屏模式下物理屏已熄灭", "Host monitors are already off in Virtual Display mode")
                         : isPhysicalMode
-                        ? tr("开关远端物理屏防窥黑幕", "Toggle host privacy blackout")
+                        ? tr("开关防窥", "Toggle privacy screen")
                         : undefined
                     }
                     onClick={() => {
@@ -3292,12 +3292,12 @@ export default function OrbView() {
                   >
                     <span>
                       {isSuperMode
-                        ? tr("防窥黑屏（超级屏常开）", "Privacy Screen (Always On)")
+                        ? tr("防窥（虚拟屏下常开）", "Privacy Screen (always on)")
                         : isPhysicalMode
-                        ? tr("物理屏防窥黑幕", "Physical Privacy Blackout")
+                        ? tr("防窥", "Privacy Screen")
                         : isVirtualExtMode
-                        ? tr("防窥黑屏（切换超级屏）", "Privacy (Switch Super)")
-                        : tr("远端屏幕防窥", "Remote Privacy Screen")}
+                        ? tr("防窥（切换到虚拟屏）", "Privacy Screen (switches to Virtual)")
+                        : tr("防窥", "Privacy Screen")}
                     </span>
                     {shieldLit && <Check size={13.5} />}
                   </button>
@@ -3335,7 +3335,7 @@ export default function OrbView() {
                     pushStreamOptions({ mouseMode: "free_absolute" })
                   }
                 >
-                  <span>{tr("自由绝对鼠标", "Free Absolute")}</span>
+                  <span>{tr("绝对坐标", "Absolute")}</span>
                   {mouseMode === "free_absolute" && <Check size={13.5} />}
                 </button>
                 <button
@@ -3344,7 +3344,7 @@ export default function OrbView() {
                     pushStreamOptions({ mouseMode: "locked_relative" })
                   }
                 >
-                  <span>{tr("相对锁定（3D 视角）", "Relative Lock (3D)")}</span>
+                  <span>{tr("相对移动（3D 游戏）", "Relative (3D games)")}</span>
                   {mouseMode === "locked_relative" && <Check size={13.5} />}
                 </button>
                 <button
@@ -3365,7 +3365,7 @@ export default function OrbView() {
                     pushStreamOptions({ keymapMode: "office_smart" })
                   }
                 >
-                  <span>{tr("办公智能 (Cmd↔Ctrl)", "Smart (Cmd↔Ctrl)")}</span>
+                  <span>{tr("互换 Cmd/Ctrl", "Swap Cmd/Ctrl")}</span>
                   {keymapMode === "office_smart" && <Check size={13.5} />}
                 </button>
                 <button
@@ -3396,7 +3396,7 @@ export default function OrbView() {
                       setControlCenter(false);
                       try {
                         const msg = await invoke<string>("unlock_remote_desktop", {});
-                        flashNotice(tr(`免密解锁成功：${msg}`, `Unlocked: ${loc(msg)}`));
+                        flashNotice(tr(`已解锁：${msg}`, `Unlocked: ${loc(msg)}`));
                       } catch (e) {
                         flashNotice(tr(`解锁失败：${String(e)}`, `Unlock failed: ${String(e)}`));
                       }
@@ -3404,7 +3404,7 @@ export default function OrbView() {
                   >
                     <span className="cc-item-left">
                       <KeyRound size={13.5} />
-                      <span>{tr("免密解锁", "Auto-Unlock Host")}</span>
+                      <span>{tr("自动解锁", "Auto-Unlock")}</span>
                     </span>
                   </button>
                 )}
@@ -3509,7 +3509,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <Network size={14.5} strokeWidth={1.7} />
-                  <span>{tr("网络链路", "Network Route")}</span>
+                  <span>{tr("连接线路", "Route")}</span>
                 </span>
                 <span className="cc-item-right">
                   <span className={`cc-mini-tag ${isRelayLink ? "relay" : ""}`}>
@@ -3528,7 +3528,7 @@ export default function OrbView() {
                   <Monitor size={14.5} strokeWidth={1.7} />
                   <span>
                     {canVirtualDisplay
-                      ? tr("显示与分辨率", "Display & Res")
+                      ? tr("显示与分辨率", "Display")
                       : isWindowsHost
                       ? tr(`分辨率与缩放 (${dpiPct}%)`, `Res & Scale (${dpiPct}%)`)
                       : tr("分辨率与显示", "Display & Res")}
@@ -3668,7 +3668,7 @@ export default function OrbView() {
               >
                 <span className="cc-item-left">
                   <LogOut size={14.5} strokeWidth={1.8} />
-                  <span>{tr("退出远控", "Disconnect")}</span>
+                  <span>{tr("断开连接", "Disconnect")}</span>
                 </span>
               </button>
             </div>

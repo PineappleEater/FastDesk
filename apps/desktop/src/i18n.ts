@@ -109,18 +109,45 @@ const BACKEND_EXACT_EN: Record<string, string> = {
   "QUIC 直连": "QUIC Direct",
   "当前活跃 Core QUIC 直连": "Active Core QUIC Direct",
   "当前活跃 QUIC 直连": "Active QUIC Direct",
+  "正在查找可用线路...": "Finding a route...",
+  "正在探测可用网络路径...": "Finding a route...",
+  "查找线路": "Route",
+  "验证设备": "Verify",
+  "设置画面": "Display",
+  "启动解码": "Decode",
+  "查找中": "Searching",
+  "验证中": "Verifying",
+  "设置中": "Setting up",
+  "解码中": "Decoding",
+  "就绪": "Ready",
+  "未就绪": "Not ready",
+  "失败": "Failed",
+  "证书异常": "Certificate error",
+  "正在建立连接...": "Connecting...",
+  "远端处于锁屏，正在自动解锁...": "The host is locked; unlocking...",
+  "已连接，正在启动解码...": "Connected; starting the decoder...",
+  "画面已就绪，正在打开窗口...": "Video ready; opening the window...",
+  "正在改用兼容方式连接...": "Switching to compatibility mode...",
+  "正在验证设备并协商画质...": "Verifying the device and negotiating quality...",
   "QUIC 直连已就绪": "QUIC Direct ready",
-  "超级屏": "Super Screen",
+  "超级屏": "Virtual Display",
   "虚拟屏": "Virtual Display",
-  "虚拟扩展屏": "Virtual Extended",
+  "虚拟扩展屏": "Extended Virtual",
+  "外部虚拟屏": "External Virtual Display",
   "物理屏": "Physical Display",
   "主显示器": "Primary Display",
   "已解锁": "Unlocked",
   "[剪贴板内容]": "[Clipboard Item]",
 };
 
+// Display names sent by hosts that run an older version.
+const LEGACY_ZH: Record<string, string> = {
+  "超级屏": "虚拟屏",
+};
+
 export function localizeBackendText(raw: string, lang: AppLang): string {
-  if (!raw || lang !== "en") return raw;
+  if (!raw) return raw;
+  if (lang !== "en") return LEGACY_ZH[raw.trim()] ?? raw;
   const trimmed = raw.trim();
   if (BACKEND_EXACT_EN[trimmed]) {
     return BACKEND_EXACT_EN[trimmed];

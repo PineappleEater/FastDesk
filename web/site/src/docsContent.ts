@@ -140,9 +140,9 @@ export interface DocsContent {
 export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   zh: {
     versionLabel: "v0.3.15",
-    searchPlaceholder: "搜索权限、超级屏、快捷键或中继...",
+    searchPlaceholder: "搜索权限、虚拟屏、快捷键或中继...",
     searchHint: "/",
-    searchNoResults: "没有找到相关说明，试试输入 macOS、超级屏、快捷键、4:4:4 或中继。",
+    searchNoResults: "没有找到相关说明，试试输入 macOS、虚拟屏、快捷键、4:4:4 或中继。",
     tocGroups: [
       {
         groupTitle: "开始使用",
@@ -221,14 +221,14 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           secondaryArtifact: "FastDesk-Windows-x64.zip（便携免安装版）",
           requirements: "支持 Windows 10 / 11（64 位），推荐带有独立显卡或较新核显的电脑",
           checklist: [
-            "推荐直接运行安装向导 FastDesk-Setup-x64.exe，它会自动配置开机后台服务、虚拟超级屏以及锁屏画面保持，装完就能随时被连。",
-            "即便台式机没接显示器或笔记本合上了盖子，连入后也会按你手里电脑或 iPad 的屏幕比例自动点亮 120Hz 超级屏，断开后自动还原。",
+            "推荐直接运行安装向导 FastDesk-Setup-x64.exe，它会自动配置开机后台服务、虚拟屏驱动以及锁屏画面保持，装完就能随时被连。",
+            "即便台式机没接显示器或笔记本合上了盖子，连入后也会按你手里电脑或 iPad 的屏幕比例自动点亮一块 120Hz 虚拟屏，断开后自动还原。",
             "若希望连到处于 Windows 11 锁屏状态的电脑时直接进入桌面，可在工作区安全设置中保存一次本机解锁密码（仅在本机加密保存，约 0.7 秒自动完成解锁）。",
           ],
           callout: {
             tone: "tip",
             title: "安装包和便携版（.zip）怎么选？",
-            body: "如果这台电脑只用来控制别人，解压便携版即可运行；如果需要长期在后台被控制，并用到虚拟超级屏、黑屏防窥与锁屏解锁，请使用标准安装包。",
+            body: "如果这台电脑只用来控制别人，解压便携版即可运行；如果需要长期在后台被控制，并用到虚拟屏、防窥与锁屏解锁，请使用标准安装包。",
           },
         },
         {
@@ -274,13 +274,13 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
       cards: [
         {
           tag: "默认推荐",
-          title: "超级屏：自动适配你的屏幕比例与 120Hz",
-          desc: "连接 Windows 电脑时，FastDesk 会默认开启与你手头设备分辨率、刷新率一致的虚拟「超级屏」，同时自动熄灭远端实体显示器。就算远端台式机没插显示器或笔记本合了盖，也能满屏高刷办公。",
+          title: "虚拟屏：自动适配你的屏幕比例与 120Hz",
+          desc: "连接 Windows 电脑时，FastDesk 会默认开启一块与你手头设备分辨率、刷新率一致的虚拟屏，同时熄灭远端物理屏。就算远端台式机没插显示器或笔记本合了盖，也能满屏高刷办公。",
           specs: ["不留黑边", "合盖可用", "断开自动还原"],
         },
         {
           tag: "防窥保护",
-          title: "物理屏直出 + 一键防窥黑屏",
+          title: "物理屏与防窥",
           desc: "如果正在用远端的物理显示器，可以随时点击顶部工具栏的盾牌按钮打开防窥：远端主机实体屏幕瞬间变成全黑，而你的电脑和手机窗口里画面丝毫不受影响，工作结束点一下即可恢复。",
           specs: ["即时黑屏", "仅本端可见", "随时一键恢复"],
         },
@@ -300,10 +300,10 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
       presetTableTitle: "不同场景推荐怎么调？",
       presetHeaders: ["日常场景", "显示模式", "画质与色度建议", "顺手建议"],
       presetRows: [
-        ["日常写代码 / 看文档 / 改设计图", "超级屏 · 自动适配比例", "120Hz + 10-bit 4:4:4 真彩（默认）", "代码与小号中文最清晰，不需要改设置"],
-        ["办公室 / 实验室临时远程操控主机", "物理屏", "10-bit 4:4:4 真彩", "顺手点亮顶栏「隐私屏」防止旁人看到"],
+        ["日常写代码 / 看文档 / 改设计图", "虚拟屏 · 自动适配比例", "120Hz + 10-bit 4:4:4 真彩（默认）", "代码与小号中文最清晰，不需要改设置"],
+        ["办公室 / 实验室临时远程操控主机", "物理屏", "10-bit 4:4:4 真彩", "在顶栏开启防窥，旁人看不到画面"],
         ["边写代码边盯终端 / 双屏看论文", "主窗口 + 弹出独立副屏窗", "10-bit 4:4:4 真彩", "把第二块远端屏拖到本机外接显示器"],
-        ["高铁 / 户外手机热点网络不稳", "超级屏 · 适当调低分辨率", "4:2:0 省流 + 开启弱网容错", "配合静止降帧功能更省流量且更跟手"],
+        ["高铁 / 户外手机热点网络不稳", "虚拟屏 · 适当调低分辨率", "4:2:0 省流 + 开启弱网容错", "配合静止降帧功能更省流量且更跟手"],
       ],
       callout: {
         tone: "info",
@@ -314,7 +314,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
 
     inputMobile: {
       heading: "快捷键、工具与手机操作",
-      lead: "既保留你用顺手的复制粘贴快捷键，又保护程序员在终端里习惯使用的 Ctrl 组合键；自带文件快传、共享剪贴板和端口转发。",
+      lead: "既保留你用顺手的复制粘贴快捷键，又保护程序员在终端里习惯使用的 Ctrl 组合键；自带文件传输、剪贴板和端口转发。",
       matrixHeaders: ["你的操作方向", "常用快捷键怎么变", "为什么这么设计"],
       matrixRows: [
         [
@@ -378,7 +378,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           platform: "Windows 11（NVIDIA 显卡）",
           status: "完整支持",
           tone: "verified",
-          detail: "支持 120Hz 与 10-bit 4:4:4 原生硬件收发、虚拟超级屏、物理防窥黑屏、多屏 Tab、双窗口以及锁屏自动解锁。",
+          detail: "支持 120Hz 与 10-bit 4:4:4 原生硬件收发、虚拟屏、防窥、多屏 Tab、双窗口以及锁屏自动解锁。",
         },
         {
           platform: "Windows 10 / 11（Intel 核显 / AMD）",
@@ -443,7 +443,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
         {
           id: "script",
           label: "01 一键脚本部署（推荐）",
-          summary: "在自己电脑上运行仓库自带的安装脚本，它会自动检查云服务器上的 3340 和 3341 端口是否被现有网站占用了（绝对不会破坏已有服务），装好后直接吐出一段 fastdesk:// 快捷配置链接。",
+          summary: "在自己电脑上运行仓库自带的安装脚本，它会自动检查云服务器上的 3340 和 3341 端口是否被现有网站占用了（绝对不会破坏已有服务），装好后输出一段 fastdesk:// 配置链接。",
           codeTitle: "在你自己电脑的终端执行（把 IP 和密钥换成你自己的服务器）",
           code: `bash skills/fastdesk-relay-setup/scripts/setup-relay.sh \\
   --host ubuntu@203.0.113.10 \\
@@ -542,12 +542,12 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "headless-windows",
           category: "display",
           q: "Windows 台式机没插显示器或者笔记本合盖了，还能正常看和控吗？",
-          a: "完全可以。安装包已经带了高清虚拟屏驱动，只要连上去，FastDesk 就会自动给远端虚拟出一块和你手上屏幕比例一模一样的 120Hz 超级屏，断开后又会自动恢复原状，不需要去买显卡欺骗器。",
+          a: "完全可以。安装包已经带了高清虚拟屏驱动，只要连上去，FastDesk 就会自动在远端新建一块和你手上屏幕比例一样的 120Hz 虚拟屏，断开后又会自动恢复原状，不需要去买显卡欺骗器。",
         },
         {
           id: "privacy-blackout",
           category: "display",
-          q: "在物理屏下打开防窥黑屏后，中途断网会一直黑着吗？",
+          q: "在物理屏下开启防窥后，中途断网会一直黑着吗？",
           a: "不会。主机端只要察觉到连接断开，就会立刻自动把物理屏亮度与画面恢复正常；在连着的时候，你也能随时点顶部工具条里亮起的盾牌按钮取消黑屏。",
         },
         {
@@ -593,9 +593,9 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
 
   en: {
     versionLabel: "v0.3.15",
-    searchPlaceholder: "Search setup, Super Screen, shortcuts...",
+    searchPlaceholder: "Search setup, virtual display, shortcuts...",
     searchHint: "/",
-    searchNoResults: "No matching guide found. Try macOS, Super Screen, shortcuts, 4:4:4, or relay.",
+    searchNoResults: "No matching guide found. Try macOS, virtual display, shortcuts, 4:4:4, or relay.",
     tocGroups: [
       {
         groupTitle: "Getting Started",
@@ -674,8 +674,8 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           secondaryArtifact: "FastDesk-Windows-x64.zip (Portable)",
           requirements: "Windows 10 / 11 (64-bit) · Recommended on NVIDIA, Intel, or AMD GPUs",
           checklist: [
-            "Run FastDesk-Setup-x64.exe so the background host service, virtual Super Screen driver, and lock-screen access are registered automatically.",
-            "Even if your desktop PC has no monitor plugged in or a laptop lid is closed, FastDesk spins up a matched 120Hz Super Screen when you connect and restores displays on disconnect.",
+            "Run FastDesk-Setup-x64.exe so the background host service, virtual display driver, and lock-screen access are registered automatically.",
+            "Even if your desktop PC has no monitor plugged in or a laptop lid is closed, FastDesk adds a matched 120Hz virtual display when you connect and restores displays on disconnect.",
             "Optional: save a locally encrypted unlock credential in Workspace Settings to unlock a Windows 11 lock screen in ~0.7s.",
           ],
           callout: {
@@ -723,18 +723,18 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
 
     displayModes: {
       heading: "Displays, Picture Quality & Privacy",
-      lead: "Switch between virtual Super Screen, physical monitors, privacy blackout, multi-display tabs, and quality tiers anytime without disconnecting.",
+      lead: "Switch between the virtual display, physical monitors, privacy screen, multi-display tabs, and quality tiers anytime without disconnecting.",
       cards: [
         {
           tag: "Default",
-          title: "Super Screen: Auto-Matches Your Viewport at 120Hz",
-          desc: "When connecting to Windows, FastDesk defaults to a virtual Super Screen matching your controller's exact aspect ratio and refresh rate while blanking the host's physical screens—even on headless PCs or closed laptops.",
+          title: "Virtual Display: Matches Your Screen at 120Hz",
+          desc: "When connecting to Windows, FastDesk defaults to a virtual display matching your controller's exact aspect ratio and refresh rate while blanking the host's physical screens—even on headless PCs or closed laptops.",
           specs: ["Zero black bars", "Works headless", "Auto-restores displays"],
         },
         {
           tag: "Privacy",
-          title: "Physical Monitors + One-Click Privacy Shield",
-          desc: "Need to view the real physical display? Click the topbar Privacy Shield anytime to turn the host's physical screen completely black while your remote window remains clear.",
+          title: "Physical Monitors and Privacy Screen",
+          desc: "Need to view the real physical display? Turn on Privacy Screen in the top bar anytime to turn the host's physical screen completely black while your remote window remains clear.",
           specs: ["Instant blackout", "Visible only to you", "One-click restore"],
         },
         {
@@ -753,10 +753,10 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
       presetTableTitle: "Recommended Settings by Scenario",
       presetHeaders: ["Scenario", "Display Mode", "Quality & Chroma", "Helpful Tips"],
       presetRows: [
-        ["Coding / Reading docs / Design work", "Super Screen · Matched DPI", "120Hz + 10-bit 4:4:4 (Default)", "Sharpest fine typography out of the box"],
-        ["Quick takeover in a shared office", "Physical Monitor", "10-bit 4:4:4 True Color", "Toggle Topbar Privacy Shield so passersby see black"],
+        ["Coding / Reading docs / Design work", "Virtual Display · Matched DPI", "120Hz + 10-bit 4:4:4 (Default)", "Sharpest fine typography out of the box"],
+        ["Quick takeover in a shared office", "Physical Monitor", "10-bit 4:4:4 True Color", "Turn on Privacy Screen in the top bar so passersby see black"],
         ["Dual-screen IDE + terminal side-by-side", "Main Window + Popout Window", "10-bit 4:4:4 True Color", "Drag the popped-out 2nd screen onto your external monitor"],
-        ["Train hotspot / unstable cellular connection", "Super Screen · Scaled res", "4:2:0 Lite + Loss Protection", "Pair with static frame throttling to save data"],
+        ["Train hotspot / unstable cellular connection", "Virtual Display · Scaled res", "4:2:0 Lite + Loss Protection", "Pair with static frame throttling to save data"],
       ],
       callout: {
         tone: "info",
@@ -831,7 +831,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           platform: "Windows 11 (NVIDIA RTX)",
           status: "Full Support",
           tone: "verified",
-          detail: "Full 120Hz 10-bit 4:4:4 encode & decode, Super Screen, Privacy Shield blackout, dual windows, and ~0.7s lock-screen unlock.",
+          detail: "Full 120Hz 10-bit 4:4:4 encode & decode, virtual display, privacy screen, dual windows, and ~0.7s lock-screen unlock.",
         },
         {
           platform: "Windows 10 / 11 (Intel iGPU / AMD)",
@@ -995,13 +995,13 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           id: "headless-windows",
           category: "display",
           q: "Can I control a monitorless Windows PC or closed-lid laptop at 120Hz?",
-          a: "Yes. The installer includes a virtual display driver so Super Screen spawns a matched 120Hz display automatically with zero HDMI dummy plug required, restoring your real display setup when you leave.",
+          a: "Yes. The installer includes a virtual display driver so FastDesk adds a matched 120Hz virtual display automatically, with no HDMI dummy plug required, restoring your real display setup when you leave.",
         },
         {
           id: "privacy-blackout",
           category: "display",
-          q: "Will my host screen stay stuck black if I lose connection while Privacy Shield is on?",
-          a: "No. The background service restores physical displays automatically if a session drops, and you can toggle Privacy Shield off anytime from the topbar.",
+          q: "Will my host screen stay stuck black if I lose connection while Privacy Screen is on?",
+          a: "No. The background service restores physical displays automatically if a session drops, and you can turn Privacy Screen off anytime from the top bar.",
         },
         {
           id: "mac-444-blur",

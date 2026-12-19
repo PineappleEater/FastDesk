@@ -621,10 +621,10 @@ struct DeviceListView: View {
                             .font(.title2)
                             .foregroundColor(.orange)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(mobileActionLabel("一键解锁 \(peer.hostname)", "Unlock \(peer.hostname)"))
+                            Text(mobileActionLabel("解锁 \(peer.hostname)", "Unlock \(peer.hostname)"))
                                 .font(.headline)
                             Text(mobileActionLabel(
-                                "经端到端加密通道提交 Windows 登录密码，约 0.7 秒完成免密唤醒桌面。",
+                                "通过加密连接发送 Windows 登录密码并解锁桌面。",
                                 "Sends your Windows sign-in password over the end-to-end encrypted tunnel to unlock the desktop."
                             ))
                                 .font(.caption)
@@ -637,7 +637,7 @@ struct DeviceListView: View {
                 Section(mobileActionLabel("Windows 登录密码", "Windows Password")) {
                     SecureField(mobileActionLabel("输入 Windows 账户密码 / PIN", "Enter Windows Password or PIN"), text: $unlockPasswordInput)
                         .textContentType(.password)
-                    Toggle(mobileActionLabel("存入本机钥匙串（下次一键免密）", "Save to Keychain"), isOn: $unlockSaveToKeychain)
+                    Toggle(mobileActionLabel("存入本机钥匙串，下次自动解锁", "Save to Keychain"), isOn: $unlockSaveToKeychain)
                 }
 
                 Section {

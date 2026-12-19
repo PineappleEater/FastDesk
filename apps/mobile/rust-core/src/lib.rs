@@ -1431,7 +1431,7 @@ mod tests {
                                 },
                                 RemoteDisplayInfo {
                                     id: "\\\\.\\DISPLAY2".into(),
-                                    name: "Super Screen".into(),
+                                    name: "Virtual Display".into(),
                                     width: 1920,
                                     height: 1200,
                                     fps: 60,

@@ -1830,7 +1830,7 @@ async fn unlock_remote_desktop(
             candidates.push(raw_target.as_str());
             candidates.push(peer_name.as_str());
             resolve_peer_unlock_password(&cfg_snap, &candidates)
-                .ok_or_else(|| "尚未为此 Windows 设备保存免密解锁密码，请在设备页或此处输入密码".to_string())?
+                .ok_or_else(|| "尚未保存这台 Windows 设备的锁屏密码，请在设备页或此处输入".to_string())?
         }
     };
 
@@ -1857,7 +1857,7 @@ async fn unlock_remote_desktop(
     if !sidecar_ip.is_empty() && sidecar_port > 0 {
         return sidecar_client::unlock_remote_desktop(&sidecar_ip, sidecar_port, &pw).await;
     }
-    Err("当前会话不支持免密解锁（未建立 Sidecar 或 Core 通道）".into())
+    Err("当前会话不支持自动解锁（未建立 Sidecar 或 Core 通道）".into())
 }
 
 #[tauri::command]
@@ -7276,28 +7276,28 @@ async fn open_stream_window(
         let mut steps = vec![
             ConnectStepItem {
                 idx: 1,
-                label: "网络探测".into(),
+                label: "查找线路".into(),
                 state: "active".into(),
                 ms: None,
-                meta: "探测中".into(),
+                meta: "查找中".into(),
             },
             ConnectStepItem {
                 idx: 2,
-                label: "设备鉴权".into(),
+                label: "验证设备".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 3,
-                label: "显示配置".into(),
+                label: "设置画面".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
             },
             ConnectStepItem {
                 idx: 4,
-                label: "硬件解码".into(),
+                label: "启动解码".into(),
                 state: "pending".into(),
                 ms: None,
                 meta: String::new(),
@@ -7335,7 +7335,7 @@ async fn open_stream_window(
             16,
             "probing",
             None,
-            "正在探测可用网络路径...".into(),
+            "正在查找可用线路...".into(),
             &steps,
         );
 
@@ -7506,7 +7506,7 @@ async fn open_stream_window(
                             24,
                             "probing",
                             None,
-                            "正在通过 FastDesk Core 原生单路 QUIC 建连...".into(),
+                            "正在建立连接...".into(),
                             &steps,
                         );
                         let ws_cfg_snap = state.workspace_cfg.lock().unwrap().clone();
@@ -7741,7 +7741,7 @@ async fn open_stream_window(
                                                 82,
                                                 &core_lane,
                                                 path_st.rtt_ms,
-                                                "远端处于锁屏，正在免密解锁并准备超级屏...".into(),
+                                                "远端处于锁屏，正在自动解锁...".into(),
                                                 &steps,
                                             );
                                             let unlock_t0 = Instant::now();
@@ -7941,7 +7941,7 @@ async fn open_stream_window(
                                         90,
                                         &core_lane,
                                         path_st.rtt_ms,
-                                        "FastDesk Core 1-RTT 握手完成，启动硬件解码...".into(),
+                                        "已连接，正在启动解码...".into(),
                                         &steps,
                                     );
 
@@ -8759,7 +8759,7 @@ async fn open_stream_window(
                                         100,
                                         &core_lane,
                                         path_st.rtt_ms,
-                                        "FastDesk Core 画面已就绪，正在打开窗口...".into(),
+                                        "画面已就绪，正在打开窗口...".into(),
                                         &steps,
                                     );
                                     return Ok("live_stream_core".into());
@@ -8775,7 +8775,7 @@ async fn open_stream_window(
                                         20,
                                         "probing",
                                         None,
-                                        "远端暂未启用 Core 内核，自动回退兼容引擎...".into(),
+                                        "正在改用兼容方式连接...".into(),
                                         &steps,
                                     );
                                 }
@@ -8787,7 +8787,7 @@ async fn open_stream_window(
                                 20,
                                 "probing",
                                 None,
-                                "远端暂不支持 Core 内核，自动回退兼容引擎...".into(),
+                                "正在改用兼容方式连接...".into(),
                                 &steps,
                             );
                         }
@@ -8835,7 +8835,7 @@ async fn open_stream_window(
         steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
         steps[0].meta = route_label.clone();
         steps[1].state = "active".into();
-        steps[1].meta = "握手中".into();
+        steps[1].meta = "验证中".into();
 
         // Auto bitrate adapts to direct vs relay so direct 4:4:4 gets full 160 Mbps VBR headroom
         // while relay stays smooth and frugal at 20 Mbps
@@ -8862,7 +8862,7 @@ async fn open_stream_window(
             38,
             &ui_link_lane,
             known_rtt,
-            "正在完成设备鉴权与编码协商...".into(),
+            "正在验证设备并协商画质...".into(),
             &steps,
         );
 
@@ -9156,7 +9156,7 @@ async fn open_stream_window(
             steps[1].meta = if chroma444 { "4:4:4 10-bit".into() } else { "HEVC Main10".into() };
 
             steps[2].state = "active".into();
-            steps[2].meta = "配置中".into();
+            steps[2].meta = "设置中".into();
             emit_stage(
                 3,
                 "running",

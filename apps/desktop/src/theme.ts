@@ -8,13 +8,13 @@ export interface AccentPreset {
 }
 
 export const ACCENT_PRESETS: AccentPreset[] = [
-  { id: "blue", name: "星河蓝", nameZh: "星河蓝", nameEn: "Star Blue", light: "#2563eb", dark: "#3b82f6" },
-  { id: "indigo", name: "极光紫", nameZh: "极光紫", nameEn: "Aurora Violet", light: "#6d28d9", dark: "#8b5cf6" },
-  { id: "rose", name: "玫瑰粉", nameZh: "玫瑰粉", nameEn: "Rose Pink", light: "#e11d48", dark: "#fb7185" },
-  { id: "amber", name: "琥珀橙", nameZh: "琥珀橙", nameEn: "Amber Glow", light: "#d97706", dark: "#f59e0b" },
-  { id: "emerald", name: "翡翠绿", nameZh: "翡翠绿", nameEn: "Emerald Green", light: "#059669", dark: "#10b981" },
-  { id: "cyan", name: "海盐青", nameZh: "海盐青", nameEn: "Sea Cyan", light: "#0891b2", dark: "#22d3ee" },
-  { id: "graphite", name: "石墨灰", nameZh: "石墨灰", nameEn: "Graphite", light: "#18191e", dark: "#e2e6ef" },
+  { id: "blue", name: "蓝色", nameZh: "蓝色", nameEn: "Blue", light: "#2563eb", dark: "#3b82f6" },
+  { id: "indigo", name: "紫色", nameZh: "紫色", nameEn: "Violet", light: "#6d28d9", dark: "#8b5cf6" },
+  { id: "rose", name: "粉色", nameZh: "粉色", nameEn: "Pink", light: "#e11d48", dark: "#fb7185" },
+  { id: "amber", name: "橙色", nameZh: "橙色", nameEn: "Orange", light: "#d97706", dark: "#f59e0b" },
+  { id: "emerald", name: "绿色", nameZh: "绿色", nameEn: "Green", light: "#059669", dark: "#10b981" },
+  { id: "cyan", name: "青色", nameZh: "青色", nameEn: "Cyan", light: "#0891b2", dark: "#22d3ee" },
+  { id: "graphite", name: "石墨", nameZh: "石墨", nameEn: "Graphite", light: "#18191e", dark: "#e2e6ef" },
 ];
 
 export interface SurfacePreset {
@@ -32,7 +32,7 @@ export interface SurfacePreset {
 export const SURFACE_PRESETS: SurfacePreset[] = [
   {
     id: "default",
-    nameZh: "默认纯净",
+    nameZh: "默认",
     nameEn: "Default",
     lightMain: "#ffffff",
     lightSidebar: "#f5f6f8",
@@ -43,8 +43,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "paper",
-    nameZh: "暖纸米",
-    nameEn: "Warm Paper",
+    nameZh: "暖白",
+    nameEn: "Warm",
     lightMain: "#faf6ee",
     lightSidebar: "#f1eae0",
     lightSurface: "#fffdf8",
@@ -54,8 +54,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "mist",
-    nameZh: "冰川蓝",
-    nameEn: "Glacier Mist",
+    nameZh: "浅蓝",
+    nameEn: "Blue",
     lightMain: "#f1f6fd",
     lightSidebar: "#e5eef9",
     lightSurface: "#fafcff",
@@ -65,8 +65,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "sage",
-    nameZh: "薄荷青",
-    nameEn: "Sage Leaf",
+    nameZh: "浅绿",
+    nameEn: "Green",
     lightMain: "#f1f8f4",
     lightSidebar: "#e4f1ea",
     lightSurface: "#fafdfb",
@@ -76,8 +76,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "lavender",
-    nameZh: "丁香紫",
-    nameEn: "Soft Lavender",
+    nameZh: "浅紫",
+    nameEn: "Violet",
     lightMain: "#f6f2fc",
     lightSidebar: "#ebe4f7",
     lightSurface: "#fcfaff",
@@ -87,8 +87,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "blush",
-    nameZh: "樱花粉",
-    nameEn: "Rose Quartz",
+    nameZh: "浅粉",
+    nameEn: "Pink",
     lightMain: "#fcf3f6",
     lightSidebar: "#f5e6eb",
     lightSurface: "#fffafb",
@@ -98,8 +98,8 @@ export const SURFACE_PRESETS: SurfacePreset[] = [
   },
   {
     id: "obsidian",
-    nameZh: "极夜黑",
-    nameEn: "Deep Slate",
+    nameZh: "深灰",
+    nameEn: "Slate",
     lightMain: "#eceef3",
     lightSidebar: "#e1e5ec",
     lightSurface: "#f7f8fb",

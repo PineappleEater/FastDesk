@@ -401,7 +401,7 @@ export function StreamSimulatorView({
           >
             <span>⊞ 开始</span>
             <span className="mono">
-              {options.privacyScreen ? "隐私屏保护中" : "物理屏镜像中"} · {options.touchMode === "trackpad" ? "滑动移动指针" : "直触点击坐标"}
+              {options.privacyScreen ? "防窥已开启" : "物理屏"} · {options.touchMode === "trackpad" ? "滑动移动指针" : "直触点击坐标"}
             </span>
           </div>
 

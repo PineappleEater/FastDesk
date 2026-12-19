@@ -415,7 +415,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "隐私屏设置失败")
+                throw RustBridgeError.message(res.error ?? "防窥设置失败")
             }
         }.value
     }

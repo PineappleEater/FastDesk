@@ -363,7 +363,7 @@ fun ClipboardSyncSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("剪贴板同步 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text("剪贴板 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             if (!sessionReady) Text("等待串流连接…", style = MaterialTheme.typography.bodySmall)
 
             Row(

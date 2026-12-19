@@ -212,7 +212,7 @@ export function DeviceListView({
                   onClick={() => onOpenClipboard(peer)}
                 >
                   <ClipboardList size={13} />
-                  <span>剪贴板同步</span>
+                  <span>剪贴板</span>
                 </button>
               </div>
             </div>

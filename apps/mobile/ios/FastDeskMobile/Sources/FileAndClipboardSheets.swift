@@ -453,7 +453,7 @@ struct ClipboardSyncSheet: View {
                     }
                 }
             }
-            .navigationTitle("剪贴板同步 · \(hostName)")
+            .navigationTitle("剪贴板 · \(hostName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

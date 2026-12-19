@@ -1746,7 +1746,7 @@ int fd_host_win_list_displays(FdWinDisplayInfo *out_arr, int max_count) {
         WideCharToMultiByte(CP_UTF8, 0, gdi.c_str(), -1, item.id, (int)sizeof(item.id), nullptr, nullptr);
         if (is_fd_vdd) {
             snprintf(item.name, sizeof(item.name), "%s",
-                     (vdd_on && vdd_mode == 1) ? "超级屏" : "虚拟扩展屏");
+                     (vdd_on && vdd_mode == 1) ? "虚拟屏" : "虚拟扩展屏");
         } else if (!friendly.empty()) {
             WideCharToMultiByte(CP_UTF8, 0, friendly.c_str(), -1, item.name, (int)sizeof(item.name), nullptr, nullptr);
         } else if (is_any_virt) {

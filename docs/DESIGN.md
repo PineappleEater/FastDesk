@@ -17,7 +17,7 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
 4. Surfaces in the console are opaque. Only layers drawn over remote video may
    be translucent.
 5. Motion confirms that something changed. It does not decorate.
-6. Labels are plain nouns. Settings do not carry slogans.
+6. Labels are plain nouns. Settings do not carry slogans (see Copy).
 
 ## Color
 
@@ -93,6 +93,46 @@ center, its menus and tooltips), always as `blur(16px)` without saturation.
 - Animate opacity, color and position only.
 - No hover lift, no press scale, no pulsing or glowing decoration.
 - Spinners, progress bars and loading placeholders may loop.
+
+## Copy
+
+- Give each feature one name and use it everywhere: sidebar, tool bar, drawer
+  title, settings and messages.
+- Names are plain nouns. No coined four-character names and no selling words
+  such as 零, 极速, 一键, 无感, 智能 or 电竞.
+- A setting gets a one-line description only when its name is not enough. The
+  description says what the setting does, not why it is good.
+- Use "·" only to separate two or three short facts in a metadata line.
+  Sentences use normal punctuation.
+- Keep engineering terms (Core, QUIC, Sidecar, RTT) out of everyday text. They
+  may appear in diagnostics and advanced settings.
+- Messages state what happened, for example 已切换到 中继 · 深圳.
+- Visible text must fit at the smallest window (820 × 580) in Chinese and
+  English. When a reason needs more room, the visible line gives the result in a
+  few words and the full reason goes in the tooltip.
+- Everyday words: 线路 not 链路, 中继 not 中继节点, 检测 or 查找 not 探测,
+  验证 not 鉴权, 切换 not 热切, 直接连接 not 打洞.
+
+| Feature | Chinese | English | Replaces |
+|---|---|---|---|
+| File transfer | 文件传输 | File Transfer | 文件快传 |
+| Clipboard | 剪贴板 | Clipboard | 剪贴板同步, 剪贴板历史 |
+| Port forwarding | 端口转发 | Port Forwarding | 端口映射 |
+| Terminal | 终端 | Terminal | 远程终端, 系统终端 |
+| Auto-unlock | 自动解锁 | Auto-Unlock | 免密解锁, 一键解锁 |
+| Display modes | 虚拟屏, 虚拟扩展屏, 物理屏 | Virtual Display, Extended Virtual, Physical Display (short: Virtual, Extended, Physical) | 超级屏 |
+| Privacy screen | 防窥 | Privacy Screen | 隐私屏, 防窥黑屏, 防窥黑幕, 隐私盾牌 |
+| Route | 连接线路 | Route | 链路, 网络链路, 链路延迟 |
+| Automatic route | 自动 | Auto | 自动优选 |
+| Faster-route switching | 自动切换到更快线路 | Switch to Faster Routes | 更优链路自动切换, 热切 |
+| Relay | 中继 | Relay | 中继节点, 中继加速节点 |
+| Connection steps | 查找线路, 验证设备, 设置画面, 启动解码 | Route, Verify, Display, Decode | 网络探测, 设备鉴权, 显示配置, 硬件解码 |
+| Device list | 全部设备 | All Devices | 设备管理 |
+| Presets | 办公, 省流量, 高帧率, 影视 | Office, Low Bandwidth, High Frame Rate, Video | 办公原色, 省流流畅, 高刷电竞, 影院 10-bit |
+| Filters | 原画, 锐化, 暖色, 深色, 鲜艳, 单色 | Original, Sharpen, Warm, Dark, Vivid, Mono | 文字锐化, 夜间护眼, 保色相暗黑, 暗部鲜艳, 水墨阅读 |
+| Accent colors | 蓝色, 紫色, 粉色, 橙色, 绿色, 青色, 石墨 | Blue, Violet, Pink, Orange, Green, Cyan, Graphite | 星河蓝, 极光紫, 玫瑰粉, 琥珀橙, 翡翠绿, 海盐青, 石墨灰 |
+| Background tints | 默认, 暖白, 浅蓝, 浅绿, 浅紫, 浅粉, 深灰 | Default, Warm, Blue, Green, Violet, Pink, Slate | 默认纯净, 暖纸米, 冰川蓝, 薄荷青, 丁香紫, 樱花粉, 极夜黑 |
+| Corners | 直角, 小圆角, 大圆角 | Square, Small, Large | 直角, 利落, 圆润 |
 
 ## Checking a change
 
