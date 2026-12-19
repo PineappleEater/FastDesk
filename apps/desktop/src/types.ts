@@ -32,6 +32,8 @@ export interface RouteCandidate {
 export interface RouteLatencyUpdate {
   name: string;
   routes: RouteCandidate[];
+  /** Kind of the route the backend picked: "LAN" | "P2P" | "Tailscale" | "Relay". */
+  transport_kind: string;
   link_mode: string;
   rtt_ms: number | null;
   relay_url?: string | null;

@@ -222,11 +222,66 @@ function HeroFallbackBackdrop() {
   );
 }
 
+/** Same ordering as `route_auto_score` in crates/transport, so every place in the UI that
+ * names "the current route" agrees with the route the backend actually picks. */
+function routeAutoScore(r: RouteCandidate): [number, number] {
+  if (!r.available) return [9, Number.MAX_SAFE_INTEGER];
+  switch (r.kind) {
+    case "lan_direct":
+      return [0, r.rtt_ms ?? 2];
+    case "p2p_direct":
+      return r.link_mode === "relay" ? [2, r.rtt_ms ?? 120] : [1, r.rtt_ms ?? 22];
+    case "tailscale":
+      return r.link_mode === "relay" ? [3, (r.rtt_ms ?? 150) + 5] : [1, (r.rtt_ms ?? 22) + 3];
+    case "p2p_relay":
+      return [3, r.rtt_ms ?? 150];
+    default:
+      return [9, Number.MAX_SAFE_INTEGER];
+  }
+}
+
+function bestAutoRoute(routes: RouteCandidate[] | undefined): RouteCandidate | undefined {
+  let best: RouteCandidate | undefined;
+  let bestScore: [number, number] = [9, Number.MAX_SAFE_INTEGER];
+  for (const r of routes ?? []) {
+    if (!r.available) continue;
+    const sc = routeAutoScore(r);
+    if (!best || sc[0] < bestScore[0] || (sc[0] === bestScore[0] && sc[1] < bestScore[1])) {
+      best = r;
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
+function transportKindOf(kind: RouteKind | undefined, fallback: string): string {
+  switch (kind) {
+    case "tailscale":
+      return "Tailscale";
+    case "lan_direct":
+      return "LAN";
+    case "p2p_direct":
+      return "P2P";
+    case "p2p_relay":
+      return "Relay";
+    default:
+      return fallback;
+  }
+}
+
 function linkLabel(dev: PeerDevice, isEn = false): string {
   if (!dev.online) return isEn ? "Offline" : "离线";
   if (dev.is_self) return isEn ? "This Device" : "本机";
   if (dev.link_mode === "relay") {
-    return dev.rtt_ms ? `${isEn ? "Relay" : "中继"} ${dev.rtt_ms}ms` : isEn ? "Relay" : "中继";
+    const name =
+      dev.transport_kind === "Tailscale"
+        ? isEn
+          ? "Tailscale DERP"
+          : "Tailscale · DERP"
+        : isEn
+        ? "Relay"
+        : "中继";
+    return dev.rtt_ms ? `${name} ${dev.rtt_ms}ms` : name;
   }
   if (dev.link_mode === "tailscale") {
     return dev.rtt_ms ? `P2P · Tailscale ${dev.rtt_ms}ms` : "P2P · Tailscale";
@@ -273,7 +328,7 @@ function quickCardRouteSummary(dev: PeerDevice, isEn = false): string {
   const pref = dev.preferred_route || "auto";
   const active =
     (pref !== "auto" && dev.routes?.find((r) => r.kind === pref && r.available)) ||
-    dev.routes?.find((r) => r.available) ||
+    bestAutoRoute(dev.routes) ||
     null;
   const rtt = active?.rtt_ms ?? dev.rtt_ms;
   const rttTxt = rtt != null ? ` ${rtt}ms` : "";
@@ -1233,14 +1288,6 @@ export default function ConsoleView({
   }
   refreshDevicesRef.current = refreshDevices;
 
-  function routeTierRank(r: RouteCandidate): number {
-    if (r.kind === "lan_direct") return 0;
-    if (r.kind === "p2p_direct") return 1;
-    if (r.kind === "tailscale") return r.link_mode === "relay" ? 2 : 1;
-    if (r.kind === "p2p_relay") return 3;
-    return 4;
-  }
-
   async function probeAllPeerRoutes(dev: PeerDevice, silent = false) {
     if (probingRoutes) return;
     const pSeq = ++probeSeqRef.current;
@@ -1263,14 +1310,11 @@ export default function ConsoleView({
                 )
               : undefined) ??
             (pref !== "auto" ? avail.find((r) => r.kind === pref) : undefined) ??
-            [...avail].sort(
-              (a, b) =>
-                routeTierRank(a) - routeTierRank(b) ||
-                (a.rtt_ms ?? 9999) - (b.rtt_ms ?? 9999)
-            )[0];
+            bestAutoRoute(avail);
           return {
             ...item,
             routes,
+            transport_kind: transportKindOf(chosen?.kind, item.transport_kind),
             link_mode: chosen?.link_mode ?? item.link_mode,
             rtt_ms: chosen?.rtt_ms ?? item.rtt_ms,
             relay_url: chosen?.relay_url ?? item.relay_url,
@@ -1538,6 +1582,7 @@ export default function ConsoleView({
             ...item,
             routes: u.routes,
             link_mode: u.link_mode || item.link_mode,
+            transport_kind: u.transport_kind || item.transport_kind,
             rtt_ms: u.rtt_ms,
             relay_url: u.relay_url ?? item.relay_url,
             ip: u.ip || item.ip,

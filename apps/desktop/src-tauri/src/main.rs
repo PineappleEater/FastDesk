@@ -6008,6 +6008,8 @@ async fn execute_route_switch(
 struct RouteLatencyUpdate {
     name: String,
     routes: Vec<RouteCandidate>,
+    /// Kind of the route the backend picked ("LAN", "P2P", "Tailscale" or "Relay").
+    transport_kind: String,
     link_mode: String,
     rtt_ms: Option<u32>,
     relay_url: Option<String>,
@@ -6267,6 +6269,7 @@ fn spawn_route_latency_monitor(app: AppHandle) {
                     updates.push(RouteLatencyUpdate {
                         name: dev.name.clone(),
                         routes: dev.routes.clone(),
+                        transport_kind: dev.transport_kind.clone(),
                         link_mode: dev.link_mode.clone(),
                         rtt_ms: dev.rtt_ms,
                         relay_url: dev.relay_url.clone(),
