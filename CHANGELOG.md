@@ -10,6 +10,14 @@ All notable changes to FastDesk are documented in this file.
   - Route names now follow one scheme: 局域网直连, P2P 直连 (with "· 局域网" / "· 经 Tailscale" when the punched path runs over those addresses), Tailscale 直连 / Tailscale · DERP 中继, and 中继 · <server>. Internal region tokens are no longer shown.
   - Relay routes show the end-to-end relayed RTT of the monitor's relay path instead of only the ping to the relay server.
   - Auto now compares a Tailscale DERP relay and a FastDesk relay by measured RTT in the same tier instead of always preferring DERP.
+- **Quieter desktop UI with written design rules (`apps/desktop`, `docs/DESIGN.md`)**:
+  - Added `docs/DESIGN.md` and `npm run audit:style`, which counts literal colors, font sizes and weights, off-scale spacing, pill radii, shadows, blur and motion so later changes can be checked against the rules.
+  - Text uses five sizes and two weights, and spacing follows one even-pixel scale.
+  - Console panels, popovers, dialogs, drawers and toasts are opaque; blur is kept only for the overlay drawn on top of a remote session. The light-mode route list no longer shows the preview through it.
+  - Buttons, tags and segmented controls are rounded rectangles; full pills remain only for switches, sliders and progress bars. The header icons are plain buttons.
+  - Color marks state only: the online label, OS tiles, "This device" tags and relay routes are neutral instead of green, blue or amber.
+  - Removed hover lift, press scale, glows, inner highlights, the blueprint grid and the pulsing dots. The Connect action no longer grows or moves on hover.
+  - Monospace is kept for addresses, keys, versions and codes; numbers that change in place use tabular figures instead.
 
 ### Fixed
 - **Pinned P2P sessions silently ending on the relay (`apps/desktop`)**:

@@ -1885,7 +1885,7 @@ export default function OrbView() {
         <span className="topbar-host">{resolveOrbHostName(tel?.host_name)}</span>
         {!isCoreEngine && (
           <span
-            className="topbar-link-pill fd-mono"
+            className="topbar-link-pill"
             title={tr("Apollo 兼容内核", "Apollo Compatible Engine")}
           >
             Apollo
@@ -1921,7 +1921,7 @@ export default function OrbView() {
             }}
           >
             <Monitor size={12.5} strokeWidth={1.75} />
-            <span className="fd-mono topbar-pill-text">
+            <span className="topbar-pill-text">
               {canVirtualDisplay && (
                 <span className="topbar-pill-extra">{screenLabel} · </span>
               )}
@@ -2065,8 +2065,8 @@ export default function OrbView() {
             >
               <SignalBarsIcon relay={isRelayLink} />
               <span className="topbar-route-label">{topbarRouteBadge}</span>
-              <span className="topbar-rtt-slot fd-mono">{topbarRttText}</span>
-              <span className="topbar-time-slot fd-mono">
+              <span className="topbar-rtt-slot fd-num">{topbarRttText}</span>
+              <span className="topbar-time-slot fd-num">
                 {formatDuration(tel?.elapsed_secs ?? 0)}
               </span>
             </button>
@@ -2335,7 +2335,7 @@ export default function OrbView() {
                       : ""}
                   </strong>
                 </span>
-                <span className="route-upgrade-sub fd-mono">
+                <span className="route-upgrade-sub">
                   {tr("当前", "Current")} {loc(betterRouteOffer.current_label)}
                   {betterRouteOffer.current_rtt_ms != null
                     ? ` ${betterRouteOffer.current_rtt_ms}ms`
@@ -2459,7 +2459,7 @@ export default function OrbView() {
                           </div>
                         </div>
                         <div className="cc-route-right">
-                          <span className="fd-mono cc-route-rtt">
+                          <span className="fd-num cc-route-rtt">
                             {isBusy
                               ? tr("切换中", "Switching")
                               : !r.available
@@ -2493,7 +2493,7 @@ export default function OrbView() {
                       <div className="cc-smooth-stats" data-testid="cc-smooth-stats">
                         <span className="cc-smooth-chip">
                           <em>{tr("1% 低帧", "1% Low")}</em>
-                          <strong className="fd-mono">
+                          <strong className="fd-num">
                             {(tel.fps_1pct_low ?? 0) > 0
                               ? `${tel.fps_1pct_low!.toFixed(0)} fps`
                               : "—"}
@@ -2501,7 +2501,7 @@ export default function OrbView() {
                         </span>
                         <span className="cc-smooth-chip">
                           <em>{tr("P99 帧时", "P99 Frame")}</em>
-                          <strong className="fd-mono">
+                          <strong className="fd-num">
                             {(tel.frame_time_p99_ms ?? 0) > 0
                               ? `${tel.frame_time_p99_ms!.toFixed(1)} ms`
                               : "—"}
@@ -2509,11 +2509,11 @@ export default function OrbView() {
                         </span>
                         <span className="cc-smooth-chip">
                           <em>{tr("NACK 补包", "NACK Fixed")}</em>
-                          <strong className="fd-mono">{tel.nack_recovered ?? 0}</strong>
+                          <strong className="fd-num">{tel.nack_recovered ?? 0}</strong>
                         </span>
                         <span className="cc-smooth-chip">
                           <em>{tr("关键帧", "IDR")}</em>
-                          <strong className="fd-mono">{tel.idr_count ?? 0}</strong>
+                          <strong className="fd-num">{tel.idr_count ?? 0}</strong>
                         </span>
                       </div>
                     </>
@@ -2588,7 +2588,7 @@ export default function OrbView() {
                                 {dispTitle}
                                 {disp.is_primary ? tr(" (主)", " (Main)") : ""}
                               </span>
-                              <span className="cc-route-detail fd-mono">
+                              <span className="cc-route-detail fd-num">
                                 {disp.width}×{disp.height}
                                 {disp.fps ? ` @${disp.fps}Hz` : ""}
                                 {isAct ? tr(" · 当前", " · Active") : ""}
@@ -2787,7 +2787,7 @@ export default function OrbView() {
                 >
                   <span>
                     {tr("匹配本机", "Match Client")}{" "}
-                    <span className="fd-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                    <span className="fd-num" style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}>
                       {screenPx[0]}×{screenPx[1]}
                     </span>
                   </span>
@@ -2811,7 +2811,7 @@ export default function OrbView() {
                       }}
                     >
                       <span className="cc-res-title">{shortLbl}</span>
-                      <span className="cc-res-dims fd-mono">{dims}</span>
+                      <span className="cc-res-dims fd-num">{dims}</span>
                     </button>
                   ))}
                 </div>
@@ -2824,7 +2824,7 @@ export default function OrbView() {
                       <LiquidTabs
                         size="xs"
                         fullWidth
-                        className="cc-lg-tabs fd-mono"
+                        className="cc-lg-tabs fd-num"
                         ariaLabel={tr("Windows DPI 缩放", "Windows DPI Scale")}
                         activeId={String(dpiPct)}
                         items={scalePills.map((pct) => ({
@@ -2905,7 +2905,7 @@ export default function OrbView() {
                   <LiquidTabs
                     size="xs"
                     fullWidth
-                    className="cc-lg-tabs fd-mono"
+                    className="cc-lg-tabs fd-num"
                     ariaLabel={tr("刷新率", "Refresh Rate")}
                     activeId={String(fps)}
                     items={[30, 60, 90, 120, 144].map((hz) => ({
@@ -2920,7 +2920,7 @@ export default function OrbView() {
 
                 <div className="cc-divider" />
                 <div className="cc-section-label">{tr("码率上限", "Max Bitrate")}</div>
-                <div className="cc-bitrate-grid fd-mono">
+                <div className="cc-bitrate-grid fd-num">
                   {[
                     { id: 0, label: tr("自动", "Auto") },
                     { id: 20000, label: "20M" },
@@ -2962,7 +2962,7 @@ export default function OrbView() {
                 >
                   <span>{tr("专业编解码", "Pro Codec")}</span>
                   <span className="cc-pro-toggle-right">
-                    <span className="cc-pro-tag fd-mono">{proCodecTag}</span>
+                    <span className="cc-pro-tag">{proCodecTag}</span>
                     <ChevronDown
                       size={12.5}
                       className={`cc-more-chev ${proCodecOpen ? "open" : ""}`}
@@ -3106,7 +3106,7 @@ export default function OrbView() {
                   <LiquidTabs
                     size="xs"
                     fullWidth
-                    className="cc-lg-tabs fd-mono"
+                    className="cc-lg-tabs fd-num"
                     ariaLabel={tr("滤镜强度", "Filter Intensity")}
                     activeId={String(filterStrength)}
                     items={FILTER_STRENGTH_STOPS.map((pct) => ({
@@ -3198,7 +3198,7 @@ export default function OrbView() {
                       <LiquidTabs
                         size="xs"
                         fullWidth
-                        className="cc-lg-tabs fd-mono"
+                        className="cc-lg-tabs fd-num"
                         ariaLabel={tr("浮窗透明度", "HUD Opacity")}
                         activeId={String(hudOpacity)}
                         items={HUD_OPACITY_STOPS.map((pct) => ({
