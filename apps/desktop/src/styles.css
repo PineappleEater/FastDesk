@@ -4087,6 +4087,13 @@ select {
   color: var(--text-3);
 }
 
+.fd-route-pop-hint {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-3);
+  opacity: 0.8;
+}
+
 .fd-route-reprobe-btn {
   display: inline-flex;
   align-items: center;

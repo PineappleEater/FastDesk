@@ -2,6 +2,22 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Live per-second latency for every route (`crates/p2p`, `apps/desktop`)**:
+  - Added a background route monitor (`crates/p2p/src/path_monitor.rs`) that keeps one idle, authenticated probe connection per online peer and reads each iroh path's own RTT once per second (per-path keep-alive lowered from 4 s to 1 s). The desktop pushes LAN, P2P direct, Tailscale and relay latencies to the route list every second, including during sessions (`fastdesk-route-latency`).
+  - Route names now follow one scheme: 局域网直连, P2P 直连 (with "· 局域网" / "· 经 Tailscale" when the punched path runs over those addresses), Tailscale 直连 / Tailscale · DERP 中继, and 中继 · <server>. Internal region tokens are no longer shown.
+  - Relay routes show the end-to-end relayed RTT of the monitor's relay path instead of only the ping to the relay server.
+  - Auto now compares a Tailscale DERP relay and a FastDesk relay by measured RTT in the same tier instead of always preferring DERP.
+
+### Fixed
+- **Pinned P2P sessions silently ending on the relay (`apps/desktop`)**:
+  - P2P direct is offered only after a direct path has carried packets; until then the row shows "打洞中" or "未打通" with the reason, and Auto no longer picks an unmeasured P2P route over measured routes.
+  - Tunnel sessions reuse the monitor's already-punched connection. A session or switch pinned to P2P direct waits up to 3 s for the direct path and otherwise reports that it was not punched instead of falling back to the relay; pinned routes are checked before Core sessions dial.
+  - Probe connections that land on the relay are kept so hole punching continues, instead of being closed immediately.
+  - Idle incoming probe connections no longer block a host's network rebind after a VPN or Wi-Fi change; only connections carrying traffic do.
+
 ## [0.3.14] - 2026-12-16
 
 ### Added

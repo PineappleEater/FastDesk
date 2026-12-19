@@ -1219,12 +1219,9 @@ async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String>
             .ok()
             .map(|g| g.is_some())
             .unwrap_or(false);
-        let has_host_conns = rt
-            .active_host_conns
-            .lock()
-            .map(|g| !g.is_empty())
-            .unwrap_or(false);
-        if !has_active_stream && !has_host_conns && rt.physical_bypass_stale() {
+        // Idle incoming connections (e.g. other controllers' route-latency probes) must not block
+        // the rebind; only connections that carry traffic right now do.
+        if !has_active_stream && rt.physical_bypass_stale() && !rt.has_busy_host_conns().await {
             // Wi-Fi or VPN state changed while idle: rebind iroh onto the fresh physical NIC
             *guard = None;
         } else {
@@ -3276,10 +3273,14 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                             }
                         }
                         if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
-                            r_dir.available = true;
+                            // Reached only through the relay: direct is not usable until a direct
+                            // path has carried packets (the background monitor keeps punching).
+                            r_dir.available = false;
                             r_dir.rtt_ms = None;
                             r_dir.link_mode = "direct".into();
-                            r_dir.detail = "可尝试 QUIC 直连打洞（当前 NAT 受限）".into();
+                            r_dir.label =
+                                routing::route_label_for_kind(RouteKind::P2pDirect, "direct", "");
+                            r_dir.detail = "正在打洞，暂未打通".into();
                         }
                     } else {
                         if let Some(r_dir) = dev.routes.iter_mut().find(|r| r.kind == RouteKind::P2pDirect) {
@@ -3409,6 +3410,17 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
                     apply_selected_route(dev, best);
                 }
             }
+        }
+    }
+
+    // Live path truth from the background monitor wins over anything restored or probed above.
+    if let Some(rt) = state.p2p.lock().await.clone() {
+        for dev in &mut list {
+            if dev.is_self || !dev.online {
+                continue;
+            }
+            overlay_monitor_paths(dev, &rt);
+            reselect_active_route(dev);
         }
     }
 
@@ -3877,7 +3889,14 @@ async fn probe_peer_routes_inner(
         }
         // When streaming on Core Relay (owned_relay_ep), rt.node.endpoint is idle and can safely
         // run a non-disruptive DirectPreferred NAT probe without disturbing the active stream.
-        if live_p2p_probe && (!active_bridge_is_relay || active_core_is_relay) {
+        // The background monitor already keeps a probe connection to this peer; only dial a
+        // throwaway one when it has no fresh view yet.
+        let monitor_has_view = match state.p2p.lock().await.clone() {
+            Some(rt) => rt.path_report(ep).is_some(),
+            None => false,
+        };
+        if live_p2p_probe && !monitor_has_view && (!active_bridge_is_relay || active_core_is_relay)
+        {
             if let Ok(rt) = ensure_p2p_runtime(state).await {
                 if let Ok(Ok(pw)) = tokio::time::timeout(
                     Duration::from_millis(3600),
@@ -3911,15 +3930,18 @@ async fn probe_peer_routes_inner(
                             direct_addrs: dev.direct_addrs.clone(),
                         };
                     }
-                    pw.close();
+                    // Keep the relay landing alive as the monitor's probe so punching continues.
+                    if let Some(pw) = rt.adopt_path_probe(pw).await {
+                        pw.close();
+                    }
                     return RouteCandidate {
                         id: "p2p_direct".into(),
                         kind: RouteKind::P2pDirect,
-                        label: "FastDesk P2P".into(),
+                        label: routing::route_label_for_kind(RouteKind::P2pDirect, "direct", ""),
                         target: ep.clone(),
-                        detail: "可尝试 QUIC 直连打洞（当前 NAT 受限）".into(),
+                        detail: "正在打洞，暂未打通".into(),
                         link_mode: "direct".into(),
-                        available: true,
+                        available: false,
                         rtt_ms: None,
                         media_port: mport,
                         sidecar_port: sport,
@@ -3954,15 +3976,17 @@ async fn probe_peer_routes_inner(
                 relay_region: "p2p-direct".into(),
                 direct_addrs: dev.direct_addrs.clone(),
             });
-        if peer_is_live_or_active {
-            cached_cand.available = true;
-            if active_core_is_relay || active_bridge_is_relay {
-                cached_cand.rtt_ms = None;
-                cached_cand.link_mode = "direct".into();
-                if cached_cand.detail.is_empty() || cached_cand.detail.contains("离线") {
-                    cached_cand.detail = "可尝试 QUIC 直连打洞（当前会话走中继）".into();
-                }
-            }
+        if !peer_is_live_or_active {
+            cached_cand.available = false;
+        } else if active_core_is_relay || active_bridge_is_relay {
+            cached_cand.available = false;
+            cached_cand.rtt_ms = None;
+            cached_cand.link_mode = "direct".into();
+            cached_cand.label = routing::route_label_for_kind(RouteKind::P2pDirect, "direct", "");
+            cached_cand.detail = "当前会话经中继，直连暂未打通".into();
+        } else if cached_cand.rtt_ms.is_none() {
+            // Never offer an unmeasured direct route; the live overlay below fills it in.
+            cached_cand.available = false;
         }
         cached_cand
     };
@@ -4148,7 +4172,11 @@ async fn probe_peer_routes_inner(
     }
     routes.extend(p2p_relay_cands);
 
-    dev.routes = routes.clone();
+    dev.routes = routes;
+    if let Some(rt) = state.p2p.lock().await.clone() {
+        overlay_monitor_paths(&mut dev, &rt);
+    }
+    let routes = dev.routes.clone();
     let pref = cfg
         .peer_route_prefs
         .get(&norm_name)
@@ -4696,6 +4724,50 @@ struct ResolvedSessionRoute {
     bridge: Option<Arc<TunnelBridge>>,
 }
 
+/// A pinned P2P direct route gets this much extra time for iroh to move onto the direct path.
+const PINNED_DIRECT_WAIT: Duration = Duration::from_secs(3);
+const PINNED_DIRECT_NOT_PUNCHED: &str =
+    "P2P 直连暂未打通。线路已锁定为 P2P，所以没有改走中继；可在线路菜单改用「自动优选」或中继。";
+
+/// A pinned route (anything but Auto) must be available in the catalog; returns why not.
+/// Pinned routes never fall back silently to another route.
+fn pinned_route_unavailable(
+    dev: Option<&PeerDevice>,
+    requested: RouteKind,
+    pref_relay_url: Option<&str>,
+) -> Option<String> {
+    if requested == RouteKind::Auto {
+        return None;
+    }
+    let d = dev?;
+    let exact = if requested == RouteKind::P2pRelay {
+        pref_relay_url
+            .and_then(|pu| {
+                let pn = normalize_relay_url(pu);
+                d.routes.iter().find(|r| {
+                    r.kind == RouteKind::P2pRelay
+                        && r.relay_url.as_deref().map(normalize_relay_url).as_deref()
+                            == Some(pn.as_str())
+                })
+            })
+            .or_else(|| d.routes.iter().find(|r| r.kind == RouteKind::P2pRelay))
+    } else {
+        d.routes.iter().find(|r| r.kind == requested)
+    }?;
+    if exact.available {
+        return None;
+    }
+    Some(format!(
+        "{} 当前不可用：{}",
+        exact.label,
+        if exact.detail.is_empty() {
+            "目标路径未就绪"
+        } else {
+            &exact.detail
+        }
+    ))
+}
+
 async fn resolve_route_for_session(
     state: &AppState,
     peer_name: &str,
@@ -4732,40 +4804,10 @@ async fn resolve_route_for_session(
             select_best_route_with_relay(&d.routes, requested, pref_relay_url.as_deref()).cloned()
         });
 
-    if requested != RouteKind::Auto {
-        if let Some(ref d) = dev {
-            let exact_opt = if requested == RouteKind::P2pRelay {
-                pref_relay_url
-                    .as_deref()
-                    .and_then(|pu| {
-                        let pn = normalize_relay_url(pu);
-                        d.routes.iter().find(|r| {
-                            r.kind == RouteKind::P2pRelay
-                                && r.relay_url
-                                    .as_deref()
-                                    .map(normalize_relay_url)
-                                    .as_deref()
-                                    == Some(pn.as_str())
-                        })
-                    })
-                    .or_else(|| d.routes.iter().find(|r| r.kind == RouteKind::P2pRelay))
-            } else {
-                d.routes.iter().find(|r| r.kind == requested)
-            };
-            if let Some(exact) = exact_opt {
-                if !exact.available {
-                    return Err(format!(
-                        "{} 当前不可用：{}",
-                        exact.label,
-                        if exact.detail.is_empty() {
-                            "目标路径未就绪"
-                        } else {
-                            &exact.detail
-                        }
-                    ));
-                }
-            }
-        }
+    if let Some(reason) =
+        pinned_route_unavailable(dev.as_ref(), requested, pref_relay_url.as_deref())
+    {
+        return Err(reason);
     }
 
     if let Some(cand) = chosen_opt {
@@ -4852,13 +4894,36 @@ async fn resolve_route_for_session(
                     None
                 };
                 let rt = ensure_p2p_runtime(state).await?;
-                let prewarmed = rt
-                    .prewarm_tunnel_for_peer_via_relay(
-                        &cand.target,
-                        dial_mode,
-                        cand_relay_override.as_deref(),
+                // The background monitor's probe connection is already hole-punched: reuse it.
+                let from_probe = if cand.kind == RouteKind::P2pDirect {
+                    rt.take_path_probe(&cand.target, true).await
+                } else {
+                    None
+                };
+                let mut prewarmed = match from_probe {
+                    Some(pw) => pw,
+                    None => {
+                        rt.prewarm_tunnel_for_peer_via_relay(
+                            &cand.target,
+                            dial_mode,
+                            cand_relay_override.as_deref(),
+                        )
+                        .await?
+                    }
+                };
+                if requested == RouteKind::P2pDirect && prewarmed.status.is_relay {
+                    prewarmed.status = fastdesk_p2p::tunnel::wait_for_direct_path(
+                        &prewarmed.conn,
+                        PINNED_DIRECT_WAIT,
                     )
-                    .await?;
+                    .await;
+                    if prewarmed.status.is_relay {
+                        if let Some(pw) = rt.adopt_path_probe(prewarmed).await {
+                            pw.close();
+                        }
+                        return Err(PINNED_DIRECT_NOT_PUNCHED.into());
+                    }
+                }
                 let pw_relay_addr = prewarmed
                     .status
                     .remote_addr
@@ -5169,6 +5234,20 @@ async fn execute_route_switch(
             .connect_core_for_peer_via_relay(&core_sess.host_ep_id, target_dial, relay_hint)
             .await?;
         let (new_conn, new_relay_ep, path_st, _) = dialed.into_parts();
+        let path_st = if target_route == RouteKind::P2pDirect && path_st.is_relay {
+            let waited =
+                fastdesk_p2p::tunnel::wait_for_direct_path(&new_conn, PINNED_DIRECT_WAIT).await;
+            if waited.is_relay {
+                new_conn.close(0u32.into(), b"direct_not_punched");
+                if let Some(ep) = new_relay_ep {
+                    ep.close().await;
+                }
+                return Err("P2P 直连暂未打通，保持当前线路".into());
+            }
+            waited
+        } else {
+            path_st
+        };
 
         let _op_guard = state.session_op_lock.lock().await;
         // Re-check session still active after lock-free dial
@@ -5523,10 +5602,32 @@ async fn execute_route_switch(
                 None
             };
             let rt = ensure_p2p_runtime(state).await?;
-            let pw = rt
-                .prewarm_tunnel_for_peer_via_relay(&cand.target, dial_mode, leg_relay_ovr.as_deref())
-                .await
-                .map_err(|e| format!("预热 {} 失败（原会话保持不变）：{e}", cand.label))?;
+            let from_probe = if target_route == RouteKind::P2pDirect {
+                rt.take_path_probe(&cand.target, true).await
+            } else {
+                None
+            };
+            let mut pw = match from_probe {
+                Some(pw) => pw,
+                None => rt
+                    .prewarm_tunnel_for_peer_via_relay(
+                        &cand.target,
+                        dial_mode,
+                        leg_relay_ovr.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| format!("预热 {} 失败（原会话保持不变）：{e}", cand.label))?,
+            };
+            if target_route == RouteKind::P2pDirect && pw.status.is_relay {
+                pw.status =
+                    fastdesk_p2p::tunnel::wait_for_direct_path(&pw.conn, PINNED_DIRECT_WAIT).await;
+                if pw.status.is_relay {
+                    if let Some(pw) = rt.adopt_path_probe(pw).await {
+                        pw.close();
+                    }
+                    return Err("P2P 直连暂未打通，保持当前线路".into());
+                }
+            }
             let pw_relay_addr = pw
                 .status
                 .remote_addr
@@ -5899,6 +6000,288 @@ async fn execute_route_switch(
         "bitrate_kbps": eff_bitrate,
         "seamless": false,
     }))
+}
+
+/// Live route latencies of one peer, pushed to the UI once per second as
+/// `fastdesk-route-latency`.
+#[derive(Clone, Serialize)]
+struct RouteLatencyUpdate {
+    name: String,
+    routes: Vec<RouteCandidate>,
+    /// Kind of the route the backend picked ("LAN", "P2P", "Tailscale" or "Relay").
+    transport_kind: String,
+    link_mode: String,
+    rtt_ms: Option<u32>,
+    relay_url: Option<String>,
+    ip: String,
+}
+
+const ROUTE_LATENCY_TICK: Duration = Duration::from_secs(1);
+/// Tailscale direct/DERP state comes from `tailscale status`, so read it less often.
+const TAILSCALE_MODE_EVERY_TICKS: u64 = 5;
+/// Consecutive failed TCP handshakes before a LAN/Tailscale route stops showing its last RTT.
+const TCP_RTT_MAX_MISSES: u8 = 3;
+
+/// One TCP handshake to the host; the connect time is one network round trip. Tries `ports` in
+/// order (Core-only hosts expose only the sidecar port) and returns the RTT and the port that
+/// answered.
+fn tcp_handshake_rtt_ms(ip: &str, ports: &[u16]) -> Option<(u32, u16)> {
+    let clean = ip.trim().trim_matches(['[', ']']);
+    let ip_addr: std::net::IpAddr = clean.parse().ok()?;
+    for &port in ports.iter().filter(|p| **p > 0) {
+        let addr = std::net::SocketAddr::new(ip_addr, port);
+        let t0 = Instant::now();
+        if let Ok(stream) = fastdesk_transport::net_bypass::connect_tcp_with_physical_bypass(
+            addr,
+            Duration::from_millis(600),
+        ) {
+            let ms = (t0.elapsed().as_millis() as u32).max(1);
+            drop(stream);
+            return Some((ms, port));
+        }
+    }
+    None
+}
+
+/// Re-pick the device's active route after its candidates changed.
+fn reselect_active_route(dev: &mut PeerDevice) {
+    if let Some(best) = select_best_route_with_relay(
+        &dev.routes,
+        dev.preferred_route,
+        dev.preferred_relay_url.as_deref(),
+    )
+    .cloned()
+    {
+        apply_selected_route(dev, best);
+    }
+}
+
+/// Apply the background monitor's live paths to a catalog device. When the monitor has no view
+/// of this peer yet, an unmeasured P2P direct route is not offered (it would otherwise win Auto
+/// with a made-up score and land on the relay).
+fn overlay_monitor_paths(dev: &mut PeerDevice, rt: &P2pRuntime) {
+    if dev.is_self {
+        return;
+    }
+    let report = dev.endpoint_id.as_deref().and_then(|ep| rt.path_report(ep));
+    match report {
+        Some(rep) => routing::apply_live_paths(dev, &rep),
+        None => {
+            if let Some(cand) = dev
+                .routes
+                .iter_mut()
+                .find(|r| r.kind == RouteKind::P2pDirect && r.rtt_ms.is_none())
+            {
+                cand.available = false;
+                cand.link_mode = "direct".into();
+                cand.label = routing::route_label_for_kind(RouteKind::P2pDirect, "direct", "");
+                cand.detail = if dev.online {
+                    "正在建立探测连接".into()
+                } else {
+                    "设备当前离线".into()
+                };
+            }
+        }
+    }
+}
+
+/// Background route-latency loop: every second it measures every route of every online peer and
+/// pushes the result to the UI, including while a session is streaming.
+///
+/// * P2P direct and relay: read from the monitor's long-lived probe connection (each iroh path
+///   has its own RTT, refreshed by a 1 s keep-alive), so no new handshakes are needed.
+/// * LAN and Tailscale: one TCP handshake to the host's media port.
+/// * Tailscale direct vs DERP relay: from `tailscale status` every few seconds.
+fn spawn_route_latency_monitor(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick: u64 = 0;
+        let mut tcp_misses: HashMap<String, u8> = HashMap::new();
+        let mut tcp_ports: HashMap<String, u16> = HashMap::new();
+        let mut ts_modes: HashMap<String, (String, String)> = HashMap::new();
+        loop {
+            tokio::time::sleep(ROUTE_LATENCY_TICK).await;
+            let st = app.state::<AppState>();
+            if st.exiting.load(Ordering::SeqCst) {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+            let Some(rt) = st.p2p.lock().await.clone() else {
+                continue;
+            };
+
+            let peers: Vec<(String, PeerDevice)> = st
+                .peer_catalog
+                .lock()
+                .map(|cat| {
+                    let mut v: Vec<(String, PeerDevice)> = cat
+                        .iter()
+                        .filter(|(_, d)| !d.is_self && d.online)
+                        .map(|(k, d)| (k.clone(), d.clone()))
+                        .collect();
+                    v.sort_by(|a, b| a.0.cmp(&b.0));
+                    v
+                })
+                .unwrap_or_default();
+            let eps: Vec<String> = peers
+                .iter()
+                .filter_map(|(_, d)| d.endpoint_id.clone())
+                .collect();
+            // The active Core session's own connection also reports its direct paths.
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let core_conns: Vec<(String, fastdesk_p2p::iroh::endpoint::Connection)> = st
+                .meta
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    let c = g.as_ref()?.core.as_ref()?;
+                    Some(vec![(c.host_ep_id.clone(), c.client.current_connection())])
+                })
+                .unwrap_or_default();
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let core_conns: Vec<(String, fastdesk_p2p::iroh::endpoint::Connection)> = Vec::new();
+            // Always tick, even with no peers, so probes of peers that went offline get closed.
+            let reports = rt.path_monitor_tick(&eps, &core_conns).await;
+            if peers.is_empty() {
+                continue;
+            }
+
+            let mut handshakes = Vec::new();
+            let mut ts_lookups = Vec::new();
+            let refresh_ts = tick % TAILSCALE_MODE_EVERY_TICKS == 1;
+            for (key, dev) in &peers {
+                for r in &dev.routes {
+                    if !matches!(r.kind, RouteKind::LanDirect | RouteKind::Tailscale)
+                        || !r.available
+                        || r.target.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let media = if r.media_port > 0 {
+                        r.media_port
+                    } else {
+                        dev.media_port
+                    };
+                    let sidecar = if r.sidecar_port > 0 {
+                        r.sidecar_port
+                    } else {
+                        dev.sidecar_port
+                    };
+                    let id = format!("{key}|{}", r.id);
+                    let mut ports = vec![sidecar, media];
+                    if let Some(last) = tcp_ports.get(&id) {
+                        ports.retain(|p| p != last);
+                        ports.insert(0, *last);
+                    }
+                    ports.retain(|p| *p > 0);
+                    ports.dedup();
+                    if ports.is_empty() {
+                        continue;
+                    }
+                    let ip = r.target.clone();
+                    handshakes.push((
+                        id,
+                        tauri::async_runtime::spawn_blocking(move || {
+                            tcp_handshake_rtt_ms(&ip, &ports)
+                        }),
+                    ));
+                    if r.kind == RouteKind::Tailscale && refresh_ts {
+                        let ip_ts = r.target.clone();
+                        let rtt = r.rtt_ms;
+                        ts_lookups.push((
+                            r.target.clone(),
+                            tauri::async_runtime::spawn_blocking(move || {
+                                inspect_live_tailscale_peer(&ip_ts, rtt)
+                            }),
+                        ));
+                    }
+                }
+            }
+            let mut tcp_rtts: HashMap<String, Option<u32>> = HashMap::new();
+            for (id, h) in handshakes {
+                // Do not let one unreachable host stretch the one-second cadence.
+                let res = tokio::time::timeout(Duration::from_millis(900), h)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .flatten();
+                if let Some((_, port)) = res {
+                    tcp_ports.insert(id.clone(), port);
+                }
+                tcp_rtts.insert(id, res.map(|(ms, _)| ms));
+            }
+            for (ip, h) in ts_lookups {
+                if let Ok(Some((mode, _, region))) = h.await {
+                    ts_modes.insert(ip, (mode, region));
+                }
+            }
+            if st.exiting.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let mut updates = Vec::new();
+            if let Ok(mut cat) = st.peer_catalog.lock() {
+                for (key, _) in &peers {
+                    let Some(dev) = cat.get_mut(key) else {
+                        continue;
+                    };
+                    if !dev.online || dev.is_self {
+                        continue;
+                    }
+                    if let Some(rep) = dev
+                        .endpoint_id
+                        .as_deref()
+                        .and_then(|ep| reports.get(ep.trim()))
+                    {
+                        routing::apply_live_paths(dev, rep);
+                    }
+                    for r in dev.routes.iter_mut() {
+                        let id = format!("{key}|{}", r.id);
+                        if let Some(res) = tcp_rtts.get(&id) {
+                            match res {
+                                Some(ms) => {
+                                    r.rtt_ms = Some(*ms);
+                                    tcp_misses.remove(&id);
+                                }
+                                None => {
+                                    let n = tcp_misses.entry(id).or_insert(0);
+                                    *n = n.saturating_add(1);
+                                    if *n >= TCP_RTT_MAX_MISSES {
+                                        r.rtt_ms = None;
+                                    }
+                                }
+                            }
+                        }
+                        if r.kind == RouteKind::Tailscale {
+                            if let Some((mode, region)) = ts_modes.get(&r.target) {
+                                if mode != "offline" && !mode.is_empty() {
+                                    r.link_mode = mode.clone();
+                                    r.relay_region = region.clone();
+                                    r.label = routing::route_label_for_kind(
+                                        RouteKind::Tailscale,
+                                        mode,
+                                        region,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    reselect_active_route(dev);
+                    updates.push(RouteLatencyUpdate {
+                        name: dev.name.clone(),
+                        routes: dev.routes.clone(),
+                        transport_kind: dev.transport_kind.clone(),
+                        link_mode: dev.link_mode.clone(),
+                        rtt_ms: dev.rtt_ms,
+                        relay_url: dev.relay_url.clone(),
+                        ip: dev.ip.clone(),
+                    });
+                }
+            }
+            if !updates.is_empty() {
+                let _ = app.emit("fastdesk-route-latency", &updates);
+            }
+        }
+    });
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -7057,6 +7440,42 @@ async fn open_stream_window(
                             }
                             RouteKind::Auto => TunnelDialMode::Auto,
                         };
+                        // A pinned route must really be usable; never fall back silently.
+                        {
+                            let ws_cfg_pin = state.workspace_cfg.lock().unwrap().clone();
+                            let dev_pin = state.peer_catalog.lock().ok().and_then(|cat| {
+                                routing::find_peer_in_catalog(&cat, &config.host_name)
+                                    .or_else(|| routing::find_peer_in_catalog(&cat, &peer_ep_id))
+                            });
+                            let pref_relay_pin = dev_pin
+                                .as_ref()
+                                .and_then(|d| d.preferred_relay_url.clone())
+                                .or_else(|| {
+                                    resolve_target_relay_for_peer(
+                                        &ws_cfg_pin,
+                                        &config.host_name,
+                                        dev_pin.as_ref(),
+                                    )
+                                });
+                            if let Some(reason) = pinned_route_unavailable(
+                                dev_pin.as_ref(),
+                                requested_route,
+                                pref_relay_pin.as_deref(),
+                            ) {
+                                steps[0].state = "error".into();
+                                steps[0].meta = "失败".into();
+                                emit_stage(
+                                    1,
+                                    "error",
+                                    16,
+                                    "probing",
+                                    None,
+                                    format!("连接中断：{reason}"),
+                                    &steps,
+                                );
+                                return Err(reason);
+                            }
+                        }
                         // Pre-resolve saved Windows auto-unlock password in parallel with QUIC dial
                         // & Core handshake so PBKDF2 adds 0ms once the session attaches!
                         let pre_unlock_task = {
@@ -7117,6 +7536,35 @@ async fn open_stream_window(
                             .await
                         {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
+                            let path_st =
+                                if requested_route == RouteKind::P2pDirect && path_st.is_relay {
+                                    let waited = fastdesk_p2p::tunnel::wait_for_direct_path(
+                                        &conn,
+                                        PINNED_DIRECT_WAIT,
+                                    )
+                                    .await;
+                                    if waited.is_relay {
+                                        conn.close(0u32.into(), b"pinned_direct_not_punched");
+                                        if let Some(ep) = owned_relay_ep {
+                                            ep.close().await;
+                                        }
+                                        steps[0].state = "error".into();
+                                        steps[0].meta = "失败".into();
+                                        emit_stage(
+                                            1,
+                                            "error",
+                                            16,
+                                            "probing",
+                                            None,
+                                            format!("连接中断：{PINNED_DIRECT_NOT_PUNCHED}"),
+                                            &steps,
+                                        );
+                                        return Err(PINNED_DIRECT_NOT_PUNCHED.into());
+                                    }
+                                    waited
+                                } else {
+                                    path_st
+                                };
                             if dial_mode != TunnelDialMode::RelayOnly && path_st.is_relay {
                                 let rt_punch = Arc::clone(&rt);
                                 let ep_punch = peer_ep_id.clone();
@@ -12105,6 +12553,9 @@ fn main() {
                     }
                 }
             });
+
+            // 5. Measure every route of every online peer once per second in the background
+            spawn_route_latency_monitor(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

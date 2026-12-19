@@ -47,6 +47,22 @@ export function normalizeRelayUrl(raw?: string | null): string {
 
 const BACKEND_EXACT_EN: Record<string, string> = {
   "局域网直连": "LAN Direct",
+  "P2P 直连": "P2P Direct",
+  "P2P 直连 · 局域网": "P2P Direct · LAN",
+  "P2P 直连 · 经 Tailscale": "P2P Direct · via Tailscale",
+  "P2P 未打通 · 经中继": "P2P not punched · via relay",
+  "Tailscale · 局域网": "Tailscale · LAN",
+  "Tailscale · DERP 中继": "Tailscale · DERP relay",
+  "中继": "Relay",
+  "正在打洞，暂未打通": "Hole punching, no direct path yet",
+  "正在建立探测连接": "Opening the probe connection",
+  "探测连接失败，稍后自动重试": "Probe connection failed, retrying automatically",
+  "当前会话经中继，直连暂未打通": "The session is on the relay; no direct path yet",
+  "未打通：两端网络不支持 UDP 打洞（常见于对称型或运营商级 NAT），可用中继或 Tailscale":
+    "Not punched: these networks block UDP hole punching (symmetric or carrier-grade NAT). Use the relay or Tailscale.",
+  "P2P 直连暂未打通。线路已锁定为 P2P，所以没有改走中继；可在线路菜单改用「自动优选」或中继。":
+    "P2P direct is not punched yet. The route is pinned to P2P, so FastDesk did not fall back to the relay; choose Auto or a relay in the route menu.",
+  "P2P 直连暂未打通，保持当前线路": "P2P direct is not punched yet; keeping the current route",
   "FastDesk P2P · 局域网": "FastDesk P2P · LAN",
   "FastDesk P2P (中继)": "FastDesk P2P (Relay)",
   "FastDesk P2P 直连": "FastDesk P2P Direct",
@@ -133,6 +149,22 @@ export function localizeBackendText(raw: string, lang: AppLang): string {
   }
   if (trimmed.startsWith("QUIC 直连 · ")) {
     return trimmed.replace("QUIC 直连 · ", "QUIC Direct · ");
+  }
+  if (trimmed.startsWith("Tailscale · DERP 中继 (")) {
+    return trimmed.replace("Tailscale · DERP 中继 (", "Tailscale · DERP relay (");
+  }
+  const punching = /^正在打洞（已 (\d+) 秒）$/.exec(trimmed);
+  if (punching) {
+    return `Hole punching (${punching[1]}s)`;
+  }
+  if (trimmed.startsWith("局域网内 UDP 直连 · ")) {
+    return trimmed.replace("局域网内 UDP 直连 · ", "UDP direct on the LAN · ");
+  }
+  if (trimmed.startsWith("UDP 直连，走 Tailscale 网卡 · ")) {
+    return trimmed.replace("UDP 直连，走 Tailscale 网卡 · ", "UDP direct over the Tailscale interface · ");
+  }
+  if (trimmed.startsWith("UDP 打洞成功 · ")) {
+    return trimmed.replace("UDP 打洞成功 · ", "UDP hole punched · ");
   }
   if (trimmed.startsWith("Tailscale 中继 (")) {
     return trimmed.replace("Tailscale 中继 (", "Tailscale Relay (");

@@ -554,7 +554,7 @@ impl P2pNode {
                 .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
                 .datagram_send_buffer_size(2 * 1024 * 1024)
                 .max_concurrent_uni_streams(512u32.into())
-                .default_path_keep_alive_interval(Duration::from_secs(4))
+                .default_path_keep_alive_interval(PATH_KEEPALIVE_INTERVAL)
                 .allow_spin(true)
                 .build()
         };
@@ -1606,7 +1606,7 @@ impl P2pNode {
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
-            .default_path_keep_alive_interval(Duration::from_secs(4))
+            .default_path_keep_alive_interval(PATH_KEEPALIVE_INTERVAL)
             .allow_spin(true);
 
         let mut target_relay = self.relay_url.clone();
@@ -1685,7 +1685,7 @@ impl P2pNode {
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
-            .default_path_keep_alive_interval(Duration::from_secs(4))
+            .default_path_keep_alive_interval(PATH_KEEPALIVE_INTERVAL)
             .allow_spin(true)
             .build();
         let mut ep_builder = Endpoint::builder(presets::N0)
@@ -2344,6 +2344,115 @@ pub fn classify_ip_addr_with_rtt(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'st
     }
 }
 
+/// Per-path QUIC keep-alive. Every open path (direct or relay) sends a PING this often, so each
+/// path's RTT estimate refreshes about once per second for the live route-latency display while
+/// costing well under 1 KB/s per connection.
+pub const PATH_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Classify the remote address of a direct (non-relay) path for display.
+///
+/// Returns `"tailscale"` for Tailscale addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48), whose
+/// packets travel inside Tailscale's own tunnel, and otherwise the same `"lan"` / `"direct"`
+/// classification as [`classify_ip_addr_with_rtt`].
+pub fn path_kind_for_ip(addr: &SocketAddr, rtt_ms: Option<u32>) -> &'static str {
+    match addr.ip() {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            if oct[0] == 100 && (64..=127).contains(&oct[1]) {
+                return "tailscale";
+            }
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            if seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0 {
+                return "tailscale";
+            }
+        }
+    }
+    classify_ip_addr_with_rtt(addr, rtt_ms)
+}
+
+/// One open network path of an iroh connection, as shown in the route list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PathSample {
+    /// `"lan"`, `"direct"`, `"tailscale"` or `"relay"`.
+    pub kind: &'static str,
+    /// Smoothed QUIC RTT of this path; `None` until a packet has come back over it.
+    pub rtt_ms: Option<u32>,
+    /// Remote socket address, or the normalized relay URL for relay paths.
+    pub remote: Option<String>,
+    /// Whether iroh currently sends application data over this path.
+    pub selected: bool,
+}
+
+/// Snapshot every open path of `conn` (direct and relay) with its own RTT.
+pub fn sample_connection_paths(conn: &iroh::endpoint::Connection) -> Vec<PathSample> {
+    let paths = conn.paths();
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths.iter() {
+        let stats = p.stats();
+        // Before anything arrives on a path its RTT is only the configured initial guess.
+        let rtt_ms = (stats.udp_rx.datagrams > 0).then(|| (stats.rtt.as_millis() as u32).max(1));
+        let (kind, remote) = if let TransportAddr::Ip(sa) = p.remote_addr() {
+            (path_kind_for_ip(sa, rtt_ms), Some(sa.to_string()))
+        } else if let TransportAddr::Custom(ca) = p.remote_addr() {
+            let Some(v4) = decode_phys_addr(ca) else {
+                continue;
+            };
+            let sa = SocketAddr::V4(v4);
+            (path_kind_for_ip(&sa, rtt_ms), Some(sa.to_string()))
+        } else if p.is_relay() {
+            let url = match p.remote_addr() {
+                TransportAddr::Relay(u) => Some(fastdesk_proto::normalize_relay_url(u.as_str())),
+                _ => None,
+            };
+            ("relay", url)
+        } else {
+            continue;
+        };
+        out.push(PathSample {
+            kind,
+            rtt_ms,
+            remote,
+            selected: p.is_selected(),
+        });
+    }
+    out
+}
+
+/// Wait up to `max_wait` for `conn` to send over a direct path (iroh switches from the relay
+/// path once hole punching succeeds). Returns the final path status either way.
+pub async fn wait_for_direct_path(
+    conn: &iroh::endpoint::Connection,
+    max_wait: Duration,
+) -> TunnelPathStatus {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        let st = inspect_connection_path(conn);
+        if !st.is_relay || conn.close_reason().is_some() || Instant::now() >= deadline {
+            return st;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The best measured direct (non-relay) path: the selected one if iroh is using a direct path,
+/// otherwise the lowest-RTT direct path that has carried packets.
+pub fn best_direct_path(samples: &[PathSample]) -> Option<&PathSample> {
+    samples
+        .iter()
+        .filter(|s| s.kind != "relay" && s.rtt_ms.is_some())
+        .min_by_key(|s| (!s.selected, s.rtt_ms.unwrap_or(u32::MAX)))
+}
+
+/// The relay path of a connection, if one is open.
+pub fn relay_path(samples: &[PathSample]) -> Option<&PathSample> {
+    samples
+        .iter()
+        .filter(|s| s.kind == "relay")
+        .min_by_key(|s| (!s.selected, s.rtt_ms.is_none()))
+}
+
 pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathStatus {
     let paths = conn.paths();
     let mut best_fallback = None;
@@ -2521,6 +2630,41 @@ pub struct PrewarmedTunnel {
     activated: bool,
 }
 
+/// Verify over an existing authenticated tunnel connection that the remote peer and its
+/// Sidecar `/v1/health` endpoint respond within `timeout` (1 RTT when alive).
+pub async fn sidecar_health_over(
+    conn: &iroh::endpoint::Connection,
+    sidecar_port: u16,
+    timeout: Duration,
+) -> bool {
+    if sidecar_port == 0 || conn.close_reason().is_some() {
+        return false;
+    }
+    let res = tokio::time::timeout(timeout, async {
+        let (mut tx, mut rx) = conn.open_bi().await.ok()?;
+        let port_bytes = sidecar_port.to_be_bytes();
+        let mut req = Vec::with_capacity(68);
+        req.extend_from_slice(&[MAGIC_AUTH_REQ, KIND_TCP_PROXY, port_bytes[0], port_bytes[1]]);
+        req.extend_from_slice(
+            b"GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        tx.write_all(&req).await.ok()?;
+        let _ = tx.finish();
+
+        let mut buf = [0u8; 64];
+        let mut read_len = 0usize;
+        while read_len < 12 {
+            match rx.read(&mut buf[read_len..]).await {
+                Ok(Some(n)) if n > 0 => read_len += n,
+                _ => break,
+            }
+        }
+        Some(is_http_200_health_response(&buf[..read_len]))
+    })
+    .await;
+    matches!(res, Ok(Some(true)))
+}
+
 pub(crate) fn is_http_200_health_response(buf: &[u8]) -> bool {
     buf.starts_with(b"HTTP/1.1 200") || buf.starts_with(b"HTTP/1.0 200")
 }
@@ -2529,32 +2673,7 @@ impl PrewarmedTunnel {
     /// Actively verify over the existing QUIC connection that the remote peer and its
     /// Sidecar `/v1/health` endpoint respond within `timeout` (1 RTT when alive).
     pub async fn probe_sidecar_health(&self, sidecar_port: u16, timeout: Duration) -> bool {
-        if sidecar_port == 0 || self.conn.close_reason().is_some() {
-            return false;
-        }
-        let res = tokio::time::timeout(timeout, async {
-            let (mut tx, mut rx) = self.conn.open_bi().await.ok()?;
-            let port_bytes = sidecar_port.to_be_bytes();
-            let mut req = Vec::with_capacity(68);
-            req.extend_from_slice(&[MAGIC_AUTH_REQ, KIND_TCP_PROXY, port_bytes[0], port_bytes[1]]);
-            req.extend_from_slice(
-                b"GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-            );
-            tx.write_all(&req).await.ok()?;
-            let _ = tx.finish();
-
-            let mut buf = [0u8; 64];
-            let mut read_len = 0usize;
-            while read_len < 12 {
-                match rx.read(&mut buf[read_len..]).await {
-                    Ok(Some(n)) if n > 0 => read_len += n,
-                    _ => break,
-                }
-            }
-            Some(is_http_200_health_response(&buf[..read_len]))
-        })
-        .await;
-        matches!(res, Ok(Some(true)))
+        sidecar_health_over(&self.conn, sidecar_port, timeout).await
     }
 
     pub fn close(mut self) {
