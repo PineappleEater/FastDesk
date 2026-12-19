@@ -2,7 +2,7 @@
 
 All notable changes to FastDesk are documented in this file.
 
-## [Unreleased]
+## [0.3.15] - 2026-12-20
 
 ### Changed
 - **Live per-second latency for every route (`crates/p2p`, `apps/desktop`)**:
