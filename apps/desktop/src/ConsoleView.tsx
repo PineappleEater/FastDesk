@@ -68,6 +68,7 @@ import type {
   RelayServersResponse,
   RouteCandidate,
   RouteKind,
+  RouteLatencyUpdate,
 } from "./types";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
@@ -225,11 +226,10 @@ function linkLabel(dev: PeerDevice, isEn = false): string {
   if (!dev.online) return isEn ? "Offline" : "离线";
   if (dev.is_self) return isEn ? "This Device" : "本机";
   if (dev.link_mode === "relay") {
-    return dev.rtt_ms
-      ? `${isEn ? "Relay" : "加密中继"} ${dev.rtt_ms}ms`
-      : isEn
-      ? "Relay"
-      : "加密中继";
+    return dev.rtt_ms ? `${isEn ? "Relay" : "中继"} ${dev.rtt_ms}ms` : isEn ? "Relay" : "中继";
+  }
+  if (dev.link_mode === "tailscale") {
+    return dev.rtt_ms ? `P2P · Tailscale ${dev.rtt_ms}ms` : "P2P · Tailscale";
   }
   if (dev.link_mode === "lan") {
     return dev.rtt_ms
@@ -246,14 +246,25 @@ function routeKindShortName(kind: RouteKind, isEn = false): string {
     case "lan_direct":
       return isEn ? "LAN Direct" : "局域网直连";
     case "p2p_direct":
-      return "FastDesk P2P";
+      return isEn ? "P2P Direct" : "P2P 直连";
     case "tailscale":
       return "Tailscale";
     case "p2p_relay":
-      return isEn ? "Relay" : "加密中继";
+      return isEn ? "Relay" : "中继";
     default:
       return isEn ? "Auto Best" : "自动优选";
   }
+}
+
+/** Short right-hand status of a route row that cannot be used right now. */
+function routeStatusShort(r: RouteCandidate, isEn = false): string {
+  const d = r.detail || "";
+  if (d.startsWith("正在打洞") || d.startsWith("正在建立探测连接")) {
+    return isEn ? "Punching" : "打洞中";
+  }
+  if (d.startsWith("未打通") || d.includes("暂未打通")) return isEn ? "Not punched" : "未打通";
+  if (d.includes("离线")) return isEn ? "Offline" : "离线";
+  return isEn ? "N/A" : "不可用";
 }
 
 function quickCardRouteSummary(dev: PeerDevice, isEn = false): string {
@@ -272,14 +283,15 @@ function quickCardRouteSummary(dev: PeerDevice, isEn = false): string {
     return `${isEn ? "LAN" : "局域网"}${rttTxt}`;
   }
   if (kind === "tailscale") {
-    if (lm === "relay") return `${isEn ? "Tailscale Relay" : "Tailscale 中继"}${rttTxt}`;
+    if (lm === "relay") return `${isEn ? "Tailscale · DERP relay" : "Tailscale · DERP 中继"}${rttTxt}`;
     return `Tailscale${rttTxt}`;
   }
   if (kind === "p2p_relay" || lm === "relay") {
-    return `${isEn ? "Relay" : "加密中继"}${rttTxt}`;
+    return `${isEn ? "Relay" : "中继"}${rttTxt}`;
   }
   if (kind === "p2p_direct") {
     if (lm === "lan") return `${isEn ? "LAN" : "局域网"}${rttTxt}`;
+    if (lm === "tailscale") return `P2P · Tailscale${rttTxt}`;
     return `${isEn ? "P2P Direct" : "P2P 直连"}${rttTxt}`;
   }
   return linkLabel(dev, isEn);
@@ -1511,6 +1523,34 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    let unlistenRouteLatency: (() => void) | null = null;
+    listen<RouteLatencyUpdate[]>("fastdesk-route-latency", (ev) => {
+      const ups = ev.payload;
+      if (!Array.isArray(ups) || ups.length === 0) return;
+      const byName = new Map(ups.map((u) => [u.name.toLowerCase(), u]));
+      setDevices((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const u = byName.get(item.name.toLowerCase());
+          if (!u) return item;
+          changed = true;
+          return {
+            ...item,
+            routes: u.routes,
+            link_mode: u.link_mode || item.link_mode,
+            rtt_ms: u.rtt_ms,
+            relay_url: u.relay_url ?? item.relay_url,
+            ip: u.ip || item.ip,
+          };
+        });
+        return changed ? next : prev;
+      });
+    })
+      .then((fn) => {
+        unlistenRouteLatency = fn;
+      })
+      .catch(() => {});
+
     let unlistenAutostart: (() => void) | null = null;
     listen<boolean>("fastdesk-autostart-changed", (ev) => {
       const enabled = Boolean(ev.payload);
@@ -1631,6 +1671,7 @@ export default function ConsoleView({
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenConnect) unlistenConnect();
       if (unlistenAutoSwitch) unlistenAutoSwitch();
+      if (unlistenRouteLatency) unlistenRouteLatency();
       if (unlistenAutostart) unlistenAutostart();
       if (unlistenClipUpdated) unlistenClipUpdated();
       if (unlistenDisplayFilter) unlistenDisplayFilter();
@@ -2890,10 +2931,10 @@ export default function ConsoleView({
                       />
                       <span>
                         {lockedKind
-                          ? lockedUnavailable
+                          ? lockedUnavailable && lockedCand
                             ? tr(
-                                `锁定 · ${lockedTitle}（不可用）`,
-                                `Pinned · ${lockedTitle} (N/A)`
+                                `锁定 · ${lockedTitle}（${routeStatusShort(lockedCand, false)}）`,
+                                `Pinned · ${lockedTitle} (${routeStatusShort(lockedCand, true)})`
                               )
                             : tr(
                                 `锁定 · ${lockedTitle}${
@@ -2911,7 +2952,12 @@ export default function ConsoleView({
                     {routePopoverOpen && (
                       <div className="fd-route-popover">
                         <div className="fd-route-pop-head">
-                          <span>{tr("连接链路策略", "Route Strategy")}</span>
+                          <span>
+                            {tr("连接线路", "Routes")}
+                            <span className="fd-route-pop-hint">
+                              {tr("延迟每秒更新", "Latency updates every second")}
+                            </span>
+                          </span>
                           <button
                             className="fd-route-reprobe-btn"
                             disabled={probingRoutes}
@@ -2996,10 +3042,10 @@ export default function ConsoleView({
                               <div className="fd-route-row-right">
                                 <span className="fd-route-rtt fd-mono">
                                   {!r.available
-                                    ? tr("不可用", "N/A")
+                                    ? routeStatusShort(r, isEn)
                                     : r.rtt_ms != null
                                     ? `${r.rtt_ms} ms`
-                                    : tr("就绪", "Ready")}
+                                    : tr("测量中", "Measuring")}
                                 </span>
                                 {isLocked && (
                                   <Check size={13.5} className="fd-route-check" />

@@ -19,6 +19,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub mod crypto;
 pub mod lan;
+pub mod path_monitor;
 pub mod phys_transport;
 pub mod portmap;
 pub mod punch;
@@ -137,6 +138,7 @@ pub struct P2pRuntime {
     last_announced_media: AsyncMutex<(bool, u16)>,
     standby_relays: AsyncMutex<Vec<StandbyRelayAcceptor>>,
     relay_rtt_cache: AsyncMutex<(HashMap<String, Option<u32>>, Instant)>,
+    path_monitor: path_monitor::PathMonitorState,
     _accept_task: tokio::task::JoinHandle<()>,
 }
 
@@ -234,6 +236,7 @@ impl P2pRuntime {
                 HashMap::new(),
                 Instant::now() - Duration::from_secs(60),
             )),
+            path_monitor: Default::default(),
             _accept_task: accept_task,
         });
 
@@ -1332,6 +1335,12 @@ impl P2pRuntime {
         if ep_clean.is_empty() {
             return None;
         }
+        if let Some(st) = self
+            .probe_liveness_via_monitor(&ep_clean, sidecar_port)
+            .await
+        {
+            return Some(st);
+        }
         let cached_hit = {
             let mut cache = self.prewarm_cache.lock().await;
             let now = Instant::now();
@@ -1359,7 +1368,8 @@ impl P2pRuntime {
                 let st = pw.status.clone();
                 if !st.is_relay {
                     self.store_prewarmed_tunnel(pw).await;
-                } else {
+                } else if let Some(pw) = self.adopt_path_probe(pw).await {
+                    // Keep relay landings alive as the monitor's probe so hole punching continues.
                     pw.close();
                 }
                 return Some(st);
@@ -1389,7 +1399,7 @@ impl P2pRuntime {
                 let st = pw.status.clone();
                 if !st.is_relay {
                     self.store_prewarmed_tunnel(pw).await;
-                } else {
+                } else if let Some(pw) = self.adopt_path_probe(pw).await {
                     pw.close();
                 }
                 Some(st)
@@ -1567,6 +1577,36 @@ impl P2pRuntime {
         let evicted: Vec<Arc<TunnelBridge>> = guard.drain().map(|(_, br)| br).collect();
         guard.insert(ep_id, bridge);
         evicted
+    }
+
+    /// Whether an incoming host connection is carrying real traffic right now. Idle connections,
+    /// such as the route-latency probes controllers keep open (about 100 B/s of keep-alives),
+    /// do not count, so they never block a network rebind on this host.
+    pub async fn has_busy_host_conns(&self) -> bool {
+        const WINDOW: Duration = Duration::from_millis(400);
+        /// Roughly 10 KB/s: far above probe keep-alives, far below any desktop stream.
+        const BUSY_BYTES: u64 = 4 * 1024;
+        let conns: Vec<iroh::endpoint::Connection> = match self.active_host_conns.lock() {
+            Ok(g) => g
+                .iter()
+                .filter(|c| c.close_reason().is_none())
+                .cloned()
+                .collect(),
+            Err(_) => return true,
+        };
+        if conns.is_empty() {
+            return false;
+        }
+        let traffic = |c: &iroh::endpoint::Connection| {
+            let st = c.stats();
+            st.udp_rx.bytes.saturating_add(st.udp_tx.bytes)
+        };
+        let before: Vec<u64> = conns.iter().map(traffic).collect();
+        tokio::time::sleep(WINDOW).await;
+        conns
+            .iter()
+            .zip(before)
+            .any(|(c, b)| traffic(c).saturating_sub(b) >= BUSY_BYTES)
     }
 
     /// Returns true if the local VPN/physical-NIC state changed since this `P2pNode` bound,
@@ -1775,6 +1815,7 @@ mod tests {
                 HashMap::new(),
                 Instant::now() - Duration::from_secs(60),
             )),
+            path_monitor: Default::default(),
             _accept_task: accept_task,
         };
 

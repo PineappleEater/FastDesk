@@ -811,7 +811,9 @@ pub fn route_auto_score(r: &RouteCandidate) -> (u8, u32) {
         }
         RouteKind::Tailscale => {
             if r.link_mode == "relay" {
-                (2, r.rtt_ms.unwrap_or(120))
+                // A Tailscale DERP relay is a relay like FastDesk's own: compare them by measured
+                // RTT in the same tier (DERP gets a small penalty because it is rate-limited).
+                (3, r.rtt_ms.unwrap_or(150).saturating_add(5))
             } else {
                 // Native FastDesk P2P gets a 3ms tie-break edge over Tailscale when direct RTTs match;
                 // an unmeasured candidate gets a neutral score of 22ms so a measured 4ms link wins.
@@ -1497,6 +1499,37 @@ mod tests {
         assert!(route_auto_score(&p2p_4ms) < route_auto_score(&ts_4ms));
         assert!(route_auto_score(&p2p_6ms) < route_auto_score(&ts_4ms));
         assert!(route_auto_score(&ts_4ms) < route_auto_score(&p2p_25ms));
+    }
+
+    #[test]
+    fn route_auto_score_compares_relays_by_measured_rtt() {
+        let mk_cand = |kind: RouteKind, mode: &str, rtt: Option<u32>| RouteCandidate {
+            id: kind.as_str().into(),
+            kind,
+            label: String::new(),
+            target: String::new(),
+            detail: String::new(),
+            link_mode: mode.into(),
+            available: true,
+            rtt_ms: rtt,
+            media_port: 37989,
+            sidecar_port: 27995,
+            relay_url: None,
+            relay_region: String::new(),
+            direct_addrs: Vec::new(),
+        };
+        // Measured on a mainland-to-Hong-Kong link: Tailscale DERP 240 ms, FastDesk relay 130 ms.
+        let derp = mk_cand(RouteKind::Tailscale, "relay", Some(240));
+        let relay = mk_cand(RouteKind::P2pRelay, "relay", Some(130));
+        assert!(route_auto_score(&relay) < route_auto_score(&derp));
+        let both = [derp.clone(), relay.clone()];
+        let best = select_best_route(&both, RouteKind::Auto).unwrap();
+        assert_eq!(best.kind, RouteKind::P2pRelay);
+        // A faster DERP path still wins, and any direct path beats both relays.
+        let fast_derp = mk_cand(RouteKind::Tailscale, "relay", Some(60));
+        assert!(route_auto_score(&fast_derp) < route_auto_score(&relay));
+        let ts_direct = mk_cand(RouteKind::Tailscale, "direct", Some(200));
+        assert!(route_auto_score(&ts_direct) < route_auto_score(&fast_derp));
     }
 
     #[test]

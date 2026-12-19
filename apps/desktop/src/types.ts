@@ -28,6 +28,16 @@ export interface RouteCandidate {
   direct_addrs?: string[];
 }
 
+/** Live route latencies of one peer, pushed by the backend once per second. */
+export interface RouteLatencyUpdate {
+  name: string;
+  routes: RouteCandidate[];
+  link_mode: string;
+  rtt_ms: number | null;
+  relay_url?: string | null;
+  ip: string;
+}
+
 export interface BetterRouteEvent {
   route_kind: RouteKind;
   route_label: string;
@@ -93,7 +103,7 @@ export interface PeerDevice {
   host_ready: boolean;
   codec_summary: string;
   transport_kind: string;
-  link_mode: string; // "lan" | "direct" | "relay" | "local" | "offline"
+  link_mode: string; // "lan" | "direct" | "tailscale" | "relay" | "local" | "offline"
   relay_region: string;
   rtt_ms: number | null;
   endpoint_id?: string | null;
