@@ -2126,9 +2126,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         : (isDark
             ? [NSColor colorWithRed:0.110 green:0.114 blue:0.129 alpha:1.0]
             : [NSColor whiteColor]);
-    // The console clears its window background for the native sidebar.
-    // Theme changes must leave that material visible under the web view.
-    if (isStreamWindow || win.isOpaque) win.backgroundColor = bg;
+    win.backgroundColor = bg;
     if (isStreamWindow && win.contentView) {
         if (win.contentView.layer) {
             win.contentView.layer.backgroundColor = bg.CGColor;

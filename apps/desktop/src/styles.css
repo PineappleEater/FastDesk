@@ -77,11 +77,9 @@
   --dur-fast: 120ms;
   --dur: 160ms;
   --dur-slow: 240ms;
-  --sidebar-glass-fill: rgba(245, 246, 248, 0.76);
 }
 
 :root[data-theme="dark"] {
-  --sidebar-glass-fill: rgba(24, 25, 29, 0.78);
   --bg-sidebar: #18191d;
   --bg-main: #1d1f24;
   --bg-surface: #23262d;
@@ -243,62 +241,6 @@ select {
   overflow: hidden;
 }
 
-/* Native glass behind the sidebar (macOS). The page leaves the panel transparent and
-   .fd-glass-slot paints the window margin around it. See docs/DESIGN.md. */
-.fd-glass-slot {
-  display: none;
-}
-
-html.fd-glass,
-html.fd-glass body.console-mode,
-html.fd-glass #root,
-html.fd-glass .fd-shell {
-  background: transparent;
-}
-
-/* Resolve against the page colors before overriding the sidebar's secondary text. */
-html.fd-glass {
-  --sidebar-ink: color-mix(in srgb, var(--text-1) 70%, var(--text-2));
-}
-
-html.fd-glass .fd-sidebar {
-  position: relative;
-  isolation: isolate;
-  background: transparent;
-  border-right: none;
-  --bg-hover: color-mix(in srgb, var(--text-1) 5%, transparent);
-  --bg-active: color-mix(in srgb, var(--text-1) 9%, transparent);
-  --text-2: var(--sidebar-ink);
-  --text-3: var(--text-2);
-}
-
-html.fd-glass .fd-glass-slot {
-  display: block;
-  position: absolute;
-  inset: 4px;
-  border-radius: 12px;
-  background: var(--sidebar-glass-fill);
-  outline: 16px solid var(--bg-main);
-  pointer-events: none;
-  z-index: -1;
-}
-
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  html.fd-glass .fd-glass-slot {
-    background: var(--bg-sidebar);
-  }
-}
-
-html.fd-glass .fd-sidebar-brand {
-  padding-left: 20px;
-}
-
-html.fd-glass .fd-sidebar-scroll {
-  padding-left: 16px;
-  padding-right: 16px;
-  margin-bottom: 8px;
-}
-
 .fd-drag-spacer {
   height: 38px;
   flex-shrink: 0;
@@ -307,13 +249,13 @@ html.fd-glass .fd-sidebar-scroll {
 .fd-sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 6px 16px 12px;
   flex-shrink: 0;
 }
 
 .fd-brand-name {
-  font-size: var(--fs-xl);
+  font-size: var(--fs-lg);
   font-weight: var(--fw-strong);
   color: var(--text-1);
 }
@@ -878,14 +820,12 @@ html.fd-glass .fd-sidebar-scroll {
   overflow: hidden;
 }
 
-/* Leave room below the preview for all four quick settings at the default
-   and minimum heights. Connection progress has a taller minimum below. */
 .fd-hero-banner {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9.2;
-  min-height: 224px;
-  max-height: min(500px, 100vh - 348px);
+  min-height: 280px;
+  max-height: min(500px, 56vh);
   background: var(--hero-fallback);
   cursor: pointer;
   overflow: hidden;
@@ -1172,13 +1112,12 @@ html.fd-glass .fd-sidebar-scroll {
   animation: popUpCentered 170ms var(--ease-spring);
 }
 
-/* Groups on the device and settings pages */
+/* Quick Launch Cards */
 .fd-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
-  padding: 0 2px;
+  margin-bottom: 10px;
 }
 
 .fd-section-meta {
@@ -1206,6 +1145,76 @@ html.fd-glass .fd-sidebar-scroll {
   color: var(--text-1);
 }
 
+.fd-section-title {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-strong);
+  color: var(--text-1);
+}
+
+.fd-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fd-quick-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.fd-quick-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  transition: border-color var(--dur-fast) ease-out, background-color var(--dur-fast) ease-out;
+}
+
+.fd-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-strong);
+}
+
+.fd-quick-head svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.fd-quick-sub {
+  font-size: var(--fs-sm);
+  line-height: 17px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-quick-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.fd-quick-item:active {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+}
+
+@media (max-width: 760px) {
+  .fd-quick-grid,
+  .fd-quick-grid.cols-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .fd-all-toolbar {
   display: flex;
   align-items: center;
@@ -1213,7 +1222,7 @@ html.fd-glass .fd-sidebar-scroll {
   gap: 8px;
 }
 
-.fd-quick-item {
+.fd-preset-row {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1228,24 +1237,24 @@ html.fd-glass .fd-sidebar-scroll {
   transition: background-color var(--dur-fast) ease-out;
 }
 
-.fd-quick-item + .fd-quick-item {
+.fd-preset-row + .fd-preset-row {
   border-top: 1px solid var(--border);
 }
 
-.fd-quick-item svg {
+.fd-preset-row svg {
   flex-shrink: 0;
   color: var(--text-2);
 }
 
-.fd-quick-item[aria-pressed="false"] svg {
+.fd-preset-row[aria-pressed="false"] svg {
   visibility: hidden;
 }
 
-.fd-quick-item[aria-pressed="true"] svg {
+.fd-preset-row[aria-pressed="true"] svg {
   color: var(--accent);
 }
 
-.fd-quick-sub {
+.fd-preset-summary {
   flex: 1;
   min-width: 0;
   text-align: right;
@@ -1255,11 +1264,11 @@ html.fd-glass .fd-sidebar-scroll {
   overflow-wrap: anywhere;
 }
 
-.fd-quick-item:hover {
+.fd-preset-row:hover {
   background: var(--bg-hover);
 }
 
-.fd-quick-item:active {
+.fd-preset-row:active {
   background: var(--bg-active);
 }
 
@@ -1444,14 +1453,10 @@ html.fd-glass .fd-sidebar-scroll {
   flex-shrink: 0;
 }
 
-.fd-section-title,
 .fd-settings-group-title {
   font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
   color: var(--text-2);
-}
-
-.fd-settings-group-title {
   padding: 0 2px;
 }
 
@@ -3409,7 +3414,6 @@ html.fd-glass .fd-sidebar-scroll {
 }
 
 .fd-hero-banner.probing {
-  min-height: 280px;
   cursor: default;
 }
 
@@ -5016,9 +5020,15 @@ html.fd-glass .fd-sidebar-scroll {
     gap: 20px;
   }
   .fd-hero-banner {
-    max-height: min(640px, 100vh - 372px);
+    max-height: min(640px, 62vh);
+  }
+  .fd-quick-grid {
+    gap: 14px;
   }
   .fd-quick-item {
+    padding: 14px 16px;
+  }
+  .fd-preset-row {
     min-height: 44px;
     padding: 0 14px;
   }
@@ -5042,7 +5052,7 @@ html.fd-glass .fd-sidebar-scroll {
     padding: 24px 40px 32px;
   }
   .fd-hero-banner {
-    max-height: min(720px, 100vh - 372px);
+    max-height: min(720px, 64vh);
   }
 }
 
@@ -5215,4 +5225,44 @@ html.fd-glass .fd-sidebar-scroll {
 
 .topbar-reconnect-btn:hover {
   filter: brightness(1.08);
+}
+
+.fd-home-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fd-home-filter-card {
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fd-home-filter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 0 2px;
+}
+
+.fd-home-filter-desc {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  line-height: 1.35;
+}
+
+.fd-home-filter-strength {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  white-space: nowrap;
 }

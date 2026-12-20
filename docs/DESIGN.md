@@ -14,8 +14,8 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
    are not used to rank content.
 3. Color carries meaning. The accent marks selection and the primary action.
    Green, amber and red describe state. Everything else is neutral.
-4. Keep the console opaque except for the native macOS sidebar. The remote
-   overlay can show the video underneath.
+4. Keep the console and its edge-to-edge sidebar opaque on every platform.
+   The remote overlay can show the video underneath.
 5. Motion confirms that something changed. It does not decorate.
 6. Labels are plain nouns. Settings do not carry slogans (see Copy).
 
@@ -43,8 +43,8 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
 | `--fs-xs` | 11px | Badges, meta lines, captions |
 | `--fs-sm` | 12px | Secondary lines and descriptions |
 | `--fs-md` | 13px | Body text and controls (default) |
-| `--fs-lg` | 15px | Page, drawer and dialog titles |
-| `--fs-xl` | 20px | The app name and Connect action |
+| `--fs-lg` | 15px | App name, page, drawer and dialog titles |
+| `--fs-xl` | 20px | The Connect action |
 
 - `--fs-display` (32px) is reserved for the pairing PIN. Text inside SVG
   diagrams uses the diagram's own units.
@@ -70,17 +70,23 @@ offsets.
 
 ## Components
 
-- Use the same grouped list on the device page and in Settings. Place a 12px
-  secondary heading 6px above the group. Use 13px labels and 12px values. Keep
-  short labels on the left, with the value and action aligned on the right.
+- Use the v0.3.15 device page as the layout reference. At 1000 × 700 and
+  100% zoom the sidebar is 248px wide, the preview is 392px tall and the
+  four tools share one strip below it. Let the page scroll on shorter screens.
+- Quick Settings cards put the label above its value. Use two columns for
+  Windows hosts and the local device, three for other remote hosts, and one
+  when zoom reduces the viewport to 760px or less.
+- In Settings, place a 12px secondary heading 6px above each group. Use
+  13px labels and 12px values. Align values and actions on the right.
 - A chevron opens a panel. A refresh icon runs a check in place. A checkmark
   identifies the selected preset. Keep the other preset values aligned with it.
 - Use `LiquidTabs` for segmented controls. Buttons and segments are 28px high
   with 12px type. Compact segments reduce horizontal padding only.
 - Metadata labels are 18px high with neutral text and fill. Use a colored
   dot next to a written status. Keep counts and connection types neutral.
-- Use the same filter controls on the device page and in Settings. Hide
-  strength when the original picture is selected.
+- Share filter choices and strength values between the device page and
+  Settings. With Original selected, disable the strength buttons on the
+  device page and hide them in Settings.
 
 ## Elevation
 
@@ -95,17 +101,6 @@ offsets.
 
 `backdrop-filter` is used only by the remote-session overlay (top bar, control
 center, its menus and tooltips), always as `blur(16px)` without saturation.
-
-The macOS sidebar uses `NSGlassEffectView` when available and the native
-sidebar material on earlier versions. The web page reserves one rounded
-panel for it and tints that panel to keep labels readable. The rest of the
-window stays opaque. Keep the standard sidebar when installation fails.
-Use a solid fill for reduced transparency or increased contrast.
-
-Check the alignment after resizing the window and changing UI zoom. Check
-the selected row, offline devices and latency over both light and dark
-backgrounds, with the window focused and in the background. A theme change
-must preserve the transparent window background behind the sidebar.
 
 ## Motion
 

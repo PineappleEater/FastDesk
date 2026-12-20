@@ -4,7 +4,6 @@ fn main() {
         println!("cargo:rerun-if-changed=objc/metal_window.m");
         println!("cargo:rerun-if-changed=objc/moonlight_engine.m");
         println!("cargo:rerun-if-changed=objc/aux_window.m");
-        println!("cargo:rerun-if-changed=objc/window_glass.m");
         println!("cargo:rerun-if-changed=objc/fastdesk_mac_internal.h");
 
         let mut build = cc::Build::new();
@@ -12,7 +11,6 @@ fn main() {
             .file("objc/metal_window.m")
             .file("objc/moonlight_engine.m")
             .file("objc/aux_window.m")
-            .file("objc/window_glass.m")
             .include("objc")
             .flag("-fobjc-arc")
             .flag("-Wno-deprecated-declarations");
