@@ -3622,10 +3622,16 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
             map.insert(d.ip.clone(), (d.link_mode.clone(), d.relay_region.clone()));
         }
     }
-    if let Ok(mut cat) = state.peer_catalog.lock() {
-        cat.clear();
-        for d in &list {
-            cat.insert(d.name.to_lowercase(), d.clone());
+    // Discovery can outlive a route selection. Read preferences at publication
+    // time, keeping the same lock order as the setter and probe completion.
+    if let Ok(latest) = state.workspace_cfg.lock() {
+        if let Ok(mut cat) = state.peer_catalog.lock() {
+            cat.clear();
+            for dev in &mut list {
+                let key = dev.name.to_lowercase();
+                sync_route_preference(dev, &latest, &key);
+                cat.insert(key, dev.clone());
+            }
         }
     }
     list
@@ -3634,6 +3640,27 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
 #[tauri::command]
 async fn discover_devices(state: State<'_, AppState>) -> Result<Vec<PeerDevice>, String> {
     Ok(refresh_catalog_inner(&state).await)
+}
+
+fn sync_route_preference(dev: &mut PeerDevice, cfg: &WorkspaceConfig, key: &str) {
+    if dev.is_self {
+        return;
+    }
+    let kind = cfg
+        .peer_route_prefs
+        .get(key)
+        .copied()
+        .unwrap_or(RouteKind::Auto);
+    let relay = cfg
+        .peer_relay_prefs
+        .get(key)
+        .map(|u| normalize_relay_url(u))
+        .filter(|u| kind == RouteKind::P2pRelay && !u.is_empty());
+    if dev.preferred_route != kind || dev.preferred_relay_url != relay {
+        dev.preferred_route = kind;
+        dev.preferred_relay_url = relay;
+        reselect_active_route(dev);
+    }
 }
 
 #[tauri::command]
@@ -3651,43 +3678,23 @@ async fn set_peer_route_preference(
         .as_deref()
         .map(normalize_relay_url)
         .filter(|u| !u.is_empty());
-    let next_cfg = {
-        let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
-        if route_kind == RouteKind::Auto {
-            cfg.peer_route_prefs.remove(&key);
-            cfg.peer_relay_prefs.remove(&key);
-        } else {
-            cfg.peer_route_prefs.insert(key.clone(), route_kind);
-            if route_kind == RouteKind::P2pRelay {
-                if let Some(ref ru) = norm_relay {
-                    cfg.peer_relay_prefs.insert(key.clone(), ru.clone());
-                } else {
-                    cfg.peer_relay_prefs.remove(&key);
-                }
-            } else {
-                cfg.peer_relay_prefs.remove(&key);
-            }
-        }
-        persist_workspace_config(&cfg)?;
-        cfg.clone()
-    };
+    let mut saved = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+    let mut next_cfg = saved.clone();
+    if route_kind == RouteKind::Auto {
+        next_cfg.peer_route_prefs.remove(&key);
+    } else {
+        next_cfg.peer_route_prefs.insert(key.clone(), route_kind);
+    }
+    if let Some(url) = norm_relay.filter(|_| route_kind == RouteKind::P2pRelay) {
+        next_cfg.peer_relay_prefs.insert(key.clone(), url);
+    } else {
+        next_cfg.peer_relay_prefs.remove(&key);
+    }
+    persist_workspace_config(&next_cfg)?;
+    *saved = next_cfg.clone();
     if let Ok(mut cat) = state.peer_catalog.lock() {
         if let Some(dev) = cat.get_mut(&key) {
-            dev.preferred_route = route_kind;
-            dev.preferred_relay_url = if route_kind == RouteKind::P2pRelay {
-                norm_relay.clone()
-            } else {
-                None
-            };
-            if let Some(best) = select_best_route_with_relay(
-                &dev.routes,
-                route_kind,
-                dev.preferred_relay_url.as_deref(),
-            )
-            .cloned()
-            {
-                apply_selected_route(dev, best);
-            }
+            sync_route_preference(dev, &next_cfg, &key);
         }
     }
     Ok(next_cfg)
@@ -3701,9 +3708,11 @@ async fn set_auto_switch_better_route(
 ) -> Result<WorkspaceConfig, String> {
     let next_cfg = {
         let mut cfg = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
-        cfg.auto_switch_better_route = enabled;
-        persist_workspace_config(&cfg)?;
-        cfg.clone()
+        let mut next = cfg.clone();
+        next.auto_switch_better_route = enabled;
+        persist_workspace_config(&next)?;
+        *cfg = next.clone();
+        next
     };
     let _ = app.emit("fastdesk-auto-switch-changed", enabled);
     Ok(next_cfg)
@@ -4177,27 +4186,10 @@ async fn probe_peer_routes_inner(
         overlay_monitor_paths(&mut dev, &rt);
     }
     let routes = dev.routes.clone();
-    let pref = cfg
-        .peer_route_prefs
-        .get(&norm_name)
-        .copied()
-        .unwrap_or(dev.preferred_route);
-    dev.preferred_route = pref;
-    dev.preferred_relay_url = cfg
-        .peer_relay_prefs
-        .get(&norm_name)
-        .map(|u| normalize_relay_url(u))
-        .filter(|u| !u.is_empty());
-    if let Some(best) = select_best_route_with_relay(
-        &dev.routes,
-        pref,
-        dev.preferred_relay_url.as_deref(),
-    )
-    .cloned()
-    {
-        apply_selected_route(&mut dev, best);
-    }
     record_peer_probe_time(&norm_name);
+    let latest = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+    sync_route_preference(&mut dev, &latest, &norm_name);
+    reselect_active_route(&mut dev);
     if let Ok(mut cat) = state.peer_catalog.lock() {
         cat.insert(norm_name, dev);
     }
@@ -10587,7 +10579,7 @@ async fn close_stream_window(app: AppHandle, state: State<'_, AppState>) -> Resu
 #[tauri::command]
 async fn set_console_glass(
     window: tauri::WebviewWindow,
-    rects: [[f64; 5]; 4],
+    rects: [[f64; 5]; 9],
     width: f64,
 ) -> Result<u32, String> {
     if window.label() != "main"
@@ -12790,6 +12782,28 @@ mod tests {
             preferred_relay_url: None,
             mac_addrs: vec![],
         }
+    }
+
+    #[test]
+    fn old_discovery_and_probe_results_follow_latest_route_choice() {
+        let mut dev = mk_peer("peer", "Studio", None, false);
+        let mut cfg = WorkspaceConfig::default();
+        cfg.peer_route_prefs
+            .insert("studio".into(), RouteKind::P2pRelay);
+        cfg.peer_relay_prefs
+            .insert("studio".into(), "https://relay.example".into());
+        sync_route_preference(&mut dev, &cfg, "studio");
+        assert_eq!(dev.preferred_route, RouteKind::P2pRelay);
+        assert!(dev.preferred_relay_url.is_some());
+        cfg.peer_route_prefs.clear();
+        sync_route_preference(&mut dev, &cfg, "studio");
+        assert_eq!(dev.preferred_route, RouteKind::Auto);
+        assert_eq!(dev.preferred_relay_url, None);
+        cfg.peer_route_prefs
+            .insert("studio".into(), RouteKind::P2pDirect);
+        sync_route_preference(&mut dev, &cfg, "studio");
+        assert_eq!(dev.preferred_route, RouteKind::P2pDirect);
+        assert_eq!(dev.preferred_relay_url, None);
     }
 
     #[test]

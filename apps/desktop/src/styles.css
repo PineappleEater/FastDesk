@@ -238,7 +238,7 @@ select {
 
 .fd-shell {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: clamp(228px, 15vw + 112px, 340px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   width: 100%;
   height: 100%;
@@ -405,9 +405,22 @@ select {
   white-space: nowrap;
 }
 
-.fd-nav-row .fd-device-label[title] {
-  white-space: normal;
-  overflow-wrap: anywhere;
+.fd-sidebar-footer {
+  flex: none;
+  padding: 8px 10px 12px;
+}
+
+.fd-sidebar-footer .fd-nav-row {
+  gap: 10px;
+  min-height: 36px;
+}
+
+.fd-sidebar .fd-row-enter {
+  min-height: 38px;
+}
+
+.fd-sidebar .fd-rtt-chip {
+  font-weight: var(--fw-regular);
 }
 
 .fd-nav-row.offline .fd-os-badge {
@@ -465,26 +478,13 @@ select {
   flex-shrink: 0;
 }
 
-/* The route moves to the next line when the title and window buttons
-   leave too little room. Keep online state and name on the same baseline. */
+/* Status, title and route share one center line even when a long alias shrinks. */
 .fd-header-left {
   flex: 1 1 auto;
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 10px;
-  min-width: 0;
-}
-
-.fd-online-pill {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-regular);
-  white-space: nowrap;
-  flex-shrink: 0;
+  gap: 10px;
+  min-width: 0;
 }
 
 .fd-header-title {
@@ -492,43 +492,40 @@ select {
   font-weight: var(--fw-strong);
   color: var(--text-1);
   min-width: 0;
-  max-width: 280px;
+  max-width: 440px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.fd-header-title-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.fd-header-name {
   min-width: 0;
-  max-width: min(280px, 100% - 64px);
-  padding: 2px 6px;
-  margin: -2px -6px;
-  border-radius: var(--radius-tile);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-1);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fd-header-title-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--button-radius);
+  color: var(--text-2);
   cursor: pointer;
-  text-align: left;
-  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  opacity: 0.65;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.fd-header-name:hover .fd-header-title-btn,
+.fd-header-title-btn:focus-visible {
+  opacity: 1;
 }
 
 .fd-header-title-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
-}
-
-.fd-header-title-btn:hover .fd-header-title-edit-icon {
-  opacity: 0.72;
-}
-
-.fd-header-title-edit-icon {
-  flex-shrink: 0;
-  color: var(--text-3);
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease;
+  background: var(--control-hover);
 }
 
 .fd-header-title-input {
@@ -544,31 +541,6 @@ select {
   font-weight: var(--fw-strong);
   outline: none;
   box-shadow: var(--focus-ring);
-}
-
-.fd-self-title-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 6px;
-  margin: -2px -6px;
-  border-radius: var(--radius-tile);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-1);
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-strong);
-  cursor: pointer;
-  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-
-.fd-self-title-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
-}
-
-.fd-self-title-btn:hover .fd-header-title-edit-icon {
-  opacity: 0.72;
 }
 
 .fd-header-actions {
@@ -838,9 +810,8 @@ select {
 .fd-hero-banner {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9.2;
-  min-height: 280px;
-  max-height: min(500px, 56vh);
+  flex: 1;
+  min-height: 0;
   background: var(--hero-fallback);
   cursor: pointer;
   overflow: hidden;
@@ -980,11 +951,11 @@ select {
 
 /* Non-clickable Self Host Status Hero */
 .fd-self-hero {
-  padding: 16px 20px 16px;
-  background: var(--bg-surface);
+  padding: 24px;
+  background: var(--control-fill);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 20px;
 }
 
 .fd-self-toprow {
@@ -995,20 +966,12 @@ select {
   flex-wrap: wrap;
 }
 
-.fd-self-id-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .fd-self-ip {
   font-size: var(--fs-sm);
   color: var(--text-2);
   padding: 2px 8px;
   border-radius: var(--radius-control);
-  border: 0.5px solid var(--border);
-  background: var(--liquid-pill-bg);
+  background: var(--control-fill);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1034,18 +997,28 @@ select {
   color: var(--text-2);
 }
 
-.fd-self-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .fd-self-actions {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding-top: 2px;
+}
+
+.fd-self-hero :is(.fd-btn-sm, .fd-btn-primary, .fd-input) {
+  height: 34px;
+  font-size: var(--fs-md);
+  border-radius: var(--button-radius);
+  padding-inline: 14px;
+}
+
+.fd-self-hero .fd-btn-sm,
+.fd-self-hero .fd-input {
+  background: var(--bg-surface);
+  border-color: transparent;
+}
+
+.fd-local-stage .fd-action-strip {
+  background: var(--control-fill);
+  border-top-color: var(--separator);
 }
 
 .fd-all-card.is-self {
@@ -3776,14 +3749,15 @@ select {
 .fd-route-picker-anchor {
   position: relative;
   min-width: 0;
-  max-width: 100%;
+  max-width: 54%;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   -webkit-app-region: no-drag;
 }
 
 .fd-route-pill {
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
   border-radius: var(--button-radius);
   border: 1px solid transparent;
@@ -3808,11 +3782,6 @@ select {
 }
 
 @media (max-width: 900px) {
-  .fd-route-pill-mode,
-  .fd-header-title-edit-icon {
-    display: none;
-  }
-
   .fd-header-actions {
     gap: 4px;
   }
@@ -4357,8 +4326,7 @@ select {
 .fd-quick-join-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 2px;
+  gap: 12px;
 }
 
 .fd-quick-join-row .fd-input {
@@ -5025,9 +4993,6 @@ select {
 }
 
 @media (min-width: 1280px) {
-  .fd-shell {
-    grid-template-columns: 264px minmax(0, 1fr);
-  }
   .fd-header {
     padding: 0 32px;
   }
@@ -5039,9 +5004,6 @@ select {
   }
   .fd-stage {
     gap: 20px;
-  }
-  .fd-hero-banner {
-    max-height: min(640px, 62vh);
   }
   .fd-quick-grid {
     gap: 14px;
@@ -5060,9 +5022,6 @@ select {
 }
 
 @media (min-width: 1680px) {
-  .fd-shell {
-    grid-template-columns: 276px minmax(0, 1fr);
-  }
   .fd-header {
     padding: 0 40px;
   }
@@ -5071,9 +5030,6 @@ select {
   }
   .fd-content {
     padding: 24px 40px 32px;
-  }
-  .fd-hero-banner {
-    max-height: min(720px, 64vh);
   }
 }
 
@@ -5248,44 +5204,133 @@ select {
   filter: brightness(1.08);
 }
 
+/* Reserve space for controls first. The preview takes the remaining height
+   and stops shrinking before connection feedback becomes hard to use. */
+.fd-content:has(.fd-remote-stage) {
+  padding-block: 16px 20px;
+}
+
+.fd-remote-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  gap: 16px;
+}
+
+.fd-remote-stage > :not(.fd-hero-card) {
+  flex: none;
+}
+
+.fd-remote-stage > .fd-hero-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 236px;
+  max-height: 760px;
+}
+
+.fd-remote-stage .fd-action-strip {
+  flex: none;
+}
+
+.fd-remote-stage .fd-hero-card:has(> .fd-hero-banner.probing) {
+  min-height: 340px;
+}
+
 .fd-home-filter-section {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.fd-home-filter-card {
-  border-radius: var(--panel-radius);
-  border: 1px solid transparent;
-  background: var(--control-fill);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.fd-home-filter-foot {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px 16px;
   flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 0 2px;
 }
 
-.fd-home-filter-desc {
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-  line-height: 1.35;
+.fd-home-filter-section > .lg-tabs-track {
+  flex: 1 1 320px;
+  min-width: 0;
 }
 
 .fd-home-filter-strength {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
   font-size: var(--fs-sm);
   color: var(--text-2);
   white-space: nowrap;
+}
+
+.fd-inline-label,
+.fd-settings-copy:has(> .fd-help) {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+.fd-help {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.fd-help button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-3);
+  border-radius: 50%;
+  cursor: help;
+}
+
+.fd-help button:is(:hover, :focus-visible, [aria-expanded=true]) {
+  color: var(--text-1);
+  background: var(--bg-hover);
+}
+
+.fd-help-tip {
+  position: fixed;
+  z-index: 2000;
+  max-width: min(264px, 100vw - 24px);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  padding: 8px 12px;
+  border-radius: var(--button-radius);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1160px) {
+  .fd-remote-stage .fd-quick-grid:not(.cols-3) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .fd-remote-stage .fd-quality-extra {
+    display: none;
+  }
+}
+
+@media (max-height: 660px) and (min-width: 761px) {
+  .fd-content:has(.fd-remote-stage) { padding-block: 12px; }
+  .fd-remote-stage { gap: 12px; }
+  .fd-remote-stage .fd-quick-item { padding-block: 8px; }
+  .fd-remote-stage .fd-action-strip { height: 44px; }
+  .fd-remote-stage .fd-section-head { margin-bottom: 6px; }
+}
+
+@media (max-width: 940px) {
+  .fd-remote-stage .fd-quality-extra { display: none; }
+  .fd-self-hero { padding: 16px; }
+  .fd-row-enter:not(.offline) .fd-rtt-chip:not(.self) { display: none; }
+  :root[data-os="windows"] .fd-route-pill-mode { display: none; }
+  :root[data-os="windows"] .fd-header { padding-left: 12px; gap: 8px; }
+}
+
+@media (max-width: 760px) {
+  .fd-remote-stage { flex: none; }
+  .fd-remote-stage > .fd-hero-card { flex: none; height: 300px; }
+  .fd-home-filter-section > .lg-tabs-track { flex-basis: 100%; }
 }
 
 /* AppKit positions the material below the transparent orb window. Keep the
@@ -5346,12 +5391,33 @@ select {
   border-radius: min(12px, calc(2 * var(--radius-control)));
 }
 
-/* Keep the content canvas opaque. The sidebar and toolbar are the only
-   parts of the console backed by AppKit. */
-:root[data-os="macos"] .fd-header-actions {
-  padding: 4px 6px;
-  gap: 6px;
-  border-radius: min(19px, calc(3 * var(--radius-card)));
+/* Each toolbar button has its own native plate over the common canvas. */
+.fd-header-actions .fd-circle-btn {
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--text-1);
+  background: var(--control-fill);
+}
+
+.fd-header-actions .fd-circle-btn:hover,
+.fd-header-actions .fd-circle-btn.active {
+  background: var(--control-hover);
+}
+
+.fd-header-actions .fd-circle-btn.danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+@media (max-width: 900px) {
+  .fd-header-actions .fd-circle-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .fd-header { padding-inline: 14px; }
+  .fd-header-left { gap: 8px; }
 }
 
 :root[data-os="macos"] .fd-route-pill {
@@ -5359,30 +5425,37 @@ select {
   border-radius: min(14px, calc(3 * var(--radius-card)));
 }
 
+/* Tint the whole material once. Adjacent transparent regions must not
+   introduce separate greys or a seam when the window moves. */
 body.console-mode:has(.fd-sidebar[data-native-glass]),
-.fd-shell:has(.fd-sidebar[data-native-glass]),
-.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-main {
+.fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-sidebar, .fd-header, .fd-main, .fd-content, .fd-hero-card) {
   background: transparent;
 }
 
-.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-content {
-  background: var(--bg-main);
+.fd-shell:has(.fd-sidebar[data-native-glass]) {
+  background: color-mix(in srgb, var(--bg-main) 58%, transparent);
+  --control-fill: color-mix(in srgb, var(--text-1) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--text-1) 10%, transparent);
+  --control-pressed: color-mix(in srgb, var(--text-1) 14%, transparent);
 }
 
-.fd-sidebar[data-native-glass] {
-  background: color-mix(in srgb, var(--bg-sidebar) 36%, transparent);
-  --text-2: color-mix(in srgb, var(--text-1) 84%, var(--bg-sidebar));
-  --text-3: var(--text-2);
+.fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-sidebar, .fd-header, .fd-stage) {
+  --text-2: color-mix(in srgb, var(--text-1) 78%, var(--bg-main));
+  --text-3: color-mix(in srgb, var(--text-1) 66%, var(--bg-main));
+}
+
+.fd-sidebar[data-native-glass] .fd-rtt-chip.self {
+  background: var(--control-fill);
 }
 
 .fd-sidebar[data-native-glass] :is(.fd-nav-row, .fd-group-header):hover,
-.fd-header-actions[data-native-glass] .fd-circle-btn:hover:not(.danger),
+.fd-header-actions .fd-circle-btn[data-native-glass]:hover:not(.danger),
 .fd-route-pill[data-native-glass]:hover {
   background: color-mix(in srgb, var(--text-1) 8%, transparent);
 }
 
 .fd-sidebar[data-native-glass] .fd-nav-row.active,
-.fd-header-actions[data-native-glass] .fd-circle-btn.active,
+.fd-header-actions .fd-circle-btn[data-native-glass].active,
 .fd-route-pill[data-native-glass].open {
   background: color-mix(in srgb, var(--text-1) 12%, transparent);
 }
@@ -5391,23 +5464,20 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
   background: transparent;
 }
 
-.fd-header[data-native-glass] {
-  background: color-mix(in srgb, var(--bg-main) 26%, transparent);
-}
-
-.fd-header-actions[data-native-glass],
+.fd-header-actions .fd-circle-btn[data-native-glass],
 .fd-route-pill[data-native-glass] {
   background: transparent;
   color: var(--text-1);
 }
 
-.fd-header-actions[data-native-glass] .fd-circle-btn {
-  color: var(--text-1);
-  border-radius: min(15px, calc(3 * var(--radius-card)));
+.fd-header-actions .fd-circle-btn[data-native-glass].danger {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
-.fd-header-actions[data-native-glass] .fd-circle-btn.danger:hover {
-  color: var(--danger);
+.fd-header-actions .fd-circle-btn.danger:hover {
+  background: var(--danger);
+  color: var(--accent-fg);
 }
 
 /* Menus overlap web content, so sample it inside WebKit. */
@@ -5438,15 +5508,16 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-  .fd-sidebar[data-native-glass] { background: var(--bg-sidebar); }
-  .fd-header[data-native-glass] { background: var(--bg-main); }
-  .fd-header-actions[data-native-glass],
+  .fd-shell:has(.fd-sidebar[data-native-glass]) {
+    background: var(--bg-main);
+  }
+  .fd-header-actions .fd-circle-btn[data-native-glass],
   .fd-route-pill[data-native-glass] { background: var(--control-fill); }
 }
 
 @media (prefers-contrast: more) {
   .stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass]) button:not(:disabled),
-  .fd-shell :is(.fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-settings-card, .fd-input, .fd-select, .fd-route-pill) {
+  .fd-shell :is(.fd-circle-btn, .fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-settings-card, .fd-input, .fd-select, .fd-route-pill) {
     border-color: var(--text-2);
   }
 }

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   RefreshCw,
   SlidersHorizontal,
+  Settings,
   Sun,
   Moon,
   SunMoon,
@@ -70,6 +71,7 @@ import type {
   RouteKind,
   RouteLatencyUpdate,
 } from "./types";
+import HelpTip from "./components/HelpTip";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
 import {
@@ -135,7 +137,7 @@ function displayModeShortLabel(mode: DisplayMode, isEn = false): string {
       return isEn ? "Extended" : "虚拟扩展屏";
     case "physical":
     case "physical_privacy":
-      return isEn ? "Physical" : "物理屏";
+      return isEn ? "Physical" : "实体屏";
   }
 }
 
@@ -348,34 +350,25 @@ function routeStatusShort(r: RouteCandidate, isEn = false): string {
   return isEn ? "N/A" : "不可用";
 }
 
-function quickCardRouteSummary(dev: PeerDevice, isEn = false): string {
-  if (!dev.online) return isEn ? "Offline" : "设备离线";
-  if (dev.is_self) return isEn ? "Ready" : "本机就绪";
-  const pref = dev.preferred_route || "auto";
-  const active =
-    (pref !== "auto" && dev.routes?.find((r) => r.kind === pref && r.available)) ||
-    bestAutoRoute(dev.routes) ||
-    null;
-  const rtt = active?.rtt_ms ?? dev.rtt_ms;
-  const rttTxt = rtt != null ? ` ${rtt} ms` : "";
-  const lm = active?.link_mode || dev.link_mode;
-  const kind = active?.kind;
-  if (kind === "lan_direct") {
-    return `${isEn ? "LAN" : "局域网"}${rttTxt}`;
-  }
-  if (kind === "tailscale") {
-    if (lm === "relay") return `${isEn ? "Tailscale · DERP relay" : "Tailscale · DERP 中继"}${rttTxt}`;
-    return `Tailscale${rttTxt}`;
-  }
-  if (kind === "p2p_relay" || lm === "relay") {
-    return `${isEn ? "Relay" : "中继"}${rttTxt}`;
-  }
-  if (kind === "p2p_direct") {
-    if (lm === "lan") return `${isEn ? "LAN" : "局域网"}${rttTxt}`;
-    if (lm === "tailscale") return `P2P · Tailscale${rttTxt}`;
-    return `${isEn ? "P2P Direct" : "P2P 直连"}${rttTxt}`;
-  }
-  return linkLabel(dev, isEn);
+/** Reuse the most recent measurements while saving a choice. Never scan the
+ * entire workspace just to pick a route for a single peer. */
+function withRoute(dev: PeerDevice, kind: RouteKind, relay?: string | null): PeerDevice {
+  const available = (dev.routes ?? []).filter((r) => r.available);
+  const url = kind === "p2p_relay" ? normalizeRelayUrl(relay) : "";
+  const selected = kind === "auto" ? bestAutoRoute(available)
+    : available.find((r) => r.kind === kind && (!url || normalizeRelayUrl(r.relay_url) === url));
+  const next = { ...dev, preferred_route: kind, preferred_relay_url: url || null };
+  if (!selected) return next;
+  return {
+    ...next,
+    transport_kind: transportKindOf(selected.kind, dev.transport_kind),
+    link_mode: selected.link_mode,
+    rtt_ms: selected.rtt_ms,
+    relay_url: selected.relay_url ?? dev.relay_url,
+    ip: selected.target || dev.ip,
+    media_port: selected.media_port || dev.media_port,
+    sidecar_port: selected.sidecar_port || dev.sidecar_port,
+  };
 }
 
 function isShortHostIp(s: string): boolean {
@@ -501,6 +494,8 @@ export default function ConsoleView({
   const [terminalPopover, setTerminalPopover] = useState(false);
   const [routePopoverOpen, setRoutePopoverOpen] = useState(false);
   const [probingRoutes, setProbingRoutes] = useState(false);
+  const [savingRoute, setSavingRoute] = useState(false);
+  const [savingAutoSwitch, setSavingAutoSwitch] = useState(false);
 
   const initPrefs = useRef(loadSavedStreamPrefs()).current;
   const [preset, setPreset] = useState<QualityPreset>(
@@ -787,11 +782,11 @@ export default function ConsoleView({
       showToast(
         label
           ? tr(
-              `已恢复设备「${label}」（在线或同工作区设备将重新显示）`,
+              `已恢复「${label}」`,
               `Restored "${label}" (reappears when online or in workspace)`
             )
           : tr(
-              "已恢复全部已移除设备（局域网或同工作区设备将重新显示）",
+              "已恢复全部设备",
               "Restored all removed devices"
             )
       );
@@ -802,7 +797,7 @@ export default function ConsoleView({
 
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [editingSurface, setEditingSurface] = useState<
-    "header" | "self-card" | "sidebar" | null
+    "header" | "sidebar" | null
   >(null);
   const [editingNameDraft, setEditingNameDraft] = useState("");
   const [renamingSaving, setRenamingSaving] = useState(false);
@@ -1315,7 +1310,7 @@ export default function ConsoleView({
   refreshDevicesRef.current = refreshDevices;
 
   async function probeAllPeerRoutes(dev: PeerDevice, silent = false) {
-    if (probingRoutes) return;
+    if (probingRoutes) return false;
     const pSeq = ++probeSeqRef.current;
     setProbingRoutes(true);
     try {
@@ -1326,33 +1321,16 @@ export default function ConsoleView({
       setDevices((prev) =>
         prev.map((item) => {
           if (item.name.toLowerCase() !== dev.name.toLowerCase()) return item;
-          const pref = item.preferred_route ?? "auto";
-          const prefRelay = normalizeRelayUrl(item.preferred_relay_url);
-          const avail = routes.filter((r) => r.available);
-          const chosen =
-            (pref === "p2p_relay" && prefRelay
-              ? avail.find(
-                  (r) => r.kind === "p2p_relay" && normalizeRelayUrl(r.relay_url) === prefRelay
-                )
-              : undefined) ??
-            (pref !== "auto" ? avail.find((r) => r.kind === pref) : undefined) ??
-            bestAutoRoute(avail);
-          return {
-            ...item,
-            routes,
-            transport_kind: transportKindOf(chosen?.kind, item.transport_kind),
-            link_mode: chosen?.link_mode ?? item.link_mode,
-            rtt_ms: chosen?.rtt_ms ?? item.rtt_ms,
-            relay_url: chosen?.relay_url ?? item.relay_url,
-            ip: chosen?.target || item.ip,
-          };
+          return withRoute({ ...item, routes }, item.preferred_route ?? "auto", item.preferred_relay_url);
         })
       );
       if (!silent) {
-        showToast(tr("已重新测量所有线路", "Re-measured all routes"));
+        showToast(tr("测速完成", "Routes checked"));
       }
+      return true;
     } catch (e) {
-      if (!silent) showToast(tr(`线路检测失败：${String(e)}`, `Route check failed: ${String(e)}`));
+      if (!silent) showToast(tr(`测速失败：${String(e)}`, `Route check failed: ${String(e)}`));
+      return false;
     } finally {
       if (pSeq === probeSeqRef.current) {
         setProbingRoutes(false);
@@ -1366,6 +1344,17 @@ export default function ConsoleView({
     relayUrl?: string | null,
     candLabel?: string
   ) {
+    setRoutePopoverOpen(false);
+    const sameKind = (dev.preferred_route ?? "auto") === kind;
+    const sameRelay = kind !== "p2p_relay" ||
+      normalizeRelayUrl(dev.preferred_relay_url) === normalizeRelayUrl(relayUrl);
+    if (savingRoute || (sameKind && sameRelay)) return;
+    setSavingRoute(true);
+    const updateChoice = (choice: RouteKind, url?: string | null) =>
+      setDevices((items) => items.map((item) =>
+        item.id === dev.id ? withRoute(item, choice, url) : item
+      ));
+    updateChoice(kind, relayUrl);
     try {
       const updated = await invoke<WorkspaceConfig>("set_peer_route_preference", {
         peerName: dev.name,
@@ -1384,35 +1373,32 @@ export default function ConsoleView({
         peer_route_prefs: updated.peer_route_prefs,
         peer_relay_prefs: updated.peer_relay_prefs,
       }));
-      if (
-        telemetry?.active &&
-        telemetry.host_name.toLowerCase() === dev.name.toLowerCase() &&
-        kind !== "auto"
-      ) {
-        try {
-          await invoke("switch_active_route", {
-            routeKind: kind,
-            relayUrl: relayUrl ?? null,
-          });
-        } catch {
-          // If already on that exact route or hot-switch declined, preference is still persisted
+      // An in-flight discovery may have delivered an earlier snapshot during the write.
+      updateChoice(kind, relayUrl);
+    } catch (e) {
+      updateChoice(dev.preferred_route ?? "auto", dev.preferred_relay_url);
+      showToast(tr(`保存线路失败：${String(e)}`, `Could not save route: ${String(e)}`));
+      return;
+    } finally {
+      setSavingRoute(false);
+    }
+    if (telemetry?.active && telemetry.host_name.toLowerCase() === dev.name.toLowerCase() && kind !== "auto") {
+      const name = candLabel ? loc(candLabel) : routeKindShortName(kind, isEn);
+      try {
+        await invoke("switch_active_route", { routeKind: kind, relayUrl: relayUrl ?? null });
+        showToast(tr(`已切换到${name}`, `Switched to ${name}`));
+      } catch (e) {
+        if (!String(e).includes("当前已在使用该链路")) {
+          showToast(tr("已保存偏好，当前连接仍用原线路", "Preference saved. Current route unchanged."));
         }
       }
-      await refreshDevices();
-      setRoutePopoverOpen(false);
-      const displayLabel = getDeviceDisplayName(dev);
-      const chosenName = candLabel ? loc(candLabel) : routeKindShortName(kind, isEn);
-      showToast(
-        kind === "auto"
-          ? tr(`${displayLabel} 已改回自动选择线路`, `${displayLabel}: back to automatic route`)
-          : tr(`${displayLabel} 已选择：${chosenName}`, `${displayLabel}: Selected ${chosenName}`)
-      );
-    } catch (e) {
-      showToast(tr(`设置线路失败：${String(e)}`, `Failed to set route: ${String(e)}`));
     }
   }
 
   async function toggleAutoSwitchBetterRoute(nextVal: boolean) {
+    if (savingAutoSwitch) return;
+    setSavingAutoSwitch(true);
+    setWsConfig((cur) => ({ ...cur, auto_switch_better_route: nextVal }));
     try {
       const updated = await invoke<WorkspaceConfig>("set_auto_switch_better_route", {
         enabled: nextVal,
@@ -1427,29 +1413,19 @@ export default function ConsoleView({
         ...cur,
         auto_switch_better_route: updated.auto_switch_better_route,
       }));
-      showToast(
-        nextVal
-          ? tr("已开启：发现更快的线路时自动切换", "Switches automatically when a faster route appears")
-          : tr("已关闭自动切换：发现更快的线路时在顶栏提示", "Auto-switch off: you will be asked in the top bar")
-      );
     } catch (e) {
-      showToast(tr(`保存失败: ${String(e)}`, `Save failed: ${String(e)}`));
+      setWsConfig((cur) => ({ ...cur, auto_switch_better_route: !nextVal }));
+      showToast(tr(`保存失败：${String(e)}`, `Save failed: ${String(e)}`));
+    } finally {
+      setSavingAutoSwitch(false);
     }
   }
 
   async function probeCurrentDeviceLatency(dev: PeerDevice) {
     if (probingLatency) return;
     setProbingLatency(true);
-    const t0 = performance.now();
     try {
-      await probeAllPeerRoutes(dev, true);
-      // Align spin stop to a full 650ms cycle so RefreshCw never snaps abruptly mid-turn
-      const elapsed = performance.now() - t0;
-      const rem = 650 - (elapsed % 650);
-      if (elapsed < 650 || rem < 280) {
-        const waitMs = elapsed < 650 ? 650 - elapsed : rem;
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
+      if (!await probeAllPeerRoutes(dev, false)) return;
       if (latencyBadgeTimer.current) {
         window.clearTimeout(latencyBadgeTimer.current);
       }
@@ -1831,7 +1807,7 @@ export default function ConsoleView({
       } else {
         await refreshDevices();
       }
-      showToast(tr("配对成功，已添加设备到左侧列表", "Paired successfully; device added"));
+      showToast(tr("已配对", "Paired"));
     } catch (e) {
       showToast(tr(`连接码或中继码无效：${String(e)}`, `Invalid link or relay code: ${String(e)}`));
     } finally {
@@ -1940,7 +1916,7 @@ export default function ConsoleView({
 
   function startInlineRename(
     dev: PeerDevice,
-    surface: "header" | "self-card" | "sidebar"
+    surface: "header" | "sidebar"
   ) {
     if (renamingSaving) return;
     renameEscapedRef.current = false;
@@ -2133,7 +2109,7 @@ export default function ConsoleView({
 
   async function launchDesktop(dev: PeerDevice) {
     if (dev.is_self) {
-      showToast(tr("当前为本机，请从左侧选择其他远端设备进行连接", "This is your local Mac; select another peer"));
+      showToast(tr("请选择其他设备", "This is your local Mac; select another peer"));
       return;
     }
     if (!dev.online) {
@@ -2399,7 +2375,7 @@ export default function ConsoleView({
         ? currentDevice
         : devices.find((d) => !d.is_self && d.online);
     if (!targetDev) {
-      showToast(tr("请先选择一台在线远端设备后再推送剪贴板", "Select an online remote device first"));
+      showToast(tr("请先选择在线设备", "Select an online remote device first"));
       return;
     }
     try {
@@ -2667,8 +2643,8 @@ export default function ConsoleView({
     >
       {/* Left Sidebar */}
       <aside className="fd-sidebar">
-        <div className="fd-drag-spacer" data-tauri-drag-region />
-        <div className="fd-sidebar-brand" data-tauri-drag-region>
+        <div className="fd-drag-spacer" data-tauri-drag-region="deep" />
+        <div className="fd-sidebar-brand" data-tauri-drag-region="deep">
           <FastDeskLogo size={20} />
           <span className="fd-brand-name">FastDesk</span>
         </div>
@@ -2777,8 +2753,11 @@ export default function ConsoleView({
                       )}
                       <span
                         className={`fd-rtt-chip fd-num ${dev.is_self ? "self" : ""}`}
+                        title={linkLabel(dev, isEn)}
                       >
-                        {linkLabel(dev, isEn)}
+                        {dev.online && !dev.is_self
+                          ? dev.rtt_ms != null ? `${dev.rtt_ms} ms` : ""
+                          : linkLabel(dev, isEn)}
                       </span>
                     </button>
                     ))
@@ -2892,41 +2871,32 @@ export default function ConsoleView({
             </div>
           </div>
         </div>
+        <div className="fd-sidebar-footer">
+          <button
+            type="button"
+            className={`fd-nav-row ${drawer === "settings" ? "active" : ""}`}
+            onClick={() => drawer === "settings" ? setDrawer(null) : openSettings("stream")}
+          >
+            <Settings size={16} strokeWidth={1.7} />
+            {tr("设置", "Settings")}
+          </button>
+        </div>
       </aside>
 
       {/* Right Main Pane */}
       <main className="fd-main">
-        <header
-          className="fd-header"
-          data-tauri-drag-region
-          onDoubleClick={(e) => {
-            if (localOs !== "windows") return;
-            const target = e.target as HTMLElement;
-            if (target.closest("button, input, a, select, textarea, .fd-header-actions")) {
-              return;
-            }
-            getCurrentWindow().toggleMaximize().catch(() => {});
-          }}
-        >
+        <header className="fd-header" data-tauri-drag-region="deep">
           <div className="fd-header-left">
             {navSection === "device" && currentDevice ? (
               <>
-                <span
-                  className={`fd-online-pill ${
-                    currentDevice.online ? "" : "offline"
-                  }`}
-                >
+                {!currentDevice.is_self && (
                   <span
-                    className={`fd-status-dot ${
-                      currentDevice.online ? "online" : "offline"
-                    }`}
+                    className={`fd-status-dot ${currentDevice.online ? "online" : "offline"}`}
+                    role="img"
+                    aria-label={currentDevice.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                    title={currentDevice.online ? tr("在线", "Online") : tr("离线", "Offline")}
                   />
-                  {currentDevice.is_self
-                    ? tr("本机", "Local")
-                    : currentDevice.online
-                    ? tr("在线", "Online")
-                    : tr("离线", "Offline")}
-                </span>
+                )}
                 {editingDeviceId === currentDevice.id && editingSurface === "header" ? (
                   <input
                     ref={renameInputRef}
@@ -2947,23 +2917,27 @@ export default function ConsoleView({
                     onBlur={() => void commitInlineRename(currentDevice)}
                   />
                 ) : (
-                  <button
-                    type="button"
-                    className="fd-header-title-btn"
-                    title={`${getDeviceDisplayName(currentDevice)} · ${tr("点击修改设备名称", "Click to rename device")}`}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={() => startInlineRename(currentDevice, "header")}
-                  >
-                    <span className="fd-header-title">
+                  <div className="fd-header-name">
+                    <span className="fd-header-title" title={getDeviceDisplayName(currentDevice)}>
                       {getDeviceDisplayName(currentDevice)}
                     </span>
-                    <Pencil
-                      size={12}
-                      strokeWidth={1.8}
-                      className="fd-header-title-edit-icon"
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      className="fd-header-title-btn"
+                      aria-label={tr("修改设备名称", "Rename device")}
+                      title={tr("修改设备名称", "Rename device")}
+                      onClick={() => startInlineRename(currentDevice, "header")}
+                    >
+                      <Pencil size={12} strokeWidth={1.8} />
+                    </button>
+                  </div>
                 )}
+                {currentDevice.is_self && (
+                  <span className="fd-self-ip">
+                    {currentDevice.os === "macos" ? "macOS" : currentDevice.os === "windows" ? "Windows" : tr("本机", "Local")}
+                  </span>
+                )}
+                {!currentDevice.online && <span className="fd-self-ip">{tr("离线", "Offline")}</span>}
                 {currentDevice.online && !currentDevice.is_self && (() => {
                   const lockedKind =
                     currentDevice.preferred_route &&
@@ -3027,35 +3001,29 @@ export default function ConsoleView({
                       className={`fd-route-pill ${
                         isRelayPill ? "relay" : ""
                       } ${routePopoverOpen ? "open" : ""}`}
+                      disabled={savingRoute}
+                      aria-label={`${routeMode} · ${routeLabel}`}
+                      aria-expanded={routePopoverOpen}
                       title={`${routeMode} · ${routeLabel} · ${tr("选择或测试连接线路", "Choose or test a route")}`}
                       onClick={() => {
                         const opening = !routePopoverOpen;
                         setRoutePopoverOpen(opening);
-                        if (opening && !probingRoutes) {
+                        if (opening && !probingRoutes && !currentDevice.routes?.length) {
                           probeAllPeerRoutes(currentDevice, true);
                         }
                       }}
                     >
-                      <span
-                        className={`fd-route-dot ${
-                          lockedUnavailable
-                            ? "off"
-                            : isRelayPill
-                            ? "relay"
-                            : "direct"
-                        }`}
-                      />
                       <span className="fd-route-pill-text">
                         <span className="fd-route-pill-mode">
                           {routeMode} ·{" "}
                         </span>
-                        {routeLabel}
+                        {lockedUnavailable ? routeLabel : routeLabel.replace(/ \d+ ms$/, "")}
                       </span>
                       <ChevronDown size={11.5} strokeWidth={2} />
                     </button>
 
                     {routePopoverOpen && (
-                      <div className="fd-route-popover">
+                      <div className="fd-route-popover" data-tauri-drag-region="false">
                         <div className="fd-route-pop-head">
                           <span>
                             {tr("连接线路", "Routes")}
@@ -3086,11 +3054,9 @@ export default function ConsoleView({
                             <span className="fd-route-dot auto" />
                             <div className="fd-route-row-copy">
                               <span className="fd-route-row-title">
-                                {tr("自动（推荐）", "Auto (Recommended)")}
+                                {tr("自动选择", "Automatic")}
                               </span>
-                              <span className="fd-route-row-sub">
-                                {tr(`当前使用 ${autoPillLabel}`, `Using ${autoPillLabel}`)}
-                              </span>
+                              {!lockedKind && <span className="fd-route-row-sub">{autoPillLabel}</span>}
                             </div>
                           </div>
                           {(!currentDevice.preferred_route ||
@@ -3136,7 +3102,7 @@ export default function ConsoleView({
                                 />
                                 <div className="fd-route-row-copy">
                                   <span className="fd-route-row-title">{loc(r.label)}</span>
-                                  <span className="fd-route-row-sub">{routeSubShort(r, isEn)}</span>
+                                  {!r.available && <span className="fd-route-row-sub">{routeSubShort(r, isEn)}</span>}
                                 </div>
                               </div>
                               <div className="fd-route-row-right">
@@ -3401,55 +3367,18 @@ export default function ConsoleView({
               </div>
             </div>
           ) : navSection === "device" && currentDevice ? (
-            <div className="fd-stage" key={currentDevice.id}>
+            <div className={`fd-stage ${currentDevice.is_self ? "fd-local-stage" : "fd-remote-stage"}`} key={currentDevice.id}>
               {currentDevice.is_self ? (
                 <>
                   {/* Non-clickable Local Self Hero Card */}
                   <section className="fd-hero-card">
                     <div className="fd-self-hero">
                       <div className="fd-self-toprow">
-                        <div className="fd-self-id-group">
-                          {editingDeviceId === currentDevice.id &&
-                          editingSurface === "self-card" ? (
-                            <input
-                              ref={renameInputRef}
-                              className="fd-header-title-input"
-                              value={editingNameDraft}
-                              maxLength={48}
-                              onChange={(e) => setEditingNameDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  void commitInlineRename(currentDevice);
-                                } else if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  cancelInlineRename();
-                                }
-                              }}
-                              onBlur={() => void commitInlineRename(currentDevice)}
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              className="fd-self-title-btn"
-                              title={tr("点击修改本机名称", "Click to rename this device")}
-                              onClick={() => startInlineRename(currentDevice, "self-card")}
-                            >
-                              <span>{getDeviceDisplayName(currentDevice)}</span>
-                              <Pencil
-                                size={12.5}
-                                strokeWidth={1.8}
-                                className="fd-header-title-edit-icon"
-                              />
-                            </button>
-                          )}
-                          <span className="fd-self-ip">
-                            {currentDevice.os === "macos"
-                              ? "macOS"
-                              : currentDevice.os === "windows"
-                              ? "Windows"
-                              : tr("桌面端", "Desktop")}
-                          </span>
+                        <div className="fd-inline-label">
+                          <span className="fd-section-title">{tr("设备配对", "Pair Devices")}</span>
+                          <HelpTip label={tr("配对说明", "Pairing help")}>
+                            {tr("在另一台设备粘贴本机连接码，或用手机扫描二维码。", "Paste this computer’s link on the other device, or scan the QR code with your phone.")}
+                          </HelpTip>
                         </div>
                         <div className="fd-self-toggles">
                           <div
@@ -3461,6 +3390,9 @@ export default function ConsoleView({
                               className={`fd-switch ${
                                 hostStatus?.autostart_enabled ? "on" : ""
                               }`}
+                              aria-label={tr("开机自启", "Launch at Login")}
+                              role="switch"
+                              aria-checked={!!hostStatus?.autostart_enabled}
                               disabled={autostartSaving}
                               onClick={() =>
                                 handleToggleAutostart(!hostStatus?.autostart_enabled)
@@ -3471,6 +3403,9 @@ export default function ConsoleView({
                           <div className="fd-self-host-toggle">
                             <span>{tr("允许连入", "Allow Incoming")}</span>
                             <button
+                              aria-label={tr("允许连入", "Allow Incoming")}
+                              role="switch"
+                              aria-checked={!!wsConfig.host_mode_enabled}
                               className={`fd-switch ${
                                 wsConfig.host_mode_enabled ? "on" : ""
                               }`}
@@ -3484,51 +3419,12 @@ export default function ConsoleView({
                         </div>
                       </div>
 
-                      <div className="fd-self-copy">
-                        <span style={{ fontSize: "var(--fs-md)", color: "var(--text-2)" }}>
-                          {devices.some((d) => !d.is_self)
-                            ? tr("从左侧选择设备即可远控，或复制连接码配对新设备。", "Pick any peer on the left to connect, or share your link to pair another.")
-                            : tr("在另一台设备粘贴连接码或扫码即可建立加密直连。", "Paste the pairing link or scan the QR code on another device.")}
-                        </span>
-                      </div>
-
-                      <div className="fd-chip-row">
-                        <span
-                          className={`fd-status-chip ${
-                            hostStatus?.sidecar_ready ? "ok" : ""
-                          }`}
-                          title={tr("本机后台服务", "Local background service")}
-                        >
-                          {hostStatus?.sidecar_ready ? tr("后台服务已就绪", "Service Ready") : tr("后台服务启动中", "Starting Service")}
-                        </span>
-                        <span
-                          className={`fd-status-chip ${
-                            hostStatus?.media_ready ? "ok" : ""
-                          }`}
-                          title={tr("本机画面编码", "Local video encoder")}
-                        >
-                          {hostStatus?.media_ready ? tr("可被控制", "Host Ready") : tr("编码启动中", "Starting Encoder")}
-                        </span>
-                        <span
-                          className="fd-status-chip"
-                          style={{ cursor: "pointer" }}
-                          title={tr("查看网络与中继设置", "View network & relay settings")}
-                          onClick={() => openSettings("network")}
-                        >
-                          {wsConfig.direct_only
-                            ? tr("仅直连", "Direct Only")
-                            : wsConfig.relay_url.trim()
-                            ? tr("P2P + 私有中继", "P2P + Custom Relay")
-                            : tr("P2P 直连", "P2P Direct")}
-                        </span>
-                      </div>
-
                       {hostStatus?.os === "macos" &&
                         (hostStatus.screen_recording_granted === false ||
                           hostStatus.accessibility_granted === false) && (
                           <div className="fd-perm-guide">
                             <div className="fd-perm-guide-head">
-                              <span>{tr("如需被其他电脑远程控制本机 Mac，还差系统授权：", "Grant macOS permissions so peers can control this Mac:")}</span>
+                              <span>{tr("请允许 FastDesk 访问以下权限", "Grant macOS permissions so peers can control this Mac:")}</span>
                               <button
                                 className="fd-btn-sm"
                                 onClick={() => refreshLocalHostStatus()}
@@ -3591,7 +3487,7 @@ export default function ConsoleView({
                             <div className="fd-perm-footer">
                               <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)", lineHeight: 1.45, flex: 1, minWidth: 180 }}>
                                 {tr(
-                                  "勾选 FastDesk 后点右侧的「重启」。如果开关已打开仍未识别，先点左下角「−」移除，再重新添加。",
+                                  "授权后请重启。若仍未生效，请移除 FastDesk 后重新添加。",
                                   "Check FastDesk then click Restart on the right; if already toggled on, remove with \"−\" and re-add it."
                                 )}
                               </span>
@@ -3605,7 +3501,7 @@ export default function ConsoleView({
                                 }
                               >
                                 <RefreshCw size={11.5} />
-                                <span>{tr("授权后点此重启生效", "Restart App to Apply")}</span>
+                                <span>{tr("重启 FastDesk", "Restart FastDesk")}</span>
                               </button>
                             </div>
                           </div>
@@ -3617,7 +3513,7 @@ export default function ConsoleView({
                           onClick={() => copyPairLinkFromSelf()}
                         >
                           <Copy size={13.5} />
-                          <span>{tr("复制本机连接码", "Copy Pairing Link")}</span>
+                          <span>{tr("复制连接码", "Copy Link")}</span>
                         </button>
                         <button
                           className="fd-btn-sm"
@@ -3628,7 +3524,7 @@ export default function ConsoleView({
                           }}
                         >
                           <QrCode size={14} />
-                          <span>{tr("扫码配对新设备", "Show Pair QR")}</span>
+                          <span>{tr("显示二维码", "Show QR Code")}</span>
                         </button>
                       </div>
 
@@ -3720,8 +3616,13 @@ export default function ConsoleView({
                   <section>
                     <div className="fd-section-head">
                       <div className="fd-section-title">{tr("本机与网络", "Host & Network")}</div>
-                      <span style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
-                        {hostStatus?.media_ready ? tr("编码已就绪", "Encoder Ready") : tr("编码启动中", "Starting Encoder")}
+                      <span className="fd-section-meta" role="status">
+                        {!wsConfig.host_mode_enabled ? tr("已关闭连入", "Incoming off")
+                          : !hostStatus?.sidecar_ready ? tr("服务启动中", "Starting service")
+                          : !hostStatus.media_ready ? tr("编码启动中", "Starting encoder")
+                          : hostStatus.screen_recording_granted === false || hostStatus.accessibility_granted === false
+                            ? tr("需要授权", "Permissions required")
+                            : <><span className="fd-status-dot online" />{tr("可被控制", "Ready for connections")}</>}
                       </span>
                     </div>
                     <div className="fd-quick-grid">
@@ -3815,7 +3716,7 @@ export default function ConsoleView({
                           : currentDevice.mac_addrs?.length
                             ? tr(`唤醒 ${getDeviceDisplayName(currentDevice)}`, `Wake ${getDeviceDisplayName(currentDevice)}`)
                             : tr("设备已离线", "Device Offline")}
-                        disabled={connecting || probeVisible || (!currentDevice.online && !currentDevice.mac_addrs?.length)}
+                        disabled={savingRoute || connecting || probeVisible || (!currentDevice.online && !currentDevice.mac_addrs?.length)}
                         onClick={async () => {
                           if (currentDevice.online) {
                             launchDesktop(currentDevice);
@@ -3842,9 +3743,7 @@ export default function ConsoleView({
                             src={activePreview.url}
                             alt=""
                             draggable={false}
-                            className={`fd-hero-photo ${
-                              currentDevice.online ? "" : "dimmed"
-                            }`}
+                            className={`fd-hero-photo ${currentDevice.online ? "" : "dimmed"}`}
                           />
                         ) : (
                           <HeroFallbackBackdrop />
@@ -4328,10 +4227,11 @@ export default function ConsoleView({
                       <button
                         className="fd-quick-item"
                         title={tr("重新检测延迟", "Test latency again")}
+                        disabled={!currentDevice.online || probingRoutes}
                         onClick={() => probeCurrentDeviceLatency(currentDevice)}
                       >
                         <span className="fd-quick-head">
-                          {tr("连接线路", "Route")}
+                          {tr("网络延迟", "Latency")}
                           {latencyUpdatedBadge && !probingLatency ? (
                             <Check size={13} aria-label={tr("已检测", "Tested")} />
                           ) : (
@@ -4343,13 +4243,10 @@ export default function ConsoleView({
                           )}
                         </span>
                         <span className="fd-quick-sub">
-                          {telemetry?.active &&
-                          telemetry.host_name === currentDevice.name
-                            ? tr(
-                                `串流中 · ${telemetry.measured_fps.toFixed(0)} fps`,
-                                `Streaming · ${telemetry.measured_fps.toFixed(0)} fps`
-                              )
-                            : quickCardRouteSummary(currentDevice, isEn)}
+                          {!currentDevice.online ? tr("离线", "Offline")
+                            : probingLatency ? tr("测速中…", "Testing…")
+                            : currentDevice.rtt_ms != null ? `${currentDevice.rtt_ms} ms`
+                            : tr("测量延迟", "Test latency")}
                         </span>
                       </button>
                       <button
@@ -4357,16 +4254,16 @@ export default function ConsoleView({
                         onClick={() => openSettings("stream")}
                       >
                         <span className="fd-quick-head">{tr("画质与显示", "Display & Quality")}</span>
-                        <span className="fd-quick-sub">
+                        <span
+                          className="fd-quick-sub"
+                          title={`${chromaSubsampling === "444" ? "4:4:4" : "4:2:0"}${colorBitDepth === "auto" ? "" : ` · ${colorBitDepth}-bit`}`}
+                        >
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
-                            : resOption.replace("x", "×")}{" "}
-                          · {fpsOption} Hz ·{" "}
-                          {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"}
-                          {colorBitDepth === "auto" ? "" : ` ${colorBitDepth}-bit`}
-                          {currentDevice.os === "windows"
-                            ? ` · ${displayModeShortLabel(displayMode, isEn)}`
-                            : ""}
+                            : resOption.replace("x", "×")} · {fpsOption} Hz
+                          <span className="fd-quality-extra">
+                            {currentDevice.os === "windows" ? ` · ${displayModeShortLabel(displayMode, isEn)}` : ""}
+                          </span>
                         </span>
                       </button>
                       <button
@@ -4563,26 +4460,21 @@ export default function ConsoleView({
                   </section>
 
                   <section className="fd-home-filter-section">
-                    <div className="fd-section-head">
-                      <div className="fd-section-title">{tr("画面滤镜", "Display Filter")}</div>
-                      <span className="fd-section-meta">
-                        {isEn ? activeFilter.en : activeFilter.zh}
-                        {displayFilterMode !== 0 && ` · ${displayFilterStrength}%`}
+                    <div className="fd-inline-label">
+                      <span className="fd-section-title">{tr("画面滤镜", "Display Filter")}</span>
+                      <HelpTip label={tr("滤镜说明", "Filter help")}>
+                        {displayFilterMode === 0 ? tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)
+                          : isEn ? activeFilter.subEn : activeFilter.subZh}
+                      </HelpTip>
+                    </div>
+                    {filterTabs}
+                    {displayFilterMode !== 0 && (
+                      <div className="fd-home-filter-strength">
+                        <span>{tr("强度", "Strength")}</span>
+                        {filterStrengthTabs}
                         {resetFilter}
-                      </span>
-                    </div>
-                    <div className="fd-home-filter-card">
-                      {filterTabs}
-                      <div className="fd-home-filter-foot">
-                        <span className="fd-home-filter-desc">
-                          {isEn ? activeFilter.subEn : activeFilter.subZh}
-                        </span>
-                        <div className="fd-home-filter-strength">
-                          <span>{tr("强度", "Strength")}</span>
-                          {filterStrengthTabs}
-                        </div>
                       </div>
-                    </div>
+                    )}
                   </section>
                 </>
               )}
@@ -4844,17 +4736,16 @@ export default function ConsoleView({
                               style={{
                                 display: "flex",
                                 alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 8,
+                                gap: 4,
                               }}
                             >
                               <span>{tr("刷新率", "Refresh Rate")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("刷新率说明", "Refresh rate help")}>
                                 {tr(
                                   "Windows 最高 144 Hz，Mac 最高 120 Hz",
                                   "Up to 144 Hz on Windows, 120 Hz on Mac"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -4880,12 +4771,12 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("色彩采样", "Chroma Subsampling")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("色度采样说明", "Chroma sampling help")}>
                                 {tr(
                                   "4:4:4 文字边缘更干净，4:2:0 占用带宽更少",
                                   "4:4:4 keeps text edges clean; 4:2:0 uses less bandwidth"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -4907,12 +4798,12 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("色深", "Bit Depth")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("色深说明", "Bit depth help")}>
                                 {tr(
                                   "10-bit 减少色带，8-bit 兼容更多硬件",
                                   "10-bit reduces banding; 8-bit works on more hardware"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -4956,9 +4847,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("码率上限", "Max Bitrate")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("码率说明", "Bitrate help")}>
                                 {tr("按网络状况自动调整", "Adapts to network conditions")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <select
                               className="fd-select"
@@ -5003,9 +4894,9 @@ export default function ConsoleView({
                                 <div className="fd-settings-item">
                                   <div className="fd-settings-copy">
                                     <span>{tr("视频编码", "Video Codec")}</span>
-                                    <span className="fd-settings-sub">
+                                    <HelpTip label={tr("编码说明", "Codec help")}>
                                       {tr("不支持的编码将自动回落", "Unsupported codecs fall back safely")}
-                                    </span>
+                                    </HelpTip>
                                   </div>
                                   <select
                                     className="fd-select"
@@ -5027,9 +4918,9 @@ export default function ConsoleView({
                                 <div className="fd-settings-item">
                                   <div className="fd-settings-copy">
                                     <span>{tr("色彩范围", "Color Range")}</span>
-                                    <span className="fd-settings-sub">
-                                      {tr("全范围文字对比更锐利", "Full range boosts text sharpness")}
-                                    </span>
+                                    <HelpTip label={tr("色彩范围说明", "Color range help")}>
+                                      {tr("全范围可显示更多明暗层次。", "Full range shows more shades of light and dark.")}
+                                    </HelpTip>
                                   </div>
                                   <LiquidTabs
                                     size="xs"
@@ -5050,9 +4941,9 @@ export default function ConsoleView({
                                 <div className="fd-settings-item">
                                   <div className="fd-settings-copy">
                                     <span>{tr("丢包恢复 (FEC)", "Loss Recovery (FEC)")}</span>
-                                    <span className="fd-settings-sub">
-                                      {tr("弱网丢包快速纠错保护", "Forward error correction on loss")}
-                                    </span>
+                                    <HelpTip label={tr("丢包恢复说明", "Loss recovery help")}>
+                                      {tr("用额外带宽恢复丢失的数据包。", "Recover lost packets using extra bandwidth.")}
+                                    </HelpTip>
                                   </div>
                                   <LiquidTabs
                                     size="xs"
@@ -5075,9 +4966,9 @@ export default function ConsoleView({
                                 <div className="fd-settings-item">
                                   <div className="fd-settings-copy">
                                     <span>{tr("动态帧率 VFR", "Variable Framerate (VFR)")}</span>
-                                    <span className="fd-settings-sub">
+                                    <HelpTip label={tr("动态帧率说明", "Variable frame rate help")}>
                                       {tr("静止画面降帧省带宽", "Drops idle framerate to save bandwidth")}
-                                    </span>
+                                    </HelpTip>
                                   </div>
                                   <button
                                     type="button"
@@ -5118,17 +5009,15 @@ export default function ConsoleView({
 
                       <section className="fd-settings-group">
                         <div className="fd-accent-meta-row">
-                          <span className="fd-settings-group-title">{tr("画面滤镜", "Display Filter")}</span>
+                          <span className="fd-inline-label">
+                            <span className="fd-settings-group-title">{tr("画面滤镜", "Display Filter")}</span>
+                            <HelpTip label={tr("滤镜说明", "Filter help")}>{tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)}</HelpTip>
+                          </span>
                           {resetFilter}
                         </div>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col">
                             {filterTabs}
-                            <span className="fd-settings-sub">
-                              {displayFilterMode === 0
-                                ? tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)
-                                : isEn ? activeFilter.subEn : activeFilter.subZh}
-                            </span>
                           </div>
                           {displayFilterMode !== 0 && (
                             <div className="fd-settings-item">
@@ -5145,9 +5034,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("系统缩放 (DPI)", "System Scale (DPI)")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("缩放说明", "Scaling help")}>
                                 {tr("Windows 被控端文字缩放比例", "Windows host UI text scaling")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <select
                               className="fd-select"
@@ -5166,9 +5055,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item col">
                             <div className="fd-settings-copy">
                               <span>{tr("默认显示模式", "Default Display Mode")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("显示模式说明", "Display mode help")}>
                                 {tr("仅 Windows 被控端，连接中也可切换", "Windows hosts only; can switch during a session")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <div className="fd-mode-list">
                               <button
@@ -5186,7 +5075,7 @@ export default function ConsoleView({
                                   <span>{tr("虚拟屏", "Virtual Display")}</span>
                                   <span className="fd-settings-sub">
                                     {tr(
-                                      "在远端新增一块屏幕，物理屏熄灭",
+                                      "远端实体屏熄灭",
                                       "Adds a display on the host and turns its monitors off"
                                     )}
                                   </span>
@@ -5208,10 +5097,10 @@ export default function ConsoleView({
                                 }}
                               >
                                 <div className="fd-settings-copy">
-                                  <span>{tr("物理屏", "Physical Display")}</span>
+                                  <span>{tr("实体屏", "Physical Display")}</span>
                                   <span className="fd-settings-sub">
                                     {tr(
-                                      "使用远端现有屏幕，可在顶栏开启防窥",
+                                      "使用远端现有屏幕",
                                       "Uses the host's monitors; privacy screen from the top bar"
                                     )}
                                   </span>
@@ -5256,7 +5145,7 @@ export default function ConsoleView({
                                       <span>{tr("虚拟扩展屏", "Extended Virtual")}</span>
                                       <span className="fd-settings-sub">
                                         {tr(
-                                          "物理屏保持点亮，另加一块虚拟屏",
+                                          "保留实体屏，另开虚拟屏",
                                           "Keeps the host's monitors on and adds a virtual display"
                                         )}
                                       </span>
@@ -5337,11 +5226,11 @@ export default function ConsoleView({
                           <div className="fd-settings-item" data-testid="setting-ui-zoom">
                             <div className="fd-settings-copy">
                               <span>{tr("界面缩放", "Zoom")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("界面缩放说明", "Zoom help")}>
                                 {localOs === "macos"
                                   ? tr("⌘ + 滚轮缩放，⌘ 0 还原", "⌘ + scroll to zoom, ⌘ 0 to reset")
                                   : tr("Ctrl + 滚轮缩放，Ctrl + 0 还原", "Ctrl + scroll to zoom, Ctrl + 0 to reset")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <div className="fd-zoom-stepper">
                               <button
@@ -5557,12 +5446,12 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("鼠标模式", "Mouse Mode")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("鼠标模式说明", "Mouse mode help")}>
                                 {tr(
                                   "办公用绝对坐标，3D 游戏用相对移动",
                                   "Absolute for desktop work, relative for 3D games"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -5579,12 +5468,12 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("快捷键映射", "Key Mapping")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("按键映射说明", "Key mapping help")}>
                                 {tr(
                                   "在 Mac 和 Windows 之间互换 Cmd 与 Ctrl",
                                   "Swaps Cmd and Ctrl between Mac and Windows"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -5629,12 +5518,12 @@ export default function ConsoleView({
                           <div className="fd-settings-item" data-testid="setting-mute-host-on-connect">
                             <div className="fd-settings-copy">
                               <span>{tr("连接时默认静音远端", "Mute remote speakers on connect")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("远端声音说明", "Host audio help")}>
                                 {tr(
-                                  "连接后自动静音被控端物理扬声器，断开时自动恢复",
+                                  "连接时将远端扬声器静音，断开后恢复。",
                                   "Silence the remote host's physical speakers on connect and restore on disconnect"
                                 )}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${
@@ -5652,9 +5541,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("剪贴板自动同步", "Auto Clipboard Sync")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("剪贴板同步说明", "Clipboard sync help")}>
                                 {tr("实时同步跨机文字与截图", "Sync text & images automatically")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${!clipPaused ? "on" : ""}`}
@@ -5665,9 +5554,6 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("剪贴板记录", "Clipboard History")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("查看或重发最近复制内容", "View or re-send synced items")}
-                              </span>
                             </div>
                             <button
                               className="fd-btn-sm"
@@ -5693,9 +5579,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("允许连入本机", "Allow Incoming Connections")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("允许连入说明", "Incoming connections help")}>
                                 {tr("关闭后仅作为主控端", "Turn off for client-only mode")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${wsConfig.host_mode_enabled ? "on" : ""}`}
@@ -5710,9 +5596,6 @@ export default function ConsoleView({
                           <div className="fd-settings-item col">
                             <div className="fd-settings-copy">
                               <span>{tr("设备名称", "Device Name")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("在其他设备列表中显示", "Shown in your other devices' lists")}
-                              </span>
                             </div>
                             <div style={{ display: "flex", gap: 6 }}>
                               <input
@@ -5789,9 +5672,6 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("开机自启", "Launch at Login")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("登录后自动后台就绪", "Start silently in background on login")}
-                              </span>
                             </div>
                             <button
                               className={`fd-switch ${
@@ -6074,7 +5954,7 @@ export default function ConsoleView({
                                 <span className="fd-settings-sub">
                                   {relayLoading
                                     ? tr("正在测试中继延迟...", "Testing relay latency...")
-                                    : tr("还没有中继，可在下方添加或粘贴分享链接。", "No relays configured. Add one or paste a share link below.")}
+                                    : tr("尚未添加中继", "No relays configured. Add one or paste a share link below.")}
                                 </span>
                               ) : (
                                 relayList.map((srv) => {
@@ -6296,9 +6176,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("局域网发现", "LAN Discovery (mDNS)")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("局域网发现说明", "LAN discovery help")}>
                                 {tr("自动发现同网段同组设备", "Discover workspace peers on local LAN")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${wsConfig.enable_lan_mdns ? "on" : ""}`}
@@ -6313,14 +6193,18 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("自动切换到更快线路", "Switch to Faster Routes")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("连接中发现更快的线路时自动切换", "Switches during a session when a faster route appears")}
-                              </span>
+                              <HelpTip label={tr("自动切换说明", "Auto-switch help")}>
+                                {tr("关闭后，发现更快的线路时会先询问。", "When off, ask before switching to a faster route.")}
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${
                                 wsConfig.auto_switch_better_route ? "on" : ""
                               }`}
+                              disabled={savingAutoSwitch}
+                              role="switch"
+                              aria-label={tr("自动切换到更快线路", "Switch to Faster Routes")}
+                              aria-checked={!!wsConfig.auto_switch_better_route}
                               onClick={() =>
                                 toggleAutoSwitchBetterRoute(
                                   !wsConfig.auto_switch_better_route
@@ -6332,9 +6216,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("仅直连", "Direct Only")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("仅直连说明", "Direct only help")}>
                                 {tr("禁用中继转发", "Disable encrypted relay fallback")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${wsConfig.direct_only ? "on" : ""}`}
@@ -6353,9 +6237,9 @@ export default function ConsoleView({
                             <div className="fd-settings-item">
                               <div className="fd-settings-copy">
                                 <span>{tr("兼容 Tailscale", "Tailscale Route Fallback")}</span>
-                                <span className="fd-settings-sub">
+                                <HelpTip label={tr("Tailscale 说明", "Tailscale help")}>
                                   {tr("显示同一 Tailscale 网络里的设备", "Show devices on your Tailscale network")}
-                                </span>
+                                </HelpTip>
                               </div>
                               <button
                                 className={`fd-switch ${
@@ -6400,9 +6284,9 @@ export default function ConsoleView({
                           <div className="fd-advanced-inline-row">
                             <div className="fd-settings-copy">
                               <span style={{ fontSize: "var(--fs-md)" }}>{tr("兼容模式 (Apollo)", "Compatibility Mode (Apollo)")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("兼容模式说明", "Compatibility mode help")}>
                                 {tr("改用旧版连接方式，仅用于排查问题", "Uses the older connection method; for troubleshooting only")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${wsConfig.use_apollo_fallback ? "on" : ""}`}
@@ -6671,7 +6555,7 @@ export default function ConsoleView({
                   </span>
                   <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}>
                     {uploadingFile
-                      ? tr("请稍候，上传完成后将自动刷新目录", "Directory refreshes once upload finishes")
+                      ? tr("正在上传…", "Uploading…")
                       : tr("将保存到当前打开的远端目录", "Files upload to current remote folder")}
                   </span>
                   <input
@@ -6849,8 +6733,8 @@ export default function ConsoleView({
                           <div>
                             {clipItems.length === 0
                               ? tr(
-                                  "还没有记录。远控时复制的文字和截图会出现在这里，也可以点「立即同步」发送本机剪贴板。",
-                                  "No synced items yet. Text or images copied during control appear here, or click Sync Now above."
+                                  "暂无剪贴板记录",
+                                  "No clipboard history yet."
                                 )
                               : tr("当前筛选条件下暂无记录。", "No matching clipboard entries.")}
                           </div>
@@ -6929,7 +6813,7 @@ export default function ConsoleView({
 
                 <div className="fd-clip-foot">
                   {tr(
-                    "仅保存在本机内存（最多 24 条），退出应用自动清除",
+                    "本机最多保留 24 条，退出后清除",
                     "Stored in memory only (up to 24 items); cleared on app quit"
                   )}
                 </div>
@@ -6953,7 +6837,7 @@ export default function ConsoleView({
                     />
                     <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr(
-                        "在另一台设备上扫码或粘贴连接码即可配对",
+                        "用另一台设备扫码配对",
                         "Scan the code or paste the link on another device to pair"
                       )}
                     </div>
@@ -7348,7 +7232,7 @@ export default function ConsoleView({
                 }}
               >
                 {tr(
-                  "会从列表中移除这台设备，并清除它的配对记录、连接偏好和证书指纹。之后可以在「全部设备」里恢复，或重新扫码配对。",
+                  "将清除配对记录、连接偏好和证书指纹。可在「全部设备」恢复设备或重新配对。",
                   "Removes this device from your list and clears its pairing state and cert trust. You can restore it anytime under All Devices."
                 )}
               </div>
@@ -7416,7 +7300,7 @@ export default function ConsoleView({
               </div>
               <div style={{ fontSize: "var(--fs-md)", color: "var(--text-2)" }}>
                 {tr(
-                  "请在被控电脑上确认以下 4 位安全配对码以完成首次授权：",
+                  "请在远端确认配对码",
                   "Confirm this 4-digit PIN on the remote computer to authorize:"
                 )}
               </div>
@@ -7435,8 +7319,8 @@ export default function ConsoleView({
               ) : (
                 <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)", lineHeight: 1.5 }}>
                   {tr(
-                    "在另一台电脑上复制「本机连接码」，粘贴到这里，两台设备就会加入同一工作区并完成配对。",
-                    "Tip: Paste either device's workspace pairing link into the other to pair automatically without a PIN."
+                    "也可以粘贴另一台设备的连接码。",
+                    "You can also paste the other device’s pairing link."
                   )}
                 </div>
               )}

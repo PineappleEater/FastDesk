@@ -223,6 +223,7 @@ export default function OrbView() {
   const [activeRouteKind, setActiveRouteKind] = useState<string>("");
   const [activeRelayUrl, setActiveRelayUrl] = useState<string>("");
   const [autoSwitchBetter, setAutoSwitchBetter] = useState(false);
+  const [savingAutoSwitch, setSavingAutoSwitch] = useState(false);
   const [probingRoutes, setProbingRoutes] = useState(false);
   const [switchingRoute, setSwitchingRoute] = useState<string | null>(null);
   const [betterRouteOffer, setBetterRouteOffer] = useState<BetterRouteEvent | null>(
@@ -412,7 +413,7 @@ export default function OrbView() {
         setSessionRoutes(res.routes || []);
         setActiveRouteKind(res.active_route_kind || "");
         setActiveRelayUrl(normalizeRelayUrl(res.active_relay_url));
-        setAutoSwitchBetter(Boolean(res.auto_switch_better_route));
+        if (!isPending("route")) setAutoSwitchBetter(Boolean(res.auto_switch_better_route));
       }
     } catch {
       // ignore if session inactive
@@ -434,9 +435,9 @@ export default function OrbView() {
     setBetterRouteOffer(null);
     syncFsTopbarHover();
     if (!menuOpenRef.current) {
-      await syncOverlayBounds(false, false);
+      void syncOverlayBounds(false, false).catch(() => {});
     }
-    flashNotice(tr(`正在预热并切换至 ${loc(label || kind)}...`, `Switching to ${loc(label || kind)}...`));
+    flashNotice(tr(`正在切换到 ${loc(label || kind)}…`, `Switching to ${loc(label || kind)}…`));
     try {
       const res = await invoke<{
         route_label: string;
@@ -457,7 +458,7 @@ export default function OrbView() {
       flashNotice(
         res?.seamless
           ? tr(`已切换到 ${rl}${rttTxt}`, `Switched to ${rl}${rttTxt}`)
-          : tr(`已平滑切换至 ${rl}${rttTxt}${mbpsTxt}`, `Switched to ${rl}${rttTxt}${mbpsTxt}`)
+          : tr(`已切换到 ${rl}${rttTxt}${mbpsTxt}`, `Switched to ${rl}${rttTxt}${mbpsTxt}`)
       );
       refreshSessionRoutes(false);
     } catch (e) {
@@ -476,6 +477,8 @@ export default function OrbView() {
   }
 
   async function handleToggleAutoSwitch(enabled: boolean, switchOfferNow?: BetterRouteEvent) {
+    if (savingAutoSwitch || switchingRoute) return;
+    setSavingAutoSwitch(true);
     markPending("route", 1000);
     setAutoSwitchBetter(enabled);
     try {
@@ -484,15 +487,15 @@ export default function OrbView() {
         await handleSwitchRoute(switchOfferNow.route_kind, switchOfferNow.route_label);
       } else {
         flashNotice(
-          enabled
-            ? tr("已开启：发现更快的线路时自动切换", "Switches automatically when a faster route appears")
-            : tr("已关闭自动切换：发现更快的线路时提示", "Auto-switch off: you will be asked first")
+          enabled ? tr("已开启自动切换", "Auto-switch on") : tr("已关闭自动切换", "Auto-switch off")
         );
       }
     } catch (e) {
       clearPending("route");
       setAutoSwitchBetter(!enabled);
       flashNotice(tr(`设置失败: ${String(e)}`, `Update failed: ${String(e)}`));
+    } finally {
+      setSavingAutoSwitch(false);
     }
   }
 
@@ -1108,7 +1111,7 @@ export default function OrbView() {
       if (!tel?.host_os || tel.host_os === "windows") {
         refreshRemoteDpi();
       }
-      refreshSessionRoutes(initialSubmenu === "network");
+      refreshSessionRoutes(false);
       await syncOverlayBounds(true, false);
       if (seq !== menuSeqRef.current) return;
       requestAnimationFrame(() => {
@@ -2351,7 +2354,7 @@ export default function OrbView() {
             <div className="route-upgrade-actions">
               <button
                 className="route-upgrade-btn primary"
-                disabled={Boolean(switchingRoute)}
+                disabled={savingAutoSwitch || Boolean(switchingRoute)}
                 onClick={() =>
                   handleSwitchRoute(
                     betterRouteOffer.route_kind,
@@ -2364,7 +2367,7 @@ export default function OrbView() {
               </button>
               <button
                 className="route-upgrade-btn"
-                disabled={Boolean(switchingRoute)}
+                disabled={savingAutoSwitch || Boolean(switchingRoute)}
                 title={tr("开启自动切换并立即切换", "Turn on auto-switch and switch now")}
                 onClick={() => handleToggleAutoSwitch(true, betterRouteOffer)}
               >
@@ -2483,6 +2486,7 @@ export default function OrbView() {
                 <div className="cc-divider" />
                 <button
                   className="cc-item"
+                  disabled={savingAutoSwitch || Boolean(switchingRoute)}
                   onClick={() => handleToggleAutoSwitch(!autoSwitchBetter)}
                 >
                   <span>{tr("自动切换到更快线路", "Switch to Faster Routes")}</span>
@@ -3497,12 +3501,12 @@ export default function OrbView() {
                 className={`cc-item ${submenu === "network" ? "active" : ""}`}
                 onMouseEnter={(e) =>
                   scheduleSubmenuAt("network", e.currentTarget, () => {
-                    refreshSessionRoutes(true);
+                    refreshSessionRoutes(false);
                   })
                 }
                 onClick={(e) => {
                   openSubmenuAt("network", e.currentTarget);
-                  refreshSessionRoutes(true);
+                  refreshSessionRoutes(false);
                 }}
               >
                 <span className="cc-item-left">
