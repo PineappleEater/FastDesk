@@ -14,8 +14,8 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
    are not used to rank content.
 3. Color carries meaning. The accent marks selection and the primary action.
    Green, amber and red describe state. Everything else is neutral.
-4. Keep the console and its edge-to-edge sidebar opaque on every platform.
-   The remote overlay can show the video underneath.
+4. Keep the content canvas opaque. Use native material for navigation and
+   remote controls where supported.
 5. Motion confirms that something changed. It does not decorate.
 6. Labels are plain nouns. Settings do not carry slogans (see Copy).
 
@@ -64,7 +64,8 @@ offsets.
 
 - Use `--radius-sm`, `--radius-control`, `--radius-tile`, `--radius-card` and
   `--radius-modal`. They follow the corner setting (square, 6px, 12px).
-- Full pills are only for switches, sliders, progress bars and scrollbars.
+- Full pills are for switches, sliders, progress bars, scrollbars and grouped
+  macOS toolbar controls. Honor square corners when selected.
 - Circles are only for status dots and color swatches.
 - Buttons, tags, chips and segmented controls are rounded rectangles.
 
@@ -93,7 +94,8 @@ offsets.
 
 ## Elevation
 
-- Cards, buttons and tags have no shadow. A 1px `--border` separates them.
+- Separate cards and buttons with spacing and a subtle fill. Keep outlines
+  for keyboard focus, higher contrast and inputs.
 - `--shadow-sm`: the selected segment and the switch knob.
 - `--shadow-pop`: menus, popovers, toasts and tooltips.
 - `--shadow-modal`: dialogs and drawers.
@@ -103,7 +105,13 @@ offsets.
 ## Translucency
 
 Build the macOS app with the macOS 26 SDK or later to include native glass.
-On macOS 26+, AppKit draws the stream title bar, fullscreen toolbar, control
+On macOS 26+, use NSGlassEffectView behind the attached sidebar, route picker
+and header actions, and NSVisualEffectView for the header itself. Keep other
+content opaque. Follow WebView bounds on resize, zoom and device changes.
+Only clear backgrounds once the corresponding native views are in place.
+Keep the solid console on older systems and when the native call fails.
+
+AppKit also draws the stream title bar, fullscreen toolbar, control
 center and submenus, tooltip, route offer and telemetry backgrounds. The
 WebView owns the controls. The stream window places click-through surfaces
 over the video using the reported CSS bounds. Never capture or copy video
@@ -116,8 +124,9 @@ Check both themes over dark and bright video. Resize a short window with a
 submenu open. Toggle fullscreen and auto-hide, disconnect and reopen. Verify
 that no old surfaces remain and the canvas still receives clicks.
 
-`backdrop-filter` is used only by the remote-session overlay (top bar, control
-center, its menus and tooltips), always as `blur(16px)` without saturation.
+`backdrop-filter` is used for route and terminal menus above web content on Mac,
+and for the remote overlay (top bar, control center, menus and tooltips).
+Use `blur(16px)` without saturation.
 
 ## Motion
 

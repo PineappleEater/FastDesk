@@ -2120,7 +2120,9 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         : (isDark
             ? [NSColor colorWithRed:0.110 green:0.114 blue:0.129 alpha:1.0]
             : [NSColor whiteColor]);
-    win.backgroundColor = bg;
+    // The console's native navigation surfaces need the window to remain
+    // transparent when switching appearance.
+    if (isStreamWindow || win.opaque) win.backgroundColor = bg;
     if (isStreamWindow && win.contentView) {
         if (win.contentView.layer) {
             win.contentView.layer.backgroundColor = bg.CGColor;

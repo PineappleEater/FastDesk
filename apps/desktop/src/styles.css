@@ -71,8 +71,8 @@
   --fw-strong: 600;
   /* Only floating layers cast a shadow. */
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
-  --shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.06);
-  --shadow-modal: 0 18px 48px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --shadow-modal: 0 18px 48px rgba(15, 23, 42, 0.18);
   --focus-ring: 0 0 0 3px var(--accent-soft);
   --dur-fast: 120ms;
   --dur: 160ms;
@@ -129,8 +129,8 @@
   --danger-soft: rgba(248, 113, 113, 0.12);
   --danger-border: rgba(248, 113, 113, 0.34);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
-  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-modal: 0 18px 48px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40);
+  --shadow-modal: 0 18px 48px rgba(0, 0, 0, 0.50);
 }
 
 * {
@@ -142,7 +142,16 @@
 }
 
 button {
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  background: transparent;
   -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 button:focus:not(:focus-visible) {
@@ -182,6 +191,12 @@ body,
 }
 
 body.console-mode {
+  --control-fill: color-mix(in srgb, var(--text-1) 5%, var(--bg-main));
+  --control-hover: color-mix(in srgb, var(--text-1) 9%, var(--bg-main));
+  --control-pressed: color-mix(in srgb, var(--text-1) 13%, var(--bg-main));
+  --separator: color-mix(in srgb, var(--text-1) 8%, transparent);
+  --panel-radius: min(16px, calc(2 * var(--radius-card)));
+  --button-radius: min(14px, calc(2 * var(--radius-control)));
   background: var(--bg-main);
 }
 
@@ -233,7 +248,7 @@ select {
 
 .fd-sidebar {
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid transparent;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -336,7 +351,7 @@ select {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: var(--radius-control);
+  border-radius: var(--button-radius);
   border: none;
   background: transparent;
   color: var(--text-1);
@@ -442,7 +457,7 @@ select {
 .fd-header {
   min-height: 56px;
   padding: 0 24px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -566,7 +581,7 @@ select {
 .fd-circle-btn {
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-control);
+  border-radius: var(--button-radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
@@ -814,8 +829,8 @@ select {
 /* ================= HERO CARD + REAL PREVIEW COVER ================= */
 
 .fd-hero-card {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-surface);
   overflow: hidden;
 }
@@ -933,19 +948,18 @@ select {
   pointer-events: auto;
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-control);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--button-radius);
+  border: none;
   background: rgba(14, 16, 22, 0.72);
   color: rgba(255, 255, 255, 0.92);
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background-color var(--dur-fast) ease-out, border-color var(--dur-fast) ease-out;
+  transition: background-color var(--dur-fast) ease-out;
 }
 
 .fd-preview-refresh:hover {
   background: rgba(14, 16, 22, 0.88);
-  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .fd-preview-refresh:active {
@@ -1056,8 +1070,8 @@ select {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   height: 50px;
-  background: var(--bg-surface);
-  border-top: 1px solid var(--border);
+  background: var(--control-fill);
+  border-top: 1px solid transparent;
   position: relative;
 }
 
@@ -1083,16 +1097,16 @@ select {
   top: 14px;
   bottom: 14px;
   width: 1px;
-  background: var(--border);
+  background: var(--separator);
 }
 
 .fd-action-btn:hover,
 .fd-action-btn.active {
-  background: var(--bg-hover);
+  background: var(--control-hover);
 }
 
 .fd-action-btn:active {
-  background: var(--bg-active);
+  background: var(--control-pressed);
 }
 
 @keyframes popUpCentered {
@@ -1113,9 +1127,9 @@ select {
   transform: translate3d(-50%, 0, 0);
   width: 196px;
   padding: 4px;
-  border-radius: var(--radius-modal);
+  border-radius: var(--panel-radius);
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-pop);
   z-index: 30;
   display: flex;
@@ -1175,10 +1189,10 @@ select {
 }
 
 .fd-quick-item {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
+  border: 1px solid transparent;
+  border-radius: var(--panel-radius);
   padding: 12px 14px;
-  background: var(--bg-surface);
+  background: var(--control-fill);
   cursor: pointer;
   text-align: left;
   display: flex;
@@ -1212,13 +1226,13 @@ select {
 }
 
 .fd-quick-item:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-subtle);
+  border-color: transparent;
+  background: var(--control-hover);
 }
 
 .fd-quick-item:active {
-  background: var(--bg-active);
-  border-color: var(--border-strong);
+  background: var(--control-pressed);
+  border-color: transparent;
 }
 
 @media (max-width: 760px) {
@@ -1292,10 +1306,10 @@ select {
 }
 
 .fd-all-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
+  border: 1px solid transparent;
+  border-radius: var(--panel-radius);
   padding: 14px 16px;
-  background: var(--bg-surface);
+  background: var(--control-fill);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1304,8 +1318,8 @@ select {
 }
 
 .fd-all-card:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-subtle);
+  border-color: transparent;
+  background: var(--control-hover);
 }
 
 .fd-all-card-footer {
@@ -1350,7 +1364,7 @@ select {
   gap: 6px;
   height: 30px;
   padding: 0 12px;
-  border-radius: var(--radius-tile);
+  border-radius: var(--button-radius);
   border: 1px solid transparent;
   background: var(--danger-strong);
   color: #ffffff;
@@ -1423,7 +1437,7 @@ select {
   height: 100%;
   min-height: 0;
   background: var(--bg-surface);
-  border-left: 1px solid var(--border);
+  border-left: 1px solid transparent;
   box-shadow: var(--shadow-modal);
   padding: 16px 16px 24px;
   display: flex;
@@ -1474,9 +1488,9 @@ select {
 }
 
 .fd-settings-card {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
+  background: var(--control-fill);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1493,7 +1507,7 @@ select {
 }
 
 .fd-settings-item + .fd-settings-item {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--separator);
 }
 
 .fd-settings-item.col {
@@ -1638,7 +1652,7 @@ select {
 .fd-select,
 .fd-input {
   border-radius: var(--radius-control);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--separator);
   background: var(--bg-surface);
   color: var(--text-1);
   padding: 4px 8px;
@@ -1667,9 +1681,9 @@ select {
 .fd-btn-sm {
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
+  background: var(--control-fill);
   color: var(--text-1);
   font-size: var(--fs-sm);
   font-weight: var(--fw-regular);
@@ -1683,8 +1697,8 @@ select {
 }
 
 .fd-btn-sm:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+  background: var(--control-hover);
+  border-color: transparent;
 }
 
 .fd-btn-sm.primary {
@@ -1701,7 +1715,7 @@ select {
 .fd-btn-primary {
   height: 28px;
   padding: 0 12px;
-  border-radius: var(--radius-control);
+  border-radius: var(--button-radius);
   border: none;
   background: var(--accent);
   color: var(--accent-fg);
@@ -1923,9 +1937,9 @@ select {
 .fd-modal {
   width: 356px;
   padding: 16px 20px;
-  border-radius: var(--radius-modal);
+  border-radius: var(--panel-radius);
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
@@ -2100,7 +2114,7 @@ select {
   padding: 2px;
   border-radius: var(--radius-control);
   background: var(--lg-track-bg);
-  border: 0.5px solid var(--lg-track-border);
+  border: 0.5px solid transparent;
   flex-shrink: 0;
   isolation: isolate;
 }
@@ -2136,7 +2150,7 @@ select {
   left: 0;
   border-radius: var(--radius-sm);
   background: var(--lg-active-bg);
-  border: 0.5px solid var(--lg-active-rim);
+  border: 0.5px solid transparent;
   box-shadow: var(--shadow-sm);
   pointer-events: none;
   z-index: 2;
@@ -3135,8 +3149,8 @@ select {
 
 .fd-host-card {
   padding: 10px 12px;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   display: flex;
   flex-direction: column;
@@ -3215,8 +3229,8 @@ select {
 }
 
 .fd-advanced-details {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   padding: 8px 12px;
 }
@@ -3287,8 +3301,8 @@ select {
 }
 
 .fd-update-card {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   padding: 12px;
 }
@@ -3303,7 +3317,7 @@ select {
   width: 50px;
   height: 50px;
   border-radius: var(--radius-modal);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--bg-surface);
   display: flex;
   align-items: center;
@@ -3312,8 +3326,8 @@ select {
 }
 
 .fd-update-status-box {
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
   background: var(--bg-surface);
   padding: 12px;
   display: flex;
@@ -3330,8 +3344,8 @@ select {
 }
 
 .fd-release-notes {
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -3771,9 +3785,9 @@ select {
 .fd-route-pill {
   height: 24px;
   padding: 0 8px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: transparent;
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
+  background: var(--control-fill);
   color: var(--text-2);
   font-size: var(--fs-sm);
   font-weight: var(--fw-regular);
@@ -3861,8 +3875,8 @@ select {
 
 .fd-route-pill:hover,
 .fd-route-pill.open {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+  background: var(--control-hover);
+  border-color: transparent;
 }
 
 .fd-route-pill:active {
@@ -3894,9 +3908,9 @@ select {
   max-height: calc(100vh - 128px);
   overflow-y: auto;
   padding: 6px;
-  border-radius: var(--radius-modal);
+  border-radius: var(--panel-radius);
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
@@ -3922,9 +3936,9 @@ select {
   gap: 4px;
   height: 22px;
   padding: 0 6px;
-  border-radius: var(--radius-control);
-  border: 0.5px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: var(--button-radius);
+  border: 0.5px solid transparent;
+  background: var(--control-fill);
   color: var(--text-2);
   font-size: var(--fs-xs);
   font-weight: var(--fw-regular);
@@ -4667,8 +4681,8 @@ select {
 }
 
 .fd-clip-card {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-surface);
   padding: 8px 10px;
   display: flex;
@@ -4765,8 +4779,8 @@ select {
 .fd-clip-btn {
   height: 24px;
   padding: 0 8px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   color: var(--text-2);
   font-size: var(--fs-xs);
@@ -4961,9 +4975,9 @@ select {
   align-items: center;
   height: 28px;
   padding: 2px;
-  border-radius: var(--radius-control);
+  border-radius: var(--button-radius);
   background: var(--lg-track-bg);
-  border: 0.5px solid var(--lg-track-border);
+  border: 0.5px solid transparent;
   gap: 2px;
   flex-shrink: 0;
 }
@@ -4996,7 +5010,7 @@ select {
   padding: 0 6px;
   border-radius: var(--radius-sm);
   background: var(--lg-active-bg);
-  border: 0.5px solid var(--border);
+  border: 0.5px solid transparent;
   color: var(--text-1);
   font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
@@ -5077,8 +5091,8 @@ select {
   justify-content: space-between;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   transition: border-color var(--dur-fast) ease-out, background var(--dur-fast) ease-out, opacity var(--dur-fast) ease-out;
 }
@@ -5142,8 +5156,8 @@ select {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border-radius: var(--button-radius);
+  border: 1px solid transparent;
   background: var(--bg-surface);
   color: var(--text-2);
   cursor: pointer;
@@ -5241,9 +5255,9 @@ select {
 }
 
 .fd-home-filter-card {
-  border-radius: var(--radius-card);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: var(--panel-radius);
+  border: 1px solid transparent;
+  background: var(--control-fill);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -5317,5 +5331,122 @@ select {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     border-color: var(--border-strong);
+  }
+}
+
+/* Let the native material show between the controls in the remote toolbar. */
+.stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass])
+  :is(.topbar-display-pill, .topbar-mon-picker, .topbar-cc-btn, .cc-disp-pop-btn,
+      .cc-res-tile, .cc-inline-refresh, .cc-smooth-chip, .cc-bitrate-pill) {
+  --liquid-pill-bg: color-mix(in srgb, var(--text-1) 6%, transparent);
+  --liquid-pill-hover: color-mix(in srgb, var(--text-1) 12%, transparent);
+  --cc-btn-bg: var(--liquid-pill-bg);
+  --cc-btn-hover: var(--liquid-pill-hover);
+  border-color: transparent;
+  border-radius: min(12px, calc(2 * var(--radius-control)));
+}
+
+/* Keep the content canvas opaque. The sidebar and toolbar are the only
+   parts of the console backed by AppKit. */
+:root[data-os="macos"] .fd-header-actions {
+  padding: 4px 6px;
+  gap: 6px;
+  border-radius: min(19px, calc(3 * var(--radius-card)));
+}
+
+:root[data-os="macos"] .fd-route-pill {
+  height: 28px;
+  border-radius: min(14px, calc(3 * var(--radius-card)));
+}
+
+body.console-mode:has(.fd-sidebar[data-native-glass]),
+.fd-shell:has(.fd-sidebar[data-native-glass]),
+.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-main {
+  background: transparent;
+}
+
+.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-content {
+  background: var(--bg-main);
+}
+
+.fd-sidebar[data-native-glass] {
+  background: color-mix(in srgb, var(--bg-sidebar) 36%, transparent);
+  --text-2: color-mix(in srgb, var(--text-1) 84%, var(--bg-sidebar));
+  --text-3: var(--text-2);
+}
+
+.fd-sidebar[data-native-glass] :is(.fd-nav-row, .fd-group-header):hover,
+.fd-header-actions[data-native-glass] .fd-circle-btn:hover:not(.danger),
+.fd-route-pill[data-native-glass]:hover {
+  background: color-mix(in srgb, var(--text-1) 8%, transparent);
+}
+
+.fd-sidebar[data-native-glass] .fd-nav-row.active,
+.fd-header-actions[data-native-glass] .fd-circle-btn.active,
+.fd-route-pill[data-native-glass].open {
+  background: color-mix(in srgb, var(--text-1) 12%, transparent);
+}
+
+.fd-sidebar[data-native-glass] .fd-os-badge {
+  background: transparent;
+}
+
+.fd-header[data-native-glass] {
+  background: color-mix(in srgb, var(--bg-main) 26%, transparent);
+}
+
+.fd-header-actions[data-native-glass],
+.fd-route-pill[data-native-glass] {
+  background: transparent;
+  color: var(--text-1);
+}
+
+.fd-header-actions[data-native-glass] .fd-circle-btn {
+  color: var(--text-1);
+  border-radius: min(15px, calc(3 * var(--radius-card)));
+}
+
+.fd-header-actions[data-native-glass] .fd-circle-btn.danger:hover {
+  color: var(--danger);
+}
+
+/* Menus overlap web content, so sample it inside WebKit. */
+@supports ((-webkit-backdrop-filter: blur(16px)) or (backdrop-filter: blur(16px))) {
+  .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-popover, .fd-terminal-popover) {
+    background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+    --text-3: var(--text-2);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+}
+
+.fd-shell .lg-tabs-track {
+  border-radius: var(--button-radius);
+}
+
+.fd-shell :is(.lg-tabs-active-pill, .lg-tabs-hover-pill, .lg-tab-btn) {
+  border-radius: max(0px, calc(var(--button-radius) - 2px));
+}
+
+.fd-shell :is(.fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-btn-primary, .fd-settings-card) {
+  background-clip: padding-box;
+}
+
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-popover, .fd-terminal-popover) {
+    background: var(--bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .fd-sidebar[data-native-glass] { background: var(--bg-sidebar); }
+  .fd-header[data-native-glass] { background: var(--bg-main); }
+  .fd-header-actions[data-native-glass],
+  .fd-route-pill[data-native-glass] { background: var(--control-fill); }
+}
+
+@media (prefers-contrast: more) {
+  .stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass]) button:not(:disabled),
+  .fd-shell :is(.fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-settings-card, .fd-input, .fd-select, .fd-route-pill) {
+    border-color: var(--text-2);
   }
 }

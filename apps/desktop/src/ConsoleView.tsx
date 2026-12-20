@@ -1,3 +1,4 @@
+import { useConsoleGlass } from "./useOrbGlass";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -2639,6 +2640,12 @@ export default function ConsoleView({
       onSelect={(id) => handleSelectFilterStrength(Number(id))}
     />
   );
+  const consoleRef = useConsoleGlass(localOs === "macos");
+  const localBuild = appVer?.local_revision && (
+    <span className="fd-settings-sub">
+      {tr("本地构建", "Local build")} <span className="fd-mono">{appVer.local_revision.slice(0, 10)}</span>
+    </span>
+  );
   const resetFilter = displayFilterMode !== 0 && (
     <button
       type="button"
@@ -2652,6 +2659,7 @@ export default function ConsoleView({
   return (
     <div
       className="fd-shell"
+      ref={consoleRef}
       onClick={() => {
         setTerminalPopover(false);
         setRoutePopoverOpen(false);
@@ -6558,6 +6566,7 @@ export default function ConsoleView({
                               <span className="fd-mono fd-settings-sub">
                                 FastDesk v{appVer?.version || "0.3.15"}
                               </span>
+                              {localBuild}
                             </div>
                             <button
                               className={
@@ -7154,6 +7163,7 @@ export default function ConsoleView({
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
                         </span>
+                        {localBuild}
                       </div>
                       <span
                         className="fd-mono"
