@@ -112,13 +112,18 @@ for device in "$1"; do
     xcrun simctl bootstatus "$sim" -b
     xcrun simctl status_bar "$sim" override --time "9:41" --batteryLevel 100 || true
     xcrun simctl install "$sim" "$app"
-    for which in pair-light home-light home-dark stream-dark stream-bright home-english stream-large; do
+    for which in stream-bright; do
         mode=light; lang=zh-Hans; size=regular
         case "$which" in *bright) size=bright;; *dark) mode=dark;; *large) size=large;lang=en;; *english) lang=en;; esac
         xcrun simctl ui "$sim" appearance "$mode"
         xcrun simctl launch --terminate-running-process "$sim" app.fastdesk.review "${which%-*}" "$size" -AppleLanguages "($lang)" -AppleLocale zh_CN
-        sleep 6
+        sleep 15
         xcrun simctl io "$sim" screenshot "shots/$device-$which.png"
+        sleep 12
+        xcrun simctl io "$sim" screenshot "shots/$device-settled.png"
+        xcrun simctl ui "$sim" increase_contrast enabled
+        sleep 5
+        xcrun simctl io "$sim" screenshot "shots/$device-contrast.png"
     done
     echo "Finished $sim"
 done
