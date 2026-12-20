@@ -7,13 +7,21 @@ permissions:
 jobs:
   simulator:
     if: contains(github.event.head_commit.message, 'ios-only')
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash screenshot-test.sh
+      - run: bash screenshot-test.sh build
+        timeout-minutes: 6
+      - run: bash screenshot-test.sh iPhone
+        timeout-minutes: 4
+      - run: bash screenshot-test.sh iPad
+        if: always()
+        timeout-minutes: 4
       - uses: actions/upload-artifact@v4
         if: always()
         with:

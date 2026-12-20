@@ -1,8 +1,10 @@
 #!/bin/bash
 set -euo pipefail
-stage="$(mktemp -d)"
+stage="$RUNNER_TEMP/review"
+mkdir -p "$stage"
 app="$stage/Review.app"
 mkdir -p "$app" shots
+if [ "$1" = build ]; then
 cp -R apps/mobile/ios/FastDeskMobile/Sources "$stage"
 cp web/site/public/wallpapers/*.jpg "$app"
 python3 - "$stage" <<'PY'
@@ -36,7 +38,9 @@ let demoPeers = [
  var body: some Scene {
    WindowGroup {
      Group {
-       if CommandLine.arguments.contains("stream") {
+       if CommandLine.arguments.contains("pair") {
+        WorkspaceOnboardingView(config:.constant(.default),themePreference:.constant(.system),onAddKnownPeer:{_ in},onJoinWorkspace:{_ in})
+       } else if CommandLine.arguments.contains("stream") {
         StreamView(peer:demoPeers[0],tunnel:TunnelConnectionInfo(session_id:0,peer_endpoint_id:"one",link_mode:"lan",rtt_ms:5,local_sidecar_port:0,local_media_http_port:0,local_media_https_port:0,local_rtsp_port:0,local_video_udp_port:0,local_control_udp_port:0,local_audio_udp_port:0),config:.default,onDisconnect:{})
        } else {
         DeviceListView(config:.default,knownPeers:[],namespaceId:"7fab321047856ec5",themePreference:.constant(.system),onEditWorkspace:{},onMergeKnownPeers:{_ in},onConnectPeer:{_,_ in})
@@ -67,20 +71,22 @@ target=arm64-apple-ios16.0-simulator
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -c "$stage/isolated.c" -o "$stage/isolated.o"
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$target" -swift-version 5 -j 3 -import-objc-header apps/mobile/ios/FastDeskMobile/Bridging-Header.h -I apps/mobile/rust-core/include "$stage"/Sources/*.swift "$stage/isolated.o" -o "$app/Review"
 codesign -s - --force "$app"
-if [ "${1:-}" = compile ]; then exit 0; fi
+exit 0
+fi
 xcrun simctl list runtimes
-for device in iPhone iPad; do
+for device in "$1"; do
     sim=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if "iOS-26" in k or "iOS-27" in k for x in d[k] if x["name"].startswith(sys.argv[1])))' "$device")
     echo "$device $sim"
-    xcrun simctl bootstatus "$sim" -b
+    xcrun simctl boot "$sim"
+    echo "Booting $device"
     xcrun simctl install "$sim" "$app"
-    for which in home-light home-dark stream-light stream-dark home-english stream-large; do
+    for which in pair-light home-light home-dark stream-light stream-dark home-english stream-large; do
         mode=light; lang=zh-Hans; size=regular
         case "$which" in *dark) mode=dark;; *large) size=large;lang=en;; *english) lang=en;; esac
         xcrun simctl ui "$sim" appearance "$mode"
         xcrun simctl launch --terminate-running-process "$sim" app.fastdesk.review "${which%-*}" "$size" -AppleLanguages "($lang)" -AppleLocale zh_CN
-        sleep 2
+        sleep 4
         xcrun simctl io "$sim" screenshot "shots/$device-$which.png"
     done
-    xcrun simctl shutdown "$sim"
+    echo "Finished $sim"
 done
