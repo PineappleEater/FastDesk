@@ -511,6 +511,7 @@ html.fd-glass .fd-sidebar-scroll {
 /* The route moves to the next line when the title and window buttons
    leave too little room. Keep online state and name on the same baseline. */
 .fd-header-left {
+  flex: 1 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
