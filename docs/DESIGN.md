@@ -145,8 +145,12 @@ Use `blur(16px)` without saturation.
   Mark a route selected only when the route step is complete.
 - Keep the elapsed timer running between events. Never delay a connection to
   show an animation. Use the completed steps’ measured durations.
-- In fullscreen, allow 376px for the network submenu and 15px type for
-  route names and RTTs when the viewport is at least 820px wide.
+- Keep the remote toolbar on one surface. Use 13px for the host name and
+  latency, 12px for the display, route, timer and controls. Reserve three
+  digits for latency so changing measurements do not move the buttons.
+  Show fills on hover and for open menus. Use accent icons for toggles.
+- When fullscreen is at least 820px wide, give the network submenu 376px
+  and use 15px type for route names and RTTs inside it.
 
 ## Motion
 

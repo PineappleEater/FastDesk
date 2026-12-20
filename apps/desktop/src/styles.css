@@ -24,8 +24,6 @@
   --switch-on: #18191e;
   --topbar-bg: rgba(242, 244, 248, 0.80);
   --topbar-border: rgba(15, 23, 42, 0.08);
-  --cc-btn-bg: rgba(255, 255, 255, 0.66);
-  --cc-btn-hover: rgba(255, 255, 255, 0.90);
   --glass-bg: rgba(255, 255, 255, 0.90);
   --glass-sub-bg: rgba(255, 255, 255, 0.94);
   --glass-border: rgba(15, 23, 42, 0.10);
@@ -99,8 +97,6 @@
   --switch-on: #3b82f6;
   --topbar-bg: rgba(26, 28, 34, 0.80);
   --topbar-border: rgba(255, 255, 255, 0.09);
-  --cc-btn-bg: rgba(255, 255, 255, 0.10);
-  --cc-btn-hover: rgba(255, 255, 255, 0.17);
   --glass-bg: rgba(30, 33, 40, 0.88);
   --glass-sub-bg: rgba(34, 37, 45, 0.92);
   --glass-border: rgba(255, 255, 255, 0.12);
@@ -1978,10 +1974,9 @@ select {
 .stream-topbar.fs-capsule {
   height: 38px;
   width: fit-content;
-  min-width: 540px;
-  max-width: min(1040px, calc(100vw - 48px));
+  max-width: min(1180px, calc(100vw - 24px));
   margin: 0;
-  padding: 0 10px 0 12px;
+  padding: 0 6px 0 16px;
   gap: 8px;
   border-radius: var(--radius-card);
   background: var(--capsule-glass-bg);
@@ -1996,15 +1991,10 @@ select {
     transform var(--dur-slow) cubic-bezier(0.22, 1, 0.36, 1), opacity var(--dur) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.stream-topbar.fs-capsule .topbar-left,
-.stream-topbar.fs-capsule .topbar-right {
-  flex-shrink: 0;
-}
-
 .stream-topbar.fs-capsule .topbar-drag-fill {
-  flex: 1 0 auto;
-  min-width: max-content;
-  overflow: visible;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: default;
 }
 
 .stream-topbar.fs-capsule.fs-shown {
@@ -2028,48 +2018,70 @@ select {
   min-width: 0;
 }
 
-.topbar-vdiv {
+.topbar-vdiv,
+.topbar-right::before {
   width: 1px;
   height: 14px;
-  background: var(--border-strong);
+  background: color-mix(in srgb, var(--text-1) 20%, transparent);
   flex-shrink: 0;
 }
+
+.topbar-vdiv { margin-left: 6px; }
+.topbar-right::before { content: ""; margin-right: 4px; }
 
 .topbar-host {
   font-size: var(--fs-md);
   font-weight: var(--fw-strong);
   color: var(--text-1);
-  max-width: 112px;
+  min-width: 0;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.topbar-display-pill {
-  height: 25px;
+/* A single toolbar surface. Only hovered or open controls need a fill. */
+.stream-topbar :is(.topbar-display-pill, .topbar-route-trigger, .topbar-icon-btn, .topbar-cc-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  gap: 6px;
   padding: 0 8px;
-  border-radius: var(--radius-control);
-  border: 0.5px solid var(--border);
-  background: var(--liquid-pill-bg);
+  border-radius: min(14px, calc(3 * var(--radius-control)));
+  background: transparent;
   color: var(--text-1);
   font-size: var(--fs-sm);
   font-weight: var(--fw-regular);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
+  line-height: 1;
   white-space: nowrap;
-  transition: background-color var(--dur-fast) ease-out, border-color var(--dur-fast) ease-out;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out;
 }
 
-.topbar-display-pill:hover,
-.topbar-display-pill.active {
-  background: var(--liquid-pill-hover);
-  border-color: var(--border-strong);
+.stream-topbar :is(.topbar-display-pill, .topbar-route-trigger, .topbar-cc-btn):is(:hover, .active, .open),
+.stream-topbar .topbar-icon-btn:hover {
+  background: color-mix(in srgb, var(--text-1) 10%, transparent);
 }
 
-.topbar-display-pill:active {
-  background: var(--bg-active);
+.stream-topbar :is(.topbar-display-pill, .topbar-route-trigger, .topbar-icon-btn, .topbar-cc-btn):active {
+  background: color-mix(in srgb, var(--text-1) 16%, transparent);
+}
+
+.topbar-display-pill,
+.topbar-route-trigger > svg {
+  flex-shrink: 0;
+}
+
+.topbar-pill-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.topbar-pill-extra.fd-num,
+.topbar-time-slot {
+  color: color-mix(in srgb, var(--text-1) 78%, transparent);
 }
 
 /* ================= SEGMENTED CONTROLS ================= */
@@ -2257,32 +2269,14 @@ select {
   }
 }
 
-/* Let the status area yield to display and session controls at large text sizes. */
-.stream-topbar:not(.fs-capsule):has(.topbar-mon-strip) .topbar-drag-fill {
+/* The windowed toolbar gets whatever width remains after the controls. */
+.stream-topbar:not(.fs-capsule) .topbar-drag-fill {
   container: display-status / inline-size;
   flex: 1 1 200px;
-  overflow: hidden;
   min-width: 0;
 }
 
-.stream-topbar.fs-capsule:has(.topbar-mon-strip) .topbar-drag-fill {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.stream-topbar:has(.topbar-mon-strip) .topbar-route-trigger {
-  max-width: 100%;
-  overflow: hidden;
-}
-
-.stream-topbar:has(.topbar-mon-strip) .topbar-route-label {
-  flex-shrink: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-@container display-status (max-width: 190px) {
+@container display-status (max-width: 210px) {
   .topbar-time-slot { display: none; }
 }
 
@@ -2290,12 +2284,12 @@ select {
   .topbar-route-label { display: none; }
 }
 
-@container display-status (max-width: 100px) {
+@container display-status (max-width: 90px) {
   .topbar-rtt-slot { display: none; }
 }
 
 @container display-status (max-width: 36px) {
-  .topbar-route-trigger { display: none; }
+  .stream-topbar .topbar-route-trigger { display: none; }
 }
 
 /* Keep every connected display accessible when the overlay itself is narrow. */
@@ -2306,38 +2300,6 @@ select {
 
   .topbar-mon-picker {
     display: inline-flex;
-  }
-}
-
-@media (max-width: 900px) {
-  .stream-topbar.fs-capsule:has(.topbar-mon-strip) {
-    min-width: 0;
-    max-width: calc(100vw - 12px);
-    padding: 0 6px;
-    gap: 4px;
-  }
-
-  .stream-topbar:has(.topbar-mon-strip) :is(.topbar-host, .topbar-vdiv, .topbar-pill-extra, .topbar-cc-label) {
-    display: none;
-  }
-}
-
-@media (max-width: 580px) {
-  .stream-topbar:has(.topbar-mon-strip) :is(.topbar-pill-text, .topbar-status-mid) {
-    display: none;
-  }
-
-  .stream-topbar:has(.topbar-mon-strip) .topbar-right {
-    gap: 1px;
-  }
-}
-
-@media (max-width: 410px) {
-  .stream-topbar:has(.topbar-mon-strip) .topbar-left {
-    gap: 2px;
-  }
-  .stream-topbar:has(.topbar-mon-strip) :is(.topbar-cc-btn, .topbar-display-pill, .topbar-mon-picker) {
-    padding-inline: 5px;
   }
 }
 
@@ -2572,7 +2534,10 @@ select {
   white-space: nowrap;
 }
 
+.topbar-link-pill.readonly svg { display: none; }
+
 .topbar-link-pill.readonly {
+  cursor: pointer;
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -2590,15 +2555,6 @@ select {
 
 .topbar-drag-fill:active {
   cursor: grabbing;
-}
-
-.topbar-status-mid {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  white-space: nowrap;
 }
 
 .topbar-shortcut-flash {
@@ -2620,18 +2576,26 @@ select {
   flex-shrink: 0;
 }
 
-.topbar-icon-btn {
+.stream-topbar .topbar-icon-btn {
   position: relative;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-control);
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out;
+  width: 28px;
+  padding: 0;
+}
+
+.stream-topbar .topbar-icon-btn.active {
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .stream-topbar .topbar-icon-btn.active {
+  color: color-mix(in srgb, var(--accent) 72%, var(--text-1));
+}
+
+.stream-topbar .topbar-icon-btn.shield-steady {
+  cursor: default;
+}
+
+.topbar-icon-btn.shield-steady svg {
+  fill: var(--accent-soft);
 }
 
 .topbar-host-mute-btn.active::after {
@@ -2643,50 +2607,6 @@ select {
   background: currentColor;
   transform: rotate(-45deg);
   pointer-events: none;
-}
-
-.topbar-icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.topbar-icon-btn:active:not(.shield-steady) {
-  background: var(--bg-active);
-}
-
-.topbar-icon-btn.active {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.topbar-icon-btn.shield-steady {
-  cursor: default;
-}
-
-.topbar-cc-btn {
-  height: 26px;
-  padding: 0 10px;
-  margin-left: 2px;
-  border-radius: var(--radius-control);
-  border: 0.5px solid var(--glass-border);
-  background: var(--cc-btn-bg);
-  color: var(--text-1);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-strong);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) ease-out;
-}
-
-.topbar-cc-btn:hover,
-.topbar-cc-btn.open {
-  background: var(--cc-btn-hover);
-}
-
-.topbar-cc-btn:active {
-  background: var(--bg-active);
 }
 
 /* Control Center Frosted Popover & Submenu */
@@ -2798,46 +2718,79 @@ select {
   animation: submenuSlideOut 130ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
 }
 
-/* Responsive compact layout scoped strictly to windowed topbar so .fs-capsule never shifts when expanding orb */
-@media (max-width: 780px) {
-  .stream-topbar:not(.fs-capsule) .topbar-host,
-  .stream-topbar:not(.fs-capsule) .topbar-vdiv,
-  .stream-topbar:not(.fs-capsule) .topbar-pill-extra {
+/* Keep the device and route visible before secondary details. */
+@media (max-width: 1100px) {
+  .topbar-link-pill.readonly {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0;
+  }
+
+  .topbar-link-pill.readonly svg { display: block; }
+  .topbar-link-pill.readonly span { display: none; }
+  .stream-topbar:has(.topbar-mon-strip) :is(.topbar-pill-extra, .topbar-cc-label) {
     display: none;
-  }
-
-  .stream-topbar:not(.fs-capsule) {
-    padding: 0 8px 0 6px;
-    gap: 4px;
-  }
-
-  .stream-topbar:not(.fs-capsule) .topbar-left {
-    gap: 4px;
-  }
-
-  .stream-topbar:not(.fs-capsule) .topbar-display-pill {
-    padding: 0 8px;
-    font-size: var(--fs-xs);
   }
 }
 
+@media (max-width: 920px) {
+  .stream-topbar :is(.topbar-pill-extra, .topbar-cc-label) {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .stream-topbar :is(.topbar-host, .topbar-vdiv, .topbar-time-slot) {
+    display: none;
+  }
+
+  .stream-topbar,
+  .stream-topbar.fs-capsule {
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .stream-topbar .topbar-left {
+    flex-shrink: 0;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .stream-topbar:has(.topbar-mon-strip) .topbar-route-label { display: none; }
+}
+
+@media (max-width: 410px) {
+  .topbar-link-pill:not(.readonly) { display: none; }
+}
+
 @media (max-width: 580px) {
-  .stream-topbar:not(.fs-capsule) .topbar-status-mid {
+  .stream-topbar.fs-capsule {
+    max-width: calc(100vw - 12px);
+    padding-inline: 4px;
+    gap: 2px;
+  }
+
+  .stream-topbar :is(.topbar-left, .topbar-right) { gap: 1px; }
+  .stream-topbar :is(.topbar-display-pill, .topbar-icon-btn, .topbar-cc-btn) {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+  }
+  .topbar-mon-picker { padding-inline: 4px; }
+
+  .stream-topbar :is(.topbar-pill-text, .topbar-route-label),
+  .stream-topbar:has(.topbar-mon-strip) .topbar-route-trigger,
+  .topbar-right::before {
     display: none;
   }
 
-  .stream-topbar:not(.fs-capsule) .topbar-shortcut-flash {
+  .stream-topbar .topbar-shortcut-flash {
     max-width: 110px;
-    font-size: var(--fs-xs);
     padding: 1px 6px;
-  }
-
-  .stream-topbar:not(.fs-capsule) .topbar-cc-btn {
-    padding: 0 8px;
-  }
-
-  .stream-topbar:not(.fs-capsule) .topbar-cc-label {
-    display: none;
   }
 
   :root[data-theme="dark"] .cc-menu,
@@ -3981,44 +3934,29 @@ select {
 
 /* ================= STREAM TOPBAR ROUTE TRIGGER & UPGRADE BANNER ================= */
 
-.topbar-route-trigger {
-  height: 24px;
-  padding: 0 6px;
-  border-radius: var(--radius-control);
-  border: 0.5px solid transparent;
-  background: transparent;
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+.stream-topbar .topbar-route-trigger {
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .topbar-route-label {
-  white-space: nowrap;
-  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 128px;
 }
 
+/* Reserve three digits so live RTT changes never move the other controls. */
 .topbar-rtt-slot {
-  display: inline-block;
-  min-width: 34px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-  color: var(--text-1);
+  flex: none;
+  min-width: 5.6ch;
+  text-align: center;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-strong);
 }
 
 .topbar-time-slot {
-  display: inline-block;
-  min-width: 48px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-  color: var(--text-3);
-}
-
-.topbar-route-trigger:hover,
-.topbar-route-trigger.active {
-  background: var(--liquid-pill-bg);
-  border-color: var(--border);
-  color: var(--text-1);
+  flex: none;
+  margin-left: 4px;
 }
 
 @keyframes upgradeSlideDown {
@@ -5354,12 +5292,10 @@ select {
 
 /* Let the native material show between the controls in the remote toolbar. */
 .stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass])
-  :is(.topbar-display-pill, .topbar-mon-picker, .topbar-cc-btn, .cc-disp-pop-btn,
+  :is(.topbar-mon-picker, .cc-disp-pop-btn,
       .cc-res-tile, .cc-inline-refresh, .cc-smooth-chip, .cc-bitrate-pill) {
   --liquid-pill-bg: color-mix(in srgb, var(--text-1) 6%, transparent);
   --liquid-pill-hover: color-mix(in srgb, var(--text-1) 12%, transparent);
-  --cc-btn-bg: var(--liquid-pill-bg);
-  --cc-btn-hover: var(--liquid-pill-hover);
   border-color: transparent;
   border-radius: min(12px, calc(2 * var(--radius-control)));
 }
@@ -5527,21 +5463,10 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
   color: var(--text-2);
 }
 
-/* Keep the fullscreen route trigger and its live metrics readable at a distance. */
+/* Keep the expanded route picker legible at fullscreen viewing distances. */
 @media (min-width: 820px) {
   .stream-topbar.fs-capsule .topbar-route-trigger {
     height: 30px;
-    padding-inline: 10px;
-    gap: 8px;
-    font-size: var(--fs-md);
-    background: var(--liquid-pill-bg);
-  }
-  .stream-topbar.fs-capsule .topbar-route-trigger:is(:hover, .active) {
-    background: var(--liquid-pill-hover);
-  }
-  .stream-topbar.fs-capsule .topbar-rtt-slot {
-    font-size: var(--fs-lg);
-    font-weight: var(--fw-strong);
   }
   .fs-wrap .cc-network {
     width: 376px;
