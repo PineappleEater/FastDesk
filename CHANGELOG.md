@@ -2,7 +2,7 @@
 
 All notable changes to FastDesk are documented in this file.
 
-## [Unreleased]
+## [0.3.16] - 2026-12-21
 
 ### Changed
 - **Remote toolbar**: give device names more space, align the session details on one surface and keep controls in place as latency changes. Compact secondary labels in narrow windows.
