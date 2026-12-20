@@ -116,6 +116,7 @@ static BOOL fd_glass_available(void) {
         FDStreamBackdrop *plate = _plates[i];
         if (!plate) {
             plate = [[FDStreamBackdrop alloc] initWithFrame:box radius:radius material:NSVisualEffectMaterialMenu];
+            plate.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
             _plates[i] = plate;
             [self addSubview:plate];
         }

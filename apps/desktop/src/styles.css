@@ -891,8 +891,10 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fd-hero-banner .fd-preview-target:enabled:is(:hover, :active, :focus-visible) .fd-hero-photo {
+  .fd-hero-photo {
     transition: none;
+  }
+  .fd-hero-banner:not(.offline) .fd-preview-target:enabled:is(:hover, :active, :focus-visible) .fd-hero-photo {
     transform: none;
     filter: brightness(0.9);
   }
@@ -5280,8 +5282,22 @@ select {
   transition: none;
 }
 
+/* Keep square corners when explicitly selected. Otherwise give the floating
+   Mac controls enough room for the native edge refraction. */
+.stream-overlay-root[data-mac-orb] .fs-capsule {
+  border-radius: min(19px, calc(3 * var(--radius-card)));
+}
+
+.stream-overlay-root[data-mac-orb] :is(.cc-menu, .cc-submenu) {
+  border-radius: min(18px, calc(2 * var(--radius-modal)));
+}
+
+.stream-overlay-root[data-mac-orb] :is(.cc-menu, .cc-submenu).closing {
+  opacity: 0;
+}
+
 .stream-overlay-root [data-native-glass] {
-  background: color-mix(in srgb, var(--bg-surface) 24%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 18%, transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border-color: transparent;

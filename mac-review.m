@@ -43,6 +43,7 @@ int main(void) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp finishLaunching];
+    NSLog(@"Display accessibility reduce transparency %d contrast %d", NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency, NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast);
     NSRect rect=NSMakeRect(0,0,1060,650);
     GlassTest *test=[GlassTest new];
     NSWindow *parent=[[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -83,12 +84,23 @@ int main(void) {
         [web evaluateJavaScript:@"document.querySelectorAll('.cc-menu .cc-item')[2].click()" completionHandler:nil];
         pump(1);
         snap(parent,theme);
+        for(NSView *p in test.surfaces.subviews) {
+            NSView *effect=p.subviews.firstObject;
+            NSLog(@"backdrop %@ hidden=%d",effect,effect.hidden);
+            if(![effect isKindOfClass:NSGlassEffectView.class]) return 7;
+        }
         [web evaluateJavaScript:@"[document.body.innerText,document.querySelectorAll('[data-native-glass]').length]" completionHandler:^(id x,NSError *e){NSLog(@"DOM %@ %@",x,e);}];
         pump(0.5);
         if(test.mask!=7 || [test.surfaces hitTest:NSMakePoint(550,620)] || [hud hitTest:NSMakePoint(45,40)]) return 5;
         [web evaluateJavaScript:@"document.querySelector('.cc-backdrop').click()" completionHandler:nil];
         pump(1);
         if(test.mask!=1) return 6;
+        FDOrbRect sample[5]={ {50,8,840,38,18}, {700,56,220,360,16}, {435,64,250,400,16}, {340,54,200,26,6}, {230,68,320,56,6} };
+        if([test.surfaces updateRects:sample viewportWidth:1060 orbWindow:test.child]!=31) return 8;
+        sample[2].height=750;
+        if([test.surfaces updateRects:sample viewportWidth:1060 orbWindow:test.child]!=27) return 9;
+        memset(sample,0,sizeof sample);
+        if([test.surfaces updateRects:sample viewportWidth:1060 orbWindow:test.child]!=0 || !test.surfaces.hidden) return 10;
     }
     [parent removeChildWindow:test.child];
     [test.child orderOut:nil];[parent orderOut:nil];
