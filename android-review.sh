@@ -39,6 +39,13 @@ s=s.replace('\n        refreshPeers().await()', '''
             PeerDevice("three","Office-Laptop","Windows","three",online=false)
         )
         previews = mapOf("one" to BitmapFactory.decodeResource(context.resources, R.drawable.studio), "two" to BitmapFactory.decodeResource(context.resources, R.drawable.alpine))''')
+# Keep the real tap targets. Replace only the two network operations.
+a=s.index('                    onConnect = {')
+b=s.index('                    onOpenTerminal = {',a)
+s=s[:a]+'                    onConnect = { android.util.Log.i("PreviewCheck","Connect"); connectingId=peer.device_id },'+chr(10)+s[b:]
+a=s.index('                    onRefreshPreview = {')
+b=s.index(chr(10)+'                    }'+chr(10)+'                )',a)
+s=s[:a]+'                    onRefreshPreview = { android.util.Log.i("PreviewCheck","Refresh")'+s[b:]
 f.write_text(s)
 PY
   cd apps/mobile/android
@@ -68,20 +75,21 @@ for i in $(seq 1 90); do
 done
 adb install apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 adb shell input keyevent 82
-for size in 1080x2340 1920x1440 960x1728; do
-  density=480
-  if [ "$size" = 1920x1440 ]; then density=320; fi
-  if [ "$size" = 960x1728 ]; then adb shell settings put system font_scale 2.0; fi
-  adb shell wm size "$size"
-  adb shell wm density "$density"
-  for dark in no yes; do
-    adb shell cmd uimode night "$dark"
-    adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity --es page pairing
-    sleep 3
-    adb exec-out screencap -p > "shots/pairing-$size-$dark.png"
-    adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity
-    sleep 5
-    adb exec-out screencap -p > "shots/android-$size-$dark.png"
-    adb shell dumpsys activity activities | grep -m1 mResumedActivity || true
-  done
-done
+adb shell wm size 1080x2340
+adb shell wm density 480
+adb shell cmd uimode night no
+adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity
+sleep 5
+adb exec-out screencap -p > shots/android.png
+adb shell input tap 902 1160
+sleep 1
+adb shell input swipe 510 990 510 350 430
+sleep 1
+adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity
+sleep 3
+adb shell input tap 515 990
+sleep 1
+adb exec-out screencap -p > shots/connecting.png
+adb logcat -d -s PreviewCheck:I | tee taps.log
+test "$(grep -c Refresh taps.log)" -eq 1
+test "$(grep -c Connect taps.log)" -eq 1

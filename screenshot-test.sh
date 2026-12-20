@@ -25,6 +25,7 @@ def patch(file,before,after):
 patch('DeviceListView','.task(id: config) {\n                await refreshPeers()', '''.task(id: config) {
                 peers = demoPeers
                 previews = ["one": UIImage(named: "win-studio.jpg")!, "two": UIImage(named: "mac-alpine.jpg")!]''')
+patch('DeviceListView','let active = hovering || configuration.isPressed || connecting','let active = hovering || configuration.isPressed || connecting || CommandLine.arguments.contains("hover")')
 patch('StreamView','isFloatingMenuOpen: Bool = false','isFloatingMenuOpen: Bool = true')
 patch('StreamView','streamStatus?.connected == true && (streamStatus?.frames_received ?? 0) > 0','true')
 (path/'FastDeskMobileApp.swift').write_text('''
@@ -112,18 +113,12 @@ for device in "$1"; do
     xcrun simctl bootstatus "$sim" -b
     xcrun simctl status_bar "$sim" override --time "9:41" --batteryLevel 100 || true
     xcrun simctl install "$sim" "$app"
-    for which in stream-bright; do
-        mode=light; lang=zh-Hans; size=regular
-        case "$which" in *bright) size=bright;; *dark) mode=dark;; *large) size=large;lang=en;; *english) lang=en;; esac
+    for which in home hover dark; do
+        mode=light
+        if [ "$which" = dark ]; then mode=dark; fi
         xcrun simctl ui "$sim" appearance "$mode"
-        xcrun simctl launch --terminate-running-process "$sim" app.fastdesk.review "${which%-*}" "$size" -AppleLanguages "($lang)" -AppleLocale zh_CN
-        sleep 15
+        xcrun simctl launch --terminate-running-process "$sim" app.fastdesk.review "$which" -AppleLanguages "(zh-Hans)" -AppleLocale zh_CN
+        sleep 10
         xcrun simctl io "$sim" screenshot "shots/$device-$which.png"
-        sleep 12
-        xcrun simctl io "$sim" screenshot "shots/$device-settled.png"
-        xcrun simctl ui "$sim" increase_contrast enabled
-        sleep 5
-        xcrun simctl io "$sim" screenshot "shots/$device-contrast.png"
     done
-    echo "Finished $sim"
 done
