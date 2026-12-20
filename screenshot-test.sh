@@ -58,7 +58,39 @@ end=s.index('    private var floatingOrbOverlay:',start)
 s=s[:start]+'''    var body: some View {
         ZStack {
            Color.black.ignoresSafeArea()
-           Color.clear.overlay { Image("win-studio.jpg").resizable().scaledToFill() }.clipped().ignoresSafeArea()
+           GeometryReader { geo in
+               ZStack(alignment: .topLeading) {
+                   let backdrop = CommandLine.arguments.contains("bright") ? "mac-alpine.jpg" : "win-studio.jpg"
+                   Image(uiImage: UIImage(named: backdrop)!)
+                       .resizable().scaledToFill()
+                       .frame(width: geo.size.width, height: geo.size.height)
+                       .clipped()
+                   VStack(alignment: .leading, spacing: 0) {
+                       HStack(spacing: 12) {
+                           Image(systemName: "terminal")
+                           Text("PowerShell")
+                           Spacer()
+                           Image(systemName: "minus")
+                           Image(systemName: "square")
+                           Image(systemName: "xmark")
+                       }.padding(12).background(Color.white.opacity(0.10))
+                       VStack(alignment: .leading, spacing: 10) {
+                           Text("PS  ~  git status").foregroundStyle(.cyan)
+                           Text("On branch main")
+                           Text("Your branch is up to date.")
+                           Text("Working tree clean.")
+                           Text("PS  ~  _").foregroundStyle(.cyan)
+                       }.padding(14)
+                       Spacer()
+                   }
+                   .font(.system(size: 13, design:.monospaced)).foregroundStyle(.white)
+                   .frame(width: geo.size.width * 0.78, height: geo.size.height * 0.45)
+                   .background(Color(red:0.09,green:0.105,blue:0.14))
+                   .clipShape(RoundedRectangle(cornerRadius: 9))
+                   .shadow(radius:16)
+                   .offset(x: geo.size.width * 0.07, y:geo.size.height * 0.21)
+               }
+           }.ignoresSafeArea()
            VStack { topOverlayBar; Spacer() }
            ShortcutSurfaces { floatingOrbOverlay }
         }
@@ -77,15 +109,15 @@ xcrun simctl list runtimes
 for device in "$1"; do
     sim=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if "iOS-26" in k or "iOS-27" in k for x in d[k] if x["name"].startswith(sys.argv[1])))' "$device")
     echo "$device $sim"
-    xcrun simctl boot "$sim"
-    echo "Booting $device"
+    xcrun simctl bootstatus "$sim" -b
+    xcrun simctl status_bar "$sim" override --time "9:41" --batteryLevel 100 || true
     xcrun simctl install "$sim" "$app"
-    for which in pair-light home-light home-dark stream-light stream-dark home-english stream-large; do
+    for which in pair-light home-light home-dark stream-dark stream-bright home-english stream-large; do
         mode=light; lang=zh-Hans; size=regular
-        case "$which" in *dark) mode=dark;; *large) size=large;lang=en;; *english) lang=en;; esac
+        case "$which" in *bright) size=bright;; *dark) mode=dark;; *large) size=large;lang=en;; *english) lang=en;; esac
         xcrun simctl ui "$sim" appearance "$mode"
         xcrun simctl launch --terminate-running-process "$sim" app.fastdesk.review "${which%-*}" "$size" -AppleLanguages "($lang)" -AppleLocale zh_CN
-        sleep 4
+        sleep 6
         xcrun simctl io "$sim" screenshot "shots/$device-$which.png"
     done
     echo "Finished $sim"

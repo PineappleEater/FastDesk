@@ -22,7 +22,7 @@ struct WorkspaceOnboardingView: View {
                     Button {
                         showScanner = true
                     } label: {
-                        Label(mobileActionLabel("扫码或粘贴链接", "Scan or Paste Link"), systemImage: "qrcode.viewfinder")
+                        Label(mobileActionLabel("扫码或粘贴连接码", "Scan or Paste Link"), systemImage: "qrcode.viewfinder")
                             .frame(minHeight: 44)
                     }
                     .disabled(isJoining)
@@ -180,7 +180,7 @@ struct WorkspaceOnboardingView: View {
     private func importScannedURI(_ uri: String) -> String? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let uriKind = FastDeskURIKind.classify(trimmed) else {
-            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
+            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。"
         }
         do {
             switch uriKind {
@@ -196,7 +196,7 @@ struct WorkspaceOnboardingView: View {
             case .join:
                 let parsed = try RustCoreBridge.parseQrURI(trimmed)
                 guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return "配对链接缺少工作区密钥，请让桌面端重新生成。"
+                    return "连接码缺少工作区密钥，请让桌面端重新生成。"
                 }
                 config.passphrase = parsed.passphrase
                 if !parsed.rendezvous_url.isEmpty {

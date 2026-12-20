@@ -7,9 +7,11 @@ permissions:
 jobs:
   simulator:
     if: contains(github.event.head_commit.message, 'ios-only')
-    runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
@@ -17,15 +19,12 @@ jobs:
           persist-credentials: false
       - run: bash screenshot-test.sh build
         timeout-minutes: 6
-      - run: bash screenshot-test.sh iPhone
-        timeout-minutes: 4
-      - run: bash screenshot-test.sh iPad
-        if: always()
-        timeout-minutes: 4
+      - run: bash screenshot-test.sh ${{ matrix.device }}
+        timeout-minutes: 11
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.device }}
           path: shots/*.png
           retention-days: 1
   android:

@@ -143,9 +143,10 @@ struct ControlCenterSheet: View {
                 } label: {
                     Label(mobileActionLabel("断开", "Disconnect"), systemImage: "power")
                         .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .frame(minWidth: 44, minHeight: 44)
             }
         }
     }

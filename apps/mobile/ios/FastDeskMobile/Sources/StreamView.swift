@@ -1488,6 +1488,10 @@ struct StreamView: View {
 
     private let orbSize: CGFloat = 44
 
+    private var shouldDimOrb: Bool {
+        isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb && !reduceTransparency && contrast == .standard
+    }
+
     private var anyModalSheetPresented: Bool {
         showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
     }
@@ -1511,7 +1515,7 @@ struct StreamView: View {
     }
 
     private var liveLinkBadgeText: String {
-        let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
+        let rtt = (streamStatus?.rtt_ms).flatMap { $0 > 0 ? $0 : nil } ?? tunnel.rtt_ms
         return mobileRouteLabel(mode: activeLinkMode, rttMs: rtt > 0 ? rtt : nil)
     }
 
@@ -1851,7 +1855,7 @@ struct StreamView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb && !reduceTransparency && contrast == .standard) ? 0.76 : 1.0)
+        .opacity(shouldDimOrb ? 0.76 : 1.0)
         .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.3), value: isOrbIdleDimmed)
         .accessibilityLabel(Text(isFloatingMenuOpen
             ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")

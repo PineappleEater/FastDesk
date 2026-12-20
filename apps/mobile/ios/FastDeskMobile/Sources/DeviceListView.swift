@@ -94,9 +94,7 @@ struct DeviceListView: View {
                                 .font(.caption)
                                 .foregroundColor(.primary)
                             Spacer()
-                            Button(mobileActionLabel("关闭", "Close")) { self.infoBanner = nil }
-                                .font(.caption.weight(.medium))
-                                .frame(minWidth: 44, minHeight: 44)
+                            Button { self.infoBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -110,9 +108,7 @@ struct DeviceListView: View {
                                 .font(.caption)
                                 .foregroundColor(.primary)
                             Spacer()
-                            Button(mobileActionLabel("关闭", "Close")) { self.errorBanner = nil }
-                                .font(.caption.weight(.medium))
-                                .frame(minWidth: 44, minHeight: 44)
+                            Button { self.errorBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -248,6 +244,13 @@ struct DeviceListView: View {
 
     // MARK: - Header & Empty States
 
+    private var dismissBannerLabel: some View {
+        Image(systemName: "xmark")
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .accessibilityLabel(Text(mobileActionLabel("关闭", "Close")))
+    }
+
     private var workspaceStatusHeader: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
@@ -341,7 +344,7 @@ struct DeviceListView: View {
                             if previewingIds.contains(peer.id) {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Image(systemName: "arrow.clockwise")
+                                Image(systemName: "camera.viewfinder")
                                     .font(.body.weight(.medium))
                             }
                         }
@@ -355,7 +358,7 @@ struct DeviceListView: View {
                     .padding(8)
                 }
 
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(spacing: 8) {
                 deviceStatus(for: peer)
             }
             .font(.subheadline)
@@ -386,7 +389,7 @@ struct DeviceListView: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+            .controlSize(.small)
             .disabled(connectingId != nil)
 
             if dynamicTypeSize.isAccessibilitySize {
@@ -408,7 +411,7 @@ struct DeviceListView: View {
                 : mobileActionLabel("在线", "Online"))
         }
         Spacer(minLength: 4)
-        Text(peer.linkBadgeText).monospacedDigit()
+        Text(peer.linkBadgeText).monospacedDigit().multilineTextAlignment(.trailing)
     }
 
     @ViewBuilder
@@ -437,7 +440,7 @@ struct DeviceListView: View {
         .buttonStyle(.plain)
         .disabled(connectingId != nil)
 
-        if peer.isWindows {
+        if peer.isWindows && !peer.isMacOS {
             Button {
                 triggerWindowsUnlock(for: peer)
             } label: {
@@ -449,7 +452,7 @@ struct DeviceListView: View {
                 } else {
                     deviceUtilityLabel(
                         mobileActionLabel("解锁", "Unlock"),
-                        icon: KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) ? "lock.open.fill" : "key.fill",
+                        icon: KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) ? "lock.open" : "key",
                         expanded: expanded
                     )
                 }
@@ -485,7 +488,7 @@ struct DeviceListView: View {
                 Label(title, systemImage: icon)
             } else {
                 VStack(spacing: 5) {
-                    Image(systemName: icon).font(.body)
+                    Image(systemName: icon).font(.body).frame(height: 22)
                     Text(title).multilineTextAlignment(.center)
                 }
             }
@@ -513,8 +516,8 @@ struct DeviceListView: View {
                         .foregroundColor(.secondary)
                 } else {
                     Text(mobileActionLabel(
-                        "\(peer.os) · 尚未记录网卡 MAC（上线一次后自动记录）",
-                        "\(peer.os) · No MAC address recorded yet (saved automatically once online)"
+                        "\(peer.os) · 设备上线后可记录唤醒地址",
+                        "\(peer.os) · Wake address available after discovery"
                     ))
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -550,12 +553,9 @@ struct DeviceListView: View {
                 }
             }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
     }
 
     // MARK: - Unlock Password Prompt Sheet
