@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   simulator:
+    if: contains(github.event.head_commit.message, 'ios-only')
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -17,5 +18,30 @@ jobs:
         if: always()
         with:
           name: screenshots
+          path: shots/*.png
+          retention-days: 1
+  android:
+    if: contains(github.event.head_commit.message, 'android-only')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Build with demo workspace
+        run: bash android-review.sh build
+      - name: Capture sample screens on disposable emulator
+        run: bash android-review.sh capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screens
           path: shots/*.png
           retention-days: 1

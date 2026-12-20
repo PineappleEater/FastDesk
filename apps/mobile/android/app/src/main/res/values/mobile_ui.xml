@@ -1,4 +1,13 @@
 <resources>
+    <string name="mobile_devices">My Devices</string>
+    <string name="mobile_workspace">Workspace · %1$s…%2$s</string>
+    <string name="mobile_online_count">%1$d online</string>
+    <string name="mobile_share">Share QR code</string>
+    <string name="mobile_appearance">Switch appearance</string>
+    <string name="mobile_scan">Scan for devices</string>
+    <string name="mobile_settings">Workspace settings</string>
+    <string name="mobile_reset_zoom">Reset zoom</string>
+    <string name="mobile_hide_hud">Hide top bar</string>
     <string name="mobile_device_online">Online</string>
     <string name="mobile_device_paired">Paired</string>
     <string name="mobile_device_offline">Offline</string>
@@ -17,7 +26,7 @@
     <string name="mobile_action_files">Files</string>
     <string name="mobile_action_clipboard">Clipboard</string>
     <string name="mobile_device_unlock">Unlock desktop</string>
-    <string name="mobile_device_preview">Preview</string>
+    <string name="mobile_device_preview">Refresh preview</string>
     <string name="mobile_device_previewing">Refreshing preview…</string>
     <string name="mobile_shortcuts_open">Open shortcuts</string>
     <string name="mobile_shortcuts_close">Close shortcuts</string>
