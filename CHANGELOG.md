@@ -5,6 +5,9 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Preview connections and Mac remote controls**:
+  - Click or tap a preview to connect on desktop, iPhone, iPad and Android. Hovering or pressing softly zooms and blurs the image. Refresh and offline wake remain separate.
+  - macOS 26 and later use AppKit Liquid Glass on remote toolbars, floating menus, hints and performance overlays. Earlier versions retain standard materials. The console layout stays unchanged.
 - **Mobile remote controls and device selection**:
   - iPhone and iPad use native Liquid Glass for controls over the remote desktop on iOS and iPadOS 26 or later. Older systems retain standard material, with solid controls for increased contrast or reduced transparency.
   - iOS and Android adapt device cards to the window, group utility actions on narrow top bars and keep advanced network settings out of the initial pairing steps.

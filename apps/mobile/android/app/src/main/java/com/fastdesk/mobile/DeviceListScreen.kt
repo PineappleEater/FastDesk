@@ -6,7 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.util.Base64
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -23,14 +29,17 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -427,8 +436,9 @@ fun DeviceListScreen(
                     previewing = peer.device_id in previewingIds,
                     busy = connectingId != null,
                     onConnect = {
+                        if (connectingId != null) return@PeerCard
+                        connectingId = peer.device_id
                         scope.launch {
-                            connectingId = peer.device_id
                             errorMsg = null
                             val envJson = NativeCore.json.encodeToString(
                                 ConnectPeerEnvelopeDto.serializer(),
@@ -1073,20 +1083,7 @@ private fun PeerCard(
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    if (previewBitmap != null) {
-                        Image(
-                            bitmap = previewBitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            Icons.Outlined.Computer, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center).size(34.dp)
-                        )
-                    }
+                    PreviewTarget(peer, previewBitmap, busy, connecting, onConnect)
                     FilledIconButton(
                         onClick = onRefreshPreview,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp),
@@ -1141,19 +1138,7 @@ private fun PeerCard(
                 }
             }
 
-            if (peer.online) {
-                Button(
-                    onClick = onConnect,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    if (connecting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(if (connecting) R.string.mobile_device_connecting else R.string.mobile_device_connect))
-                }
-            } else if (peer.macAddrs.isNotEmpty()) {
+            if (!peer.online && peer.macAddrs.isNotEmpty()) {
                 FilledTonalButton(
                     onClick = onWakeWol,
                     enabled = !waking && !busy,
@@ -1231,3 +1216,60 @@ private fun PeerCard(
 }
 
 private data class DeviceAction(val label: Int, val icon: ImageVector, val run: () -> Unit)
+
+@Composable
+private fun PreviewTarget(
+    peer: PeerDevice,
+    bitmap: Bitmap?,
+    busy: Boolean,
+    connecting: Boolean,
+    onConnect: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val active = connecting || (!busy && (hovered || pressed))
+    val motion = android.animation.ValueAnimator.areAnimatorsEnabled()
+    val amount by animateFloatAsState(
+        targetValue = if (active && motion) 1f else 0f,
+        animationSpec = tween(160),
+        label = "Desktop preview"
+    )
+    val description = stringResource(
+        if (connecting) R.string.mobile_device_connecting else R.string.mobile_device_connect
+    ) + " " + peer.hostname
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .semantics { contentDescription = description }
+            .clickable(
+                interactionSource = interaction, indication = null, role = Role.Button,
+                enabled = !busy, onClick = onConnect
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .graphicsLayer { scaleX = 1f + 0.05f * amount; scaleY = scaleX }
+                .blur(2.dp * amount),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(), contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    Icons.Outlined.Computer, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+        if (active) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (connecting) 0.48f else 0.12f)))
+        }
+        if (connecting) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+        }
+    }
+}

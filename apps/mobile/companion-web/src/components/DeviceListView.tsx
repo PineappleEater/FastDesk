@@ -149,7 +149,13 @@ export function DeviceListView({
           const badge = linkBadge(peer);
           return (
             <div key={peer.device_id} className="card">
-              <div className="device-preview-box">
+              <button
+                type="button"
+                className="device-preview-box"
+                disabled={!peer.online}
+                aria-label={peer.online ? `连接 ${peer.hostname}` : `${peer.hostname} 已离线`}
+                onClick={() => onConnectPeer(peer)}
+              >
                 <div className="device-badges">
                   <span className="pill-glass">
                     <span
@@ -167,7 +173,7 @@ export function DeviceListView({
                   </span>
                 </div>
                 <PreviewScene peer={peer} />
-              </div>
+              </button>
 
               <div className="device-meta-row">
                 <div style={{ minWidth: 0 }}>
@@ -187,14 +193,6 @@ export function DeviceListView({
                     {peer.os} · {peer.codec_summary}
                   </div>
                 </div>
-                <button
-                  className="primary-btn"
-                  style={{ width: "auto", padding: "8px 14px", fontSize: 12 }}
-                  disabled={!peer.online}
-                  onClick={() => onConnectPeer(peer)}
-                >
-                  连接桌面
-                </button>
               </div>
 
               <div className="device-actions-row">

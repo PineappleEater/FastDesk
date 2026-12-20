@@ -323,40 +323,13 @@ struct DeviceListView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Color(uiColor: .tertiarySystemFill)
-                .aspectRatio(16.0 / 9, contentMode: .fit)
-                .overlay {
-                    if let image = previews[peer.id] {
-                        Image(uiImage: image).resizable().scaledToFill()
-                    } else {
-                        Image(systemName: peer.osSymbolName)
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-                .overlay(alignment: .bottomTrailing) {
-                    Button {
-                        Task { await refreshPreview(for: peer) }
-                    } label: {
-                        Group {
-                            if previewingIds.contains(peer.id) {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "camera.viewfinder")
-                                    .font(.body.weight(.medium))
-                            }
-                        }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                        .remoteSurface(Circle(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
-                    .disabled(connectingId != nil || previewingIds.contains(peer.id))
-                    .padding(8)
-                }
+            DesktopPreview(
+                image: previews[peer.id], icon: peer.osSymbolName, hostname: peer.hostname,
+                connecting: connectingId == peer.id, busy: connectingId != nil,
+                refreshing: previewingIds.contains(peer.id),
+                connect: { Task { await connect(to: peer) } },
+                refresh: { Task { await refreshPreview(for: peer) } }
+            )
 
             HStack(spacing: 8) {
                 deviceStatus(for: peer)
@@ -372,25 +345,6 @@ struct DeviceListView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
-
-            Button {
-                Task { await connect(to: peer) }
-            } label: {
-                HStack {
-                    if connectingId == peer.id {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(connectingId == peer.id
-                         ? mobileActionLabel("正在连接…", "Connecting…")
-                         : mobileActionLabel("进入桌面", "Connect"))
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(connectingId != nil)
 
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 4) { deviceUtilities(for: peer, expanded: true) }
@@ -770,6 +724,7 @@ struct DeviceListView: View {
     // MARK: - Actions: Connect Desktop, Terminal/Files/Clipboard, Unlock, WOL
 
     private func connect(to peer: PeerDevice) async {
+        guard connectingId == nil, peer.online else { return }
         connectingId = peer.id
         defer { connectingId = nil }
         do {
@@ -1113,5 +1068,82 @@ struct DeviceListView: View {
         } catch {
             errorBanner = "刷新桌面预览失败: \(error.localizedDescription)"
         }
+    }
+}
+
+/// Separate controls keep refresh taps and scroll gestures out of the connect action.
+private struct DesktopPreview: View {
+    let image: UIImage?
+    let icon: String
+    let hostname: String
+    let connecting: Bool
+    let busy: Bool
+    let refreshing: Bool
+    let connect: () -> Void
+    let refresh: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Button(action: connect) {
+                Color(uiColor: .tertiarySystemFill)
+                    .aspectRatio(16.0 / 9, contentMode: .fit)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: icon).font(.largeTitle).foregroundStyle(.secondary)
+                        }
+                    }
+                    .clipped()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PreviewButtonStyle(hovering: hovering && !busy, connecting: connecting))
+            .onHover { hovering = $0 }
+            .disabled(busy)
+            .accessibilityLabel(Text(connecting
+                ? mobileActionLabel("正在连接 \(hostname)", "Connecting to \(hostname)")
+                : mobileActionLabel("连接 \(hostname)", "Connect to \(hostname)")))
+
+            Button(action: refresh) {
+                Group {
+                    if refreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "camera.viewfinder").font(.body.weight(.medium))
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .remoteSurface(Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
+            .disabled(busy || refreshing)
+            .padding(8)
+        }
+    }
+}
+
+private struct PreviewButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let hovering: Bool
+    let connecting: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = hovering || configuration.isPressed || connecting
+        configuration.label
+            .scaleEffect(active && !reduceMotion ? 1.05 : 1)
+            .blur(radius: active && !reduceMotion ? 2 : 0)
+            .overlay {
+                if connecting {
+                    Color.black.opacity(0.48)
+                    ProgressView().tint(.white)
+                } else if active {
+                    Color.black.opacity(0.12)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
     }
 }

@@ -10585,6 +10585,49 @@ async fn close_stream_window(app: AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
+async fn set_orb_glass(
+    window: tauri::WebviewWindow,
+    rects: [[f64; 5]; 5],
+    width: f64,
+    fullscreen: bool,
+) -> Result<u32, String> {
+    if window.label() != "orb"
+        || !(1.0..=65536.0).contains(&width)
+        || !rects.iter().flatten().all(|v| v.abs() <= 65536.0)
+    {
+        return Ok(0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Acquire the stream handle on the UI thread, never hold its lock
+        // while awaiting the UI thread or pass a raw pointer across tasks.
+        let app = window.app_handle().clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window
+            .run_on_main_thread(move || {
+                let state = app.state::<AppState>();
+                let mask = state
+                    .stream
+                    .lock()
+                    .ok()
+                    .and_then(|slot| {
+                        slot.as_ref()
+                            .map(|stream| stream.set_orb_glass(&rects, width, fullscreen))
+                    })
+                    .unwrap_or(0);
+                let _ = tx.send(mask);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rx.await.unwrap_or(0))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = fullscreen;
+        Ok(0)
+    }
+}
+
+#[tauri::command]
 fn set_orb_expanded(
     state: State<'_, AppState>,
     expanded: bool,
@@ -12626,6 +12669,7 @@ fn main() {
             close_aux_display_window,
             close_stream_window,
             set_orb_expanded,
+            set_orb_glass,
             toggle_fullscreen,
             set_topbar_dragging,
             move_stream_window,

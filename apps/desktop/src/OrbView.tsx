@@ -41,6 +41,7 @@ import type {
   StreamTelemetry,
   WorkspaceConfig,
 } from "./types";
+import { useOrbGlass } from "./useOrbGlass";
 import LiquidTabs from "./components/LiquidTabs";
 import DisplaySwitcher from "./components/DisplaySwitcher";
 import { normalizeRelayUrl, useI18n } from "./i18n";
@@ -830,6 +831,7 @@ export default function OrbView() {
         const fs = Boolean(p.is_fullscreen);
         setIsFsInstant(fs);
         setFsBarVisible(fs ? Boolean(p.visible) : true);
+        window.dispatchEvent(new Event("fastdesk-orb-layout"));
       }
     )
       .then((fn) => {
@@ -1854,6 +1856,8 @@ export default function OrbView() {
     return `${codecPart} ${depthPart}`;
   })();
 
+  const overlayRef = useOrbGlass(isMacClient && Boolean(tel?.active), isFs);
+
   // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
   if (!tel || !tel.active) {
     return null;
@@ -2274,7 +2278,7 @@ export default function OrbView() {
   );
 
   return (
-    <div className="stream-overlay-root">
+    <div className="stream-overlay-root" ref={overlayRef}>
       {/* Unified 38px Window Toolbar / Centered Floating Fullscreen Capsule */}
       {isFs ? (
         <div

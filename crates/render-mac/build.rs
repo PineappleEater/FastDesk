@@ -2,6 +2,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rerun-if-changed=objc/metal_window.m");
+        println!("cargo:rerun-if-changed=objc/stream_glass.h");
+        println!("cargo:rerun-if-changed=objc/stream_glass.m");
         println!("cargo:rerun-if-changed=objc/moonlight_engine.m");
         println!("cargo:rerun-if-changed=objc/aux_window.m");
         println!("cargo:rerun-if-changed=objc/fastdesk_mac_internal.h");
@@ -9,6 +11,7 @@ fn main() {
         let mut build = cc::Build::new();
         build
             .file("objc/metal_window.m")
+            .file("objc/stream_glass.m")
             .file("objc/moonlight_engine.m")
             .file("objc/aux_window.m")
             .include("objc")
