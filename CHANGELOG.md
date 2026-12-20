@@ -5,6 +5,9 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Mobile remote controls and device selection**:
+  - iPhone and iPad use native Liquid Glass for controls over the remote desktop on iOS and iPadOS 26 or later. Older systems retain standard material, with solid controls for increased contrast or reduced transparency.
+  - iOS and Android adapt device cards to the window, group utility actions on narrow top bars and keep advanced network settings out of the initial pairing steps.
 - **Desktop settings and device page (`apps/desktop`)**:
   - Keep the v0.3.15 device page layout, including the opaque sidebar, desktop preview, tool strip and Quick Settings cards. Long device names can wrap in the sidebar.
   - Display presets and appearance options use grouped rows in Settings. Filters share the same choices on both pages.

@@ -296,77 +296,58 @@ struct QRGeneratorSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                if let qrImage = renderQRImage(from: uriString) {
-                    Image(uiImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 230, height: 230)
-                        .padding(16)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        )
-                } else if let errorMsg {
-                    Text(errorMsg)
-                        .foregroundColor(.red)
-                        .font(.subheadline)
-                }
+            ScrollView {
+                VStack(spacing: 20) {
+                    if let qrImage = renderQRImage(from: uriString) {
+                        Image(uiImage: qrImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 264)
+                            .padding(16)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .accessibilityLabel(Text(mobileActionLabel("配对二维码", "Pairing QR Code")))
+                    } else if let errorMsg {
+                        Text(errorMsg).foregroundStyle(.red)
+                    }
 
-                VStack(spacing: 6) {
-                    Text("端到端工作区配对二维码")
-                        .font(.headline)
-                    Text("仅包含本地零知识密语与中继地址，扫码即可加入同一加密房间。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                }
+                    Text(mobileActionLabel(
+                        "用另一台设备扫码即可加入工作区。二维码和连接码包含工作区密钥，请仅分享给信任的人。",
+                        "Scan with another device to join. The code and link contain your workspace key. Share only with people you trust."
+                    ))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
 
-                if !uriString.isEmpty {
-                    Text(uriString)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .padding(12)
-                        .frame(maxWidth: .infinity)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal)
-                }
-
-                HStack(spacing: 12) {
                     Button {
                         UIPasteboard.general.string = uriString
                         copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copied = false }
                     } label: {
-                        Label(copied ? "已复制链接" : "复制配对链接", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .frame(maxWidth: .infinity)
+                        Label(copied ? mobileActionLabel("已复制", "Copied") : mobileActionLabel("复制连接码", "Copy Link"),
+                              systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(uriString.isEmpty)
 
                     if !uriString.isEmpty {
                         ShareLink(item: uriString) {
-                            Label("分享", systemImage: "square.and.arrow.up")
+                            Label(mobileActionLabel("分享", "Share"), systemImage: "square.and.arrow.up")
+                                .frame(minHeight: 44)
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
-                .padding(.horizontal)
-
-                Spacer()
+                .frame(maxWidth: 380)
+                .padding(24)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.top, 24)
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("我的端到端二维码")
+            .navigationTitle(mobileActionLabel("配对二维码", "Pairing QR Code"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(mobileActionLabel("完成", "Done")) { dismiss() }
                 }
             }
             .onAppear {

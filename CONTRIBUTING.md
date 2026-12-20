@@ -38,7 +38,7 @@ FastDesk/
   ```
 - **Windows**: Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`), and `opus` via `vcpkg` (`vcpkg install opus:x64-windows-static-md`, exported as `OPUS_ROOT_DIR`).
 - **Mobile (`apps/mobile/`)**:
-  - **iOS**: Xcode 16+, XcodeGen, and `rustup target add aarch64-apple-ios`.
+  - **iOS**: Xcode 26+, XcodeGen, and `rustup target add aarch64-apple-ios`.
   - **Android**: Android SDK 35, NDK, JDK 17, Gradle 8.10.2 and `cargo-ndk`. See the [mobile guide](apps/mobile/README.md) for the Rust targets and packaging checks.
 
 ## Local Development

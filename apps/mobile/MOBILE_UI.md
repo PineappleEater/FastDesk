@@ -1,19 +1,50 @@
 # Native mobile UI guidelines
 
-These guidelines cover the device cards and the floating shortcut bar on Android and iOS. These measurements describe the native controls. Use the regression checks below when changing labels, spacing, or input handling.
+## Device selection
 
-## Current design
+Use the available window width, including iPad split windows. The device grid
+uses 16 pt/dp side margins, a 12 pt/dp column gap and a minimum column width
+of 332 pt/dp. Below that width one card takes the available space. The minimum
+rises to 480 at accessibility text sizes (1.5× font scale on Android). A 390
+point phone shows one column, an 834 point window shows two and a 1194 point
+window shows three at the default size.
 
-| Element | Android (Compose) | iOS (SwiftUI) |
-| --- | --- | --- |
-| Device card | 16 dp list gutters, 12 dp between cards, 14 dp card padding, 10 dp between sections. The hostname is 16 sp semibold, badges use Material labelSmall semibold, and utility actions use Material labelMedium in a wrapping row of up to three items. | 16 pt list gutters, 12 pt between online cards and 10 pt between offline cards. Online cards use 14 pt padding and 12 pt between sections. Offline cards use 12 pt padding and 10 pt between sections. Online hostnames use `.headline`, badges use `.caption2`, and utilities use `.caption`. Utilities stack at accessibility Dynamic Type sizes and when the row cannot fit. |
-| Card status | Badges wrap below the preview. A 7 dp dot accompanies Online, Paired, or Offline. Route badges use green `#16A34A` for LAN and campus, amber `#D97706` for relay, blue `#2563EB` for P2P, and gray `#6B7280` for offline. | Badges wrap below the preview. Online cards pair a 7 pt green dot with Online or Paired. The separate Offline section identifies offline devices. Route badges pair a 7 pt dot with the localized route label, using green RGB `(0.09, 0.64, 0.29)` for LAN and campus, orange `(0.85, 0.47, 0.02)` for relay, and blue `(0.15, 0.39, 0.92)` for P2P. |
-| Stream shortcuts | 48 dp floating button. The bar measures the three labels, reserves at least 48 dp per action and uses 6 dp horizontal padding and 2 dp gaps. When it cannot fit beside the button, it moves above or below. | 44 pt floating button. The bar is capped at 360 pt with 8 pt horizontal padding and 4 pt gaps. Items use a 16 pt icon, a Dynamic Type caption and a 44 × 44 pt minimum. Keyboard and input mode can stack or scroll, with More kept visible. |
-| Motion | The button follows a drag and settles at the nearest edge without overshoot. After 3 seconds it fades from 96% to 76% opacity over 320 ms. Disabling animations makes both changes immediate. | The button springs to the nearest edge on release with a 0.32 second response. The bar opens with scale and opacity. The button dims to 76% after 3 seconds of idle with a 300 ms fade. Under Reduce Motion, snapping and dimming are immediate and the bar uses a brief fade. |
+Keep the hostname above the 16:9 preview. Show the host OS and reported codec
+without inventing a codec when the host has none to report. Refresh belongs on
+the preview. Presence uses a dot and a word. Route and latency use secondary
+text. Connect is the only prominent action. Place Terminal, Files, Clipboard
+and Windows Unlock below it, with icon and text. Large text stacks the
+actions. Offline devices omit the preview and keep Wake when available.
 
-Card measurements and routing come from [Android `PeerCard`](android/app/src/main/java/com/fastdesk/mobile/DeviceListScreen.kt), [Android peer labels](android/app/src/main/java/com/fastdesk/mobile/Models.kt), [iOS device cards](ios/FastDeskMobile/Sources/DeviceListView.swift), and [iOS peer colors](ios/FastDeskMobile/Sources/Models.swift).
+Use one key term for the workspace key. Pairing starts with scanning or
+pasting a link. Keep custom network fields in Advanced Network Settings.
+Do not display the raw pairing link alongside its QR code.
 
-Both apps offer system, light, and dark appearance. Device surfaces follow the theme. The stream uses a dark translucent shortcut surface above the video, with live route information derived from stream status. The Android shortcuts hide while the native keyboard is active. The iOS stream applies a bottom inset for the docked keyboard. [Android theme](android/app/src/main/java/com/fastdesk/mobile/MainActivity.kt) · [iOS theme](ios/FastDeskMobile/Sources/FastDeskMobileApp.swift) · [Android quick bar](android/app/src/main/java/com/fastdesk/mobile/StreamQuickBar.kt) · [Android stream controls](android/app/src/main/java/com/fastdesk/mobile/StreamScreen.kt) · [iOS stream controls](ios/FastDeskMobile/Sources/StreamView.swift)
+## Controls over video
+
+- On iOS and iPadOS 26 or later, use SwiftUI Liquid Glass for the shortcut
+  button, shortcut palette, optional top bar, lock and zoom actions, and the
+  preview refresh control. Use regular glass over the changing desktop for
+  legibility. Single controls have interactive glass. The palette and launcher
+  share one GlassEffectContainer. Native toolbars and sheets handle their own
+  materials. Cards, preview images and status text remain content surfaces.
+- On earlier versions, use regular material. Increased Contrast or Reduce
+  Transparency uses a solid system background with a visible outline and no
+  idle dimming on the launcher. Keep Reduce Motion independent of contrast.
+- Android uses Material controls, with one dark surface color above video.
+  Match actions, reading order and reachable sizes across platforms.
+- The optional top bar collapses utility actions into More on narrow screens.
+  Keep disconnect, controls and hide visible. Keep route information in the
+  expanded shortcuts even with the top bar hidden. Do not change video or
+  input coordinates to make room for floating controls.
+- Preserve 44 pt targets on iOS and 48 dp on Android. The launcher follows
+  the drag and settles on an edge. Default idle dimming starts after three
+  seconds. Keep the iOS docked keyboard inset and Android keyboard dismissal
+  behavior.
+
+See [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials),
+[SwiftUI custom controls](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
+and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/layouts/adaptive).
 
 ## Rules for UI changes
 
@@ -30,6 +61,8 @@ Run both native apps in light and dark, in Simplified Chinese and English, with 
 
 1. Use a long hostname and exercise online, paired, offline, connecting, waking, and video-paused states. Verify primary and utility actions stay readable and operable, and route and presence labels remain distinct.
 2. Open the shortcut bar on both edges and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
-3. Check LAN or campus, P2P, and relay sessions. Verify the card badge matches the discovered route and the live shortcut indicator follows the active route. Use TalkBack on Android and VoiceOver on iOS to check focus order and the spoken label and state of each control. Measure tap bounds separately and repeat the drag and dismissal checks with system motion reduced.
+3. Check LAN or campus, P2P, and relay sessions. Verify the card text matches the discovered route and the live shortcut indicator follows the active route. Use TalkBack on Android and VoiceOver on iOS to check focus order and the spoken label and state of each control. Measure tap bounds separately and repeat the drag and dismissal checks with system motion reduced.
+
+4. On iPad, resize between one, two and three columns. Compare the system glass over dark and bright desktop windows, then enable Reduce Transparency and Increased Contrast separately. Check that the launcher remains visible after it would normally dim.
 
 Record the app revision, OS, available width, theme, locale, and text size with any failed check.

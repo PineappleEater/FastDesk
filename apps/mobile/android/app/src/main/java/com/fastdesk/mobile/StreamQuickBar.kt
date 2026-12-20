@@ -1,6 +1,5 @@
 package com.fastdesk.mobile
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +18,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 
+internal val StreamChrome = Color(0xF21D2026)
 private val shortcutTarget = 48.dp
 private val itemInset = 4.dp
 private val barInset = 6.dp
@@ -58,10 +59,9 @@ internal fun StreamQuickBar(
         modifier = Modifier.fillMaxSize(),
         content = {
             Surface(
-                color = Color(0xF2151821),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-                shadowElevation = 8.dp
+                color = StreamChrome,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 3.dp
             ) {
                 Column(Modifier.padding(horizontal = barInset, vertical = 5.dp)) {
                     Text(
@@ -128,13 +128,16 @@ internal fun QuickBarActionItem(
     spokenState: String? = null,
     onClick: () -> Unit
 ) {
-    val background = if (active) Color(0xFF274672) else Color.Transparent
+    val background = if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent
     Column(
         modifier = modifier
             .sizeIn(minWidth = shortcutTarget, minHeight = shortcutTarget)
             .clip(RoundedCornerShape(12.dp))
             .background(background)
-            .semantics { if (spokenState != null) stateDescription = spokenState }
+            .semantics {
+                if (active) selected = true
+                if (spokenState != null) stateDescription = spokenState
+            }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = itemInset, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -266,15 +266,6 @@ struct PeerDevice: Codable, Identifiable, Equatable {
         return mobileRouteLabel(mode: link_mode, rttMs: rtt_ms)
     }
 
-    var linkBadgeColor: Color {
-        if !online { return .secondary }
-        switch link_mode {
-        case "lan", "campus": return Color(red: 0.09, green: 0.64, blue: 0.29)
-        case "relay": return Color(red: 0.85, green: 0.47, blue: 0.02)
-        default: return Color(red: 0.15, green: 0.39, blue: 0.92)
-        }
-    }
-
     var osSymbolName: String {
         let lower = os.lowercased()
         if lower.contains("win") { return "desktopcomputer" }

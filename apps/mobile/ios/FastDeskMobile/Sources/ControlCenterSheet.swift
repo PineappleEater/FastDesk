@@ -129,17 +129,10 @@ struct ControlCenterSheet: View {
         Section {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(hostName)
-                            .font(.headline)
-                        Text(isCoreEngine ? "Core" : "Apollo")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(isCoreEngine ? Color.indigo : Color.secondary, in: Capsule())
-                    }
-                    Text("\(hostOS) · \(linkBadge)")
+                    Text(hostName)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text("\(hostOS) · \(isCoreEngine ? "Core" : "Apollo") · \(linkBadge)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -148,18 +141,18 @@ struct ControlCenterSheet: View {
                     dismiss()
                     onDisconnect()
                 } label: {
-                    Label("断开", systemImage: "power")
+                    Label(mobileActionLabel("断开", "Disconnect"), systemImage: "power")
                         .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
+                .buttonStyle(.borderless)
             }
         }
     }
 
     private var coreDisplayModeSection: some View {
-        Section("显示模式 (FastDesk Core)") {
+        Section("显示模式") {
             Picker("模式", selection: Binding(
                 get: { options.displayMode },
                 set: { next in

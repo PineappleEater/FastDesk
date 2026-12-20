@@ -28,7 +28,7 @@ func mobileRouteLabel(
         route = mobileActionLabel("P2P 直连", "P2P", preferredLanguage: preferredLanguage)
     }
     if let rttMs {
-        return "\(route) \(rttMs)ms"
+        return "\(route) · \(rttMs) ms"
     }
     return route
 }

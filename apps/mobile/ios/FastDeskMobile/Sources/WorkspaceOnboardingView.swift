@@ -11,36 +11,19 @@ struct WorkspaceOnboardingView: View {
     @State private var showQRGenerator: Bool = false
     @State private var errorMessage: String?
     @State private var importMessage: String?
-    @State private var derivedNamespacePreview: String = "未派生"
+    @State private var derivedNamespacePreview = ""
+    @State private var showNetwork = false
     @State private var isJoining: Bool = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.12))
-                                .frame(width: 44, height: 44)
-                            Image(systemName: "lock.shield.fill")
-                                .font(.title3)
-                                .foregroundColor(.accentColor)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("工作区与设备配对")
-                                .font(.headline)
-                            Text("设备名称与会话密钥均在本地派生加密，支持局域网与点对点直连。")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-
                     Button {
                         showScanner = true
                     } label: {
-                        Label("扫描桌面二维码或粘贴链接", systemImage: "qrcode.viewfinder")
+                        Label(mobileActionLabel("扫码或粘贴连接码", "Scan or Paste Link"), systemImage: "qrcode.viewfinder")
+                            .frame(minHeight: 44)
                     }
                     .disabled(isJoining)
 
@@ -49,17 +32,22 @@ struct WorkspaceOnboardingView: View {
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
+                } footer: {
+                    Text(mobileActionLabel(
+                        "在电脑的 FastDesk 中打开「添加设备」，扫描二维码或在下方输入同一工作区的密钥。",
+                        "Open Add Device in FastDesk on your computer. Scan the QR code or enter its workspace key below."
+                    ))
                 }
 
-                Section("工作区密钥") {
+                Section(mobileActionLabel("工作区密钥", "Workspace Key")) {
                     HStack {
                         if revealPassphrase {
-                            TextField("输入或生成工作区密钥", text: $config.passphrase)
+                            TextField(mobileActionLabel("输入工作区密钥", "Enter workspace key"), text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.body, design: .monospaced))
                         } else {
-                            SecureField("输入或生成工作区密钥", text: $config.passphrase)
+                            SecureField(mobileActionLabel("输入工作区密钥", "Enter workspace key"), text: $config.passphrase)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -68,27 +56,27 @@ struct WorkspaceOnboardingView: View {
                         } label: {
                             Image(systemName: revealPassphrase ? "eye.slash" : "eye")
                                 .foregroundColor(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text(revealPassphrase
+                            ? mobileActionLabel("隐藏密钥", "Hide Key")
+                            : mobileActionLabel("显示密钥", "Show Key")))
                     }
 
-                    HStack {
-                        Button {
-                            config.passphrase = RustCoreBridge.generatePassphrase()
-                            errorMessage = nil
-                            importMessage = nil
-                        } label: {
-                            Label("随机生成密钥", systemImage: "wand.and.stars")
-                        }
-                        Spacer()
-                        Text("工作区标识 \(derivedNamespacePreview)")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
+                    if !derivedNamespacePreview.isEmpty {
+                        Text(mobileActionLabel("工作区", "Workspace") + " · \(derivedNamespacePreview)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-
-                    TextField("中继访问令牌（可选，留空使用直连）", text: $config.inviteCode)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    Button {
+                        config.passphrase = RustCoreBridge.generatePassphrase()
+                        errorMessage = nil
+                        importMessage = nil
+                    } label: {
+                        Label(mobileActionLabel("生成新密钥", "Generate New Key"), systemImage: "key")
+                    }
                 }
 
                 if let errorMessage {
@@ -105,7 +93,7 @@ struct WorkspaceOnboardingView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Label("进入加密工作区", systemImage: "arrow.right.circle.fill")
+                            Text(mobileActionLabel("进入工作区", "Join Workspace"))
                                 .font(.headline)
                             Spacer()
                         }
@@ -113,34 +101,39 @@ struct WorkspaceOnboardingView: View {
                     .disabled(config.passphrase.isEmpty || isJoining)
                 }
 
-                Section("网络与自建中继（可选）") {
-                    TextField("Rendezvous 地址（可选）", text: $config.rendezvousURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(.subheadline, design: .monospaced))
+                Section {
+                    DisclosureGroup(mobileActionLabel("高级网络设置", "Advanced Network Settings"), isExpanded: $showNetwork) {
+                        TextField(mobileActionLabel("设备发现服务地址", "Discovery service URL"), text: $config.rendezvousURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.subheadline, design: .monospaced))
 
-                    TextField("Relay 中继地址（可选）", text: $config.relayURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(.subheadline, design: .monospaced))
+                        TextField(mobileActionLabel("中继地址", "Relay URL"), text: $config.relayURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.subheadline, design: .monospaced))
 
-                    SecureField("Sidecar 访问令牌（可选）", text: $config.trustToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        SecureField(mobileActionLabel("Sidecar 访问令牌", "Sidecar access token"), text: $config.trustToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField(mobileActionLabel("中继访问令牌", "Relay token"), text: $config.inviteCode)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                 }
 
                 Section {
                     Button {
                         showQRGenerator = true
                     } label: {
-                        Label("生成我的端到端二维码", systemImage: "qrcode")
+                        Label(mobileActionLabel("显示配对二维码", "Show Pairing QR Code"), systemImage: "qrcode")
                     }
                     .disabled(config.passphrase.isEmpty || isJoining)
                 }
             }
-            .navigationTitle("FastDesk Mobile")
+            .navigationTitle(mobileActionLabel("添加设备", "Add Device"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -154,6 +147,7 @@ struct WorkspaceOnboardingView: View {
                     } label: {
                         Image(systemName: themePreference.iconName)
                     }
+                    .accessibilityLabel(Text(mobileActionLabel("外观", "Appearance")))
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -167,7 +161,7 @@ struct WorkspaceOnboardingView: View {
             .task(id: config.passphrase) {
                 let pass = config.passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !pass.isEmpty else {
-                    derivedNamespacePreview = "未派生"
+                    derivedNamespacePreview = ""
                     return
                 }
                 try? await Task.sleep(nanoseconds: 160_000_000)
@@ -177,7 +171,7 @@ struct WorkspaceOnboardingView: View {
                 {
                     derivedNamespacePreview = "\(ns.prefix(8))…\(ns.suffix(6))"
                 } else {
-                    derivedNamespacePreview = "未派生"
+                    derivedNamespacePreview = ""
                 }
             }
         }
@@ -186,7 +180,7 @@ struct WorkspaceOnboardingView: View {
     private func importScannedURI(_ uri: String) -> String? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let uriKind = FastDeskURIKind.classify(trimmed) else {
-            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
+            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。"
         }
         do {
             switch uriKind {
@@ -196,12 +190,13 @@ struct WorkspaceOnboardingView: View {
                 if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
                 if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
                 errorMessage = nil
-                importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
+                showNetwork = true
+                importMessage = "已导入中继配置。配对需要工作区密钥或桌面配对二维码。"
                 return nil
             case .join:
                 let parsed = try RustCoreBridge.parseQrURI(trimmed)
                 guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return "配对链接缺少工作区密语，请让桌面端重新生成。"
+                    return "连接码缺少工作区密钥，请让桌面端重新生成。"
                 }
                 config.passphrase = parsed.passphrase
                 if !parsed.rendezvous_url.isEmpty {
@@ -217,7 +212,7 @@ struct WorkspaceOnboardingView: View {
                     onAddKnownPeer(directPeer)
                 }
                 errorMessage = nil
-                importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
+                importMessage = "已导入桌面配对配置。点击「进入工作区」继续。"
                 return nil
             }
         } catch {

@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,40 +109,21 @@ fun ControlCenterSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(hostName, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                        if (engineBadge.isNotBlank()) {
-                            Surface(
-                                color = if (coreActive) Color(0xFF2563EB).copy(alpha = 0.16f) else Color(0xFFD97706).copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = engineBadge,
-                                    color = if (coreActive) Color(0xFF2563EB) else Color(0xFFD97706),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
+                    Text(hostName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "$hostOs · $linkBadge",
+                        listOf(hostOs, engineBadge, linkBadge).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Button(
+                TextButton(
                     onClick = {
                         onDismiss()
                         onDisconnect()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("断开连接")
+                    Text(stringResource(R.string.mobile_shortcuts_disconnect))
                 }
             }
 

@@ -81,7 +81,7 @@ cargo build --release
 
 ### 2. iOS (`ios/`)
 
-XcodeGen links the device archive and the universal simulator archive from `rust-core/target/`. Use a worktree-local target directory for these builds even if the desktop workspace sets `CARGO_TARGET_DIR`.
+Use Xcode 26 or later to build the SwiftUI controls. The deployment target remains iOS 16. XcodeGen links the device archive and the universal simulator archive from `rust-core/target/`. Use a worktree-local target directory for these builds even if the desktop workspace sets `CARGO_TARGET_DIR`.
 
 ```bash
 # Install Rust iOS targets if needed
