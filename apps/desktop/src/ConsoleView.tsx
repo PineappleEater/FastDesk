@@ -3004,7 +3004,7 @@ export default function ConsoleView({
                   <button
                     type="button"
                     className="fd-header-title-btn"
-                    title={tr("点击修改设备名称", "Click to rename device")}
+                    title={`${getDeviceDisplayName(currentDevice)} · ${tr("点击修改设备名称", "Click to rename device")}`}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={() => startInlineRename(currentDevice, "header")}
                   >
@@ -3063,6 +3063,15 @@ export default function ConsoleView({
                           : ""
                       }`
                     : linkLabel(currentDevice, isEn);
+                  const routeLabel = lockedKind
+                    ? lockedUnavailable && lockedCand
+                      ? tr(
+                          `${lockedTitle}（${routeStatusShort(lockedCand, false)}）`,
+                          `${lockedTitle} (${routeStatusShort(lockedCand, true)})`
+                        )
+                      : `${lockedTitle}${lockedRttVal != null ? ` ${lockedRttVal} ms` : ""}`
+                    : autoPillLabel;
+                  const routeMode = lockedKind ? tr("锁定", "Pinned") : tr("自动", "Auto");
                   return (
                   <div
                     className="fd-route-picker-anchor"
@@ -3072,7 +3081,7 @@ export default function ConsoleView({
                       className={`fd-route-pill ${
                         isRelayPill ? "relay" : ""
                       } ${routePopoverOpen ? "open" : ""}`}
-                      title={tr("选择或测试连接线路", "Choose or test a route")}
+                      title={`${routeMode} · ${routeLabel} · ${tr("选择或测试连接线路", "Choose or test a route")}`}
                       onClick={() => {
                         const opening = !routePopoverOpen;
                         setRoutePopoverOpen(opening);
@@ -3092,16 +3101,9 @@ export default function ConsoleView({
                       />
                       <span className="fd-route-pill-text">
                         <span className="fd-route-pill-mode">
-                          {lockedKind ? tr("锁定 · ", "Pinned · ") : tr("自动 · ", "Auto · ")}
+                          {routeMode} ·{" "}
                         </span>
-                        {lockedKind
-                          ? lockedUnavailable && lockedCand
-                            ? tr(
-                                `${lockedTitle}（${routeStatusShort(lockedCand, false)}）`,
-                                `${lockedTitle} (${routeStatusShort(lockedCand, true)})`
-                              )
-                            : `${lockedTitle}${lockedRttVal != null ? ` ${lockedRttVal} ms` : ""}`
-                          : autoPillLabel}
+                        {routeLabel}
                       </span>
                       <ChevronDown size={11.5} strokeWidth={2} />
                     </button>

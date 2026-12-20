@@ -136,6 +136,9 @@ must preserve the transparent window background behind the sidebar.
 - Visible text must fit at the smallest window (820 × 580) in Chinese and
   English. When a reason needs more room, the visible line gives the result in a
   few words and the full reason goes in the tooltip.
+- Test the header with Windows window buttons, a long device name and an
+  active stream. Allow the route picker to wrap, keep the full name in the
+  sidebar and tooltip, and keep the route menu inside the viewport at 150% zoom.
 - Everyday words: 线路 not 链路, 中继 not 中继节点, 检测 or 查找 not 探测,
   验证 not 鉴权, 切换 not 热切, 直接连接 not 打洞.
 
