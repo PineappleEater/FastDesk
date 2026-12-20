@@ -844,6 +844,25 @@ select {
   cursor: pointer;
 }
 
+.fd-preview-target {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: inherit;
+  overflow: hidden;
+}
+
+.fd-preview-target:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  z-index: 1;
+}
+
 .fd-hero-photo {
   position: absolute;
   inset: 0;
@@ -851,7 +870,7 @@ select {
   height: 100%;
   object-fit: cover;
   object-position: center;
-  transition: filter var(--dur) ease, opacity var(--dur) ease;
+  transition: transform var(--dur) ease, filter var(--dur) ease, opacity var(--dur) ease;
 }
 
 .fd-hero-photo.dimmed,
@@ -859,26 +878,34 @@ select {
   filter: grayscale(1) contrast(0.95) brightness(0.72);
 }
 
-.fd-hero-banner:not(.probing):not(.offline):hover .fd-hero-photo {
-  filter: brightness(0.9);
+@media (hover: hover) {
+  .fd-hero-banner:not(.offline) .fd-preview-target:enabled:hover .fd-hero-photo {
+    transform: scale(1.05);
+    filter: blur(2px) brightness(0.9);
+  }
+}
+
+.fd-hero-banner:not(.offline) .fd-preview-target:enabled:is(:active, :focus-visible) .fd-hero-photo {
+  transform: scale(1.05);
+  filter: blur(2px) brightness(0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-hero-banner .fd-preview-target:enabled:is(:hover, :active, :focus-visible) .fd-hero-photo {
+    transition: none;
+    transform: none;
+    filter: brightness(0.9);
+  }
 }
 
 .fd-hero-vignette {
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    180deg,
-    rgba(8, 10, 14, 0.10) 0%,
-    rgba(8, 10, 14, 0.16) 52%,
-    rgba(8, 10, 14, 0.72) 100%
-  );
-  opacity: 0.76;
   pointer-events: none;
-  transition: opacity var(--dur) var(--ease-out);
 }
 
-.fd-hero-banner:not(.probing):not(.offline):hover .fd-hero-vignette {
-  opacity: 0.96;
+.fd-hero-banner:has(.fd-preview-status) .fd-hero-vignette {
+  background: linear-gradient(transparent 50%, rgba(8, 10, 14, 0.72));
 }
 
 .fd-hero-topmeta {
@@ -896,6 +923,7 @@ select {
 }
 
 .fd-hero-banner:hover .fd-hero-topmeta,
+.fd-hero-banner:focus-within .fd-hero-topmeta,
 .fd-hero-topmeta.loading {
   opacity: 1;
 }
@@ -923,32 +951,16 @@ select {
   background: rgba(255, 255, 255, 0.20);
 }
 
-.fd-enter-cta {
+.fd-preview-status {
   position: relative;
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 0;
-  background: none;
-  border: none;
-  box-shadow: none;
+  gap: 8px;
   color: #ffffff;
-  font-size: var(--fs-xl);
-  font-weight: var(--fw-strong);
-  line-height: 1.25;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  transition: opacity var(--dur) ease;
-}
-
-.fd-hero-banner.offline .fd-enter-cta {
-  color: rgba(255, 255, 255, 0.78);
   font-size: var(--fs-lg);
-}
-
-.fd-enter-arrow {
-  display: inline-flex;
-  align-items: center;
+  font-weight: var(--fw-strong);
+  pointer-events: none;
 }
 
 /* Non-clickable Self Host Status Hero */
@@ -3407,12 +3419,6 @@ select {
   pointer-events: none;
 }
 
-.fd-enter-cta.cta-hidden {
-  opacity: 0;
-  transform: scale(0.96);
-  pointer-events: none;
-}
-
 .fd-hero-banner.probing {
   cursor: default;
 }
@@ -5265,4 +5271,28 @@ select {
   font-size: var(--fs-sm);
   color: var(--text-2);
   white-space: nowrap;
+}
+
+/* AppKit positions the material below the transparent orb window. Keep the
+   actual controls in WebKit and avoid scaling them away from their plate. */
+.stream-overlay-root[data-mac-orb] :is(.fs-capsule, .cc-menu, .cc-submenu, .route-upgrade-banner) {
+  animation: none;
+  transition: none;
+}
+
+.stream-overlay-root [data-native-glass] {
+  background: color-mix(in srgb, var(--bg-surface) 24%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .stream-overlay-root :is(.fs-capsule, .cc-menu, .cc-submenu, .route-upgrade-banner, .topbar-hover-tip) {
+    background: var(--bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--border-strong);
+  }
 }

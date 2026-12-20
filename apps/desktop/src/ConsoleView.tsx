@@ -6,7 +6,6 @@ import QRCode from "qrcode";
 import {
   Monitor,
   Laptop,
-  ArrowRight,
   ArrowUpCircle,
   CheckCircle2,
   RefreshCw,
@@ -3789,7 +3788,7 @@ export default function ConsoleView({
                       </div>
                     )}
 
-                  {/* Real Live Screenshot / Wallpaper Hero Card + Frosted Connection Topology */}
+                  {/* Desktop preview and connection progress */}
                   <section className="fd-hero-card">
                     <div
                       className={`fd-hero-banner ${
@@ -3799,38 +3798,48 @@ export default function ConsoleView({
                           ? "wol-ready"
                           : ""
                       }`}
-                      onClick={async () => {
-                        if (currentDevice.online) {
-                          launchDesktop(currentDevice);
-                        } else if ((currentDevice.mac_addrs?.length ?? 0) > 0) {
-                          try {
-                            await invoke("wake_peer_device", {
-                              peerId: currentDevice.endpoint_id || currentDevice.id,
-                              macAddrs: currentDevice.mac_addrs,
-                            });
-                            showToast(
-                              tr(
-                                `已向 ${getDeviceDisplayName(currentDevice)} 发送网络唤醒包`,
-                                `Sent Wake-on-LAN packet to ${getDeviceDisplayName(currentDevice)}`
-                              )
-                            );
-                          } catch (e) {
-                            showToast(tr(`发送唤醒包失败: ${String(e)}`, `Wake-on-LAN failed: ${String(e)}`));
-                          }
-                        }
-                      }}
                     >
-                      {activePreview ? (
-                        <img
-                          src={activePreview.url}
-                          alt={getDeviceDisplayName(currentDevice)}
-                          className={`fd-hero-photo ${
-                            currentDevice.online ? "" : "dimmed"
-                          }`}
-                        />
-                      ) : (
-                        <HeroFallbackBackdrop />
-                      )}
+                      <button
+                        type="button"
+                        className="fd-preview-target"
+                        aria-label={currentDevice.online
+                          ? tr(`连接 ${getDeviceDisplayName(currentDevice)}`, `Connect to ${getDeviceDisplayName(currentDevice)}`)
+                          : tr(`唤醒 ${getDeviceDisplayName(currentDevice)}`, `Wake ${getDeviceDisplayName(currentDevice)}`)}
+                        disabled={connecting || probeVisible || (!currentDevice.online && !currentDevice.mac_addrs?.length)}
+                        onClick={async () => {
+                          if (currentDevice.online) {
+                            launchDesktop(currentDevice);
+                          } else if ((currentDevice.mac_addrs?.length ?? 0) > 0) {
+                            try {
+                              await invoke("wake_peer_device", {
+                                peerId: currentDevice.endpoint_id || currentDevice.id,
+                                macAddrs: currentDevice.mac_addrs,
+                              });
+                              showToast(
+                                tr(
+                                  `已向 ${getDeviceDisplayName(currentDevice)} 发送网络唤醒包`,
+                                  `Sent Wake-on-LAN packet to ${getDeviceDisplayName(currentDevice)}`
+                                )
+                              );
+                            } catch (e) {
+                              showToast(tr(`发送唤醒包失败: ${String(e)}`, `Wake-on-LAN failed: ${String(e)}`));
+                            }
+                          }
+                        }}
+                      >
+                        {activePreview ? (
+                          <img
+                            src={activePreview.url}
+                            alt=""
+                            draggable={false}
+                            className={`fd-hero-photo ${
+                              currentDevice.online ? "" : "dimmed"
+                            }`}
+                          />
+                        ) : (
+                          <HeroFallbackBackdrop />
+                        )}
+                      </button>
                       <div className="fd-hero-vignette" />
 
                       <div
@@ -3840,6 +3849,7 @@ export default function ConsoleView({
                       >
                         <button
                           className="fd-preview-refresh"
+                          disabled={connecting || probeVisible || (currentDevice.online ? previewLoading : refreshingNodes)}
                           title={
                             currentDevice.online
                               ? tr("立即刷新远端预览图", "Refresh remote desktop preview")
@@ -3865,33 +3875,16 @@ export default function ConsoleView({
                         </button>
                       </div>
 
-                      <div
-                        className={`fd-enter-cta ${
-                          connecting || probeVisible ? "cta-hidden" : ""
-                        }`}
-                      >
-                        {!currentDevice.online ? (
-                          <>
-                            <WifiOff size={15} strokeWidth={1.85} />
-                            <span>
-                              {(currentDevice.mac_addrs?.length ?? 0) > 0
-                                ? tr("设备已离线 · 点击唤醒", "Offline · Click to Wake")
-                                : tr("设备已离线", "Device Offline")}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <span>
-                              {!currentDevice.host_ready
-                                ? tr("未启用推流", "Host Off")
-                                : tr("进入桌面", "Connect")}
-                            </span>
-                            <span className="fd-enter-arrow">
-                              <ArrowRight size={19} strokeWidth={1.85} />
-                            </span>
-                          </>
-                        )}
-                      </div>
+                      {!connecting && !probeVisible && (!currentDevice.online || !currentDevice.host_ready) && (
+                        <div className="fd-preview-status">
+                          {!currentDevice.online && <WifiOff size={15} strokeWidth={1.85} />}
+                          {currentDevice.online
+                            ? tr("未启用推流", "Host Off")
+                            : currentDevice.mac_addrs?.length
+                              ? tr("设备已离线 · 点击唤醒", "Offline · Click to Wake")
+                              : tr("设备已离线", "Device Offline")}
+                        </div>
+                      )}
 
                       {/* Full-Canvas Frosted Connection Topology (Always-mounted smooth crossfade) */}
                       <div

@@ -52,3 +52,28 @@ jobs:
           name: android-screens
           path: shots/*.png
           retention-days: 1
+  mac:
+    if: contains(github.event.head_commit.message, 'mac-only')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd apps/desktop && npm ci && npm run build
+      - run: |
+          clang -fobjc-arc -Icrates/render-mac/objc -framework AppKit -framework WebKit -framework QuartzCore crates/render-mac/objc/stream_glass.m mac-review.m -o /tmp/review
+          mkdir -p shots
+          python3 -m http.server --bind 127.0.0.1 --directory apps/desktop/dist 8897 &
+          srv=$!
+          trap 'kill "$srv"' EXIT
+          /tmp/review
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-review
+          path: shots/*.png
+          retention-days: 1
