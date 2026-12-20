@@ -112,7 +112,9 @@ offsets.
 
 Build the macOS app with the macOS 26 SDK or later to include native glass.
 On macOS 26+, place a single NSGlassEffectView behind the entire console.
-Tint it once across the sidebar, toolbar and content. Give the route picker
+Blend the two tint stops across the sidebar edge. With both transparency
+values at the default 42%, the tint stays uniform. Adjust only the background
+so labels, controls and the remote image stay legible. Give the route picker
 and circular buttons their own glass. The title and unused toolbar space
 drag the window. Interactive controls and open menus must remain clickable.
 Follow WebView bounds on resize, zoom and device changes.
@@ -135,6 +137,16 @@ that no old surfaces remain and the canvas still receives clicks.
 `backdrop-filter` is used for route and terminal menus above web content on Mac,
 and for the remote overlay (top bar, control center, menus and tooltips).
 Use `blur(16px)` without saturation.
+
+## Connection feedback
+
+- Display actual observations from the dial and the per-device route monitor.
+  An available relay can carry the handshake before direct connectivity wins.
+  Mark a route selected only when the route step is complete.
+- Keep the elapsed timer running between events. Never delay a connection to
+  show an animation. Use the completed steps’ measured durations.
+- In fullscreen, allow 376px for the network submenu and 15px type for
+  route names and RTTs when the viewport is at least 820px wide.
 
 ## Motion
 

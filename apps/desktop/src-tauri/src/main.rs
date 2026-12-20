@@ -7519,14 +7519,29 @@ async fn open_stream_window(
                         } else {
                             None
                         };
-                        if let Ok(dialed) = rt
-                            .connect_core_for_peer_via_relay(
+                        let dial = rt
+                            .connect_core_observed(
                                 &peer_ep_id,
                                 dial_mode,
                                 target_relay_opt.as_deref(),
+                                &|path| {
+                                    emit_stage(
+                                        1,
+                                        "running",
+                                        30,
+                                        &path.link_mode,
+                                        path.rtt_ms,
+                                        if path.is_relay && dial_mode != TunnelDialMode::RelayOnly {
+                                            "中继可达，正在尝试直连…".into()
+                                        } else {
+                                            "正在确认线路…".into()
+                                        },
+                                        &steps,
+                                    );
+                                },
                             )
-                            .await
-                        {
+                            .await;
+                        if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
                             let path_st =
                                 if requested_route == RouteKind::P2pDirect && path_st.is_relay {
@@ -7613,6 +7628,21 @@ async fn open_stream_window(
                                 "",
                             );
                             let core_lane = routing::ui_lane_for_route(core_route_kind, &core_link_mode);
+                            steps[0].state = "done".into();
+                            steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+                            steps[0].meta = core_route_label.clone();
+                            steps[1].state = "active".into();
+                            steps[1].meta = "验证中".into();
+                            let verify_started = Instant::now();
+                            emit_stage(
+                                2,
+                                "running",
+                                42,
+                                &core_lane,
+                                path_st.rtt_ms,
+                                "正在验证设备并协商画质...".into(),
+                                &steps,
+                            );
                             let eff_fps = if config.fps == 0 { 60 } else { config.fps };
                             let req_fec = config.fec_group_size;
                             let mut req_spec = fastdesk_core_proto::control::StreamSpec {
@@ -7636,13 +7666,13 @@ async fn open_stream_window(
                             // Automatically clamp requested codec/chroma/bit-depth to real local
                             // hardware decode capabilities so Windows/Intel Macs never black-screen!
                             req_spec.clamp_to_decoder_caps(probe_local_decoder_caps());
-                            let eff_br = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+                            let startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
                                 config.bitrate_kbps,
                                 req_spec.chroma444,
                                 core_link_mode == "relay",
-                            )
-                            .current_bitrate_kbps();
-                            req_spec.bitrate_kbps = eff_br;
+                                path_st.rtt_ms,
+                            );
+                            req_spec.bitrate_kbps = startup_abr.current_bitrate_kbps();
                             let resolved_unlock_pw: Option<String> =
                                 if config.host_os != OsKind::MacOS {
                                     match pre_unlock_task {
@@ -7665,6 +7695,21 @@ async fn open_stream_window(
                             {
                                 Ok((client, mut streams)) => {
                                     let mut neg = client.server_hello.negotiated.clone();
+                                    steps[1].state = "done".into();
+                                    steps[1].ms = Some(verify_started.elapsed().as_millis() as u64);
+                                    steps[1].meta = "已验证".into();
+                                    steps[2].state = "active".into();
+                                    steps[2].meta = "设置中".into();
+                                    let display_started = Instant::now();
+                                    emit_stage(
+                                        3,
+                                        "running",
+                                        72,
+                                        &core_lane,
+                                        path_st.rtt_ms,
+                                        "正在设置远端屏幕…".into(),
+                                        &steps,
+                                    );
                                     let mut init_displays = client.server_hello.displays.clone();
                                     let mut init_active_display_id =
                                         client.server_hello.active_display_id.clone();
@@ -7916,14 +7961,9 @@ async fn open_stream_window(
                                         clipboard: core_clip.clone(),
                                     });
 
-                                    steps[0].state = "done".into();
-                                    steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
-                                    steps[0].meta = core_route_label.clone();
-                                    steps[1].state = "done".into();
-                                    steps[1].ms = Some(0);
-                                    steps[1].meta = "1-RTT Core".into();
                                     steps[2].state = "done".into();
-                                    steps[2].ms = Some(0);
+                                    steps[2].ms = Some(display_started.elapsed().as_millis() as u64);
+                                    let decoder_started = Instant::now();
                                     steps[2].meta = format!("{}×{}", neg.width, neg.height);
                                     steps[3].state = "active".into();
                                     steps[3].meta = "解码中".into();
@@ -8096,13 +8136,10 @@ async fn open_stream_window(
                                     }
                                     spawn_mute_host_on_connect(app.clone(), seq);
 
-                                    if let Some(vf) = first_keyframe.take() {
-                                        let _ = core_feeder.submit_video(
-                                            &vf.payload,
-                                            vf.meta.is_keyframe(),
-                                            vf.meta.frame_id,
-                                            vf.meta.capture_ts_us as u64,
-                                        );
+                                    video_queue.prime(first_keyframe, |vf| vf.meta.is_keyframe());
+                                    // Never replay a window creation backlog of old audio.
+                                    for _ in 0..streams.audio_rx.len().saturating_sub(3) {
+                                        let _ = streams.audio_rx.try_recv();
                                     }
                                     if pre_unlock_failed {
                                         let _ = app.emit_to(
@@ -8210,9 +8247,7 @@ async fn open_stream_window(
                                     let cli_c = Arc::clone(&client_arc);
                                     let active_core_c = Arc::clone(&active_core);
                                     let auto_br = config.bitrate_kbps == 0;
-                                    let cfg_cap_kbps = config.bitrate_kbps;
                                     let init_is_relay = core_link_mode == "relay";
-                                    let neg_chroma444 = neg.chroma444;
                                     let core_session_id = seq;
                                     let core_peer_norm = config.host_name.to_lowercase();
                                     let core_peer_ep = peer_ep_id.clone();
@@ -8221,12 +8256,8 @@ async fn open_stream_window(
                                     let mut last_is_relay = init_is_relay;
                                     let mut last_reported_rtt: Option<u32> = path_st.rtt_ms;
                                     tauri::async_runtime::spawn(async move {
-                                        let mut abr =
-                                            fastdesk_core_proto::abr::AdaptiveBitrateController::new(
-                                                cfg_cap_kbps,
-                                                neg_chroma444,
-                                                init_is_relay,
-                                            );
+                                        // Keep the controller that negotiated the startup bitrate.
+                                        let mut abr = startup_abr;
                                         let mut last_abr_nack_recovered = Some(cli_c.smoothness_stats().0);
                                         // Fast one-shot auto-unlock: triggers immediately on the first
                                         // LockScreen state (arrives in ~6ms from Ping #1), with a 220ms
@@ -8743,7 +8774,7 @@ async fn open_stream_window(
 
                                     spawn_route_monitor(app.clone(), seq, monitor_stop);
                                     steps[3].state = "done".into();
-                                    steps[3].ms = Some(0);
+                                    steps[3].ms = Some(decoder_started.elapsed().as_millis() as u64);
                                     steps[3].meta = "就绪".into();
                                     emit_stage(
                                         4,
@@ -8761,6 +8792,11 @@ async fn open_stream_window(
                                     if let Some(ep) = owned_relay_ep {
                                         ep.close().await;
                                     }
+                                    steps[0].state = "active".into();
+                                    steps[0].ms = None;
+                                    steps[0].meta = "查找中".into();
+                                    steps[1].state = "pending".into();
+                                    steps[1].meta.clear();
                                     emit_stage(
                                         1,
                                         "running",

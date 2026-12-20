@@ -42,6 +42,7 @@ pub struct AdaptiveBitrateController {
     ticks_since_bitrate_change: u32,
     after_network_backoff: bool,
     burst_fec_ticks: u8,
+    startup_samples: u8,
 }
 
 impl AdaptiveBitrateController {
@@ -91,7 +92,32 @@ impl AdaptiveBitrateController {
             ticks_since_bitrate_change: 4,
             after_network_backoff: false,
             burst_fec_ticks: 0,
+            startup_samples: 0,
         }
+    }
+
+    /// The initial IDR and the first screen refresh share a cold path. Use
+    /// the pre-media RTT before encoder traffic can inflate the baseline.
+    pub fn for_stream_start(
+        configured_cap_kbps: u32,
+        chroma444: bool,
+        is_relay: bool,
+        path_rtt_ms: Option<u32>,
+    ) -> Self {
+        let mut abr = Self::new(configured_cap_kbps, chroma444, is_relay);
+        if abr.auto_mode {
+            let rtt = path_rtt_ms.filter(|v| *v > 0);
+            abr.baseline_rtt_ms = rtt;
+            abr.ema_rtt_ms = rtt.map(f64::from);
+            abr.current_kbps = match (is_relay, rtt) {
+                (true, _) => 4_000,
+                (false, Some(1..=6)) => 28_000,
+                (false, Some(7..=40)) => 16_000,
+                (false, _) => 10_000,
+            };
+            abr.startup_samples = 6;
+        }
+        abr
     }
 
     pub fn current_bitrate_kbps(&self) -> u32 {
@@ -117,6 +143,8 @@ impl AdaptiveBitrateController {
         sample: NetworkSample,
         nack_recovered_frames: u64,
     ) -> AbrDecision {
+        let starting = self.startup_samples > 0;
+        self.startup_samples = self.startup_samples.saturating_sub(1);
         let prev_kbps = self.current_kbps;
         let prev_fec = self.fec_group_size;
 
@@ -138,8 +166,9 @@ impl AdaptiveBitrateController {
             self.after_network_backoff = false;
             self.burst_fec_ticks = 0;
             if self.was_relay && !sample.is_relay {
-                // Relay -> Direct promotion: jump immediately to 65% of Direct cap
-                self.current_kbps = self.current_kbps.max((cap * 65) / 100).min(cap);
+                // A newly punched path has not yet demonstrated its capacity.
+                let entry = if starting { 12_000 } else { (cap * 65) / 100 };
+                self.current_kbps = self.current_kbps.max(entry).min(cap);
                 self.fec_group_size = 4;
             } else {
                 // Direct -> Relay downgrade: clamp safely to Relay startup ceiling in auto mode
@@ -268,14 +297,19 @@ impl AdaptiveBitrateController {
             };
         }
 
-        if severe_loss || queue_backoff {
+        let startup_bloat = starting && rtt_bloat && rtt_growth_ms >= 80;
+        if severe_loss || queue_backoff || startup_bloat {
             self.clean_ticks = 0;
             // Severe frame loss together with an inflated RTT indicates that the
             // current bitrate is feeding a congested network queue.
-            let retained_pct = if severe_loss && rtt_bloat { 60 } else { 75 };
+            let retained_pct = if (severe_loss && rtt_bloat) || startup_bloat {
+                60
+            } else {
+                75
+            };
             self.current_kbps = ((self.current_kbps as u64 * retained_pct) / 100)
                 .clamp(min_floor as u64, cap as u64) as u32;
-            if severe_loss {
+            if severe_loss || startup_bloat {
                 self.after_network_backoff = true;
                 self.consec_congested = self.consec_congested.saturating_add(1);
                 self.fec_group_size = 4;
@@ -299,6 +333,21 @@ impl AdaptiveBitrateController {
                 self.after_network_backoff = true;
                 self.fec_group_size = 4;
                 self.ticks_since_bitrate_change = 0;
+            }
+        } else if starting && !self.after_network_backoff {
+            // Probe in bounded steps. Don't count a full decoder queue or an
+            // RTT excursion as evidence that the next step is safe.
+            self.consec_congested = 0;
+            if queue_backed_up || rtt_growth_ms > rtt_headroom_ms || nack_recovered_frames > 0 {
+                self.clean_ticks = 0;
+            } else {
+                self.clean_ticks += 1;
+                if self.clean_ticks >= 2 && self.ticks_since_bitrate_change >= 2 {
+                    let step = (self.current_kbps / 3).clamp(3_000, 8_000);
+                    self.current_kbps = (self.current_kbps + step).min(cap);
+                    self.ticks_since_bitrate_change = 0;
+                    self.clean_ticks = 0;
+                }
             }
         } else if queue_backed_up {
             // Wait for another backed-up sample and keep the bitrate from ramping up.
@@ -324,7 +373,14 @@ impl AdaptiveBitrateController {
                 } else if cap.saturating_sub(self.current_kbps) <= (cap / 6) {
                     cap
                 } else {
-                    (self.current_kbps + ((cap - self.current_kbps) / 2).max(8_000)).min(cap)
+                    // Keep the first steady-state probe bounded after a slow
+                    // start, and large enough to pass the encoder change gate.
+                    let minimum = (self.current_kbps * 15).div_ceil(100);
+                    let step = ((cap - self.current_kbps) / 2)
+                        .max(8_000)
+                        .max(minimum)
+                        .min((self.current_kbps / 3).max(3_000));
+                    (self.current_kbps + step).min(cap)
                 };
                 let delta_pct = ((candidate.saturating_sub(self.current_kbps) as u64) * 100)
                     / (self.current_kbps.max(1) as u64);
@@ -376,6 +432,60 @@ impl AdaptiveBitrateController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_stream_uses_pre_media_rtt_and_respects_manual_rate() {
+        let start = AdaptiveBitrateController::for_stream_start;
+        assert_eq!(start(0, true, true, Some(85)).current_bitrate_kbps(), 4_000);
+        assert_eq!(start(0, true, false, None).current_bitrate_kbps(), 10_000);
+        assert_eq!(
+            start(0, true, false, Some(2)).current_bitrate_kbps(),
+            28_000
+        );
+        assert_eq!(
+            start(32_000, true, false, Some(22)).current_bitrate_kbps(),
+            32_000
+        );
+        let mut abr = start(0, true, false, Some(22));
+        let first = abr.current_bitrate_kbps();
+        assert_eq!(first, 16_000);
+        let bloat = abr.on_sample(NetworkSample {
+            rtt_ms: 145,
+            loss_ppm: 0,
+            is_relay: false,
+            client_queue_frames: Some(0),
+            observed_rx_kbps: None,
+        });
+        assert!(bloat.changed && bloat.target_bitrate_kbps < first);
+    }
+
+    #[test]
+    fn startup_avoids_promotion_bursts_and_recovers_on_a_clean_path() {
+        let mut abr = AdaptiveBitrateController::for_stream_start(0, true, true, Some(80));
+        let clean = NetworkSample {
+            rtt_ms: 15,
+            loss_ppm: 0,
+            is_relay: false,
+            client_queue_frames: Some(0),
+            observed_rx_kbps: None,
+        };
+        let promoted = abr.on_sample(clean).target_bitrate_kbps;
+        assert_eq!(promoted, 12_000);
+        let queued = NetworkSample {
+            client_queue_frames: Some(6),
+            ..clean
+        };
+        assert!(!abr.on_sample(queued).changed);
+        assert!(abr.on_sample(queued).target_bitrate_kbps <= promoted);
+        for _ in 0..4 {
+            let old = abr.current_bitrate_kbps();
+            assert!(abr.on_sample(clean).target_bitrate_kbps <= old + 8_000);
+        }
+        for _ in 0..45 {
+            abr.on_sample(clean);
+        }
+        assert_eq!(abr.current_bitrate_kbps(), 80_000);
+    }
 
     #[test]
     fn relay_to_direct_steps_up_smoothly_and_loss_backs_off() {

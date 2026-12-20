@@ -349,9 +349,6 @@ const SURFACE_CSS_VARS = [
   "--glass-bg",
   "--glass-sub-bg",
   "--capsule-glass-bg",
-  "--c-wire-muted",
-  "--c-wire-probe",
-  "--c-wire-win",
   "--lg-track-bg",
   "--lg-track-border",
   "--lg-hover-bg",
@@ -420,9 +417,6 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     root.setProperty("--glass-bg", rgbaStr(glassTop, 0.88));
     root.setProperty("--glass-sub-bg", rgbaStr(glassTop, 0.92));
     root.setProperty("--capsule-glass-bg", rgbaStr(surfaceRgb, 0.92));
-    root.setProperty("--c-wire-muted", "rgba(255, 255, 255, 0.12)");
-    root.setProperty("--c-wire-probe", "rgba(255, 255, 255, 0.36)");
-    root.setProperty("--c-wire-win", "#eef0f4");
     root.setProperty("--lg-track-bg", "rgba(255, 255, 255, 0.08)");
     root.setProperty("--lg-track-border", "rgba(255, 255, 255, 0.12)");
     root.setProperty("--lg-hover-bg", "rgba(255, 255, 255, 0.08)");
@@ -454,9 +448,6 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
     root.setProperty("--glass-bg", rgbaStr(surfaceRgb, 0.90));
     root.setProperty("--glass-sub-bg", rgbaStr(surfaceRgb, 0.94));
     root.setProperty("--capsule-glass-bg", rgbaStr(surfaceRgb, 0.92));
-    root.setProperty("--c-wire-muted", "rgba(15, 23, 42, 0.10)");
-    root.setProperty("--c-wire-probe", "rgba(15, 23, 42, 0.34)");
-    root.setProperty("--c-wire-win", "#181a20");
     root.setProperty("--lg-track-bg", "rgba(15, 23, 42, 0.055)");
     root.setProperty("--lg-track-border", "rgba(15, 23, 42, 0.08)");
     root.setProperty("--lg-hover-bg", "rgba(15, 23, 42, 0.04)");

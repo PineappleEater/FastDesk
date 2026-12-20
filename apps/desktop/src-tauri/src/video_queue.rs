@@ -1,27 +1,54 @@
+use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::mpsc::Receiver;
 
-pub(crate) struct VideoQueue<T>(Arc<Mutex<Receiver<T>>>);
+struct Frames<T> {
+    incoming: Receiver<T>,
+    startup: VecDeque<T>,
+}
 
-pub(crate) struct VideoQueueDepth<T>(Weak<Mutex<Receiver<T>>>);
+pub(crate) struct VideoQueue<T>(Arc<Mutex<Frames<T>>>);
+
+pub(crate) struct VideoQueueDepth<T>(Weak<Mutex<Frames<T>>>);
 
 impl<T> VideoQueue<T> {
     pub(crate) fn new(receiver: Receiver<T>) -> (Self, VideoQueueDepth<T>) {
-        let receiver = Arc::new(Mutex::new(receiver));
+        let receiver = Arc::new(Mutex::new(Frames {
+            incoming: receiver,
+            startup: VecDeque::new(),
+        }));
         let depth = VideoQueueDepth(Arc::downgrade(&receiver));
         (Self(receiver), depth)
+    }
+
+    /// The host can start sending before the window and decoder exist. Skip
+    /// complete obsolete GOPs, but never drop a reference inside the last GOP.
+    pub(crate) fn prime(&mut self, seed: Option<T>, keyframe: impl Fn(&T) -> bool) {
+        let mut frames = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        frames.startup.extend(seed);
+        // Bound the drain even if the sender is producing continuously.
+        for _ in 0..frames.incoming.len() {
+            let Ok(frame) = frames.incoming.try_recv() else {
+                break;
+            };
+            if keyframe(&frame) {
+                frames.startup.clear();
+            }
+            frames.startup.push_back(frame);
+        }
     }
 
     pub(crate) async fn recv(&mut self) -> Option<T> {
         // Keep the lock inside one poll, so telemetry can sample while the pump
         // awaits a frame or submits a frame to the native decoder.
         poll_fn(|cx| {
-            self.0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .poll_recv(cx)
+            let mut frames = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(frame) = frames.startup.pop_front() {
+                return std::task::Poll::Ready(Some(frame));
+            }
+            frames.incoming.poll_recv(cx)
         })
         .await
     }
@@ -32,7 +59,7 @@ impl<T> VideoQueueDepth<T> {
     pub(crate) fn sample(&self) -> Option<usize> {
         let receiver = self.0.upgrade()?;
         let receiver = receiver.try_lock().ok()?;
-        Some(receiver.len())
+        Some(receiver.incoming.len() + receiver.startup.len())
     }
 }
 
@@ -63,5 +90,34 @@ mod tests {
         drop(queue);
         assert_eq!(depth.sample(), None);
         assert!(sender.is_closed());
+    }
+
+    #[tokio::test]
+    async fn cold_decoder_starts_on_latest_complete_keyframe() {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (mut queue, depth) = VideoQueue::new(rx);
+        for frame in 1..=10 {
+            tx.try_send(frame).unwrap();
+        }
+        queue.prime(Some(0), |frame| matches!(frame, 4 | 8));
+        assert_eq!(depth.sample(), Some(3));
+        tx.try_send(11).unwrap();
+        drop(tx);
+        for expected in 8..=11 {
+            assert_eq!(queue.recv().await, Some(expected));
+        }
+        assert_eq!(queue.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn retains_seed_and_dependents_when_no_new_keyframe_exists() {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (mut queue, _) = VideoQueue::new(rx);
+        tx.try_send(2).unwrap();
+        tx.try_send(3).unwrap();
+        queue.prime(Some(1), |_| false);
+        for expected in 1..=3 {
+            assert_eq!(queue.recv().await, Some(expected));
+        }
     }
 }

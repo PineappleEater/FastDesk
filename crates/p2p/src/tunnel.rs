@@ -2556,6 +2556,24 @@ impl P2pNode {
         relay_url: Option<&str>,
         dial_mode: TunnelDialMode,
     ) -> Result<DialedCoreConnection, String> {
+        self.connect_core_observed(
+            host_endpoint_id_str,
+            direct_addrs,
+            relay_url,
+            dial_mode,
+            &|_| {},
+        )
+        .await
+    }
+
+    pub(crate) async fn connect_core_observed(
+        &self,
+        host_endpoint_id_str: &str,
+        direct_addrs: &[String],
+        relay_url: Option<&str>,
+        dial_mode: TunnelDialMode,
+        on_path: &(dyn Fn(&TunnelPathStatus) + Sync),
+    ) -> Result<DialedCoreConnection, String> {
         let host_ep: EndpointId = host_endpoint_id_str
             .trim()
             .parse()
@@ -2594,6 +2612,7 @@ impl P2pNode {
         };
 
         let mut status = inspect_connection_path(&conn);
+        on_path(&status);
         let settle_ticks = match dial_mode {
             TunnelDialMode::DirectPreferred => 16,
             TunnelDialMode::Auto => 12,
@@ -2602,7 +2621,11 @@ impl P2pNode {
         if settle_ticks > 0 && status.is_relay {
             for _ in 0..settle_ticks {
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                status = inspect_connection_path(&conn);
+                let next = inspect_connection_path(&conn);
+                if next.link_mode != status.link_mode || next.rtt_ms != status.rtt_ms {
+                    on_path(&next);
+                }
+                status = next;
                 if !status.is_relay {
                     break;
                 }
