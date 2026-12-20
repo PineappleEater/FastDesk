@@ -148,7 +148,9 @@ jobs:
         working-directory: apps/mobile/ios
         run: |
           xcodegen generate
+          git diff --exit-code HEAD -- FastDeskMobile/Info.plist
           xcodebuild -project FastDeskMobile.xcodeproj -scheme FastDeskMobile -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR=build clean build
+          python3 verify_bundle.py build/FastDeskMobile.app
           otool -L build/FastDeskMobile.app/FastDeskMobile
           if otool -L build/FastDeskMobile.app/FastDeskMobile | grep -q "libfastdesk_mobile_core"; then
             echo "ERROR: FastDeskMobile dynamically linked libfastdesk_mobile_core.dylib!"
