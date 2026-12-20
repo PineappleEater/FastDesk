@@ -2643,8 +2643,8 @@ export default function ConsoleView({
     >
       {/* Left Sidebar */}
       <aside className="fd-sidebar">
-        <div className="fd-drag-spacer" data-tauri-drag-region />
-        <div className="fd-sidebar-brand" data-tauri-drag-region>
+        <div className="fd-drag-spacer" data-tauri-drag-region="deep" />
+        <div className="fd-sidebar-brand" data-tauri-drag-region="deep">
           <FastDeskLogo size={20} />
           <span className="fd-brand-name">FastDesk</span>
         </div>
@@ -2885,18 +2885,7 @@ export default function ConsoleView({
 
       {/* Right Main Pane */}
       <main className="fd-main">
-        <header
-          className="fd-header"
-          data-tauri-drag-region
-          onDoubleClick={(e) => {
-            if (localOs !== "windows") return;
-            const target = e.target as HTMLElement;
-            if (target.closest("button, input, a, select, textarea, .fd-header-actions")) {
-              return;
-            }
-            getCurrentWindow().toggleMaximize().catch(() => {});
-          }}
-        >
+        <header className="fd-header" data-tauri-drag-region="deep">
           <div className="fd-header-left">
             {navSection === "device" && currentDevice ? (
               <>
@@ -2928,22 +2917,20 @@ export default function ConsoleView({
                     onBlur={() => void commitInlineRename(currentDevice)}
                   />
                 ) : (
-                  <button
-                    type="button"
-                    className="fd-header-title-btn"
-                    title={`${getDeviceDisplayName(currentDevice)} · ${tr("点击修改设备名称", "Click to rename device")}`}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={() => startInlineRename(currentDevice, "header")}
-                  >
-                    <span className="fd-header-title">
+                  <div className="fd-header-name">
+                    <span className="fd-header-title" title={getDeviceDisplayName(currentDevice)}>
                       {getDeviceDisplayName(currentDevice)}
                     </span>
-                    <Pencil
-                      size={12}
-                      strokeWidth={1.8}
-                      className="fd-header-title-edit-icon"
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      className="fd-header-title-btn"
+                      aria-label={tr("修改设备名称", "Rename device")}
+                      title={tr("修改设备名称", "Rename device")}
+                      onClick={() => startInlineRename(currentDevice, "header")}
+                    >
+                      <Pencil size={12} strokeWidth={1.8} />
+                    </button>
+                  </div>
                 )}
                 {currentDevice.is_self && (
                   <span className="fd-self-ip">
@@ -3036,7 +3023,7 @@ export default function ConsoleView({
                     </button>
 
                     {routePopoverOpen && (
-                      <div className="fd-route-popover">
+                      <div className="fd-route-popover" data-tauri-drag-region="false">
                         <div className="fd-route-pop-head">
                           <span>
                             {tr("连接线路", "Routes")}
@@ -3752,15 +3739,12 @@ export default function ConsoleView({
                         }}
                       >
                         {activePreview ? (
-                          <>
-                            <img className="fd-preview-ambient" src={activePreview.url} alt="" draggable={false} />
-                            <img
-                              src={activePreview.url}
-                              alt=""
-                              draggable={false}
-                              className={`fd-hero-photo ${currentDevice.online ? "" : "dimmed"}`}
-                            />
-                          </>
+                          <img
+                            src={activePreview.url}
+                            alt=""
+                            draggable={false}
+                            className={`fd-hero-photo ${currentDevice.online ? "" : "dimmed"}`}
+                          />
                         ) : (
                           <HeroFallbackBackdrop />
                         )}

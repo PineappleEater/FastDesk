@@ -142,11 +142,9 @@ static BOOL fd_glass_available(void) {
 }
 @end
 
-// The content area stays opaque in WebKit. Only the fixed navigation regions
-// expose the material below the web view. They never consume input.
+// One continuous material avoids refracting the desktop at the internal
+// sidebar and header edges. WebKit owns every drag and button hit target.
 @interface FDConsoleSurfaces : NSView
-@property(nonatomic, strong) FDStreamBackdrop *sidebar;
-@property(nonatomic, strong) NSVisualEffectView *header;
 @property(nonatomic, copy) NSArray<FDStreamBackdrop *> *controls;
 @end
 
@@ -157,14 +155,9 @@ static BOOL fd_glass_available(void) {
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    _header = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
-    _header.material = NSVisualEffectMaterialHeaderView;
-    _header.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    _header.autoresizingMask = NSViewWidthSizable;
-    [self addSubview:_header];
-    _sidebar = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialSidebar];
-    _sidebar.autoresizingMask = NSViewHeightSizable;
-    [self addSubview:_sidebar];
+    FDStreamBackdrop *canvas = [[FDStreamBackdrop alloc] initWithFrame:self.bounds radius:0 material:NSVisualEffectMaterialUnderWindowBackground];
+    canvas.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:canvas];
     NSMutableArray *controls = [NSMutableArray array];
     for (int i = 2; i < FDConsoleSurfaceCount; i++) {
         FDStreamBackdrop *control = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
@@ -202,9 +195,7 @@ uint32_t fastdesk_mac_set_console_glass(void *webview, const FDOrbRect *rects, d
     }
     surfaces.frame = web.frame;
     CGFloat scale = NSWidth(web.bounds) / width;
-    CGFloat split = round(rects[0].width * scale);
-    surfaces.sidebar.frame = NSMakeRect(0, 0, split, NSHeight(web.bounds));
-    surfaces.header.frame = NSMakeRect(split, 0, MAX(0, NSWidth(web.bounds) - split), ceil(rects[1].height * scale));
+    // The first two reported regions share the same full-window backdrop.
     uint32_t mask = 3;
     for (int i = 2; i < FDConsoleSurfaceCount; i++) {
         FDStreamBackdrop *group = surfaces.controls[i - 2];

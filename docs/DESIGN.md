@@ -14,8 +14,8 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
    are not used to rank content.
 3. Color carries meaning. The accent marks selection and the primary action.
    Green, amber and red describe state. Everything else is neutral.
-4. Keep the content canvas opaque. Use native material for navigation and
-   remote controls where supported.
+4. Use one continuous console background. Keep images and text legible
+   when native material is available and when transparency is reduced.
 5. Motion confirms that something changed. It does not decorate.
 6. Labels are plain nouns. Settings do not carry slogans (see Copy).
 
@@ -74,8 +74,9 @@ offsets.
 - Keep the attached sidebar, preview and tool strip. Grow the sidebar with
   the window, keeping names on one line with full text on hover. Pin Settings
   below the scroll area. Align the status dot, device name and route vertically.
-- Reserve space for Quick Settings and filters first. Fit the full remote
-  screenshot into the remaining space without distortion. Allow scrolling
+- Reserve space for Quick Settings and filters first. Scale the remote
+  screenshot proportionally to cover the preview, cropping around the center
+  when aspect ratios differ. Allow scrolling
   when permission notices, extra controls or zoom need more room.
 - Move optional explanations to a question mark that works with hover,
   keyboard focus and click. Keep warnings and actionable states visible.
@@ -110,9 +111,11 @@ offsets.
 ## Translucency
 
 Build the macOS app with the macOS 26 SDK or later to include native glass.
-On macOS 26+, use NSGlassEffectView behind the attached sidebar, route picker
-and individual header actions, and NSVisualEffectView for the header itself. Keep other
-content opaque. Follow WebView bounds on resize, zoom and device changes.
+On macOS 26+, place a single NSGlassEffectView behind the entire console.
+Tint it once across the sidebar, toolbar and content. Give the route picker
+and circular buttons their own glass. The title and unused toolbar space
+drag the window. Interactive controls and open menus must remain clickable.
+Follow WebView bounds on resize, zoom and device changes.
 Only clear backgrounds once the corresponding native views are in place.
 Keep the solid console on older systems and when the native call fails.
 

@@ -7,10 +7,10 @@ All notable changes to FastDesk are documented in this file.
 ### Changed
 - **Device page and route picker**:
   - Keep device names on one line, add Settings at the bottom of the sidebar, and give each toolbar action a separate circular button. Show optional explanations on hover, focus or click.
-  - Fit the complete screenshot, tools and filters in the window. Show filter strength only when used.
+  - Fill the preview without bars or stretching. Fit tools and filters below it. Show filter strength only when used.
   - Reuse measured routes when opening the menu. Changing a preference no longer waits for a full device scan. Late probes and scans respect the latest selection.
 - **Desktop navigation and controls**:
-  - On macOS 26+, the sidebar, route picker and toolbar buttons use native Liquid Glass. Cards and buttons use softer fills in light and dark appearances.
+  - On macOS 26+, one native glass background spans the console. Drag the title or unused toolbar space to move the window. Cards and buttons use softer fills in light and dark appearances.
   - Local macOS builds can display a Git revision in About and Software Update without changing the release version.
 - **Preview connections and Mac remote controls**:
   - Click or tap a preview to connect on desktop, iPhone, iPad and Android. Hovering or pressing softly zooms and blurs the image. Refresh and offline wake remain separate.

@@ -498,36 +498,34 @@ select {
   white-space: nowrap;
 }
 
-.fd-header-title-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.fd-header-name {
   min-width: 0;
-  max-width: 100%;
-  padding: 2px 6px;
-  margin: 0 -6px;
-  border-radius: var(--radius-tile);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-1);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fd-header-title-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--button-radius);
+  color: var(--text-2);
   cursor: pointer;
-  text-align: left;
-  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  opacity: 0.65;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.fd-header-name:hover .fd-header-title-btn,
+.fd-header-title-btn:focus-visible {
+  opacity: 1;
 }
 
 .fd-header-title-btn:hover {
-  background: var(--bg-hover);
-}
-
-.fd-header-title-btn:hover .fd-header-title-edit-icon {
-  opacity: 0.72;
-}
-
-.fd-header-title-edit-icon {
-  flex-shrink: 0;
-  color: var(--text-3);
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease;
+  background: var(--control-hover);
 }
 
 .fd-header-title-input {
@@ -850,24 +848,12 @@ select {
   outline-offset: -3px;
 }
 
-/* Preserve the entire remote screen. Extend only its backdrop to fill wide previews. */
-.fd-preview-ambient {
-  position: absolute;
-  inset: -32px;
-  width: calc(100% + 64px);
-  height: calc(100% + 64px);
-  object-fit: cover;
-  filter: blur(28px);
-  opacity: 0.68;
-  pointer-events: none;
-}
-
 .fd-hero-photo {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   object-position: center;
   transition: transform var(--dur) ease, filter var(--dur) ease, opacity var(--dur) ease;
 }
@@ -3796,10 +3782,6 @@ select {
 }
 
 @media (max-width: 900px) {
-  .fd-header-title-edit-icon {
-    display: none;
-  }
-
   .fd-header-actions {
     gap: 4px;
   }
@@ -5409,8 +5391,7 @@ select {
   border-radius: min(12px, calc(2 * var(--radius-control)));
 }
 
-/* Keep the content canvas opaque. The sidebar and toolbar are the only
-   parts of the console backed by AppKit. */
+/* Each toolbar button has its own native plate over the common canvas. */
 .fd-header-actions .fd-circle-btn {
   padding: 0;
   width: 32px;
@@ -5444,20 +5425,27 @@ select {
   border-radius: min(14px, calc(3 * var(--radius-card)));
 }
 
+/* Tint the whole material once. Adjacent transparent regions must not
+   introduce separate greys or a seam when the window moves. */
 body.console-mode:has(.fd-sidebar[data-native-glass]),
-.fd-shell:has(.fd-sidebar[data-native-glass]),
-.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-main {
+.fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-sidebar, .fd-header, .fd-main, .fd-content, .fd-hero-card) {
   background: transparent;
 }
 
-.fd-shell:has(.fd-sidebar[data-native-glass]) .fd-content {
-  background: var(--bg-main);
+.fd-shell:has(.fd-sidebar[data-native-glass]) {
+  background: color-mix(in srgb, var(--bg-main) 58%, transparent);
+  --control-fill: color-mix(in srgb, var(--text-1) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--text-1) 10%, transparent);
+  --control-pressed: color-mix(in srgb, var(--text-1) 14%, transparent);
 }
 
-.fd-sidebar[data-native-glass] {
-  background: color-mix(in srgb, var(--bg-sidebar) 36%, transparent);
-  --text-2: color-mix(in srgb, var(--text-1) 84%, var(--bg-sidebar));
-  --text-3: var(--text-2);
+.fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-sidebar, .fd-header, .fd-stage) {
+  --text-2: color-mix(in srgb, var(--text-1) 78%, var(--bg-main));
+  --text-3: color-mix(in srgb, var(--text-1) 66%, var(--bg-main));
+}
+
+.fd-sidebar[data-native-glass] .fd-rtt-chip.self {
+  background: var(--control-fill);
 }
 
 .fd-sidebar[data-native-glass] :is(.fd-nav-row, .fd-group-header):hover,
@@ -5474,10 +5462,6 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 
 .fd-sidebar[data-native-glass] .fd-os-badge {
   background: transparent;
-}
-
-.fd-header[data-native-glass] {
-  background: color-mix(in srgb, var(--bg-main) 26%, transparent);
 }
 
 .fd-header-actions .fd-circle-btn[data-native-glass],
@@ -5524,8 +5508,9 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-  .fd-sidebar[data-native-glass] { background: var(--bg-sidebar); }
-  .fd-header[data-native-glass] { background: var(--bg-main); }
+  .fd-shell:has(.fd-sidebar[data-native-glass]) {
+    background: var(--bg-main);
+  }
   .fd-header-actions .fd-circle-btn[data-native-glass],
   .fd-route-pill[data-native-glass] { background: var(--control-fill); }
 }
