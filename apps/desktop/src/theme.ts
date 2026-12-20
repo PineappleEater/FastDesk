@@ -334,7 +334,6 @@ export function applyAccentTokens(accent: string, theme: "light" | "dark"): void
 
 const SURFACE_CSS_VARS = [
   "--bg-sidebar",
-  "--sidebar-glass-fill",
   "--bg-main",
   "--bg-surface",
   "--bg-subtle",
@@ -397,9 +396,6 @@ export function applySurfaceTokens(surface: string, theme: "light" | "dark"): vo
   }
 
   const isDarkSurface = relativeLuminance(mainRgb[0], mainRgb[1], mainRgb[2]) < 0.34;
-  // Keep the text contrast stable over the native material, including custom tints.
-  const glassTint = mixRgb(sidebarRgb, isDarkSurface ? [0, 0, 0] : [255, 255, 255], preset ? 0.15 : 0.65);
-  root.setProperty("--sidebar-glass-fill", rgbaStr(glassTint, isDarkSurface ? 0.78 : 0.76));
   if (isDarkSurface) {
     const subtleRgb = mixRgb(mainRgb, [255, 255, 255], 0.085);
     const hoverRgb = mixRgb(mainRgb, [255, 255, 255], 0.125);

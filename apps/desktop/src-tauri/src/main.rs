@@ -4586,58 +4586,6 @@ fn set_app_language(
     Ok(clean)
 }
 
-/// Puts native glass behind the console sidebar on macOS: Liquid Glass on macOS 26 and
-/// later, the sidebar material before that. Returns "liquid", "material" or "none".
-#[tauri::command]
-fn enable_sidebar_glass(app: AppHandle) -> String {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(ns) = main_win.ns_window() {
-                return fastdesk_render_mac::install_sidebar_glass(ns)
-                    .as_str()
-                    .to_string();
-            }
-        }
-        "none".to_string()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        "none".to_string()
-    }
-}
-
-/// Moves the sidebar glass to the panel the page reserved for it (CSS pixels).
-#[tauri::command]
-fn set_sidebar_glass_frame(app: AppHandle, x: f64, y: f64, width: f64, height: f64, radius: f64) {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(ns) = main_win.ns_window() {
-                fastdesk_render_mac::set_sidebar_glass_frame(ns, x, y, width, height, radius);
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (app, x, y, width, height, radius);
-}
-
-/// Removes the sidebar glass and makes the main window opaque again.
-#[tauri::command]
-fn disable_sidebar_glass(app: AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(ns) = main_win.ns_window() {
-                fastdesk_render_mac::remove_sidebar_glass(ns);
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
-}
-
 #[tauri::command]
 async fn set_app_theme(
     app: AppHandle,
@@ -12663,9 +12611,6 @@ fn main() {
             reset_peer_pinned_cert,
             pair_host,
             set_app_theme,
-            enable_sidebar_glass,
-            set_sidebar_glass_frame,
-            disable_sidebar_glass,
             set_app_accent,
             set_app_surface,
             set_app_language,
