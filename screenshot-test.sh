@@ -56,7 +56,7 @@ s=s[:start]+'''    var body: some View {
            Color.black.ignoresSafeArea()
            Color.clear.overlay { Image("win-studio.jpg").resizable().scaledToFill() }.clipped().ignoresSafeArea()
            VStack { topOverlayBar; Spacer() }
-           floatingOrbOverlay
+           ShortcutSurfaces { floatingOrbOverlay }
         }
     }
 ''' + s[end:]

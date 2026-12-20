@@ -1442,6 +1442,8 @@ struct StreamView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     @State private var options = StreamSessionOptions()
     @State private var currentZoom: CGFloat = 1.0
@@ -1454,7 +1456,7 @@ struct StreamView: View {
     @State private var stickyModifiers = StickyModifierStates()
     @State private var heldMouseStickyMask: UInt8 = 0
 
-    // UU-style edge-snapping floating ball state
+    // Shortcut position and presentation
     @State private var orbEdgeRight: Bool = true
     @State private var orbYRatio: CGFloat = 0.62
     @State private var orbDragOffset: CGSize = .zero
@@ -1510,14 +1512,7 @@ struct StreamView: View {
 
     private var liveLinkBadgeText: String {
         let rtt = streamStatus?.rtt_ms ?? tunnel.rtt_ms
-        switch activeLinkMode.lowercased() {
-        case "lan": return rtt > 0 ? "LAN \(rtt)ms" : "LAN"
-        case "campus":
-            let campus = mobileActionLabel("校园直连", "Campus")
-            return rtt > 0 ? "\(campus) \(rtt)ms" : campus
-        case "relay": return rtt > 0 ? "Relay \(rtt)ms" : "Relay"
-        default: return rtt > 0 ? "P2P \(rtt)ms" : "P2P"
-        }
+        return mobileRouteLabel(mode: activeLinkMode, rttMs: rtt > 0 ? rtt : nil)
     }
 
     private var liveLinkBadgeColor: Color {
@@ -1590,20 +1585,18 @@ struct StreamView: View {
                     HStack {
                         Spacer()
                         Button {
-                            resetZoomToken += 1
-                            flash("已重置画面缩放")
+                            resetViewport()
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                                     .font(.system(size: 10, weight: .semibold))
-                                Text(String(format: "%.1f× 复位", currentZoom))
+                                Text(String(format: mobileActionLabel("%.1f× 复位", "%.1f× Reset"), currentZoom))
                                     .font(.caption2.weight(.semibold))
                             }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                            .padding(.horizontal, 14)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Capsule())
+                            .remoteSurface(Capsule(), interactive: true)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -1617,15 +1610,15 @@ struct StreamView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "lock.open.fill")
                                 .font(.caption2.weight(.bold))
-                            Text("远端已锁屏，点此解锁")
+                            Text(mobileActionLabel("解锁远端电脑", "Unlock Remote Computer"))
                                 .font(.caption2.weight(.semibold))
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.92), in: Capsule())
-                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                        .remoteSurface(Capsule(), interactive: true)
                     }
+                    .buttonStyle(.plain)
                     .padding(.top, options.showTopHUD ? 2 : 8)
                 }
 
@@ -1643,8 +1636,8 @@ struct StreamView: View {
                 Spacer()
             }
 
-            // UU-style draggable edge-snapping floating orb + expandable frosted quick bar
-            floatingOrbOverlay
+            // Draggable shortcuts above the input surface
+            ShortcutSurfaces { floatingOrbOverlay }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, dockedKeyboardInset)
@@ -1751,7 +1744,7 @@ struct StreamView: View {
         }
     }
 
-    // MARK: - UU-Style Edge-Snapping Floating Ball & Quick Bar
+    // MARK: - Edge-Snapping Shortcuts
 
     private var floatingOrbOverlay: some View {
         GeometryReader { geo in
@@ -1840,28 +1833,10 @@ struct StreamView: View {
             }
         } label: {
             ZStack(alignment: .topTrailing) {
-                ZStack {
-                    Circle()
-                        .fill(Color.black.opacity(0.42))
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                    Image(systemName: isFloatingMenuOpen ? "xmark" : "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                }
-                .frame(width: orbSize, height: orbSize)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.48), .white.opacity(0.12)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.85
-                        )
-                )
-                .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
+                Image(systemName: isFloatingMenuOpen ? "xmark" : "slider.horizontal.3")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: orbSize, height: orbSize)
+                    .remoteSurface(Circle(), interactive: true)
 
                 // Live link-status indicator dot (green LAN / blue P2P / amber Relay)
                 Circle()
@@ -1869,14 +1844,14 @@ struct StreamView: View {
                     .frame(width: 9, height: 9)
                     .overlay(
                         Circle()
-                            .stroke(Color.black.opacity(0.75), lineWidth: 1.5)
+                            .stroke(Color(uiColor: .systemBackground), lineWidth: 1.5)
                     )
                     .offset(x: -1, y: 1)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb) ? 0.76 : 1.0)
+        .opacity((isOrbIdleDimmed && !isFloatingMenuOpen && !isDraggingOrb && !reduceTransparency && contrast == .standard) ? 0.76 : 1.0)
         .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.3), value: isOrbIdleDimmed)
         .accessibilityLabel(Text(isFloatingMenuOpen
             ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
@@ -1885,40 +1860,33 @@ struct StreamView: View {
     }
 
     private var floatingQuickBar: some View {
-        HStack(spacing: 4) {
+        VStack(spacing: 4) {
+            Text(liveLinkBadgeText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             ViewThatFits {
-                HStack(spacing: 4) { primaryQuickBarItems }
-                    .fixedSize()
-                VStack(spacing: 4) { primaryQuickBarItems }
-                    .fixedSize()
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) { primaryQuickBarItems }
-                        .fixedSize()
+                HStack(spacing: 4) {
+                    primaryQuickBarItems
+                    quickBarMore
                 }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            quickBarMore
                 .fixedSize()
-                .layoutPriority(1)
+                VStack(spacing: 4) {
+                    primaryQuickBarItems
+                    quickBarMore
+                }
+                .fixedSize()
+                HStack(spacing: 4) {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) { primaryQuickBarItems }.fixedSize()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    quickBarMore.fixedSize()
+                }
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.42), .white.opacity(0.10)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
-        )
-        .shadow(color: .black.opacity(0.38), radius: 18, y: 6)
+        .padding(8)
+        .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     @ViewBuilder
@@ -1990,7 +1958,6 @@ struct StreamView: View {
             }
         } label: {
             quickBarLabel(icon: "ellipsis", label: mobileActionLabel("更多", "More"))
-                .foregroundColor(.white)
         }
         .buttonStyle(.plain)
     }
@@ -2030,12 +1997,9 @@ struct StreamView: View {
             action()
         } label: {
             quickBarLabel(icon: icon, label: label)
-                .foregroundColor(.white)
                 .background(
-                    highlighted
-                        ? Color.accentColor.opacity(0.88)
-                        : Color.white.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    highlighted ? Color.primary.opacity(0.14) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
         }
         .buttonStyle(.plain)
@@ -2094,124 +2058,89 @@ struct StreamView: View {
     // MARK: - Top Overlay HUD (Optional, Controlled via options.showTopHUD)
 
     private var topOverlayBar: some View {
-        HStack(spacing: 8) {
-            Button(action: requestDisconnect) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.14), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text(mobileActionLabel("断开", "Disconnect")))
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(peer.hostname)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-
-                    if let engineLabel = streamStatus?.engineBadgeLabel, !engineLabel.isEmpty {
-                        Text(engineLabel)
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(
-                                (streamStatus?.isCoreEngine == true ? Color.indigo : Color.gray).opacity(0.9),
-                                in: Capsule()
-                            )
-                    }
-
-                    Text(liveLinkBadgeText)
-                        .font(.system(size: 9, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(liveLinkBadgeColor.opacity(0.85), in: Capsule())
-                }
-                Text(hudTelemetryText)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.72))
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if currentZoom > 1.02 {
-                Button {
-                    resetZoomToken += 1
-                    flash("已重置画面缩放")
-                } label: {
-                    Text(String(format: "%.1f×", currentZoom))
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.16), in: Capsule())
-                }
-            }
-
-            Button {
-                showTerminal = true
-            } label: {
-                Image(systemName: "terminal")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.green.opacity(0.28), in: Circle())
-            }
-
-            Button {
-                showFiles = true
-            } label: {
-                Image(systemName: "folder")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-
-            Button {
-                showClipboard = true
-            } label: {
-                Image(systemName: "doc.on.clipboard")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-
-            Button {
-                showControlCenter = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.accentColor.opacity(0.85), in: Circle())
-            }
-
-            Button {
-                withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.2)) { options.showTopHUD = false }
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.caption2.weight(.bold))
-                    .frame(width: 24, height: 24)
-                    .background(.white.opacity(0.1), in: Circle())
-            }
+        ViewThatFits(in: .horizontal) {
+            hudControls(expanded: true)
+            hudControls(expanded: false)
         }
-        .foregroundColor(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.45), .white.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-        )
-        .shadow(color: .black.opacity(0.32), radius: 16, y: 6)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .remoteSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 10)
         .padding(.top, 6)
+    }
+
+    private func hudControls(expanded: Bool) -> some View {
+        HStack(spacing: 2) {
+            hudButton("xmark", mobileActionLabel("断开连接", "Disconnect"), action: requestDisconnect)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(peer.hostname)
+                    .font(.subheadline.weight(.semibold))
+                Text(expanded ? "\(liveLinkBadgeText) · \(hudTelemetryText)" : liveLinkBadgeText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .frame(minWidth: expanded ? 280 : 0, maxWidth: expanded ? 560 : .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+
+            if expanded {
+                if currentZoom > 1.02 {
+                    Button(action: resetViewport) {
+                        Text(String(format: "%.1f×", currentZoom))
+                            .font(.subheadline.monospacedDigit())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(Text(mobileActionLabel("重置缩放", "Reset Zoom")))
+                }
+                hudButton("terminal", mobileActionLabel("终端", "Terminal")) { showTerminal = true }
+                hudButton("folder", mobileActionLabel("文件", "Files")) { showFiles = true }
+                hudButton("doc.on.clipboard", mobileActionLabel("剪贴板", "Clipboard")) { showClipboard = true }
+            } else {
+                Menu {
+                    Section(peer.hostname) {
+                        Text(liveLinkBadgeText)
+                        Text(hudTelemetryText)
+                    }
+                    if currentZoom > 1.02 {
+                        Button(action: resetViewport) {
+                            Label(mobileActionLabel("重置缩放", "Reset Zoom"), systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                    }
+                    Button { showTerminal = true } label: { Label(mobileActionLabel("终端", "Terminal"), systemImage: "terminal") }
+                    Button { showFiles = true } label: { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }
+                    Button { showClipboard = true } label: { Label(mobileActionLabel("剪贴板", "Clipboard"), systemImage: "doc.on.clipboard") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(mobileActionLabel("更多", "More")))
+            }
+            hudButton("slider.horizontal.3", mobileActionLabel("控制中心", "Control Center")) { showControlCenter = true }
+            hudButton("chevron.up", mobileActionLabel("收起顶栏", "Hide Top Bar")) {
+                withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    options.showTopHUD = false
+                }
+            }
+        }
+    }
+
+    private func hudButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(label))
+    }
+
+    private func resetViewport() {
+        resetZoomToken += 1
+        flash(mobileActionLabel("已重置画面缩放", "Zoom reset"))
     }
 
     private var hudTelemetryText: String {
@@ -2278,11 +2207,7 @@ struct StreamView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
-        )
+        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 32)
     }
 

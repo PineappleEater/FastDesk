@@ -75,6 +75,11 @@ struct DeviceListView: View {
         peers.filter { !$0.online }
     }
 
+    private var deviceColumns: [GridItem] {
+        let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 480 : 332
+        return [GridItem(.adaptive(minimum: minimum), spacing: 12, alignment: .top)]
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -89,8 +94,9 @@ struct DeviceListView: View {
                                 .font(.caption)
                                 .foregroundColor(.primary)
                             Spacer()
-                            Button("关闭") { self.infoBanner = nil }
+                            Button(mobileActionLabel("关闭", "Close")) { self.infoBanner = nil }
                                 .font(.caption.weight(.medium))
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                         .padding(12)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -104,8 +110,9 @@ struct DeviceListView: View {
                                 .font(.caption)
                                 .foregroundColor(.primary)
                             Spacer()
-                            Button("关闭") { self.errorBanner = nil }
+                            Button(mobileActionLabel("关闭", "Close")) { self.errorBanner = nil }
                                 .font(.caption.weight(.medium))
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                         .padding(12)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -115,7 +122,7 @@ struct DeviceListView: View {
                         emptyStateCard
                     }
                     if !onlinePeers.isEmpty {
-                        LazyVStack(spacing: 12) {
+                        LazyVGrid(columns: deviceColumns, spacing: 12) {
                             ForEach(onlinePeers) { peer in
                                 onlineDeviceCard(for: peer)
                             }
@@ -136,7 +143,7 @@ struct DeviceListView: View {
                             .padding(.horizontal, 4)
                             .padding(.top, 6)
 
-                            LazyVStack(spacing: 10) {
+                            LazyVGrid(columns: deviceColumns, spacing: 10) {
                                 ForEach(offlinePeers) { peer in
                                     offlineDeviceCard(for: peer)
                                 }
@@ -146,9 +153,11 @@ struct DeviceListView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(maxWidth: 1440)
+                .frame(maxWidth: .infinity)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("我的桌面")
+            .navigationTitle(mobileActionLabel("我的设备", "My Devices"))
             .refreshable {
                 await refreshPeers()
             }
@@ -159,16 +168,19 @@ struct DeviceListView: View {
                     } label: {
                         Image(systemName: "qrcode")
                     }
+                    .accessibilityLabel(Text(mobileActionLabel("分享二维码", "Share QR Code")))
                     Button {
                         cycleTheme()
                     } label: {
                         Image(systemName: themePreference.iconName)
                     }
+                    .accessibilityLabel(Text(mobileActionLabel("切换外观", "Switch Appearance")))
                     Button {
                         onEditWorkspace()
                     } label: {
                         Image(systemName: "gearshape")
                     }
+                    .accessibilityLabel(Text(mobileActionLabel("工作区设置", "Workspace Settings")))
                 }
             }
             .task(id: config) {
@@ -237,44 +249,33 @@ struct DeviceListView: View {
     // MARK: - Header & Empty States
 
     private var workspaceStatusHeader: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("端到端空间 \(namespaceId.prefix(8))…\(namespaceId.suffix(6))")
-                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                Text(config.rendezvousURL.isEmpty
-                     ? "局域网 + 云端发现 · \(config.relayURL.isEmpty ? "默认深圳节点" : config.relayURL)"
-                     : (config.relayURL.isEmpty ? "LAN + Rendezvous · 默认深圳节点" : config.relayURL))
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(mobileActionLabel("在线 \(onlinePeers.count) 台", "\(onlinePeers.count) online"))
+                    .font(.subheadline.weight(.semibold))
+                Text(mobileActionLabel("工作区", "Workspace") + " · \(namespaceId.prefix(8))…\(namespaceId.suffix(6))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
-            Spacer()
+            Spacer(minLength: 4)
             Button {
                 Task { await refreshPeers() }
             } label: {
-                if isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.subheadline.weight(.medium))
+                Group {
+                    if isRefreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityLabel("扫描设备")
+            .accessibilityLabel(Text(mobileActionLabel("扫描设备", "Scan for Devices")))
             .disabled(isRefreshing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .padding(.leading, 4)
     }
 
     private var emptyStateCard: some View {
@@ -284,20 +285,22 @@ struct DeviceListView: View {
                     .font(.system(size: 34))
                     .foregroundColor(.secondary)
             }
-            Text(discoveryError == nil ? "暂未发现在线桌面" : "设备扫描遇到问题")
+            Text(discoveryError == nil
+                 ? mobileActionLabel("暂未发现在线设备", "No devices online")
+                 : mobileActionLabel("设备扫描遇到问题", "Couldn’t scan for devices"))
                 .font(.headline)
             Text(discoveryError ?? (offlinePeers.isEmpty
-                 ? "请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。"
-                 : "可以唤醒支持网络唤醒的离线桌面，或重新扫描。"))
+                 ? mobileActionLabel("请打开电脑上的 FastDesk，确认两端已加入同一工作区。", "Open FastDesk on your computer and join the same workspace.")
+                 : mobileActionLabel("试试唤醒离线设备，或重新扫描。", "Try waking a device or scanning again.")))
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
-            Button("重新扫描") {
+            Button(mobileActionLabel("重新扫描", "Scan Again")) {
                 Task { await refreshPeers() }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, peers.isEmpty ? 36 : 16)
@@ -308,92 +311,65 @@ struct DeviceListView: View {
 
     private func onlineDeviceCard(for peer: PeerDevice) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Live desktop preview thumbnail area
-            ZStack(alignment: .bottomTrailing) {
-                if let img = previews[peer.id] {
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 146)
-                        .overlay {
-                            Image(uiImage: img).resizable().scaledToFill()
-                        }
-                        .clipped()
-                } else {
-                    LinearGradient(
-                        colors: [Color(white: 0.11), Color(white: 0.07)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 146)
-                    .overlay {
-                        VStack(spacing: 6) {
-                            Image(systemName: peer.osSymbolName)
-                                .font(.title)
-                                .foregroundColor(.white.opacity(0.55))
-                            Text(peer.codec_summary.isEmpty ? "FastDesk Core" : peer.codec_summary)
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.55))
-                                .lineLimit(2)
-                        }
-                        .padding(.horizontal, 12)
-                    }
-                }
-
-                Button {
-                    Task { await refreshPreview(for: peer) }
-                } label: {
-                    Group {
-                        if previewingIds.contains(peer.id) {
-                            ProgressView().controlSize(.mini).tint(.white)
-                        } else {
-                            Image(systemName: "camera.viewfinder")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.white)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.45), in: Circle())
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
-                .disabled(connectingId != nil || previewingIds.contains(peer.id))
-                .padding(10)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    deviceStatusBadges(for: peer, allowWrap: true)
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        deviceStatusBadges(for: peer, allowWrap: false)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        deviceStatusBadges(for: peer, allowWrap: true)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(peer.hostname)
                     .font(.headline)
                     .lineLimit(2)
-                Text("\(peer.os) · \(peer.codec_summary.isEmpty ? "FastDesk Core · HEVC" : peer.codec_summary)")
+                Text([peer.os, peer.codec_summary].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-                if peer.media_ready == false {
-                    Text(mobileActionLabel(
-                        "远端未启用桌面画面（仍可使用终端、文件与剪贴板）",
-                        "Desktop video unavailable. Terminal, files, and clipboard are available."
-                    ))
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-                }
+                    .foregroundStyle(.secondary)
             }
+
+            Color(uiColor: .tertiarySystemFill)
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .overlay {
+                    if let image = previews[peer.id] {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: peer.osSymbolName)
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityHidden(true)
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        Task { await refreshPreview(for: peer) }
+                    } label: {
+                        Group {
+                            if previewingIds.contains(peer.id) {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.body.weight(.medium))
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .remoteSurface(Circle(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
+                    .disabled(connectingId != nil || previewingIds.contains(peer.id))
+                    .padding(8)
+                }
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                deviceStatus(for: peer)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+            if peer.media_ready == false {
+                Text(mobileActionLabel(
+                    "远端画面已暂停，仍可使用终端、文件和剪贴板。",
+                    "Video is paused. Terminal, files, and clipboard are available."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
             Button {
                 Task { await connect(to: peer) }
             } label: {
@@ -414,56 +390,25 @@ struct DeviceListView: View {
             .disabled(connectingId != nil)
 
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: 8) { deviceUtilities(for: peer, expanded: true) }
+                VStack(spacing: 4) { deviceUtilities(for: peer, expanded: true) }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { deviceUtilities(for: peer, expanded: false) }
-                    VStack(spacing: 8) { deviceUtilities(for: peer, expanded: true) }
-                }
+                HStack(spacing: 4) { deviceUtilities(for: peer, expanded: false) }
             }
         }
         .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.55), .primary.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-        )
-        .shadow(color: .black.opacity(0.07), radius: 14, y: 6)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder
-    private func deviceStatusBadges(for peer: PeerDevice, allowWrap: Bool) -> some View {
-        let presenceText = peer.device_id.hasPrefix("qr-")
-            ? mobileActionLabel("已配对", "Paired")
-            : mobileActionLabel("在线", "Online")
-        deviceStatusBadge(text: presenceText, dotColor: .green, allowWrap: allowWrap)
-        deviceStatusBadge(text: peer.linkBadgeText, dotColor: peer.linkBadgeColor, allowWrap: allowWrap)
-    }
-
-    private func deviceStatusBadge(text: String, dotColor: Color, allowWrap: Bool) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(.primary)
-                .fixedSize(horizontal: !allowWrap, vertical: true)
+    private func deviceStatus(for peer: PeerDevice) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(.green).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(peer.device_id.hasPrefix("qr-")
+                ? mobileActionLabel("已配对", "Paired")
+                : mobileActionLabel("在线", "Online"))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(
-            Color(.secondarySystemFill),
-            in: RoundedRectangle(cornerRadius: allowWrap ? 12 : 999, style: .continuous)
-        )
+        Spacer(minLength: 4)
+        Text(peer.linkBadgeText).monospacedDigit()
     }
 
     @ViewBuilder
@@ -473,9 +418,7 @@ struct DeviceListView: View {
         } label: {
             deviceUtilityLabel(mobileActionLabel("终端", "Terminal"), icon: "terminal", expanded: expanded)
         }
-        .buttonStyle(.bordered)
-        .tint(.green)
-        .controlSize(.small)
+        .buttonStyle(.plain)
         .disabled(connectingId != nil)
 
         Button {
@@ -483,8 +426,7 @@ struct DeviceListView: View {
         } label: {
             deviceUtilityLabel(mobileActionLabel("文件", "Files"), icon: "folder", expanded: expanded)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(.plain)
         .disabled(connectingId != nil)
 
         Button {
@@ -492,8 +434,7 @@ struct DeviceListView: View {
         } label: {
             deviceUtilityLabel(mobileActionLabel("剪贴板", "Clipboard"), icon: "doc.on.clipboard", expanded: expanded)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(.plain)
         .disabled(connectingId != nil)
 
         if peer.isWindows {
@@ -503,7 +444,7 @@ struct DeviceListView: View {
                 if unlockingId == peer.id {
                     ProgressView()
                         .controlSize(.mini)
-                        .frame(minWidth: 44, maxWidth: expanded ? .infinity : nil, minHeight: 44)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                         .accessibilityLabel(Text(mobileActionLabel("正在解锁…", "Unlocking…")))
                 } else {
                     deviceUtilityLabel(
@@ -513,9 +454,7 @@ struct DeviceListView: View {
                     )
                 }
             }
-            .buttonStyle(.bordered)
-            .tint(.orange)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .disabled(connectingId != nil || unlockingId != nil)
             .contextMenu {
                 Button {
@@ -541,10 +480,20 @@ struct DeviceListView: View {
     }
 
     private func deviceUtilityLabel(_ title: String, icon: String, expanded: Bool) -> some View {
-        Label(title, systemImage: icon)
-            .font(.caption.weight(.medium))
-            .fixedSize(horizontal: !expanded, vertical: true)
-            .frame(minWidth: 44, maxWidth: expanded ? .infinity : nil, minHeight: 44)
+        Group {
+            if expanded {
+                Label(title, systemImage: icon)
+            } else {
+                VStack(spacing: 5) {
+                    Image(systemName: icon).font(.body)
+                    Text(title).multilineTextAlignment(.center)
+                }
+            }
+        }
+        .font(.caption.weight(.medium))
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     // MARK: - Offline Remembered Device Card (WOL)
@@ -591,8 +540,7 @@ struct DeviceListView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.indigo)
+                .buttonStyle(.bordered)
                 .controlSize(.regular)
                 .disabled(isWaking || connectingId != nil)
                 if let message = wakeMessages[peer.id] {
