@@ -1,4 +1,5 @@
 #import "fastdesk_mac_internal.h"
+#import "stream_glass.h"
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -29,12 +30,6 @@ static NSCursor *fd_aux_clear_cursor(void) {
     });
     return clearCursor;
 }
-
-@interface FastDeskAuxHudGlassView : NSVisualEffectView
-@end
-@implementation FastDeskAuxHudGlassView
-- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
-@end
 
 typedef void (*FastDeskAuxInputCb)(void *ctx, uint8_t kind, int32_t a, int32_t b, int32_t c, int32_t d);
 typedef void (*FastDeskAuxClosedCb)(void *ctx);
@@ -106,7 +101,7 @@ static void fd_aux_extract_nals(const uint8_t *buf, size_t len, void (^handler)(
 }
 @property (nonatomic, weak) FastDeskAuxController *controller;
 @property (nonatomic, strong) AVSampleBufferDisplayLayer *displayLayer;
-@property (nonatomic, strong) FastDeskAuxHudGlassView *hudGlass;
+@property (nonatomic, strong) FDStreamBackdrop *hudGlass;
 @property (nonatomic, strong) NSTextField *hudLabel;
 @property (nonatomic) uint32_t videoW;
 @property (nonatomic) uint32_t videoH;
@@ -165,16 +160,8 @@ static void fd_aux_extract_nals(const uint8_t *buf, size_t len, void (^handler)(
         _displayLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
         [self.layer addSublayer:_displayLayer];
 
-        _hudGlass = [[FastDeskAuxHudGlassView alloc] initWithFrame:NSZeroRect];
-        _hudGlass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-        _hudGlass.material = NSVisualEffectMaterialHUDWindow;
-        _hudGlass.state = NSVisualEffectStateActive;
-        _hudGlass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
-        _hudGlass.wantsLayer = YES;
-        _hudGlass.layer.cornerRadius = 10.0;
-        _hudGlass.layer.masksToBounds = YES;
-        _hudGlass.layer.borderWidth = 0.5;
-        _hudGlass.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        _hudGlass = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:10
+            material:NSVisualEffectMaterialHUDWindow];
         _hudGlass.layer.zPosition = 100.0;
         _hudGlass.alphaValue = 0.0;
         _hudGlass.translatesAutoresizingMaskIntoConstraints = NO;

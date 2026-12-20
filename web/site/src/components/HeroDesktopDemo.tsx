@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AppWindow,
-  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -667,13 +666,8 @@ export function HeroDesktopDemo({ lang, detectedOs, downloadHref }: HeroDesktopD
                             showHud={false}
                           />
                         </div>
-                        <div className="console-preview-vignette" />
                       </div>
                       <span className="console-preview-tag">{c.livePreviewTag}</span>
-                      <span className="console-preview-enter">
-                        <span>{phase === "connecting" ? c.connectingTitle : c.enterDesktop}</span>
-                        <ArrowRight size={18} className="console-enter-arrow" />
-                      </span>
                     </button>
 
                     <div className="console-tool-strip">

@@ -1,4 +1,5 @@
 #import "fastdesk_mac_internal.h"
+#import "stream_glass.h"
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
@@ -71,7 +72,7 @@ static void fd_ensure_orb_accepts_first_mouse(NSWindow *orb) {
     fd_patch_view_hierarchy_first_mouse(orb.contentView);
 }
 
-@interface FastDeskTopBarBgView : NSVisualEffectView {
+@interface FastDeskTopBarBgView : NSView {
     NSView *_bottomBorder;
 }
 - (void)applyDarkMode:(BOOL)isDark;
@@ -81,9 +82,10 @@ static void fd_ensure_orb_accepts_first_mouse(NSWindow *orb) {
 - (instancetype)initWithFrame:(NSRect)frameRect {
     self = [super initWithFrame:frameRect];
     if (self) {
-        self.material = NSVisualEffectMaterialHeaderView;
-        self.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        self.state = NSVisualEffectStateActive;
+        FDStreamBackdrop *glass = [[FDStreamBackdrop alloc] initWithFrame:self.bounds
+            radius:0 material:NSVisualEffectMaterialHeaderView];
+        glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addSubview:glass];
         self.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
         _bottomBorder = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, frameRect.size.width, 1.0)];
         _bottomBorder.wantsLayer = YES;
@@ -468,7 +470,7 @@ typedef struct {
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
-@interface FastDeskHudBox : NSVisualEffectView
+@interface FastDeskHudBox : FDStreamBackdrop
 @end
 @implementation FastDeskHudBox
 - (BOOL)isFlipped { return YES; }
@@ -603,6 +605,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     FastDeskTopBarBgView *_topBarBgView;
     FastDeskMetalView *_metalView;
     __weak NSWindow *_orbWindow;
+    FDOrbSurfaces *_orbSurfaces;
     os_unfair_lock _statsLock;
     CGFloat _overlayHeight;
     BOOL _menuExpanded;
@@ -1192,18 +1195,9 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         }
         CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, _device, NULL, &_texCache);
 
-        // Bottom-right native hardware Liquid Glass telemetry HUD (NSVisualEffectView, adjustable opacity, click-through)
-        _hudBox = [[FastDeskHudBox alloc] initWithFrame:NSMakeRect(frame.size.width - 212, 64, 200, 120)];
+        _hudBox = [[FastDeskHudBox alloc] initWithFrame:NSMakeRect(frame.size.width - 212, 64, 200, 120)
+            radius:10 material:NSVisualEffectMaterialHUDWindow];
         _hudBox.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
-        _hudBox.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-        _hudBox.material = NSVisualEffectMaterialHUDWindow;
-        _hudBox.state = NSVisualEffectStateActive;
-        _hudBox.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
-        _hudBox.wantsLayer = YES;
-        _hudBox.layer.cornerRadius = 10.0;
-        _hudBox.layer.masksToBounds = YES;
-        _hudBox.layer.borderWidth = 0.5;
-        _hudBox.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
         _hudBox.layer.zPosition = 100.0;
         _hudBox.alphaValue = 0.88;
 
@@ -2382,6 +2376,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 - (void)detachOrbWindowForTransition:(BOOL)orderOut {
     NSWindow *orb = _orbWindow;
     _orbAttached = NO;
+    _orbSurfaces.hidden = YES;
     _orbShownState = NO;
     _orbFadeGen++;
     [self cancelOrbHideOrderTimer];
@@ -2732,6 +2727,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     }
 
     BOOL showBar = !_morphingFrame && (!_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered);
+    if (!showBar) _orbSurfaces.hidden = YES;
     if (_isFullScreen) {
         if (showBar) {
             if (!_orbShownState || orb.alphaValue < 0.99 || orb.ignoresMouseEvents) {
@@ -2806,7 +2802,14 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     [self cancelFsHideTimer];
 }
 
-- (void)windowDidResize:(NSNotification *)n { (void)n; [self layoutViews]; }
+- (void)windowDidResize:(NSNotification *)n {
+    (void)n;
+    [self layoutViews];
+    // A height-only resize can change coverage without resizing the orb.
+    if (_orbShownState && (_menuExpanded || _tooltipExpanded)) {
+        [self notifyOrbStateFullscreen:_isFullScreen visible:YES force:YES];
+    }
+}
 
 - (void)windowDidEndLiveResize:(NSNotification *)n {
     (void)n;
@@ -3067,6 +3070,12 @@ void *fastdesk_mac_open_stream(const char *title,
         mv->_cbCtx = cb_ctx;
         mv->_controller = ctrl;
         [root addSubview:mv];
+        if (orbWin && !bgProbe) {
+            ctrl->_orbSurfaces = [[FDOrbSurfaces alloc] initWithFrame:root.bounds];
+            ctrl->_orbSurfaces.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            ctrl->_orbSurfaces.hidden = YES;
+            [root addSubview:ctrl->_orbSurfaces];
+        }
         win.contentView = root;
 
         os_unfair_lock_lock(&ctrl->_statsLock);
@@ -3435,6 +3444,17 @@ void fastdesk_mac_set_mouse_mode(void *handle, bool locked_relative) {
             [ctrl->_metalView updateLocalCursorVisibility];
         }
     });
+}
+
+// Called on the main thread. Only acknowledge surfaces installed for this
+// window mode, so an old WebView layout cannot leak into a new fullscreen mode.
+uint32_t fastdesk_mac_set_orb_glass(void *handle, const FDOrbRect *rects, double width, bool fullscreen) {
+    if (!handle || !rects || ![NSThread isMainThread] || !isfinite(width) || width <= 0) return 0;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    NSWindow *orb = ctrl->_orbWindow;
+    if (!orb || !ctrl->_orbAttached || !ctrl->_orbShownState || ctrl->_morphingFrame ||
+        ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested) || fullscreen != ctrl->_isFullScreen) return 0;
+    return [ctrl->_orbSurfaces updateRects:rects viewportWidth:width orbWindow:orb];
 }
 
 void fastdesk_mac_set_topbar_hover(void *handle, bool hovered) {

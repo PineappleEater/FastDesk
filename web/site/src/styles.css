@@ -836,7 +836,7 @@ html[lang="zh-CN"] .hero-title {
   margin-top: 2px;
 }
 
-/* Photographic Preview Card + Exact UU-Style Smooth Hover Zoom & Blur */
+/* Device preview */
 .console-preview-card {
   position: relative;
   flex: 1;
@@ -856,7 +856,7 @@ html[lang="zh-CN"] .hero-title {
   inset: 0;
   transform: scale(1);
   filter: blur(0px) brightness(1);
-  transition: transform 420ms var(--ease-out), filter 420ms var(--ease-out);
+  transition: transform 160ms ease, filter 160ms ease;
   will-change: transform, filter;
 }
 
@@ -866,30 +866,11 @@ html[lang="zh-CN"] .hero-title {
   pointer-events: none;
 }
 
-.console-preview-card:hover .console-preview-visual,
-.console-preview-card:focus-visible .console-preview-visual,
-.console-preview-card.is-connecting .console-preview-visual {
-  transform: scale(1.08);
-  filter: blur(11px) brightness(0.84);
-}
-
 .console-preview-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
-}
-
-.console-preview-vignette {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    180deg,
-    rgba(8, 10, 14, 0.04) 0%,
-    rgba(8, 10, 14, 0.08) 55%,
-    rgba(8, 10, 14, 0.62) 100%
-  );
-  transition: opacity 320ms var(--ease-out);
 }
 
 .console-preview-tag {
@@ -934,41 +915,6 @@ html[lang="zh-CN"] .hero-title {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 10.5px;
   color: rgba(226, 232, 240, 0.85);
-}
-
-.console-preview-enter {
-  position: absolute;
-  left: 50%;
-  bottom: 34px;
-  transform: translate3d(-50%, 0, 0) scale(1);
-  color: rgba(255, 255, 255, 0.94);
-  font-size: 19px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.68), 0 1px 3px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
-  will-change: transform;
-  transition: transform 360ms var(--ease-out), color 240ms ease, text-shadow 280ms var(--ease-out), opacity 240ms ease;
-}
-
-.console-enter-arrow {
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.55));
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
-  transition: transform 360ms var(--ease-out);
-}
-
-.console-preview-card:hover .console-preview-enter {
-  color: #ffffff;
-  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.72), 0 1px 4px rgba(0, 0, 0, 0.48);
-  transform: translate3d(-50%, -6px, 0) scale(1.06);
-}
-
-.console-preview-card:hover .console-enter-arrow {
-  transform: translate3d(6px, 0, 0);
 }
 
 .console-tool-strip {
@@ -2970,6 +2916,7 @@ html[lang="zh-CN"] .hero-title {
 }
 
 .mob-card-thumb {
+  overflow: hidden;
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
@@ -2977,6 +2924,7 @@ html[lang="zh-CN"] .hero-title {
 }
 
 .mob-card-thumb img {
+  transition: transform 160ms ease, filter 160ms ease;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3017,16 +2965,6 @@ html[lang="zh-CN"] .hero-title {
   font-size: 10px;
   color: var(--text-3);
   margin-top: 2px;
-}
-
-.mob-connect-pill {
-  font-size: 11px;
-  font-weight: 550;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--btn-ink-bg);
-  color: var(--btn-ink-fg);
-  flex-shrink: 0;
 }
 
 /* Mobile Portrait Stream View (Full-Viewport Direct Touch + Apple Liquid Glass HUD/Keyboard/Trackpad) */
@@ -7586,5 +7524,28 @@ html[lang="zh-CN"] .hero-title {
 
   .remote-canvas-stage .rdc-code-row:nth-child(n+5) {
     display: none;
+  }
+}
+
+@media (hover: hover) {
+  .console-preview-card:hover .console-preview-visual,
+  .mob-device-card:hover .mob-card-thumb img {
+    transform: scale(1.05);
+    filter: blur(2px) brightness(0.9);
+  }
+}
+
+.console-preview-card:is(:active, :focus-visible) .console-preview-visual,
+.mob-device-card:is(:active, :focus-visible) .mob-card-thumb img {
+  transform: scale(1.05);
+  filter: blur(2px) brightness(0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-preview-card:is(:hover, :active, :focus-visible) .console-preview-visual,
+  .mob-device-card:is(:hover, :active, :focus-visible) .mob-card-thumb img {
+    transform: none;
+    transition: none;
+    filter: brightness(0.9);
   }
 }

@@ -1157,6 +1157,7 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                                 key={dev.id}
                                 type="button"
                                 className="mob-device-card"
+                                aria-label={`${c.connectBtn} ${dev.name}`}
                                 onClick={() => connectMobileHost(dev.id)}
                               >
                                 <div className="mob-card-thumb">
@@ -1171,7 +1172,6 @@ export function MobileDeviceShowcase({ lang }: { lang: Lang }) {
                                     </div>
                                     <div className="mono mob-card-meta">{dev.meta}</div>
                                   </div>
-                                  <span className="mob-connect-pill">{c.connectBtn}</span>
                                 </div>
                               </button>
                             ))}

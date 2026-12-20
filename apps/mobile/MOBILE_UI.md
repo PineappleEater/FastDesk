@@ -12,7 +12,7 @@ window shows three at the default size.
 Keep the hostname above the 16:9 preview. Show the host OS and reported codec
 without inventing a codec when the host has none to report. Refresh belongs on
 the preview. Presence uses a dot and a word. Route and latency use secondary
-text. Connect is the only prominent action. Place Terminal, Files, Clipboard
+text. Tap the preview or its placeholder to connect. Place Terminal, Files, Clipboard
 and Windows Unlock below it, with icon and text. Large text stacks the
 actions. Offline devices omit the preview and keep Wake when available.
 
@@ -48,7 +48,8 @@ and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/
 
 ## Rules for UI changes
 
-- Keep Connect or Wake full width when available. Preserve the card gutters and spacing above, and reflow secondary actions into rows or a vertical stack whenever text or touch targets outgrow the available width.
+- Make the preview the connection target. Keep Refresh separate, with independent accessibility labels. Zoom and soften the image on a supported pointer hover or press. Use only dimming under reduced motion. A scroll must never launch a session.
+- Keep Wake full width when available. Preserve the card gutters and spacing above, and reflow secondary actions into rows or a vertical stack whenever text or touch targets outgrow the available width.
 - Use `sp` on Android and semantic Dynamic Type styles on iOS. Let action labels grow or wrap. Give every action a non-overlapping hit region of at least 48 × 48 dp on Android or 44 × 44 pt on iOS. Check the preview action and the edges between adjacent items during hit testing. [Compose accessibility](https://developer.android.com/develop/ui/compose/accessibility/api-defaults) · [Apple button guidance](https://developer.apple.com/design/human-interface-guidelines/buttons)
 - Keep Keyboard, Pointer or Touch, and More visible when the bar opens in a narrow window. Keep Disconnect in More and require confirmation, including when disconnecting from the top bar. Move lower-priority actions into More when they cannot fit. Keep icon labels and state announcements available to TalkBack and VoiceOver.
 - Expose route and presence by text and to accessibility services. Keep selected and destructive states identifiable without color alone. Check text and icon contrast over light and dark video and previews as well as in both app themes. [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
@@ -59,7 +60,7 @@ and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/
 
 Run both native apps in light and dark, in Simplified Chinese and English, with default and maximum system text sizes. Check the narrowest supported device or split-window size with the keyboard closed and open. Include a 320 dp Android window and a 320 pt iOS window where supported. On Android 14 or newer use the maximum 200% font setting. On iOS include the largest accessibility Dynamic Type size. [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling) · [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 
-1. Use a long hostname and exercise online, paired, offline, connecting, waking, and video-paused states. Verify primary and utility actions stay readable and operable, and route and presence labels remain distinct.
+1. Tap a preview, its refresh control, and a placeholder separately. Drag to scroll starting over the preview and check that only deliberate taps connect. Use a long hostname and exercise online, paired, offline, connecting, waking, and video-paused states. Verify primary and utility actions stay readable and operable, and route and presence labels remain distinct.
 2. Open the shortcut bar on both edges and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
 3. Check LAN or campus, P2P, and relay sessions. Verify the card text matches the discovered route and the live shortcut indicator follows the active route. Use TalkBack on Android and VoiceOver on iOS to check focus order and the spoken label and state of each control. Measure tap bounds separately and repeat the drag and dismissal checks with system motion reduced.
 

@@ -150,6 +150,12 @@ extern "C" {
         read_only: bool,
         fs_pin_topbar: bool,
     );
+    fn fastdesk_mac_set_orb_glass(
+        handle: *mut c_void,
+        rects: *const [f64; 5],
+        width: f64,
+        fullscreen: bool,
+    ) -> u32;
     fn fastdesk_mac_set_topbar_hover(handle: *mut c_void, hovered: bool);
     fn fastdesk_mac_set_mouse_mode(handle: *mut c_void, locked_relative: bool);
     fn fastdesk_mac_send_special_combo(combo_id: i32);
@@ -881,6 +887,12 @@ impl MacStreamHandle {
                 fs_pin_topbar,
             );
         }
+    }
+
+    /// Synchronous AppKit update. A bit is set only for a visible native plate.
+    #[cfg(target_os = "macos")]
+    pub fn set_orb_glass(&self, rects: &[[f64; 5]; 5], width: f64, fullscreen: bool) -> u32 {
+        unsafe { fastdesk_mac_set_orb_glass(self.raw, rects.as_ptr(), width, fullscreen) }
     }
 
     pub fn set_topbar_hover(&self, hovered: bool) {

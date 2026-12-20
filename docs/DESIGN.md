@@ -9,7 +9,7 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
 
 ## Principles
 
-1. One action stands out per screen. On a device page that is **Connect**.
+1. One action stands out per screen. On a device page the preview opens the remote desktop.
 2. Hierarchy comes from size, weight and text color. Boxes, shadows and color
    are not used to rank content.
 3. Color carries meaning. The accent marks selection and the primary action.
@@ -44,7 +44,7 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
 | `--fs-sm` | 12px | Secondary lines and descriptions |
 | `--fs-md` | 13px | Body text and controls (default) |
 | `--fs-lg` | 15px | App name, page, drawer and dialog titles |
-| `--fs-xl` | 20px | The Connect action |
+| `--fs-xl` | 20px | Preview status |
 
 - `--fs-display` (32px) is reserved for the pairing PIN. Text inside SVG
   diagrams uses the diagram's own units.
@@ -73,6 +73,9 @@ offsets.
 - Use the v0.3.15 device page as the layout reference. At 1000 × 700 and
   100% zoom the sidebar is 248px wide, the preview is 392px tall and the
   four tools share one strip below it. Let the page scroll on shorter screens.
+- Make the preview a single accessible button named for the selected device.
+  Click, Enter and Space start the connection. Refresh has its own hit target.
+  Keep feedback for offline devices and unavailable hosts visible.
 - Quick Settings cards put the label above its value. Use two columns for
   Windows hosts and the local device, three for other remote hosts, and one
   when zoom reduces the viewport to 760px or less.
@@ -99,6 +102,20 @@ offsets.
 
 ## Translucency
 
+Build the macOS app with the macOS 26 SDK or later to include native glass.
+On macOS 26+, AppKit draws the stream title bar, fullscreen toolbar, control
+center and submenus, tooltip, route offer and telemetry backgrounds. The
+WebView owns the controls. The stream window places click-through surfaces
+over the video using the reported CSS bounds. Never capture or copy video
+frames for this effect. Only clear a web background after AppKit confirms
+it fits. Preserve the web background if a menu extends past the window.
+Older systems keep standard window materials and the web overlay.
+Use solid surfaces with Reduce Transparency or Increase Contrast.
+
+Check both themes over dark and bright video. Resize a short window with a
+submenu open. Toggle fullscreen and auto-hide, disconnect and reopen. Verify
+that no old surfaces remain and the canvas still receives clicks.
+
 `backdrop-filter` is used only by the remote-session overlay (top bar, control
 center, its menus and tooltips), always as `blur(16px)` without saturation.
 
@@ -110,7 +127,9 @@ center, its menus and tooltips), always as `blur(16px)` without saturation.
 | `--dur` | 160ms | State changes, menus |
 | `--dur-slow` | 240ms | Drawers, dialogs, sliding indicators |
 
-- Animate opacity, color and position only.
+- Animate opacity, color and position. The desktop image inside the preview
+  can zoom to 105% with 2px of blur on hover, press or keyboard focus.
+  Respect reduced motion by using only a brightness change.
 - No hover lift, no press scale, no pulsing or glowing decoration.
 - Spinners, progress bars and loading placeholders may loop.
 
