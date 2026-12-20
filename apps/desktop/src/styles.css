@@ -40,9 +40,6 @@
   --liquid-well-bg: rgba(15, 23, 42, 0.055);
   --scrim: rgba(15, 23, 42, 0.22);
   --hero-fallback: #14161b;
-  --c-wire-muted: rgba(15, 23, 42, 0.10);
-  --c-wire-probe: rgba(15, 23, 42, 0.34);
-  --c-wire-win: #181a20;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -118,9 +115,6 @@
   --liquid-well-bg: rgba(0, 0, 0, 0.26);
   --scrim: rgba(0, 0, 0, 0.45);
   --hero-fallback: #111318;
-  --c-wire-muted: rgba(255, 255, 255, 0.11);
-  --c-wire-probe: rgba(255, 255, 255, 0.36);
-  --c-wire-win: #eef0f4;
 
   --green-soft: rgba(34, 197, 94, 0.14);
   --green-border: rgba(34, 197, 94, 0.32);
@@ -238,7 +232,8 @@ select {
 
 .fd-shell {
   display: grid;
-  grid-template-columns: clamp(228px, 15vw + 112px, 340px) minmax(0, 1fr);
+  --sidebar-width: clamp(228px, 15vw + 112px, 340px);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   width: 100%;
   height: 100%;
@@ -3415,15 +3410,6 @@ select {
   opacity: 0.84;
 }
 
-@keyframes cWireFlow {
-  from {
-    stroke-dashoffset: 16;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
 .fd-canvas-c {
   position: absolute;
   inset: 0;
@@ -3439,6 +3425,7 @@ select {
 }
 
 .fd-canvas-c.open {
+  transition: none;
   opacity: 1;
   pointer-events: auto;
 }
@@ -3484,106 +3471,91 @@ select {
   color: var(--text-2);
 }
 
-.fd-c-topo-stage {
+.fd-live-routes {
+  display: grid;
+  gap: 6px;
+  align-content: center;
   flex: 1;
-  display: flex;
+  min-height: 0;
+  padding-block: 8px;
+}
+
+.fd-live-route {
+  display: grid;
+  grid-template-columns: minmax(116px, 30%) 1fr auto minmax(84px, auto);
   align-items: center;
-  justify-content: center;
-  padding: 2px 0;
+  gap: 12px;
+  padding: 0 14px;
+  height: clamp(32px, 5vh, 44px);
+  border-radius: var(--button-radius);
+  color: var(--text-2);
+  transition: background-color var(--dur) ease, color var(--dur) ease;
 }
 
-.fd-c-topo-svg {
-  width: 100%;
-  max-width: 536px;
-  height: 120px;
+@media (min-width: 1280px) and (min-height: 700px) {
+  .fd-live-route {
+    height: 48px;
+    font-size: var(--fs-lg);
+  }
+  .fd-live-route .fd-live-route-state,
+  .fd-canvas-c .fd-c-route-summary {
+    font-size: var(--fs-md);
+  }
+}
+
+.fd-live-route-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-live-route-line {
+  height: 2px;
+  background: var(--separator);
+  overflow: hidden;
+}
+
+.fd-live-route.testing .fd-live-route-line::before {
+  content: "";
   display: block;
+  width: 35%;
+  height: 100%;
+  background: var(--accent);
+  animation: route-testing 1.1s linear infinite;
 }
 
-.fd-c-node-rect {
-  fill: var(--bg-surface);
-  stroke: var(--border-strong);
-  stroke-width: 0.85;
-  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.05));
+@keyframes route-testing {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
 }
 
-.fd-c-node-title {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: var(--fw-strong);
-  fill: var(--text-1);
-}
-
-.fd-c-node-sub {
-  font-family: var(--font-sans);
-  font-size: 9px;
-  font-weight: var(--fw-regular);
-  fill: var(--text-3);
-}
-
-.fd-c-wire {
-  fill: none;
-  stroke: var(--c-wire-muted);
-  stroke-width: 1.1;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: stroke var(--dur-slow) var(--ease-out), stroke-width var(--dur-slow) var(--ease-out), opacity var(--dur-slow) ease;
-}
-
-.fd-c-wire.probing {
-  stroke: var(--c-wire-probe);
-  stroke-dasharray: 3.5 4.5;
-  animation: cWireFlow 620ms linear infinite;
-}
-
-.fd-c-wire.winner {
-  stroke: var(--c-wire-win);
-  stroke-width: 1.65;
-  stroke-dasharray: none;
-}
-
-.fd-c-wire.muted {
-  stroke: var(--c-wire-muted);
-}
-
-.fd-c-signal-dot {
-  fill: var(--accent);
-}
-
-.fd-c-lane-pill {
-  fill: var(--bg-surface);
-  stroke: var(--border);
-  stroke-width: 0.75;
-  transition: stroke var(--dur) var(--ease-out), fill var(--dur) var(--ease-out);
-}
-
-.fd-c-lane-pill.winner {
-  stroke: var(--c-wire-win);
-  stroke-width: 1.1;
-}
-
-.fd-c-lane-pill.muted {
-  opacity: 0.76;
-}
-
-.fd-c-lane-txt {
-  font-family: var(--font-sans);
-  font-size: 9.2px;
-  font-weight: var(--fw-regular);
-  fill: var(--text-2);
-  font-variant-numeric: tabular-nums;
-  transition: fill var(--dur) ease;
-}
-
-.fd-c-lane-txt.winner {
-  fill: var(--text-1);
+.fd-live-route.selected {
+  color: var(--text-1);
+  background: var(--accent-soft);
   font-weight: var(--fw-strong);
 }
 
-.fd-c-lane-txt.muted {
-  fill: var(--text-3);
+.fd-live-route.selected .fd-live-route-line {
+  background: var(--accent);
 }
 
-/* Apple Segmented Well for the 4 Connection Stages */
+.fd-live-route-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: var(--fs-sm);
+}
+
+.fd-live-route:is(.testing, .selected) .fd-live-route-state {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-live-route.testing .fd-live-route-line::before,
+  .fd-live-route-state .fd-spin { animation: none; }
+}
+
 .fd-c-step-well {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -3594,7 +3566,8 @@ select {
 }
 
 .fd-c-step-pill {
-  height: 27px;
+  min-width: 0;
+  height: 32px;
   padding: 0 8px;
   border-radius: var(--radius-control);
   display: flex;
@@ -3730,7 +3703,7 @@ select {
   top: -1px;
   left: 0;
   height: 2px;
-  background: var(--c-wire-win);
+  background: var(--accent);
   opacity: 0;
   z-index: 3;
   transition: width var(--dur-slow) var(--ease-out), opacity var(--dur) ease;
@@ -5425,15 +5398,18 @@ select {
   border-radius: min(14px, calc(3 * var(--radius-card)));
 }
 
-/* Tint the whole material once. Adjacent transparent regions must not
-   introduce separate greys or a seam when the window moves. */
+/* Two independent tints share a continuous transition on the same glass.
+   At equal values the whole window has a single, uniform tint. */
 body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-sidebar, .fd-header, .fd-main, .fd-content, .fd-hero-card) {
   background: transparent;
 }
 
 .fd-shell:has(.fd-sidebar[data-native-glass]) {
-  background: color-mix(in srgb, var(--bg-main) 58%, transparent);
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--bg-main) var(--sidebar-tint, 58%), transparent) calc(var(--sidebar-width) - 40px),
+    color-mix(in srgb, var(--bg-main) var(--window-tint, 58%), transparent) calc(var(--sidebar-width) + 40px)
+  );
   --control-fill: color-mix(in srgb, var(--text-1) 6%, transparent);
   --control-hover: color-mix(in srgb, var(--text-1) 10%, transparent);
   --control-pressed: color-mix(in srgb, var(--text-1) 14%, transparent);
@@ -5520,4 +5496,75 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
   .fd-shell :is(.fd-circle-btn, .fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-settings-card, .fd-input, .fd-select, .fd-route-pill) {
     border-color: var(--text-2);
   }
+}
+
+.fd-shell:not(:has(.fd-sidebar[data-native-glass])) .fd-glass-settings {
+  display: none;
+}
+
+.fd-drawer-mask:has(.fd-glass-settings :is(input:focus, input:hover)) {
+  background: transparent;
+}
+
+.fd-transparency {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(72px, 1fr) 40px;
+}
+
+.fd-transparency input {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.fd-transparency input:disabled {
+  cursor: default;
+}
+
+.fd-transparency .fd-num {
+  text-align: right;
+  color: var(--text-2);
+}
+
+/* Keep the fullscreen route trigger and its live metrics readable at a distance. */
+@media (min-width: 820px) {
+  .stream-topbar.fs-capsule .topbar-route-trigger {
+    height: 30px;
+    padding-inline: 10px;
+    gap: 8px;
+    font-size: var(--fs-md);
+    background: var(--liquid-pill-bg);
+  }
+  .stream-topbar.fs-capsule .topbar-route-trigger:is(:hover, .active) {
+    background: var(--liquid-pill-hover);
+  }
+  .stream-topbar.fs-capsule .topbar-rtt-slot {
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-strong);
+  }
+  .fs-wrap .cc-network {
+    width: 376px;
+    padding: 10px;
+    gap: 4px;
+  }
+  .fs-wrap .cc-network .cc-route-item {
+    padding: 10px 12px;
+    min-height: 56px;
+    flex-shrink: 0;
+  }
+  .fs-wrap .cc-network :is(.cc-route-name, .cc-route-rtt, .cc-section-label) {
+    font-size: var(--fs-lg);
+    color: var(--text-1);
+  }
+  .fs-wrap .cc-network :is(.cc-route-detail, .cc-inline-refresh, .cc-item) {
+    font-size: var(--fs-md);
+  }
+  .fs-wrap .cc-network .cc-inline-refresh {
+    height: 30px;
+    padding-inline: 10px;
+  }
+  .fs-wrap .cc-network .cc-route-copy { gap: 4px; }
+  .fs-wrap .cc-network .cc-route-item.disabled { opacity: 0.68; }
+  .fs-wrap .cc-network .cc-item { min-height: 36px; }
 }

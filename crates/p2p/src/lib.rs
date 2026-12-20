@@ -1425,6 +1425,18 @@ impl P2pRuntime {
         dial_mode: TunnelDialMode,
         relay_override: Option<&str>,
     ) -> Result<DialedCoreConnection, String> {
+        self.connect_core_observed(endpoint_id, dial_mode, relay_override, &|_| {})
+            .await
+    }
+
+    /// Report actual QUIC path changes during dialing without adding another probe.
+    pub async fn connect_core_observed(
+        &self,
+        endpoint_id: &str,
+        dial_mode: TunnelDialMode,
+        relay_override: Option<&str>,
+        on_path: &(dyn Fn(&TunnelPathStatus) + Sync),
+    ) -> Result<DialedCoreConnection, String> {
         let (direct_addrs, relay_url, candidate_relays) =
             self.peer_dial_hints_full(endpoint_id).await;
         if let Some(exp) = relay_override
@@ -1433,12 +1445,24 @@ impl P2pRuntime {
         {
             return self
                 .node
-                .connect_core(endpoint_id, &direct_addrs, Some(exp.as_str()), dial_mode)
+                .connect_core_observed(
+                    endpoint_id,
+                    &direct_addrs,
+                    Some(exp.as_str()),
+                    dial_mode,
+                    on_path,
+                )
                 .await;
         }
         let first = self
             .node
-            .connect_core(endpoint_id, &direct_addrs, relay_url.as_deref(), dial_mode)
+            .connect_core_observed(
+                endpoint_id,
+                &direct_addrs,
+                relay_url.as_deref(),
+                dial_mode,
+                on_path,
+            )
             .await;
         if first.is_err() && dial_mode != TunnelDialMode::DirectPreferred {
             for alt in candidate_relays {
@@ -1447,7 +1471,13 @@ impl P2pRuntime {
                 }
                 if let Ok(conn) = self
                     .node
-                    .connect_core(endpoint_id, &direct_addrs, Some(alt.as_str()), dial_mode)
+                    .connect_core_observed(
+                        endpoint_id,
+                        &direct_addrs,
+                        Some(alt.as_str()),
+                        dial_mode,
+                        on_path,
+                    )
                     .await
                 {
                     return Ok(conn);

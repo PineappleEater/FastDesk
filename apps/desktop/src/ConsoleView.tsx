@@ -71,6 +71,8 @@ import type {
   RouteKind,
   RouteLatencyUpdate,
 } from "./types";
+import ConnectionRoutes, { ConnectionClock } from "./components/ConnectionRoutes";
+import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
@@ -423,33 +425,6 @@ function readCachedPreviewUrl(dev: PeerDevice): string | null {
     }
   }
   return null;
-}
-
-/** Apple Shortcuts / Instruments style rounded-elbow orthogonal bus path */
-function buildFilletedBusPath(midY: number, laneY: number): string {
-  const xStart = 112;
-  const xTurn1 = 142;
-  const xTurn2 = 378;
-  const xEnd = 408;
-  const dy = laneY - midY;
-  const absDy = Math.abs(dy);
-  if (absDy < 1) {
-    return `M ${xStart} ${midY} L ${xEnd} ${midY}`;
-  }
-  const r = Math.min(7, absDy / 2);
-  const s = dy > 0 ? 1 : -1;
-  return [
-    `M ${xStart} ${midY}`,
-    `L ${xTurn1 - r} ${midY}`,
-    `Q ${xTurn1} ${midY} ${xTurn1} ${midY + s * r}`,
-    `L ${xTurn1} ${laneY - s * r}`,
-    `Q ${xTurn1} ${laneY} ${xTurn1 + r} ${laneY}`,
-    `L ${xTurn2 - r} ${laneY}`,
-    `Q ${xTurn2} ${laneY} ${xTurn2} ${laneY - s * r}`,
-    `L ${xTurn2} ${midY + s * r}`,
-    `Q ${xTurn2} ${midY} ${xTurn2 + r} ${midY}`,
-    `L ${xEnd} ${midY}`,
-  ].join(" ");
 }
 
 export default function ConsoleView({
@@ -2190,13 +2165,7 @@ export default function ConsoleView({
             percent: dpiOption,
           }).catch(() => {});
         }
-        const modeLabel = dev.link_mode === "relay" ? tr("中继", "Relay") : tr("直连", "Direct");
-        showToast(
-          tr(
-            `已连接 ${getDeviceDisplayName(dev)}，${modeLabel}，${useFps} Hz`,
-            `Connected to ${getDeviceDisplayName(dev)} (${modeLabel}, ${useFps} Hz)`
-          )
-        );
+        showToast(tr(`已连接 ${getDeviceDisplayName(dev)}`, `Connected to ${getDeviceDisplayName(dev)}`));
       }
     } catch (e) {
       const err = String(e);
@@ -2616,6 +2585,7 @@ export default function ConsoleView({
       onSelect={(id) => handleSelectFilterStrength(Number(id))}
     />
   );
+  const glass = useGlassSettings();
   const consoleRef = useConsoleGlass(localOs === "macos");
   const localBuild = appVer?.local_revision && (
     <span className="fd-settings-sub">
@@ -2636,6 +2606,7 @@ export default function ConsoleView({
     <div
       className="fd-shell"
       ref={consoleRef}
+      style={glass.style}
       onClick={() => {
         setTerminalPopover(false);
         setRoutePopoverOpen(false);
@@ -3795,7 +3766,7 @@ export default function ConsoleView({
                         </div>
                       )}
 
-                      {/* Full-Canvas Frosted Connection Topology (Always-mounted smooth crossfade) */}
+                      {/* Keep the overlay mounted so fast dials can paint on the first event. */}
                       <div
                         className={`fd-canvas-c ${
                           (connecting || probeVisible) &&
@@ -3817,30 +3788,18 @@ export default function ConsoleView({
                                   : ""
                               }`}
                             />
-                            <span className="fd-c-title">
-                              {connectProbe?.status === "error"
-                                ? tr(`无法接入 ${getDeviceDisplayName(currentDevice)}`, `Failed connecting to ${getDeviceDisplayName(currentDevice)}`)
-                                : tr(`正在接入 ${getDeviceDisplayName(currentDevice)}`, `Connecting to ${getDeviceDisplayName(currentDevice)}`)}
+                            <span className="fd-c-title" role="status">
+                              {connectProbe?.status === "error" ? tr("连接失败", "Connection failed")
+                                : connectProbe?.status === "done" ? tr("已连接", "Connected")
+                                : loc(connectProbe?.steps.find((st) => st.state === "active")?.label ?? tr("正在连接", "Connecting"))}
                             </span>
                           </div>
                           <span className="fd-c-route-summary">
-                            {!connectProbe || connectProbe.link_mode === "probing"
-                              ? tr("正在检测线路", "Checking routes")
-                              : connectProbe.link_mode === "lan"
-                              ? `${tr("局域网直连", "LAN Direct")}${
-                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
-                                }`
-                              : connectProbe.link_mode === "tailscale"
-                              ? `${tr("Tailscale 直连", "Tailscale Direct")}${
-                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
-                                }`
-                              : connectProbe.link_mode === "relay"
-                              ? `${tr("加密中继", "Encrypted Relay")}${
-                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
-                                }`
-                              : `${tr("P2P 直连", "P2P Direct")}${
-                                  connectProbe.rtt_ms != null ? ` · ${connectProbe.rtt_ms} ms` : ""
-                                }`}
+                            {currentDevice.preferred_route && currentDevice.preferred_route !== "auto"
+                              ? tr("指定线路", "Pinned route") : tr("自动选择", "Automatic")}
+                            {connectProbe && (connecting || probeVisible) && (
+                              <> · <ConnectionClock stage={connectProbe} /></>
+                            )}
                           </span>
                         </div>
 
@@ -3923,119 +3882,12 @@ export default function ConsoleView({
                             </div>
                           );
                         })() : (
-                        <div className="fd-c-topo-stage">
-                          <svg
-                            viewBox="0 0 520 118"
-                            className="fd-c-topo-svg"
-                            aria-hidden="true"
-                          >
-                            {/* Left Local Endpoint Card */}
-                            <rect
-                              x="4"
-                              y="38"
-                              width="108"
-                              height="42"
-                              rx="8"
-                              className="fd-c-node-rect"
-                            />
-                            <text x="58" y="56" textAnchor="middle" className="fd-c-node-title">
-                              {(connectProbe?.local_name || wsConfig.device_name || tr("本机", "Local")).slice(0, 13)}
-                            </text>
-                            <text x="58" y="70" textAnchor="middle" className="fd-c-node-sub">
-                              {tr("本机控制端", "Local Client")}
-                            </text>
-
-                            {/* Filleted Orthogonal Route Tracks (hide Tailscale row if peer has no Tailscale route) */}
-                            {(currentDevice.routes?.some((r) => r.kind === "tailscale") ||
-                            connectProbe?.link_mode === "tailscale"
-                              ? [
-                                  { id: "lan", label: tr("局域网直连", "LAN Direct"), y: 15, match: ["lan"] },
-                                  { id: "direct", label: tr("点对点直连", "P2P Direct"), y: 44, match: ["direct", "p2p", "campus"] },
-                                  { id: "tailscale", label: "Tailscale", y: 74, match: ["tailscale"] },
-                                  { id: "relay", label: tr("加密中继", "Relay"), y: 103, match: ["relay"] },
-                                ]
-                              : [
-                                  { id: "lan", label: tr("局域网直连", "LAN Direct"), y: 20, match: ["lan"] },
-                                  { id: "direct", label: tr("点对点直连", "P2P Direct"), y: 59, match: ["direct", "p2p", "campus"] },
-                                  { id: "relay", label: tr("加密中继", "Relay"), y: 98, match: ["relay"] },
-                                ]
-                            ).map((lane) => {
-                              const mode = connectProbe?.link_mode || "probing";
-                              const isProbing = mode === "probing";
-                              const isWinner = !isProbing && lane.match.includes(mode);
-                              const d = buildFilletedBusPath(59, lane.y);
-                              const pillLabel =
-                                isWinner && connectProbe?.rtt_ms != null
-                                  ? `${lane.label} · ${connectProbe.rtt_ms} ms`
-                                  : lane.label;
-                              const pillW = isWinner && connectProbe?.rtt_ms != null ? 116 : 84;
-                              return (
-                                <g key={lane.id}>
-                                  <path
-                                    d={d}
-                                    className={`fd-c-wire ${
-                                      isProbing ? "probing" : isWinner ? "winner" : "muted"
-                                    }`}
-                                  />
-                                  {isWinner && (
-                                    <circle r="2.4" className="fd-c-signal-dot">
-                                      <animateMotion
-                                        dur="0.85s"
-                                        repeatCount="indefinite"
-                                        keyPoints="0;1"
-                                        keyTimes="0;1"
-                                        calcMode="spline"
-                                        keySplines="0.22 1 0.36 1"
-                                        path={d}
-                                      />
-                                    </circle>
-                                  )}
-                                  <rect
-                                    x={260 - pillW / 2}
-                                    y={lane.y - 8.5}
-                                    width={pillW}
-                                    height={17}
-                                    rx="8.5"
-                                    className={`fd-c-lane-pill ${
-                                      isWinner ? "winner" : isProbing ? "probing" : "muted"
-                                    }`}
-                                  />
-                                  <text
-                                    x="260"
-                                    y={lane.y + 3.2}
-                                    textAnchor="middle"
-                                    className={`fd-c-lane-txt ${
-                                      isWinner ? "winner" : isProbing ? "" : "muted"
-                                    }`}
-                                  >
-                                    {pillLabel}
-                                  </text>
-                                </g>
-                              );
-                            })}
-
-                            {/* Right Remote Endpoint Card */}
-                            <rect
-                              x="408"
-                              y="38"
-                              width="108"
-                              height="42"
-                              rx="8"
-                              className="fd-c-node-rect"
-                            />
-                            <text x="462" y="56" textAnchor="middle" className="fd-c-node-title">
-                              {getDeviceDisplayName(currentDevice).slice(0, 13)}
-                            </text>
-                            <text x="462" y="70" textAnchor="middle" className="fd-c-node-sub">
-                              {currentDevice.os === "macos"
-                                ? tr("macOS 远端", "macOS Host")
-                                : tr("Windows 远端", "Windows Host")}
-                            </text>
-                          </svg>
-                        </div>
+                          connectProbe && (connecting || probeVisible) && (
+                            <ConnectionRoutes peer={currentDevice} stage={connectProbe} />
+                          )
                         )}
 
-                        {/* Apple Segmented 4-Step Track */}
+                        {/* Completed steps carry their measured duration. */}
                         <div className="fd-c-step-well">
                           {(
                             connectProbe?.steps || [
@@ -4059,10 +3911,8 @@ export default function ConsoleView({
                               </div>
                               <span className="fd-c-step-ms fd-num">
                                 {st.ms != null
-                                  ? `${st.ms} ms`
-                                  : st.state === "active"
-                                  ? loc(st.meta) || "..."
-                                  : "--"}
+                                  ? st.ms === 0 ? "<1 ms" : `${st.ms} ms`
+                                  : st.state === "active" ? "…" : ""}
                               </span>
                             </div>
                           ))}
@@ -4170,12 +4020,11 @@ export default function ConsoleView({
 
                       <div className="fd-dock-status-layer">
                         <span className="fd-dock-msg">
-                          {connectProbe?.protocol_line || tr("正在建立远控连接...", "Establishing connection...")}
+                          {connectProbe?.protocol_line ? loc(connectProbe.protocol_line) : tr("正在连接…", "Connecting…")}
                         </span>
                         <span className="fd-dock-metrics fd-num">
                           {fpsOption} Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
                           <strong>{connectProbe?.percent ?? 0}%</strong>
-                          {connectProbe ? ` (${connectProbe.elapsed_ms} ms)` : ""}
                         </span>
                       </div>
 
@@ -5289,6 +5138,10 @@ export default function ConsoleView({
                           </div>
                         </div>
                       </div>
+
+                      {localOs === "macos" && (
+                        <GlassSettings values={glass.values} change={glass.change} />
+                      )}
 
                       <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("颜色", "Colors")}</span>

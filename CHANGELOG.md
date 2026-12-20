@@ -5,6 +5,10 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Connection feedback and startup latency**:
+  - Show live route measurements and distinguish provisional paths from the route selected for the session. Enlarge the fullscreen route controls.
+  - Start automatic streaming at a lower rate based on the pre-stream RTT, then raise it gradually when the network is clear. Skip obsolete video groups and stale audio that arrived before the decoder opened.
+- **Mac appearance**: adjust the window and sidebar transparency independently. Both settings start at 42%, persist locally, and respect system accessibility preferences.
 - **Device page and route picker**:
   - Keep device names on one line, add Settings at the bottom of the sidebar, and give each toolbar action a separate circular button. Show optional explanations on hover, focus or click.
   - Fill the preview without bars or stretching. Fit tools and filters below it. Show filter strength only when used.

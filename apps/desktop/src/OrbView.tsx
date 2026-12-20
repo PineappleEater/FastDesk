@@ -80,7 +80,7 @@ type TopbarTipState = {
 };
 
 const SUBMENU_HEIGHT: Record<Exclude<SubmenuKey, null>, number> = {
-  network: 440,
+  network: 528,
   screen: 452,
   quality: 336,
   filter: 392,
@@ -1042,12 +1042,16 @@ export default function OrbView() {
     }
   }
 
+  function roomForSubmenu() {
+    return (isFsInstant ?? tel?.is_fullscreen) && window.innerWidth >= 820 ? 396 : 308;
+  }
+
   function resolveSubmenuSide(): "left" | "right" {
     const menuEl = menuRef.current;
     if (menuEl) {
       const rect = menuEl.getBoundingClientRect();
       if (rect.width > 0) {
-        return window.innerWidth - rect.right >= 308 ? "right" : "left";
+        return window.innerWidth - rect.right >= roomForSubmenu() ? "right" : "left";
       }
     }
     const barEl = topbarRef.current;
@@ -1055,7 +1059,7 @@ export default function OrbView() {
     if (fsNow && barEl) {
       const rect = barEl.getBoundingClientRect();
       if (rect.width > 0) {
-        return window.innerWidth - rect.right >= 308 ? "right" : "left";
+        return window.innerWidth - rect.right >= roomForSubmenu() ? "right" : "left";
       }
     }
     return "left";
@@ -1064,22 +1068,25 @@ export default function OrbView() {
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
-    if (fsNow && topbarRef.current) {
-      const barRect = topbarRef.current.getBoundingClientRect();
-      if (barRect.width > 0) {
-        const nextRight = Math.max(12, Math.round(window.innerWidth - barRect.right));
-        setFsMenuRight((cur) => (cur === nextRight ? cur : nextRight));
+    const align = () => {
+      const bar = topbarRef.current?.getBoundingClientRect();
+      if (fsNow && bar?.width) {
+        const right = Math.max(12, Math.round(window.innerWidth - bar.right));
+        setFsMenuRight(right);
+        setSubmenuSide(right >= roomForSubmenu() ? "right" : "left");
+      } else {
+        setSubmenuSide(resolveSubmenuSide());
       }
-    }
-    const menuEl = menuRef.current;
-    if (menuEl) {
-      const rect = menuEl.getBoundingClientRect();
-      if (rect.width > 0) {
-        const nextSide = window.innerWidth - rect.right >= 308 ? "right" : "left";
-        setSubmenuSide((cur) => (cur === nextSide ? cur : nextSide));
-      }
-    }
-  }, [menuOpen, isFsInstant, tel?.is_fullscreen, fsMenuRight]);
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    if (topbarRef.current) observer.observe(topbarRef.current);
+    window.addEventListener("resize", align);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", align);
+    };
+  }, [menuOpen, isFsInstant, tel?.is_fullscreen]);
 
   async function setControlCenter(
     open: boolean,
@@ -1100,7 +1107,7 @@ export default function OrbView() {
         if (barRect.width > 0) {
           const nextRight = Math.max(12, Math.round(window.innerWidth - barRect.right));
           setFsMenuRight(nextRight);
-          setSubmenuSide(nextRight >= 308 ? "right" : "left");
+          setSubmenuSide(nextRight >= roomForSubmenu() ? "right" : "left");
         }
       } else {
         setFsMenuRight(null);
@@ -2059,7 +2066,7 @@ export default function OrbView() {
                 showTopbarTip(
                   e.currentTarget,
                   tr("线路与画面诊断", "Route & Stream Diagnostics"),
-                  tr("点击查看 P2P/中继延迟、1% 低帧率并实时切换", "View P2P/relay latency, 1% low FPS & switch live")
+                  tr("查看延迟或切换线路", "Check latency or switch routes")
                 )
               }
               onMouseLeave={() => hideTopbarTip()}
@@ -2403,7 +2410,7 @@ export default function OrbView() {
             {/* Smart Right-First / Left-Fallback Cascading Submenu */}
             {submenu === "network" && (
               <div
-                className={`cc-submenu cc-submenu-wide side-${submenuSide} ${
+                className={`cc-submenu cc-submenu-wide cc-network side-${submenuSide} ${
                   menuClosing ? "closing" : ""
                 }`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
