@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -1072,8 +1073,12 @@ private fun PeerCard(
                         )
                     ) {
                         if (previewing) {
+                            val progressLabel = stringResource(R.string.mobile_device_previewing)
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                modifier = Modifier.size(18.dp).semantics {
+                                    contentDescription = progressLabel
+                                    liveRegion = LiveRegionMode.Polite
+                                },
                                 strokeWidth = 2.dp
                             )
                         } else {

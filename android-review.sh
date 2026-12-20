@@ -16,7 +16,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) FastDeskDarkColors else FastDeskLightColors) {
-                DeviceListScreen(WorkspaceConfig(), emptyList(), "7fab321047856ec5", ThemePreference.SYSTEM,
+                if (intent.getStringExtra("page") == "pairing") {
+                    OnboardingScreen(WorkspaceConfig(), {}, {}, ThemePreference.SYSTEM, {}, {})
+                } else DeviceListScreen(WorkspaceConfig(), emptyList(), "7fab321047856ec5", ThemePreference.SYSTEM,
                     {}, {}, {}, {_,_->}, {_,_->})
             }
         }
@@ -43,12 +45,20 @@ fi
 mkdir shots
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd -n Review -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+if [ ! -e "$ANDROID_AVD_HOME/Review.ini" ]; then
+  ini=$(find "$HOME" "$RUNNER_TEMP" -iname Review.ini -print -quit)
+  test -n "$ini"
+  export ANDROID_AVD_HOME="$(dirname "$ini")"
+fi
+emulator -list-avds | grep Review
 command -v setfacl || (sudo apt-get update && sudo apt-get install -y acl)
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 emulator -avd Review -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics > /tmp/avd.log 2>&1 &
 trap 'tail -15 /tmp/avd.log; adb emu kill || true' EXIT
-timeout 180 adb wait-for-device
+timeout 100 adb wait-for-device
 for i in $(seq 1 90); do
   if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
   sleep 2
@@ -63,6 +73,9 @@ for size in 1080x2340 1920x1440 960x1728; do
   adb shell wm density "$density"
   for dark in no yes; do
     adb shell cmd uimode night "$dark"
+    adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity --es page pairing
+    sleep 3
+    adb exec-out screencap -p > "shots/pairing-$size-$dark.png"
     adb shell am start -S -W -n com.fastdesk.mobile/.MainActivity
     sleep 5
     adb exec-out screencap -p > "shots/android-$size-$dark.png"
