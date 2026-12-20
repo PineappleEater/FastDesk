@@ -60,9 +60,9 @@ const BACKEND_EXACT_EN: Record<string, string> = {
   "当前会话经中继，直连暂未打通": "The session is on the relay; no direct path yet",
   "未打通：两端网络不支持 UDP 打洞（常见于对称型或运营商级 NAT），可用中继或 Tailscale":
     "Not punched: these networks block UDP hole punching (symmetric or carrier-grade NAT). Use the relay or Tailscale.",
-  "P2P 直连暂未打通。线路已锁定为 P2P，所以没有改走中继；可在线路菜单改用「自动优选」或中继。":
-    "P2P direct is not punched yet. The route is pinned to P2P, so FastDesk did not fall back to the relay; choose Auto or a relay in the route menu.",
-  "P2P 直连暂未打通，保持当前线路": "P2P direct is not punched yet; keeping the current route",
+  "P2P 直连暂不可用。线路已锁定，未切换到中继。可在线路菜单中选择「自动」或中继。":
+    "P2P Direct is unavailable. The route is pinned, so FastDesk did not switch to a relay. Choose Auto or a relay in the route menu.",
+  "P2P 直连暂不可用，保持当前线路": "P2P Direct is unavailable. Keeping the current route.",
   "FastDesk P2P · 局域网": "FastDesk P2P · LAN",
   "FastDesk P2P (中继)": "FastDesk P2P (Relay)",
   "FastDesk P2P 直连": "FastDesk P2P Direct",
@@ -105,7 +105,8 @@ const BACKEND_EXACT_EN: Record<string, string> = {
   "测速超时或不可达": "Probe timeout or unreachable",
   "云端发现": "Cloud Discovery",
   "私有信令": "Private Rendezvous",
-  "自动优选": "Auto Best",
+  "自动": "Auto",
+  "自动优选": "Auto",
   "QUIC 直连": "QUIC Direct",
   "当前活跃 Core QUIC 直连": "Active Core QUIC Direct",
   "当前活跃 QUIC 直连": "Active QUIC Direct",
@@ -149,6 +150,9 @@ export function localizeBackendText(raw: string, lang: AppLang): string {
   if (!raw) return raw;
   if (lang !== "en") return LEGACY_ZH[raw.trim()] ?? raw;
   const trimmed = raw.trim();
+  if (trimmed.startsWith("连接中断：")) {
+    return `Disconnected: ${localizeBackendText(trimmed.slice("连接中断：".length), lang)}`;
+  }
   if (BACKEND_EXACT_EN[trimmed]) {
     return BACKEND_EXACT_EN[trimmed];
   }

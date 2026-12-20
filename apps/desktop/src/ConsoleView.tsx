@@ -19,6 +19,7 @@ import {
   ClipboardList,
   Network,
   ChevronUp,
+  ChevronRight,
   ChevronDown,
   Check,
   Grid,
@@ -85,6 +86,7 @@ import {
 } from "./theme";
 import {
   DISPLAY_FILTERS,
+  FILTER_SCOPE,
   FILTER_STRENGTH_STOPS,
   getDisplayFilterPreset,
   normalizeFilterMode,
@@ -271,7 +273,7 @@ function transportKindOf(kind: RouteKind | undefined, fallback: string): string 
 
 function linkLabel(dev: PeerDevice, isEn = false): string {
   if (!dev.online) return isEn ? "Offline" : "离线";
-  if (dev.is_self) return isEn ? "This Device" : "本机";
+  if (dev.is_self) return isEn ? "Local" : "本机";
   if (dev.link_mode === "relay") {
     const name =
       dev.transport_kind === "Tailscale"
@@ -281,19 +283,19 @@ function linkLabel(dev: PeerDevice, isEn = false): string {
         : isEn
         ? "Relay"
         : "中继";
-    return dev.rtt_ms ? `${name} ${dev.rtt_ms}ms` : name;
+    return dev.rtt_ms ? `${name} ${dev.rtt_ms} ms` : name;
   }
   if (dev.link_mode === "tailscale") {
-    return dev.rtt_ms ? `P2P · Tailscale ${dev.rtt_ms}ms` : "P2P · Tailscale";
+    return dev.rtt_ms ? `P2P · Tailscale ${dev.rtt_ms} ms` : "P2P · Tailscale";
   }
   if (dev.link_mode === "lan") {
     return dev.rtt_ms
-      ? `${isEn ? "LAN" : "局域网"} ${dev.rtt_ms}ms`
+      ? `${isEn ? "LAN" : "局域网"} ${dev.rtt_ms} ms`
       : isEn
       ? "LAN Direct"
       : "局域网直连";
   }
-  return dev.rtt_ms ? `P2P ${dev.rtt_ms}ms` : isEn ? "P2P Direct" : "P2P 直连";
+  return dev.rtt_ms ? `P2P ${dev.rtt_ms} ms` : isEn ? "P2P Direct" : "P2P 直连";
 }
 
 function routeKindShortName(kind: RouteKind, isEn = false): string {
@@ -307,7 +309,7 @@ function routeKindShortName(kind: RouteKind, isEn = false): string {
     case "p2p_relay":
       return isEn ? "Relay" : "中继";
     default:
-      return isEn ? "Auto Best" : "自动优选";
+      return isEn ? "Auto" : "自动";
   }
 }
 
@@ -356,7 +358,7 @@ function quickCardRouteSummary(dev: PeerDevice, isEn = false): string {
     bestAutoRoute(dev.routes) ||
     null;
   const rtt = active?.rtt_ms ?? dev.rtt_ms;
-  const rttTxt = rtt != null ? ` ${rtt}ms` : "";
+  const rttTxt = rtt != null ? ` ${rtt} ms` : "";
   const lm = active?.link_mode || dev.link_mode;
   const kind = active?.kind;
   if (kind === "lan_direct") {
@@ -1507,6 +1509,46 @@ export default function ConsoleView({
     };
   }, [localOs]);
 
+  const glassSlotRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const slot = glassSlotRef.current;
+    if (!slot || localOs !== "macos") return;
+
+    const root = document.documentElement;
+    let disposed = false;
+    let raf = 0;
+    let observer: ResizeObserver | undefined;
+    const report = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const { x, y, width, height } = slot.getBoundingClientRect();
+        const radius = parseFloat(getComputedStyle(slot).borderTopLeftRadius) || 0;
+        invoke("set_sidebar_glass_frame", { x, y, width, height, radius }).catch(disable);
+      });
+    };
+    function disable() {
+      if (disposed) return;
+      disposed = true;
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener("resize", report);
+      root.classList.remove("fd-glass");
+      invoke("disable_sidebar_glass").catch(() => {});
+    }
+
+    invoke<string>("enable_sidebar_glass")
+      .then((kind) => {
+        if (disposed || (kind !== "liquid" && kind !== "material")) return;
+        root.classList.add("fd-glass");
+        observer = new ResizeObserver(report);
+        observer.observe(slot);
+        window.addEventListener("resize", report);
+        report();
+      })
+      .catch(disable);
+    return disable;
+  }, [localOs]);
+
   useEffect(() => {
     invoke<WorkspaceConfig>("get_workspace_config")
       .then((c) => {
@@ -2611,6 +2653,60 @@ export default function ConsoleView({
     }
   }
 
+  const activeFilter = getDisplayFilterPreset(displayFilterMode);
+  const filterControls = (
+    <section className="fd-settings-group">
+      <div className="fd-accent-meta-row">
+        <span className="fd-settings-group-title">{tr("画面滤镜", "Display Filter")}</span>
+        {displayFilterMode !== 0 && (
+          <button
+            type="button"
+            className="fd-link-reset-btn"
+            onClick={() => handleSelectDisplayFilter(0)}
+          >
+            {tr("恢复原画", "Reset")}
+          </button>
+        )}
+      </div>
+      <div className="fd-settings-card">
+        <div className="fd-settings-item col">
+          <LiquidTabs
+            fullWidth
+            ariaLabel={tr("画面滤镜", "Display Filter")}
+            activeId={String(displayFilterMode)}
+            items={DISPLAY_FILTERS.map((preset) => ({
+              id: String(preset.id),
+              label: isEn ? preset.en : preset.zh,
+              title: isEn ? preset.subEn : preset.subZh,
+            }))}
+            onSelect={(id) => handleSelectDisplayFilter(Number(id))}
+          />
+          <span className="fd-settings-sub">
+            {displayFilterMode === 0
+              ? tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)
+              : isEn ? activeFilter.subEn : activeFilter.subZh}
+          </span>
+        </div>
+        {displayFilterMode !== 0 && (
+          <div className="fd-settings-item">
+            <span>{tr("强度", "Strength")}</span>
+            <LiquidTabs
+              size="xs"
+              className="fd-num"
+              ariaLabel={tr("滤镜强度", "Filter Intensity")}
+              activeId={String(displayFilterStrength)}
+              items={FILTER_STRENGTH_STOPS.map((pct) => ({
+                id: String(pct),
+                label: `${pct}%`,
+              }))}
+              onSelect={(id) => handleSelectFilterStrength(Number(id))}
+            />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
   return (
     <div
       className="fd-shell"
@@ -2621,6 +2717,7 @@ export default function ConsoleView({
     >
       {/* Left Sidebar */}
       <aside className="fd-sidebar">
+        <div className="fd-glass-slot" ref={glassSlotRef} aria-hidden="true" />
         <div className="fd-drag-spacer" data-tauri-drag-region />
         <div className="fd-sidebar-brand" data-tauri-drag-region>
           <FastDeskLogo size={26} />
@@ -2730,17 +2827,12 @@ export default function ConsoleView({
                         </span>
                       )}
                       <span
-                        className={`fd-rtt-chip ${
-                          dev.is_self
-                            ? "self"
-                            : !dev.online
-                            ? "offline"
-                            : dev.link_mode === "relay"
-                            ? "relay"
-                            : ""
-                        }`}
+                        className={`fd-rtt-chip fd-num ${dev.is_self ? "self" : ""}`}
+                        title={linkLabel(dev, isEn)}
                       >
-                        {linkLabel(dev, isEn)}
+                        {dev.online && !dev.is_self && dev.rtt_ms != null
+                          ? `${dev.rtt_ms} ms`
+                          : linkLabel(dev, isEn)}
                       </span>
                     </button>
                     ))
@@ -2967,7 +3059,7 @@ export default function ConsoleView({
                   const autoPillLabel = activeAutoRelayCand
                     ? `${loc(activeAutoRelayCand.label)}${
                         (activeAutoRelayCand.rtt_ms ?? currentDevice.rtt_ms) != null
-                          ? ` ${activeAutoRelayCand.rtt_ms ?? currentDevice.rtt_ms}ms`
+                          ? ` ${activeAutoRelayCand.rtt_ms ?? currentDevice.rtt_ms} ms`
                           : ""
                       }`
                     : linkLabel(currentDevice, isEn);
@@ -3008,7 +3100,7 @@ export default function ConsoleView({
                                 `${lockedTitle}（${routeStatusShort(lockedCand, false)}）`,
                                 `${lockedTitle} (${routeStatusShort(lockedCand, true)})`
                               )
-                            : `${lockedTitle}${lockedRttVal != null ? ` ${lockedRttVal}ms` : ""}`
+                            : `${lockedTitle}${lockedRttVal != null ? ` ${lockedRttVal} ms` : ""}`
                           : autoPillLabel}
                       </span>
                       <ChevronDown size={11.5} strokeWidth={2} />
@@ -3470,7 +3562,7 @@ export default function ConsoleView({
                           {hostStatus?.media_ready ? tr("可被控制", "Host Ready") : tr("编码启动中", "Starting Encoder")}
                         </span>
                         <span
-                          className="fd-status-chip ok"
+                          className="fd-status-chip"
                           style={{ cursor: "pointer" }}
                           title={tr("查看网络与中继设置", "View network & relay settings")}
                           onClick={() => openSettings("network")}
@@ -3676,7 +3768,7 @@ export default function ConsoleView({
                     </div>
                   </section>
 
-                  {/* Compact Local Quick Cards (no duplicate permission blocks) */}
+                  {/* Local device settings */}
                   <section>
                     <div className="fd-section-head">
                       <div className="fd-section-title">{tr("本机与网络", "Host & Network")}</div>
@@ -3684,19 +3776,20 @@ export default function ConsoleView({
                         {hostStatus?.media_ready ? tr("编码已就绪", "Encoder Ready") : tr("编码启动中", "Starting Encoder")}
                       </span>
                     </div>
-                    <div className="fd-quick-grid cols-2">
+                    <div className="fd-settings-card">
                       <button
                         className="fd-quick-item"
                         onClick={() => openSettings("network")}
                       >
-                        <strong style={{ fontSize: "var(--fs-md)" }}>{tr("中继与网络", "Relay & Network")}</strong>
+                        {tr("中继与网络", "Relay & Network")}
                         <span className="fd-quick-sub">
                           {wsConfig.direct_only
-                            ? tr("仅点对点直连", "P2P Direct Only")
+                            ? tr("仅直连", "Direct Only")
                             : wsConfig.relay_url.trim()
                             ? tr("已接入私有中继", "Custom Relay Connected")
-                            : tr("默认 P2P 直连 · 可配置私有中继", "P2P Direct · Custom relay optional")}
+                            : tr("自动选择线路", "Automatic route selection")}
                         </span>
+                        <ChevronRight size={14} aria-hidden="true" />
                       </button>
 
                       <button
@@ -3709,12 +3802,13 @@ export default function ConsoleView({
                           showToast(tr("已刷新设备与网络状态", "Refreshed devices & network"));
                         }}
                       >
-                        <strong style={{ fontSize: "var(--fs-md)" }}>{tr("刷新设备", "Refresh Devices")}</strong>
+                        {tr("刷新设备", "Refresh Devices")}
                         <span className="fd-quick-sub">
                           {wsConfig.enable_lan_mdns
-                            ? tr("局域网发现已开 · 点击重新扫描", "LAN mDNS on · Click to rescan")
-                            : tr("手动配对 · 点击重新检测", "Manual pairing · Click to check again")}
+                            ? tr("已开启局域网发现", "LAN discovery on")
+                            : tr("手动配对", "Manual pairing")}
                         </span>
+                        <RefreshCw size={14} aria-hidden="true" />
                       </button>
                     </div>
                   </section>
@@ -4238,7 +4332,7 @@ export default function ConsoleView({
                           {connectProbe?.protocol_line || tr("正在建立远控连接...", "Establishing connection...")}
                         </span>
                         <span className="fd-dock-metrics fd-num">
-                          {fpsOption}Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
+                          {fpsOption} Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
                           <strong>{connectProbe?.percent ?? 0}%</strong>
                           {connectProbe ? ` (${connectProbe.elapsed_ms} ms)` : ""}
                         </span>
@@ -4269,7 +4363,7 @@ export default function ConsoleView({
                     </div>
                   </section>
 
-                  {/* Link Status & Actionable Config Cards */}
+                  {/* Remote device settings */}
                   <section>
                     <div className="fd-section-head">
                       <div className="fd-section-title">{tr("常用设置", "Quick Settings")}</div>
@@ -4288,34 +4382,13 @@ export default function ConsoleView({
                         </button>
                       </span>
                     </div>
-                    <div
-                      className={`fd-quick-grid ${
-                        currentDevice.os === "windows" ? "cols-2" : "cols-3"
-                      }`}
-                    >
+                    <div className="fd-settings-card">
                       <button
                         className="fd-quick-item"
+                        title={tr("重新检测延迟", "Test latency again")}
                         onClick={() => probeCurrentDeviceLatency(currentDevice)}
                       >
-                        <div className="fd-quick-head">
-                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("连接线路", "Route")}</strong>
-                          <span className="fd-quick-meta">
-                            <span
-                              className={`fd-quick-updated ${
-                                latencyUpdatedBadge && !probingLatency ? "visible" : ""
-                              }`}
-                            >
-                              {tr("已测速", "Probed")}
-                            </span>
-                            <RefreshCw
-                              size={12}
-                              strokeWidth={1.8}
-                              className={`fd-quick-refresh-icon ${
-                                probingLatency ? "fd-spin active" : ""
-                              }`}
-                            />
-                          </span>
-                        </div>
+                        {tr("连接线路", "Route")}
                         <span className="fd-quick-sub">
                           {telemetry?.active &&
                           telemetry.host_name === currentDevice.name
@@ -4325,25 +4398,29 @@ export default function ConsoleView({
                               )
                             : quickCardRouteSummary(currentDevice, isEn)}
                         </span>
+                        {latencyUpdatedBadge && !probingLatency ? (
+                          <Check size={14} aria-label={tr("已检测", "Tested")} />
+                        ) : (
+                          <RefreshCw size={14} aria-hidden="true" className={probingLatency ? "fd-spin" : ""} />
+                        )}
                       </button>
                       <button
                         className="fd-quick-item"
                         onClick={() => openSettings("stream")}
                       >
-                        <div className="fd-quick-head">
-                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("画质与显示", "Display & Quality")}</strong>
-                        </div>
+                        {tr("画质与显示", "Display & Quality")}
                         <span className="fd-quick-sub">
                           {resOption === "match"
                             ? `${screenPx[0]}×${screenPx[1]}`
                             : resOption.replace("x", "×")}{" "}
-                          · {fpsOption}Hz{" "}
+                          · {fpsOption} Hz ·{" "}
                           {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"}
-                          {colorBitDepth === "auto" ? "" : ` ${colorBitDepth}b`}
+                          {colorBitDepth === "auto" ? "" : ` ${colorBitDepth}-bit`}
                           {currentDevice.os === "windows"
                             ? ` · ${displayModeShortLabel(displayMode, isEn)}`
                             : ""}
                         </span>
+                        <ChevronRight size={14} aria-hidden="true" />
                       </button>
                       <button
                         className="fd-quick-item"
@@ -4352,14 +4429,13 @@ export default function ConsoleView({
                           loadPortForwards();
                         }}
                       >
-                        <div className="fd-quick-head">
-                          <strong style={{ fontSize: "var(--fs-md)" }}>{tr("端口转发", "Port Forwarding")}</strong>
-                        </div>
+                        {tr("端口转发", "Port Forwarding")}
                         <span className="fd-quick-sub">
                           {forwards.length > 0
-                            ? tr(`已转发 ${forwards.length} 个端口`, `${forwards.length} active tunnel(s)`)
-                            : tr("Jupyter / SSH 端口转发", "Jupyter / SSH tunnels")}
+                            ? tr(`已转发 ${forwards.length} 个端口`, `${forwards.length} active`)
+                            : tr("未转发", "No active forwards")}
                         </span>
+                        <ChevronRight size={14} aria-hidden="true" />
                       </button>
                       {currentDevice.os === "windows" && (() => {
                         const unlockKey = (
@@ -4378,17 +4454,15 @@ export default function ConsoleView({
                               setUnlockPwdInput("");
                             }}
                           >
-                            <div className="fd-quick-head">
-                              <strong style={{ fontSize: "var(--fs-md)" }}>{tr("自动解锁", "Auto-Unlock")}</strong>
-                              <KeyRound size={12.5} strokeWidth={1.8} />
-                            </div>
+                            {tr("自动解锁", "Auto-Unlock")}
                             <span className="fd-quick-sub">
                               {hasSecret
                                 ? wsConfig.auto_unlock_on_connect !== false
-                                  ? tr("已保存 · 自动解锁", "Saved · Auto unlock")
-                                  : tr("已保存 · 手动解锁", "Saved · Manual unlock")
-                                : tr("配置登录密码跳过锁屏", "Bypass Windows lock screen")}
+                                  ? tr("已开启", "On")
+                                  : tr("已关闭", "Off")
+                                : tr("未设置", "Not set")}
                             </span>
+                            <ChevronRight size={14} aria-hidden="true" />
                           </button>
                         );
                       })()}
@@ -4540,76 +4614,7 @@ export default function ConsoleView({
                       })()}
                   </section>
 
-                  {/* Client-Side Zero-Latency GPU Display Filters */}
-                  {(() => {
-                    const activeFilter = getDisplayFilterPreset(displayFilterMode);
-                    return (
-                      <section className="fd-home-filter-section">
-                        <div className="fd-section-head">
-                          <div className="fd-section-title">{tr("画面滤镜", "Display Filter")}</div>
-                          <span className="fd-section-meta">
-                            <span>
-                              {displayFilterMode === 0
-                                ? tr("原画 · 本机 GPU 实时渲染", "Original · Client GPU")
-                                : `${isEn ? activeFilter.en : activeFilter.zh} · ${displayFilterStrength}%`}
-                            </span>
-                            {displayFilterMode > 0 && (
-                              <>
-                                <span>·</span>
-                                <button
-                                  type="button"
-                                  className="fd-link-reset-btn"
-                                  onClick={() => handleSelectDisplayFilter(0)}
-                                >
-                                  {tr("恢复原画", "Reset")}
-                                </button>
-                              </>
-                            )}
-                          </span>
-                        </div>
-                        <div className="fd-home-filter-card">
-                          <LiquidTabs
-                            size="sm"
-                            fullWidth
-                            ariaLabel={tr("画面滤镜", "Display Filter")}
-                            activeId={String(displayFilterMode)}
-                            items={DISPLAY_FILTERS.map((preset) => ({
-                              id: String(preset.id),
-                              label: isEn ? preset.tabEn : preset.zh,
-                              title: isEn ? preset.subEn : preset.subZh,
-                            }))}
-                            onSelect={(id) => handleSelectDisplayFilter(Number(id))}
-                          />
-                          <div className="fd-home-filter-foot">
-                            <span className="fd-home-filter-desc">
-                              {isEn ? activeFilter.subEn : activeFilter.subZh}
-                            </span>
-                            <div
-                              className={`fd-home-filter-strength ${
-                                displayFilterMode === 0 ? "dimmed" : ""
-                              }`}
-                            >
-                              <span className="fd-home-filter-strength-label">
-                                {tr("强度", "Strength")}
-                              </span>
-                              <LiquidTabs
-                                size="xs"
-                                className="fd-num"
-                                ariaLabel={tr("滤镜强度", "Filter Intensity")}
-                                activeId={String(displayFilterStrength)}
-                                items={FILTER_STRENGTH_STOPS.map((pct) => ({
-                                  id: String(pct),
-                                  label: `${pct}%`,
-                                  disabled: displayFilterMode === 0,
-                                }))}
-                                onSelect={(id) => handleSelectFilterStrength(Number(id))}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-                    );
-                  })()}
+                  {filterControls}
                 </>
               )}
             </div>
@@ -4840,47 +4845,25 @@ export default function ConsoleView({
                     <>
                       <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("预设", "Presets")}</span>
-                        <div className="fd-combo-grid">
-                          <button
-                            type="button"
-                            className={`fd-combo-pill ${
-                              activeComboId === "office" ? "active" : ""
-                            }`}
-                            onClick={() => applyComboPreset("office")}
-                          >
-                            <span className="fd-combo-title">{tr("办公", "Office")}</span>
-                            <span className="fd-combo-desc">{tr("4:4:4 · 120Hz · 自动码率", "4:4:4 · 120Hz · Auto")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`fd-combo-pill ${
-                              activeComboId === "smooth" ? "active" : ""
-                            }`}
-                            onClick={() => applyComboPreset("smooth")}
-                          >
-                            <span className="fd-combo-title">{tr("省流量", "Low Bandwidth")}</span>
-                            <span className="fd-combo-desc">{tr("4:2:0 · 60Hz · 低码率", "4:2:0 · 60Hz · Low bitrate")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`fd-combo-pill ${
-                              activeComboId === "esports" ? "active" : ""
-                            }`}
-                            onClick={() => applyComboPreset("esports")}
-                          >
-                            <span className="fd-combo-title">{tr("高帧率", "High Frame Rate")}</span>
-                            <span className="fd-combo-desc">4:2:0 8b · 144Hz · 80M</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`fd-combo-pill ${
-                              activeComboId === "cinema" ? "active" : ""
-                            }`}
-                            onClick={() => applyComboPreset("cinema")}
-                          >
-                            <span className="fd-combo-title">{tr("影视", "Video")}</span>
-                            <span className="fd-combo-desc">4:2:0 10b · 60Hz · 60M</span>
-                          </button>
+                        <div className="fd-settings-card">
+                          {([
+                            ["office", tr("办公", "Office"), "4:4:4 · 120 Hz"],
+                            ["smooth", tr("省流量", "Low Bandwidth"), "4:2:0 · 60 Hz"],
+                            ["esports", tr("高帧率", "High Frame Rate"), "4:2:0 8-bit · 144 Hz · 80 Mbps"],
+                            ["cinema", tr("影视", "Video"), "4:2:0 10-bit · 60 Hz · 60 Mbps"],
+                          ] as const).map(([id, label, summary]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className="fd-quick-item"
+                              aria-pressed={activeComboId === id}
+                              onClick={() => applyComboPreset(id)}
+                            >
+                              {label}
+                              <span className="fd-quick-sub">{summary}</span>
+                              <Check size={14} aria-hidden="true" />
+                            </button>
+                          ))}
                         </div>
                       </div>
 
@@ -4899,8 +4882,8 @@ export default function ConsoleView({
                               <span>{tr("刷新率", "Refresh Rate")}</span>
                               <span className="fd-settings-sub">
                                 {tr(
-                                  `${fpsOption} Hz · Win 最高 144 / Mac 最高 120`,
-                                  `${fpsOption} Hz · Win up to 144 / Mac 120`
+                                  "Windows 最高 144 Hz，Mac 最高 120 Hz",
+                                  "Up to 144 Hz on Windows, 120 Hz on Mac"
                                 )}
                               </span>
                             </div>
@@ -4954,7 +4937,7 @@ export default function ConsoleView({
 
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
-                              <span>{tr("色深位深", "Bit Depth")}</span>
+                              <span>{tr("色深", "Bit Depth")}</span>
                               <span className="fd-settings-sub">
                                 {tr(
                                   "10-bit 减少色带，8-bit 兼容更多硬件",
@@ -4964,7 +4947,7 @@ export default function ConsoleView({
                             </div>
                             <LiquidTabs
                               size="xs"
-                              ariaLabel={tr("色深位深", "Color Bit Depth")}
+                              ariaLabel={tr("色深", "Bit Depth")}
                               activeId={colorBitDepth}
                               items={[
                                 { id: "auto", label: tr("自动", "Auto"), disabled: wsSaving },
@@ -5033,13 +5016,9 @@ export default function ConsoleView({
                             aria-expanded={proCodecOpen}
                             onClick={() => setProCodecOpen((v) => !v)}
                           >
-                            <span className="fd-pro-disclosure-title">{tr("专业编解码规则", "Advanced Codec Rules")}</span>
+                            <span className="fd-pro-disclosure-title">{tr("高级编解码", "Advanced Codec")}</span>
                             <span className="fd-pro-disclosure-right">
-                              <span
-                                className={`fd-status-chip ${
-                                  hasCustomProCodec ? "ok" : ""
-                                }`}
-                              >
+                              <span className="fd-status-chip">
                                 {hasCustomProCodec ? tr("自定义", "Custom") : tr("自动", "Auto")}
                               </span>
                               <ChevronDown
@@ -5168,80 +5147,7 @@ export default function ConsoleView({
                         </div>
                       </div>
 
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("画面滤镜", "Display Filter")}</span>
-                        <div className="fd-settings-card">
-                          <div className="fd-settings-item col">
-                            <div className="fd-accent-meta-row">
-                              <div className="fd-settings-copy">
-                                <span>{tr("滤镜模式", "Filter Mode")}</span>
-                                <span className="fd-settings-sub">
-                                  {tr(
-                                    "在本机处理，不改变远端画面",
-                                    "Applied on this device; the host's screen is unchanged"
-                                  )}
-                                </span>
-                              </div>
-                              {displayFilterMode > 0 && (
-                                <button
-                                  type="button"
-                                  className="fd-link-reset-btn"
-                                  onClick={() => handleSelectDisplayFilter(0)}
-                                >
-                                  {tr("恢复原画", "Reset")}
-                                </button>
-                              )}
-                            </div>
-                            <div className="fd-combo-grid">
-                              {DISPLAY_FILTERS.map((preset) => (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  className={`fd-combo-pill ${
-                                    displayFilterMode === preset.id ? "active" : ""
-                                  }`}
-                                  onClick={() => handleSelectDisplayFilter(preset.id)}
-                                >
-                                  <span className="fd-combo-title">
-                                    {isEn ? preset.en : preset.zh}
-                                  </span>
-                                  <span className="fd-combo-desc">
-                                    {isEn ? preset.subEn : preset.subZh}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div
-                            className={`fd-settings-item col fd-filter-intensity-box ${
-                              displayFilterMode === 0 ? "dimmed" : ""
-                            }`}
-                          >
-                            <div className="fd-accent-meta-row">
-                              <span>{tr("滤镜强度", "Intensity")}</span>
-                              <span className="fd-settings-sub fd-num">
-                                {displayFilterMode === 0
-                                  ? tr("未启用", "Off")
-                                  : `${displayFilterStrength}%`}
-                              </span>
-                            </div>
-                            <LiquidTabs
-                              size="xs"
-                              fullWidth
-                              className="fd-num"
-                              ariaLabel={tr("滤镜强度", "Filter Intensity")}
-                              activeId={String(displayFilterStrength)}
-                              items={FILTER_STRENGTH_STOPS.map((pct) => ({
-                                id: String(pct),
-                                label: `${pct}%`,
-                                disabled: displayFilterMode === 0,
-                              }))}
-                              onSelect={(id) => handleSelectFilterStrength(Number(id))}
-                            />
-                          </div>
-                        </div>
-                      </div>
+                      {filterControls}
 
                       <div className="fd-settings-group">
                         <span className="fd-settings-group-title">{tr("远端显示", "Remote Display")}</span>
@@ -5277,9 +5183,8 @@ export default function ConsoleView({
                             <div className="fd-mode-list">
                               <button
                                 type="button"
-                                className={`fd-mode-option ${
-                                  displayMode === "super_screen" ? "active" : ""
-                                }`}
+                                className="fd-mode-option"
+                                aria-pressed={displayMode === "super_screen"}
                                 onClick={() => {
                                   setDisplayMode("super_screen");
                                   patchWorkspaceToggle({
@@ -5287,9 +5192,9 @@ export default function ConsoleView({
                                   });
                                 }}
                               >
-                                <div className="fd-mode-copy">
-                                  <span className="fd-mode-title">{tr("虚拟屏", "Virtual Display")}</span>
-                                  <span className="fd-mode-desc">
+                                <div className="fd-settings-copy">
+                                  <span>{tr("虚拟屏", "Virtual Display")}</span>
+                                  <span className="fd-settings-sub">
                                     {tr(
                                       "在远端新增一块屏幕，物理屏熄灭",
                                       "Adds a display on the host and turns its monitors off"
@@ -5303,12 +5208,8 @@ export default function ConsoleView({
 
                               <button
                                 type="button"
-                                className={`fd-mode-option ${
-                                  displayMode === "physical" ||
-                                  displayMode === "physical_privacy"
-                                    ? "active"
-                                    : ""
-                                }`}
+                                className="fd-mode-option"
+                                aria-pressed={displayMode === "physical" || displayMode === "physical_privacy"}
                                 onClick={() => {
                                   setDisplayMode("physical_privacy");
                                   patchWorkspaceToggle({
@@ -5316,9 +5217,9 @@ export default function ConsoleView({
                                   });
                                 }}
                               >
-                                <div className="fd-mode-copy">
-                                  <span className="fd-mode-title">{tr("物理屏", "Physical Display")}</span>
-                                  <span className="fd-mode-desc">
+                                <div className="fd-settings-copy">
+                                  <span>{tr("物理屏", "Physical Display")}</span>
+                                  <span className="fd-settings-sub">
                                     {tr(
                                       "使用远端现有屏幕，可在顶栏开启防窥",
                                       "Uses the host's monitors; privacy screen from the top bar"
@@ -5334,6 +5235,7 @@ export default function ConsoleView({
                               <button
                                 type="button"
                                 className="cc-more-toggle fd-mode-more-btn"
+                                aria-expanded={moreModesOpen}
                                 onClick={() => setMoreModesOpen((v) => !v)}
                               >
                                 <span>{tr("更多模式", "More Modes")}</span>
@@ -5350,9 +5252,9 @@ export default function ConsoleView({
                                 <div className="fd-collapse-inner">
                                   <button
                                     type="button"
-                                    className={`fd-mode-option ${
-                                      displayMode === "virtual_extended" ? "active" : ""
-                                    }`}
+                                    className="fd-mode-option"
+                                    aria-pressed={displayMode === "virtual_extended"}
+                                    disabled={!moreModesOpen}
                                     onClick={() => {
                                       setDisplayMode("virtual_extended");
                                       patchWorkspaceToggle({
@@ -5360,9 +5262,9 @@ export default function ConsoleView({
                                       });
                                     }}
                                   >
-                                    <div className="fd-mode-copy">
-                                      <span className="fd-mode-title">{tr("虚拟扩展屏", "Extended Virtual")}</span>
-                                      <span className="fd-mode-desc">
+                                    <div className="fd-settings-copy">
+                                      <span>{tr("虚拟扩展屏", "Extended Virtual")}</span>
+                                      <span className="fd-settings-sub">
                                         {tr(
                                           "物理屏保持点亮，另加一块虚拟屏",
                                           "Keeps the host's monitors on and adds a virtual display"
@@ -5385,14 +5287,11 @@ export default function ConsoleView({
                   {settingsTab === "appearance" && (
                     <>
                       <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("语言", "Language")}</span>
+                        <span className="fd-settings-group-title">{tr("界面", "Interface")}</span>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("界面语言", "Interface Language")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("主界面与远控顶栏即时同步切换", "Applies instantly to console & stream toolbar")}
-                              </span>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -5405,18 +5304,9 @@ export default function ConsoleView({
                               onSelect={(id) => onChangeLanguage(id as AppLang)}
                             />
                           </div>
-                        </div>
-                      </div>
-
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("主题模式", "Theme Mode")}</span>
-                        <div className="fd-settings-card">
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("颜色主题", "Appearance")}</span>
-                              <span className="fd-settings-sub">
-                                {tr("主窗口与远控顶栏自动同步", "Synced across main & control bar")}
-                              </span>
                             </div>
                             <LiquidTabs
                               size="xs"
@@ -5454,20 +5344,13 @@ export default function ConsoleView({
                               onSelect={(id) => onChangeTheme(id as ThemeMode)}
                             />
                           </div>
-                        </div>
-                      </div>
-
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("界面缩放", "Interface Scale")}</span>
-                        <div className="fd-settings-card">
                           <div className="fd-settings-item" data-testid="setting-ui-zoom">
                             <div className="fd-settings-copy">
-                              <span>{tr("整体缩放比例", "Overall UI Zoom")}</span>
+                              <span>{tr("界面缩放", "Zoom")}</span>
                               <span className="fd-settings-sub">
-                                {tr(
-                                  "支持 Ctrl/⌘ 加减号、Ctrl/⌘ 滚轮缩放，Ctrl/⌘ + 0 还原",
-                                  "Use Ctrl/⌘ +/-, Ctrl/⌘ + wheel, or Ctrl/⌘ + 0 to reset"
-                                )}
+                                {localOs === "macos"
+                                  ? tr("⌘ + 滚轮缩放，⌘ 0 还原", "⌘ + scroll to zoom, ⌘ 0 to reset")
+                                  : tr("Ctrl + 滚轮缩放，Ctrl + 0 还原", "Ctrl + scroll to zoom, Ctrl + 0 to reset")}
                               </span>
                             </div>
                             <div className="fd-zoom-stepper">
@@ -5502,75 +5385,40 @@ export default function ConsoleView({
                               </button>
                             </div>
                           </div>
-                        </div>
-                      </div>
-
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("界面圆角", "Corner Radius")}</span>
-                        <div className="fd-settings-card">
-                          <div className="fd-settings-item col" data-testid="setting-ui-radius">
-                            {(() => {
-                              const cleanRadius = normalizeRadius(uiRadius);
-                              const stopMeta = [
-                                { val: 0, label: tr("直角", "Square") },
-                                { val: 6, label: tr("小圆角", "Small") },
-                                { val: 12, label: tr("大圆角", "Large") },
-                              ];
-                              const activeMeta =
-                                stopMeta.find((s) => s.val === cleanRadius) ?? stopMeta[1];
-                              return (
-                                <>
-                                  <div className="fd-accent-meta-row">
-                                    <div className="fd-settings-copy">
-                                      <span>{tr("卡片与控件圆角", "Card & Control Radius")}</span>
-                                      <span className="fd-settings-sub">
-                                        {tr(
-                                          "主窗口和远控浮窗同时生效",
-                                          "Applies to the main window and the session overlay"
-                                        )}
-                                      </span>
-                                    </div>
-                                    <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                      <span className="fd-surface-hex-chip fd-mono">
-                                        {activeMeta.label} · {cleanRadius}px
-                                      </span>
-                                      {cleanRadius !== DEFAULT_UI_RADIUS && (
-                                        <button
-                                          type="button"
-                                          className="fd-link-reset-btn"
-                                          onClick={() => onChangeRadius(DEFAULT_UI_RADIUS)}
-                                        >
-                                          {tr("恢复默认", "Reset")}
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <LiquidTabs
-                                    size="sm"
-                                    fullWidth
-                                    ariaLabel={tr("界面圆角", "Corner Radius")}
-                                    activeId={String(cleanRadius)}
-                                    items={stopMeta.map((stop) => ({
-                                      id: String(stop.val),
-                                      label: `${stop.label} · ${stop.val}px`,
-                                    }))}
-                                    onSelect={(id) => onChangeRadius(Number(id))}
-                                  />
-                                </>
-                              );
-                            })()}
+                          <div className="fd-settings-item" data-testid="setting-ui-radius">
+                            <span className="fd-settings-copy">{tr("界面圆角", "Corner Radius")}</span>
+                            {normalizeRadius(uiRadius) !== DEFAULT_UI_RADIUS && (
+                              <button
+                                type="button"
+                                className="fd-link-reset-btn"
+                                onClick={() => onChangeRadius(DEFAULT_UI_RADIUS)}
+                              >
+                                {tr("恢复默认", "Reset")}
+                              </button>
+                            )}
+                            <LiquidTabs
+                              size="xs"
+                              ariaLabel={tr("界面圆角", "Corner Radius")}
+                              activeId={String(normalizeRadius(uiRadius))}
+                              items={[
+                                { id: "0", label: tr("直角", "Square"), title: "0px" },
+                                { id: "6", label: tr("小圆角", "Small"), title: "6px" },
+                                { id: "12", label: tr("大圆角", "Large"), title: "12px" },
+                              ]}
+                              onSelect={(id) => onChangeRadius(Number(id))}
+                            />
                           </div>
                         </div>
                       </div>
 
                       <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("窗口背景色", "Window Background")}</span>
+                        <span className="fd-settings-group-title">{tr("颜色", "Colors")}</span>
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col">
                             <div className="fd-accent-meta-row">
-                              <span style={{ fontWeight: "var(--fw-strong)" }}>{tr("界面背景色调", "Surface Background")}</span>
+                              <span>{tr("窗口背景色", "Window Background")}</span>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                <span className="fd-surface-hex-chip fd-mono">
+                                <span className="fd-status-chip fd-mono">
                                   {resolveSurfaceHex(surfaceColor, resolvedTheme)}
                                 </span>
                                 {normalizeSurface(surfaceColor) !== "default" && (
@@ -5636,24 +5484,12 @@ export default function ConsoleView({
                                 />
                               </label>
                             </div>
-                            <span className="fd-settings-sub">
-                              {tr(
-                                "调节侧边栏、主画布、抽屉与浮层背景色调，自动适配文字对比度。",
-                                "Adjusts sidebar, canvas, drawers, and popovers with automatic text contrast."
-                              )}
-                            </span>
                           </div>
-                        </div>
-                      </div>
-
-                      <div className="fd-settings-group">
-                        <span className="fd-settings-group-title">{tr("个性化强调色", "Accent Color")}</span>
-                        <div className="fd-settings-card">
                           <div className="fd-settings-item col">
                             <div className="fd-accent-meta-row">
-                              <span style={{ fontWeight: "var(--fw-strong)" }}>{tr("主题强调色", "Button & Highlight Color")}</span>
+                              <span>{tr("强调色", "Accent Color")}</span>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                <span className="fd-accent-hex-chip fd-mono">
+                                <span className="fd-status-chip fd-mono">
                                   {resolveAccentHex(accentColor, resolvedTheme)}
                                 </span>
                                 {normalizeAccent(accentColor) !== "blue" && (
@@ -5716,34 +5552,6 @@ export default function ConsoleView({
                                   onChange={(e) => onChangeAccent(e.target.value)}
                                 />
                               </label>
-                            </div>
-                            <span className="fd-settings-sub">
-                              {tr(
-                                "用于主要按钮、开关和选中状态",
-                                "Used for primary buttons, switches and selection"
-                              )}
-                            </span>
-                          </div>
-
-                          <div className="fd-settings-item col">
-                            <span style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
-                              {tr("实时效果预览", "Live Preview")}
-                            </span>
-                            <div className="fd-accent-preview-strip">
-                              <span className="fd-accent-preview-pill">
-                                <span className="fd-accent-preview-dot" />
-                                {tr("P2P 直连就绪", "P2P Direct Ready")}
-                              </span>
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                <span className="fd-btn-sm primary" style={{ pointerEvents: "none" }}>
-                                  {tr("进入桌面", "Connect")}
-                                </span>
-                                <span
-                                  className="fd-switch on"
-                                  aria-hidden="true"
-                                  style={{ pointerEvents: "none" }}
-                                />
-                              </div>
                             </div>
                           </div>
                         </div>
@@ -6020,7 +5828,7 @@ export default function ConsoleView({
                                 </span>
                               </div>
                               {hostStatus.screen_recording_granted ? (
-                                <span className="fd-perm-ok">{tr("已开启 ✓", "Granted ✓")}</span>
+                                <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
                               ) : (
                                 <button
                                   className="fd-btn-sm"
@@ -6043,7 +5851,7 @@ export default function ConsoleView({
                                 </span>
                               </div>
                               {hostStatus.accessibility_granted ? (
-                                <span className="fd-perm-ok">{tr("已开启 ✓", "Granted ✓")}</span>
+                                <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
                               ) : (
                                 <button
                                   className="fd-btn-sm"
@@ -6249,35 +6057,27 @@ export default function ConsoleView({
 
                         <div className="fd-settings-card">
                           <div className="fd-settings-item col" style={{ gap: 10 }}>
-                            <div className="fd-relay-mode-bar" role="tablist">
-                              <button
-                                type="button"
-                                className={`fd-relay-mode-btn ${
-                                  relayMode === "auto" ? "active" : ""
-                                }`}
-                                disabled={relayMutating || wsConfig.direct_only}
-                                onClick={() => void handleSetRelaySelection("auto", null)}
-                              >
-                                {tr("自动选择", "Automatic")}
-                              </button>
-                              <button
-                                type="button"
-                                className={`fd-relay-mode-btn ${
-                                  relayMode === "manual" ? "active" : ""
-                                }`}
-                                disabled={relayMutating || wsConfig.direct_only}
-                                onClick={() => {
-                                  const pick =
-                                    normalizeRelayUrl(wsConfig.selected_relay_url) ||
-                                    relayList.find((s) => s.enabled && s.available)?.url ||
-                                    relayList.find((s) => s.enabled)?.url ||
-                                    "http://39.108.69.118:3340";
-                                  void handleSetRelaySelection("manual", pick);
-                                }}
-                              >
-                                {tr("手动指定", "Manual")}
-                              </button>
-                            </div>
+                            <LiquidTabs
+                              fullWidth
+                              ariaLabel={tr("选择中继", "Relay selection")}
+                              activeId={relayMode}
+                              items={[
+                                { id: "auto", label: tr("自动选择", "Automatic") },
+                                { id: "manual", label: tr("手动指定", "Manual") },
+                              ].map((item) => ({ ...item, disabled: relayMutating || wsConfig.direct_only }))}
+                              onSelect={(id) => {
+                                if (id === "auto") {
+                                  void handleSetRelaySelection("auto", null);
+                                  return;
+                                }
+                                const pick =
+                                  normalizeRelayUrl(wsConfig.selected_relay_url) ||
+                                  relayList.find((s) => s.enabled && s.available)?.url ||
+                                  relayList.find((s) => s.enabled)?.url ||
+                                  "http://39.108.69.118:3340";
+                                void handleSetRelaySelection("manual", pick);
+                              }}
+                            />
 
                             <div className="fd-relay-list">
                               {relayList.length === 0 ? (
@@ -6541,7 +6341,7 @@ export default function ConsoleView({
 
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
-                              <span>{tr("仅点对点直连", "Direct P2P Only")}</span>
+                              <span>{tr("仅直连", "Direct Only")}</span>
                               <span className="fd-settings-sub">
                                 {tr("禁用中继转发", "Disable encrypted relay fallback")}
                               </span>
@@ -6635,7 +6435,7 @@ export default function ConsoleView({
                                     : ""}
                                 </span>
                               </div>
-                              <span className="fd-status-chip ok">{tr("直连", "Direct")}</span>
+                              <span className="fd-status-chip">{tr("直连", "Direct")}</span>
                             </div>
                           )}
 
@@ -7218,7 +7018,7 @@ export default function ConsoleView({
                 <div className="fd-host-card">
                   <div className="fd-setting-row">
                     <span>{tr("已配对设备", "Paired Devices")}</span>
-                    <span className="fd-status-chip ok">
+                    <span className="fd-status-chip">
                       {tr(`${wsConfig.known_peers.length} 台`, `${wsConfig.known_peers.length}`)}
                     </span>
                   </div>

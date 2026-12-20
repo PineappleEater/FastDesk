@@ -67,7 +67,7 @@ pub fn route_label_for_kind(kind: RouteKind, link_mode: &str, relay_region: &str
                 format!("中继 · {relay_region}")
             }
         }
-        RouteKind::Auto => "自动优选".into(),
+        RouteKind::Auto => "自动".into(),
     }
 }
 

@@ -5,6 +5,9 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Consistent desktop settings and a native macOS sidebar (`apps/desktop`, `crates/render-mac`)**:
+  - Quick Settings, display presets and appearance options use grouped rows. The device page and Settings share filter controls. Status labels use a dot and text.
+  - The macOS sidebar uses Liquid Glass when available and the system sidebar material on older releases. Device names have more room, with the full route available on hover.
 - **Plain, consistent names everywhere (`apps/desktop`, `apps/mobile`, `crates/host-win`, `web`, READMEs)**:
   - Each feature has one name in the desktop app, mobile apps, website and READMEs: 文件传输, 剪贴板, 端口转发, 终端, 虚拟屏 (was 超级屏), 防窥, 自动解锁 (was 免密解锁) and 连接线路. Presets, filters, accent colors, background tints and corner options use plain names, and slogans are gone. The full table is in `docs/DESIGN.md`.
   - Everyday text no longer uses engineering words such as 链路, 节点, 探测, 鉴权, 热切 or 打洞. Connection steps read 查找线路 → 验证设备 → 设置画面 → 启动解码.

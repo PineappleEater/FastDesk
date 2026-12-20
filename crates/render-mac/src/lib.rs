@@ -142,6 +142,16 @@ extern "C" {
     );
     fn fastdesk_mac_set_appearance(handle: *mut c_void, theme_mode: i32);
     fn fastdesk_mac_set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32);
+    fn fastdesk_mac_install_sidebar_glass(ns_window: *mut c_void) -> i32;
+    fn fastdesk_mac_set_sidebar_glass_frame(
+        ns_window: *mut c_void,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+    );
+    fn fastdesk_mac_remove_sidebar_glass(ns_window: *mut c_void);
     fn fastdesk_mac_set_window_options(
         handle: *mut c_void,
         scale_mode: i32,
@@ -1250,6 +1260,80 @@ pub fn set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32) {
     unsafe {
         fastdesk_mac_set_nswindow_appearance(ns_window, theme_mode);
     }
+}
+
+/// Kind of native glass behind the console sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarGlass {
+    /// Nothing installed (not macOS, or no window).
+    None,
+    /// `NSVisualEffectView` with the sidebar material (before macOS 26).
+    Material,
+    /// `NSGlassEffectView` Liquid Glass (macOS 26 and later).
+    Liquid,
+}
+
+impl SidebarGlass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SidebarGlass::None => "none",
+            SidebarGlass::Material => "material",
+            SidebarGlass::Liquid => "liquid",
+        }
+    }
+}
+
+/// Adds the native glass view below the web view and makes the window non-opaque.
+/// Safe to call more than once.
+pub fn install_sidebar_glass(ns_window: *mut c_void) -> SidebarGlass {
+    #[cfg(target_os = "macos")]
+    {
+        if ns_window.is_null() {
+            return SidebarGlass::None;
+        }
+        match unsafe { fastdesk_mac_install_sidebar_glass(ns_window) } {
+            2 => SidebarGlass::Liquid,
+            1 => SidebarGlass::Material,
+            _ => SidebarGlass::None,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ns_window;
+        SidebarGlass::None
+    }
+}
+
+/// Moves the glass under the sidebar panel. Coordinates are CSS pixels from the top left
+/// of the web view; the native side applies the page zoom.
+pub fn set_sidebar_glass_frame(
+    ns_window: *mut c_void,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        if !ns_window.is_null() {
+            fastdesk_mac_set_sidebar_glass_frame(ns_window, x, y, width, height, radius);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (ns_window, x, y, width, height, radius);
+}
+
+/// Removes the glass and makes the window opaque again.
+pub fn remove_sidebar_glass(ns_window: *mut c_void) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        if !ns_window.is_null() {
+            fastdesk_mac_remove_sidebar_glass(ns_window);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = ns_window;
 }
 
 pub fn send_special_combo(combo_id: i32) {

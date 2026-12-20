@@ -46,6 +46,7 @@ import DisplaySwitcher from "./components/DisplaySwitcher";
 import { normalizeRelayUrl, useI18n } from "./i18n";
 import {
   DISPLAY_FILTERS,
+  FILTER_SCOPE,
   FILTER_STRENGTH_STOPS,
   HUD_OPACITY_STOPS,
   getDisplayFilterPreset,
@@ -446,7 +447,7 @@ export default function OrbView() {
       setActiveRouteKind(kind);
       setActiveRelayUrl(kind === "p2p_relay" ? normalizeRelayUrl(res?.relay_url ?? relayUrl) : "");
       markPending("route", 1000);
-      const rttTxt = res?.rtt_ms != null ? ` (${res.rtt_ms}ms)` : "";
+      const rttTxt = res?.rtt_ms != null ? ` (${res.rtt_ms} ms)` : "";
       const mbpsTxt =
         res?.bitrate_kbps && res.bitrate_kbps > 0
           ? ` · ${Math.round(res.bitrate_kbps / 1000)}M`
@@ -795,7 +796,7 @@ export default function OrbView() {
         syncOverlayBounds(false, false);
       }
       if (info.auto_triggered) {
-        const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms}ms)` : "";
+        const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms} ms)` : "";
         const rl = loc(info.route_label);
         flashNotice(
           info.seamless
@@ -1543,8 +1544,8 @@ export default function OrbView() {
       } else {
         flashNotice(
           tr(
-            `已切换 ${targetRes === "match" ? "匹配本机" : targetRes} · ${targetFps}Hz`,
-            `Applied ${targetRes === "match" ? "Match Host" : targetRes} · ${targetFps}Hz`
+            `已切换 ${targetRes === "match" ? "匹配本机" : targetRes} · ${targetFps} Hz`,
+            `Applied ${targetRes === "match" ? "Match Host" : targetRes} · ${targetFps} Hz`
           )
         );
       }
@@ -1809,7 +1810,7 @@ export default function OrbView() {
     }
     return lm === "lan" ? tr("局域网", "LAN") : tr("P2P 直连", "P2P Direct");
   })();
-  const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms}ms` : "--ms";
+  const topbarRttText = tel?.active_rtt_ms != null ? `${tel.active_rtt_ms} ms` : "-- ms";
   const scalePills = dpiAvailable.length > 0 ? dpiAvailable : [100, 125, 150, 175, 200];
   const activeBitDepth: "auto" | "10" | "8" = chromaProfile.endsWith("_10")
     ? "10"
@@ -2331,14 +2332,14 @@ export default function OrbView() {
                   <strong>
                     {loc(betterRouteOffer.route_label)}
                     {betterRouteOffer.rtt_ms != null
-                      ? ` · ${betterRouteOffer.rtt_ms}ms`
+                      ? ` · ${betterRouteOffer.rtt_ms} ms`
                       : ""}
                   </strong>
                 </span>
                 <span className="route-upgrade-sub">
                   {tr("当前", "Current")} {loc(betterRouteOffer.current_label)}
                   {betterRouteOffer.current_rtt_ms != null
-                    ? ` ${betterRouteOffer.current_rtt_ms}ms`
+                    ? ` ${betterRouteOffer.current_rtt_ms} ms`
                     : ""}
                 </span>
               </div>
@@ -2465,7 +2466,7 @@ export default function OrbView() {
                               : !r.available
                               ? tr("不可用", "N/A")
                               : r.rtt_ms != null
-                              ? `${r.rtt_ms}ms`
+                              ? `${r.rtt_ms} ms`
                               : tr("可用", "Ready")}
                           </span>
                           {isCurrent && <Check size={13.5} />}
@@ -2590,7 +2591,7 @@ export default function OrbView() {
                               </span>
                               <span className="cc-route-detail fd-num">
                                 {disp.width}×{disp.height}
-                                {disp.fps ? ` @${disp.fps}Hz` : ""}
+                                {disp.fps ? ` @${disp.fps} Hz` : ""}
                                 {isAct ? tr(" · 当前", " · Active") : ""}
                               </span>
                             </div>
@@ -2858,7 +2859,7 @@ export default function OrbView() {
                     })
                   }
                 >
-                  <span>{"4:4:4"}</span>
+                  <span>4:4:4</span>
                   {chroma444 && <Check size={13.5} />}
                 </button>
                 <button
@@ -2870,17 +2871,17 @@ export default function OrbView() {
                     })
                   }
                 >
-                  <span>{tr("4:2:0 标准流畅", "4:2:0 Smooth Video")}</span>
+                  <span>4:2:0</span>
                   {!chroma444 && <Check size={13.5} />}
                 </button>
 
-                <div className="cc-section-label">{tr("色深位深", "Bit Depth")}</div>
+                <div className="cc-section-label">{tr("色深", "Bit Depth")}</div>
                 <div className="cc-lg-wrap">
                   <LiquidTabs
                     size="xs"
                     fullWidth
                     className="cc-lg-tabs"
-                    ariaLabel={tr("色深位深", "Color Bit Depth")}
+                    ariaLabel={tr("色深", "Bit Depth")}
                     activeId={activeBitDepth}
                     items={[
                       { id: "auto", label: tr("自动", "Auto"), disabled: reconfiguring },
@@ -2960,7 +2961,7 @@ export default function OrbView() {
                     }
                   }}
                 >
-                  <span>{tr("专业编解码", "Pro Codec")}</span>
+                  <span>{tr("高级编解码", "Advanced Codec")}</span>
                   <span className="cc-pro-toggle-right">
                     <span className="cc-pro-tag">{proCodecTag}</span>
                     <ChevronDown
@@ -3095,34 +3096,27 @@ export default function OrbView() {
                     </button>
                   );
                 })}
-                <div className="cc-divider" />
-                <div className={`cc-slider-row ${filterMode === 0 ? "dimmed" : ""}`}>
-                  <div className="cc-slider-head">
-                    <span>{tr("滤镜强度", "Intensity")}</span>
-                    <span className="cc-slider-val">
-                      {filterMode === 0 ? tr("未启用", "Off") : `${filterStrength}%`}
-                    </span>
-                  </div>
-                  <LiquidTabs
-                    size="xs"
-                    fullWidth
-                    className="cc-lg-tabs fd-num"
-                    ariaLabel={tr("滤镜强度", "Filter Intensity")}
-                    activeId={String(filterStrength)}
-                    items={FILTER_STRENGTH_STOPS.map((pct) => ({
-                      id: String(pct),
-                      label: `${pct}%`,
-                      disabled: filterMode === 0,
-                    }))}
-                    onSelect={(id) => handleFilterStrengthChange(Number(id))}
-                  />
-                </div>
-                <div className="cc-filter-note">
-                  {tr(
-                    "仅本机 GPU 渲染，不增带宽，不影响远端与截屏",
-                    "Client GPU only · Zero bandwidth · Host unchanged"
-                  )}
-                </div>
+                {filterMode !== 0 && (
+                  <>
+                    <div className="cc-divider" />
+                    <div className="cc-slider-row">
+                      <div className="cc-slider-head">{tr("强度", "Strength")}</div>
+                      <LiquidTabs
+                        size="xs"
+                        fullWidth
+                        className="cc-lg-tabs fd-num"
+                        ariaLabel={tr("滤镜强度", "Filter Intensity")}
+                        activeId={String(filterStrength)}
+                        items={FILTER_STRENGTH_STOPS.map((pct) => ({
+                          id: String(pct),
+                          label: `${pct}%`,
+                        }))}
+                        onSelect={(id) => handleFilterStrengthChange(Number(id))}
+                      />
+                    </div>
+                  </>
+                )}
+                <div className="cc-filter-note">{tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)}</div>
               </div>
             )}
 
@@ -3565,10 +3559,7 @@ export default function OrbView() {
                 </span>
                 <span className="cc-item-right">
                   <span className={`cc-mini-tag ${filterMode > 0 ? "accent" : ""}`}>
-                    {(() => {
-                      const p = DISPLAY_FILTERS.find((f) => f.id === filterMode);
-                      return p ? (isEn ? p.shortEn : p.shortZh) : tr("原画", "Off");
-                    })()}
+                    {getDisplayFilterPreset(filterMode)[isEn ? "en" : "zh"]}
                   </span>
                   <ChevronRight size={14} color="var(--text-3)" />
                 </span>
