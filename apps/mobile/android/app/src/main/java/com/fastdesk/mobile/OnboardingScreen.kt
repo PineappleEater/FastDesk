@@ -35,15 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -78,13 +78,14 @@ fun OnboardingScreen(
     var showQrDialog by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
-    var nsPreview by remember { mutableStateOf("未派生") }
+    var nsPreview by remember { mutableStateOf("") }
+    var showNetwork by rememberSaveable { mutableStateOf(false) }
     var joining by remember { mutableStateOf(false) }
 
     LaunchedEffect(config.passphrase) {
         val pass = config.passphrase.trim()
         if (pass.isEmpty()) {
-            nsPreview = "未派生"
+            nsPreview = ""
             return@LaunchedEffect
         }
         delay(160)
@@ -97,14 +98,14 @@ fun OnboardingScreen(
         nsPreview = if (derived != null && derived.length >= 16) {
             "${derived.take(8)}…${derived.takeLast(6)}"
         } else {
-            "未派生"
+            ""
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("FastDesk Mobile", fontWeight = FontWeight.SemiBold) },
+                title = { Text(stringResource(R.string.mobile_add), fontWeight = FontWeight.SemiBold) },
                 actions = {
                     IconButton(onClick = onThemeCycle) {
                         Icon(
@@ -113,7 +114,7 @@ fun OnboardingScreen(
                                 ThemePreference.DARK -> Icons.Outlined.DarkMode
                                 ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
                             },
-                            contentDescription = "切换主题"
+                            contentDescription = stringResource(R.string.mobile_appearance)
                         )
                     }
                 }
@@ -124,46 +125,28 @@ fun OnboardingScreen(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 620.dp)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("零知识加密工作区", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Text(
-                            "PBKDF2 100k + BLAKE3 + ChaCha20Poly1305，服务端仅见盲化房间号。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            FilledTonalButton(
+            OutlinedButton(
                 onClick = { showScanner = true },
                 enabled = !joining,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("扫描桌面二维码或粘贴链接")
+                Text(stringResource(R.string.mobile_pair))
             }
 
+            Text(
+                stringResource(R.string.mobile_pair_tip),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             importMessage?.let {
                 Text(
                     it,
@@ -178,38 +161,33 @@ fun OnboardingScreen(
                     importMessage = null
                     onConfigChange(config.copy(passphrase = it))
                 },
-                label = { Text("工作区密语") },
+                label = { Text(stringResource(R.string.mobile_key)) },
                 singleLine = true,
                 visualTransformation = if (revealPass) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { revealPass = !revealPass }) {
                         Icon(
                             if (revealPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = "显示密语"
+                            contentDescription = stringResource(if (revealPass) R.string.mobile_hide_key else R.string.mobile_show_key)
                         )
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = {
-                    val generated = NativeCore.generatePassphrase()
-                    onConfigChange(config.copy(passphrase = generated))
-                    errorMsg = null
-                    importMessage = null
-                }) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("随机生成密语")
-                }
+            TextButton(onClick = {
+                val generated = NativeCore.generatePassphrase()
+                onConfigChange(config.copy(passphrase = generated))
+                errorMsg = null
+                importMessage = null
+            }) {
+                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.mobile_generate))
+            }
+            if (nsPreview.isNotEmpty()) {
                 Text(
-                    "房间指纹 $nsPreview",
-                    fontFamily = FontFamily.Monospace,
+                    stringResource(R.string.mobile_workspace, nsPreview.take(8), nsPreview.takeLast(6)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -249,41 +227,51 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
             ) {
-                Text("进入加密工作区", fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
             }
 
-            OutlinedTextField(
-                value = config.inviteCode,
-                onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
-                label = { Text("私有中继访问令牌（仅自建中继需要，留空默认直连）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            TextButton(
+                onClick = { showNetwork = !showNetwork },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text(stringResource(R.string.mobile_network), modifier = Modifier.weight(1f))
+                Icon(if (showNetwork) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+            }
+            if (showNetwork) {
+                OutlinedTextField(
+                    value = config.inviteCode,
+                    visualTransformation = PasswordVisualTransformation(),
+                    onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
+                    label = { Text(stringResource(R.string.mobile_relay_token)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            OutlinedTextField(
-                value = config.rendezvousUrl,
-                onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
-                label = { Text("Rendezvous 服务地址（可选，留空默认直连）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+                OutlinedTextField(
+                    value = config.rendezvousUrl,
+                    onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
+                    label = { Text(stringResource(R.string.mobile_discovery)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            OutlinedTextField(
-                value = config.relayUrl,
-                onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
-                label = { Text("私有中继 Relay 地址（可选）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+                OutlinedTextField(
+                    value = config.relayUrl,
+                    onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
+                    label = { Text(stringResource(R.string.mobile_relay)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            OutlinedTextField(
-                value = config.trustToken,
-                onValueChange = { onConfigChange(config.copy(trustToken = it)) },
-                label = { Text("Sidecar Trust Token (办公侧通道鉴权)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
-            )
+                OutlinedTextField(
+                    value = config.trustToken,
+                    onValueChange = { onConfigChange(config.copy(trustToken = it)) },
+                    label = { Text(stringResource(R.string.mobile_sidecar)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             OutlinedButton(
                 onClick = { showQrDialog = true },
@@ -292,7 +280,7 @@ fun OnboardingScreen(
             ) {
                 Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("生成二维码")
+                Text(stringResource(R.string.mobile_show_code))
             }
         }
     }
@@ -319,7 +307,8 @@ fun OnboardingScreen(
                                 )
                             )
                             errorMsg = null
-                            importMessage = "已导入中继配置。配对需要工作区密语或桌面配对二维码。"
+                            showNetwork = true
+                            importMessage = "已导入中继配置。配对需要工作区密钥或桌面配对二维码。"
                             null
                         }
                     }
@@ -341,7 +330,7 @@ fun OnboardingScreen(
                             )
                             PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
                             errorMsg = null
-                            importMessage = "已导入桌面配对配置。点击「进入加密工作区」继续。"
+                            importMessage = "已导入桌面配对配置。点击「进入工作区」继续。"
                             null
                         }
                     }
@@ -650,11 +639,12 @@ fun QrGeneratorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("端到端工作区二维码") },
+        title = { Text(stringResource(R.string.mobile_qr_title)) },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
                 if (qrBitmap != null) {
                     Box(
@@ -670,19 +660,19 @@ fun QrGeneratorDialog(
                     }
                 }
                 Text(
-                    "仅含零知识工作区密钥参数，扫码即可加入同房间。",
+                    stringResource(R.string.mobile_qr_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(enabled = uriString.isNotEmpty(), onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("FastDesk Join URI", uriString))
                 onDismiss()
             }) {
-                Text("复制链接")
+                Text(stringResource(R.string.mobile_copy_link))
             }
         },
         dismissButton = {

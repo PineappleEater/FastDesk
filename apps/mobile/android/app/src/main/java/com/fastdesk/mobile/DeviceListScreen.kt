@@ -6,13 +6,14 @@ import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.util.Base64
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,14 +29,17 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,7 +88,6 @@ fun DeviceListScreen(
     var connectingId by remember { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lanFoundCount by remember(discoveryScope) { mutableIntStateOf(0) }
     var errorMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var discoveryError by remember(discoveryScope) { mutableStateOf<String?>(null) }
     var infoMsg by remember(discoveryScope) { mutableStateOf<String?>(null) }
@@ -142,7 +145,6 @@ fun DeviceListScreen(
                 val advertisedOnline = (lanPeers + rvPeers)
                     .filter { it.online }
                     .mapTo(hashSetOf(), PeerDevice::discoveryId)
-                lanFoundCount = lanPeers.size
                 discoveryError = when {
                     !lanOk && !rvOk -> "局域网和云端扫描均失败。检查网络连接后重试。"
                     advertisedOnline.isEmpty() && !rvOk ->
@@ -240,79 +242,83 @@ fun DeviceListScreen(
 
     Scaffold(
         topBar = {
+            val compact = LocalDensity.current.fontScale >= 1.3f
+            val themeIcon = when (themePreference) {
+                ThemePreference.LIGHT -> Icons.Outlined.LightMode
+                ThemePreference.DARK -> Icons.Outlined.DarkMode
+                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
+            }
+            val actions = listOf(
+                DeviceAction(R.string.mobile_share, Icons.Outlined.QrCode2) { showQrDialog = true },
+                DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
+                DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace)
+            )
             TopAppBar(
-                title = { Text("我的桌面", fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Text(
+                        stringResource(R.string.mobile_devices),
+                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                },
                 actions = {
-                    IconButton(onClick = { showQrDialog = true }) {
-                        Icon(Icons.Outlined.QrCode2, contentDescription = "分享二维码")
-                    }
-                    IconButton(onClick = onThemeCycle) {
-                        Icon(
-                            imageVector = when (themePreference) {
-                                ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                                ThemePreference.DARK -> Icons.Outlined.DarkMode
-                                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
-                            },
-                            contentDescription = "切换主题"
-                        )
-                    }
-                    IconButton(onClick = { refreshPeers() }, enabled = !refreshing) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "扫描设备")
-                    }
-                    IconButton(onClick = onEditWorkspace) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "工作区设置")
+                    if (compact) {
+                        var open by remember { mutableStateOf(false) }
+                        IconButton(onClick = { open = true }) {
+                            Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
+                        }
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            actions.forEach { action ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(action.label)) },
+                                    leadingIcon = { Icon(action.icon, null) },
+                                    onClick = {
+                                        open = false
+                                        action.run()
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        actions.forEach { action ->
+                            IconButton(onClick = action.run) {
+                                Icon(action.icon, stringResource(action.label))
+                            }
+                        }
                     }
                 }
             )
         }
     ) { padding ->
-        val listContent: LazyListScope.() -> Unit = {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+        val listContent: LazyGridScope.() -> Unit = {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF16A34A))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.mobile_online_count, peers.count { it.online }),
+                            style = MaterialTheme.typography.titleSmall
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "端到端空间 ${namespaceId.take(8)}…${namespaceId.takeLast(6)}",
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
-                            val discoveryHint = buildString {
-                                append("局域网 mDNS")
-                                if (lanFoundCount > 0) append(" ($lanFoundCount)")
-                                append(" · ")
-                                append(config.relayUrl.ifBlank { "默认深圳中继 (SZ)" })
-                            }
-                            Text(
-                                discoveryHint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
+                        Text(
+                            stringResource(R.string.mobile_workspace, namespaceId.take(8), namespaceId.takeLast(6)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { refreshPeers() }, enabled = !refreshing) {
                         if (refreshing) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.mobile_scan))
                         }
                     }
                 }
             }
 
             if (infoMsg != null) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -331,7 +337,7 @@ fun DeviceListScreen(
                             )
                             IconButton(
                                 onClick = { infoMsg = null },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
                             }
@@ -341,7 +347,7 @@ fun DeviceListScreen(
             }
 
             if (errorMsg != null) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -360,7 +366,7 @@ fun DeviceListScreen(
                             )
                             IconButton(
                                 onClick = { errorMsg = null },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
                             }
@@ -370,7 +376,7 @@ fun DeviceListScreen(
             }
 
             if (!refreshing && (peers.none { it.online } || discoveryError != null)) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
@@ -669,8 +675,11 @@ fun DeviceListScreen(
             onRefresh = { refreshPeers() },
             modifier = Modifier.padding(padding).fillMaxSize()
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(if (LocalDensity.current.fontScale >= 1.5f) 480.dp else 332.dp),
+                modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 1440.dp)
+                    .fillMaxSize().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = listContent
@@ -907,7 +916,7 @@ fun UnlockDesktopDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "向 Windows 11 / 宿主机发送加密凭据以快速解锁锁屏（约 0.7s 完成）。",
+                    "通过加密连接发送 Windows 登录密码并解锁桌面。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1022,69 +1031,15 @@ private fun PeerCard(
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit
 ) {
-    val badgeColor = when {
-        !peer.online -> Color(0xFF6B7280)
-        peer.link_mode == "lan" || peer.link_mode == "campus" -> Color(0xFF16A34A)
-        peer.link_mode == "relay" -> Color(0xFFD97706)
-        else -> Color(0xFF2563EB)
-    }
-
     Surface(
         shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF14161B))
-            ) {
-                if (previewBitmap != null) {
-                    Image(
-                        bitmap = previewBitmap.asImageBitmap(),
-                        contentDescription = peer.hostname,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        Icons.Outlined.Computer,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.5f),
-                        modifier = Modifier.align(Alignment.Center).size(30.dp)
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val presence = when {
-                    !peer.online -> R.string.mobile_device_offline
-                    peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
-                    else -> R.string.mobile_device_online
-                }
-                PeerStatusBadge(
-                    label = stringResource(presence),
-                    dotColor = if (peer.online) Color(0xFF22C55E) else badgeColor
-                )
-                if (peer.online) {
-                    PeerStatusBadge(
-                        label = mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                        dotColor = badgeColor
-                    )
-                }
-            }
-
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     peer.hostname,
                     fontWeight = FontWeight.SemiBold,
@@ -1093,7 +1048,7 @@ private fun PeerCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${peer.os} · ${peer.codec_summary.ifBlank { "FastDesk Core / HEVC" }}",
+                    listOf(peer.os, peer.codec_summary).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1108,6 +1063,79 @@ private fun PeerCard(
                     Text(
                         stringResource(R.string.mobile_device_video_paused),
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (peer.online) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Computer, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center).size(34.dp)
+                        )
+                    }
+                    FilledIconButton(
+                        onClick = onRefreshPreview,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp),
+                        enabled = !busy && !previewing,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            disabledContainerColor = MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        if (previewing) {
+                            val progressLabel = stringResource(R.string.mobile_device_previewing)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp).semantics {
+                                    contentDescription = progressLabel
+                                    liveRegion = LiveRegionMode.Polite
+                                },
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = stringResource(R.string.mobile_device_preview))
+                        }
+                    }
+                }
+            }
+
+            val presence = when {
+                !peer.online -> R.string.mobile_device_offline
+                peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
+                else -> R.string.mobile_device_online
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(
+                        if (peer.online) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
+                    ))
+                    Text(stringResource(presence), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (peer.online) {
+                    Text(
+                        mobileRouteLabel(peer.link_mode, peer.rtt_ms),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.End,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1150,87 +1178,56 @@ private fun PeerCard(
             }
 
             if (peer.online) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    maxItemsInEachRow = 3
-                ) {
-                    PeerCardAction(
-                        label = stringResource(R.string.mobile_action_terminal),
-                        icon = Icons.Outlined.Terminal,
-                        enabled = !busy,
-                        onClick = onOpenTerminal,
-                        emphasized = true
-                    )
-                    PeerCardAction(
-                        label = stringResource(R.string.mobile_action_files),
-                        icon = Icons.Outlined.Folder,
-                        enabled = !busy,
-                        onClick = onOpenFiles
-                    )
-                    PeerCardAction(
-                        label = stringResource(R.string.mobile_action_clipboard),
-                        icon = Icons.Outlined.ContentPaste,
-                        enabled = !busy,
-                        onClick = onOpenClipboard
-                    )
-                    PeerCardAction(
-                        label = stringResource(R.string.mobile_device_unlock),
-                        icon = Icons.Outlined.LockOpen,
-                        enabled = !busy,
-                        onClick = onOpenUnlock
-                    )
-                    PeerCardAction(
-                        label = stringResource(if (previewing) R.string.mobile_device_previewing else R.string.mobile_device_preview),
-                        icon = Icons.Outlined.Photo,
-                        enabled = !busy && !previewing,
-                        onClick = onRefreshPreview,
-                        inProgress = previewing
-                    )
+                val actions = listOfNotNull(
+                    DeviceAction(R.string.mobile_action_terminal, Icons.Outlined.Terminal, onOpenTerminal),
+                    DeviceAction(R.string.mobile_action_files, Icons.Outlined.Folder, onOpenFiles),
+                    DeviceAction(R.string.mobile_action_clipboard, Icons.Outlined.ContentPaste, onOpenClipboard),
+                    if (peer.isWindows() && !peer.isMacOs()) {
+                        DeviceAction(R.string.mobile_unlock_short, Icons.Outlined.LockOpen, onOpenUnlock)
+                    } else null
+                )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val stacked = LocalDensity.current.fontScale >= 1.5f
+                    val columns = when {
+                        stacked -> 1
+                        maxWidth < 300.dp && actions.size == 4 -> 2
+                        else -> actions.size
+                    }
+                    Column {
+                        actions.chunked(columns).forEach { group ->
+                            Row(Modifier.fillMaxWidth()) {
+                                group.forEach { action ->
+                                    TextButton(
+                                        onClick = action.run,
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                        contentPadding = PaddingValues(4.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+                                    ) {
+                                        val label = stringResource(action.label)
+                                        if (stacked) {
+                                            Icon(action.icon, null, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(label)
+                                        } else {
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Icon(action.icon, null, modifier = Modifier.size(20.dp))
+                                                Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun PeerStatusBadge(label: String, dotColor: Color) {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(999.dp)) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-            Text(label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
-        }
-    }
-}
-
-@Composable
-private fun PeerCardAction(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    emphasized: Boolean = false,
-    inProgress: Boolean = false
-) {
-    val target = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-    val padding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-    val content: @Composable RowScope.() -> Unit = {
-        if (inProgress) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-        } else {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        }
-        Spacer(Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium)
-    }
-    if (emphasized) {
-        FilledTonalButton(onClick, target, enabled, contentPadding = padding, content = content)
-    } else {
-        OutlinedButton(onClick, target, enabled, contentPadding = padding, content = content)
-    }
-}
+private data class DeviceAction(val label: Int, val icon: ImageVector, val run: () -> Unit)

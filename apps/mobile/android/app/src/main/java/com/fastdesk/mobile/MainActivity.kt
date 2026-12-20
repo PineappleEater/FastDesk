@@ -2,6 +2,7 @@ package com.fastdesk.mobile
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,6 +12,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,7 +30,8 @@ private val FastDeskLightColors = lightColorScheme(
 )
 
 private val FastDeskDarkColors = darkColorScheme(
-    primary = Color(0xFF3B82F6),
+    primary = Color(0xFF9CC2FF),
+    onPrimary = Color(0xFF0B305E),
     background = Color(0xFF18191D),
     surface = Color(0xFF23262D),
     surfaceVariant = Color(0xFF282B33),
@@ -35,6 +39,20 @@ private val FastDeskDarkColors = darkColorScheme(
     onSurface = Color(0xFFEEF0F4),
     onSurfaceVariant = Color(0xFFA0A6B3)
 )
+
+// Android 15 draws the app under the system bars. Earlier versions still
+// need an explicit bar color to match the selected theme.
+@Suppress("DEPRECATION")
+private fun ComponentActivity.applySystemBars(dark: Boolean, background: Color) {
+    if (Build.VERSION.SDK_INT < 35) {
+        window.statusBarColor = background.toArgb()
+        window.navigationBarColor = background.toArgb()
+    }
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private data class DeepLink(val uri: String, val kind: FastDeskUriKind)
@@ -204,7 +222,12 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("theme", next.name).apply()
             }
 
-            MaterialTheme(colorScheme = if (darkTheme) FastDeskDarkColors else FastDeskLightColors) {
+            val colors = if (darkTheme) FastDeskDarkColors else FastDeskLightColors
+            val remoteCanvas = activePeer != null || activeTerminalPeer != null
+            SideEffect {
+                applySystemBars(darkTheme || remoteCanvas, if (remoteCanvas) Color.Black else colors.surface)
+            }
+            MaterialTheme(colorScheme = colors) {
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
                         config = config,

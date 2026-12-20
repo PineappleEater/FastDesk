@@ -2088,178 +2088,57 @@ fun StreamScreen(
             }
         }
 
-        // Optional Top HUD Liquid Glass telemetry bar (hidden by default for UU-style unobstructed canvas)
         if (options.showTopHud) {
-            Surface(
-                color = Color(0xBD1A1D24),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.20f)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp, start = 10.dp, end = 10.dp)
-                    .fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    IconButton(onClick = { confirmDisconnect = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.mobile_shortcuts_disconnect),
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                "${peer.hostname} · $liveLinkBadge",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (engineBadge.isNotBlank()) {
-                                Surface(
-                                    color = if (engineBadge == "Core") Color(0xFF2563EB) else Color(0xFFD97706),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        text = engineBadge,
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                        val telemetryLine = run {
-                            val st = streamStatus
-                            val codecLbl = st?.codec?.takeIf { it.isNotBlank() }
-                                ?: if (options.chroma444) "HEVC 10-bit 4:4:4" else "HEVC 4:2:0"
-                            if (st != null && st.live_fps > 0.5f) {
-                                val rtt = if (st.rtt_ms > 0) st.rtt_ms else tunnel.rtt_ms
-                                String.format(
-                                    "%d×%d · %.0f fps · %.1f Mbps · %dms · %s",
-                                    effectiveStreamW,
-                                    effectiveStreamH,
-                                    st.live_fps,
-                                    st.bitrate_mbps,
-                                    rtt,
-                                    codecLbl
-                                )
-                            } else {
-                                "${effectiveStreamW}×${effectiveStreamH} · ${options.fps}Hz · $codecLbl"
-                            }
-                        }
-                        Text(
-                            telemetryLine,
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            maxLines = 1
-                        )
-                    }
-
-                    if (streamStatus?.desktopState == "lock_screen") {
-                        Surface(
-                            color = Color(0xFF2563EB),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.clickable { showQuickUnlock = true }
-                        ) {
-                            Text(
-                                "解锁",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (zoom > 1.02f) {
-                        TextButton(
-                            onClick = { resetViewportZoom() },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 28.dp)
-                        ) {
-                            Text(String.format("%.1f×", zoom), color = Color.White, fontSize = 11.sp)
-                        }
-                    }
-
-                    IconButton(onClick = { showTerminal = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Outlined.Terminal,
-                            contentDescription = "终端",
-                            tint = Color(0xFF4ADE80),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(onClick = { showFiles = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Folder, contentDescription = "文件", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { showClipboard = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = "剪贴板", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { showControlCenter = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Tune, contentDescription = "控制中心", tint = Color(0xFF60A5FA), modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(
-                        onClick = { options = options.copy(showTopHud = false) },
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "收起顶栏", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
+            val st = streamStatus
+            val codec = st?.codec?.takeIf { it.isNotBlank() }
+                ?: if (options.chroma444) "HEVC 10-bit 4:4:4" else "HEVC 4:2:0"
+            val telemetry = if (st != null && st.live_fps > 0.5f) {
+                String.format(
+                    "%d×%d · %.0f fps · %.1f Mbps · %s",
+                    effectiveStreamW, effectiveStreamH, st.live_fps, st.bitrate_mbps, codec
+                )
+            } else {
+                "\${effectiveStreamW}×\${effectiveStreamH} · \${options.fps} Hz · $codec"
             }
+            StreamTopBar(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                    .padding(top = 8.dp, start = 10.dp, end = 10.dp),
+                hostname = peer.hostname,
+                route = liveLinkBadge,
+                telemetry = telemetry,
+                locked = st?.desktopState == "lock_screen",
+                zoomed = zoom > 1.02f,
+                onUnlock = { showQuickUnlock = true },
+                onReset = { resetViewportZoom() },
+                onTerminal = { showTerminal = true },
+                onFiles = { showFiles = true },
+                onClipboard = { showClipboard = true },
+                onControls = { showControlCenter = true },
+                onDisconnect = { confirmDisconnect = true },
+                onHide = { options = options.copy(showTopHud = false) }
+            )
         } else if (zoom > 1.02f || streamStatus?.desktopState == "lock_screen") {
-            // Minimal contextual top pill only when zoomed or host is on lock screen
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (streamStatus?.desktopState == "lock_screen") {
-                    Surface(
-                        color = Color(0xD92563EB),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.clickable { showQuickUnlock = true }
+                    FilledIconButton(
+                        onClick = { showQuickUnlock = true },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                            Text("解锁桌面", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        }
+                        Icon(Icons.Outlined.LockOpen, stringResource(R.string.mobile_device_unlock))
                     }
                 }
                 if (zoom > 1.02f) {
-                    Surface(
-                        color = Color(0xBD161922),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.clickable { resetViewportZoom() }
+                    Button(
+                        onClick = { resetViewportZoom() },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = StreamChrome, contentColor = Color.White)
                     ) {
-                        Text(
-                            String.format("%.1f× 重置", zoom),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        Icon(Icons.Outlined.ZoomOutMap, stringResource(R.string.mobile_reset_zoom), Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(String.format("%.1f×", zoom))
                     }
                 }
             }
@@ -2513,7 +2392,7 @@ fun StreamScreen(
             }
         }
 
-        // UU-style Draggable Edge-Snapping Floating Ball & Expandable Frosted Quick-Action Bar
+        // Draggable edge shortcuts
         if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
             // Insets have already been consumed by the stream root.
             val ballSizeDp = 48.dp
@@ -2758,13 +2637,9 @@ fun StreamScreen(
                     }
             ) {
                 Surface(
-                    color = Color(0xD9161922),
+                    color = StreamChrome,
                     shape = CircleShape,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (showQuickMenu) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.26f)
-                    ),
-                    shadowElevation = 6.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
@@ -2781,7 +2656,7 @@ fun StreamScreen(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Apps,
+                            imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Tune,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(21.dp)
