@@ -10,9 +10,13 @@ const orbSurfaces = [
   ".route-upgrade-banner",
 ];
 
-// First two slots describe the edge-to-edge navigation regions. The last
-// two are independent interactive groups above the header material.
-const consoleSurfaces = [".fd-sidebar", ".fd-header", ".fd-header-actions", ".fd-route-pill"];
+// Match FDConsoleSurfaceCount. Count direct children only, excluding window controls.
+const consoleSurfaces = [
+  ".fd-sidebar",
+  ".fd-header",
+  ".fd-route-pill",
+  ...Array.from({ length: 6 }, (_, i) => `.fd-header-actions > .fd-circle-btn:nth-of-type(${i + 1})`),
+];
 
 export function useConsoleGlass(enabled: boolean) {
   return useWindowGlass(enabled, false, "console");

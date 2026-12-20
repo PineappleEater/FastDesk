@@ -147,8 +147,7 @@ static BOOL fd_glass_available(void) {
 @interface FDConsoleSurfaces : NSView
 @property(nonatomic, strong) FDStreamBackdrop *sidebar;
 @property(nonatomic, strong) NSVisualEffectView *header;
-@property(nonatomic, strong) FDStreamBackdrop *actions;
-@property(nonatomic, strong) FDStreamBackdrop *route;
+@property(nonatomic, copy) NSArray<FDStreamBackdrop *> *controls;
 @end
 
 @implementation FDConsoleSurfaces
@@ -166,11 +165,14 @@ static BOOL fd_glass_available(void) {
     _sidebar = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialSidebar];
     _sidebar.autoresizingMask = NSViewHeightSizable;
     [self addSubview:_sidebar];
-    _actions = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
-    _actions.autoresizingMask = NSViewMinXMargin;
-    [self addSubview:_actions];
-    _route = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
-    [self addSubview:_route];
+    NSMutableArray *controls = [NSMutableArray array];
+    for (int i = 2; i < FDConsoleSurfaceCount; i++) {
+        FDStreamBackdrop *control = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
+        if (i > 2) control.autoresizingMask = NSViewMinXMargin;
+        [self addSubview:control];
+        [controls addObject:control];
+    }
+    _controls = [controls copy];
     return self;
 }
 @end
@@ -204,8 +206,8 @@ uint32_t fastdesk_mac_set_console_glass(void *webview, const FDOrbRect *rects, d
     surfaces.sidebar.frame = NSMakeRect(0, 0, split, NSHeight(web.bounds));
     surfaces.header.frame = NSMakeRect(split, 0, MAX(0, NSWidth(web.bounds) - split), ceil(rects[1].height * scale));
     uint32_t mask = 3;
-    for (int i = 2; i < 4; i++) {
-        FDStreamBackdrop *group = i == 2 ? surfaces.actions : surfaces.route;
+    for (int i = 2; i < FDConsoleSurfaceCount; i++) {
+        FDStreamBackdrop *group = surfaces.controls[i - 2];
         FDOrbRect r = rects[i];
         group.hidden = r.width <= 0 || r.height <= 0;
         if (group.hidden) continue;

@@ -5,6 +5,10 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Device page and route picker**:
+  - Keep device names on one line, add Settings at the bottom of the sidebar, and give each toolbar action a separate circular button. Show optional explanations on hover, focus or click.
+  - Fit the complete screenshot, tools and filters in the window. Show filter strength only when used.
+  - Reuse measured routes when opening the menu. Changing a preference no longer waits for a full device scan. Late probes and scans respect the latest selection.
 - **Desktop navigation and controls**:
   - On macOS 26+, the sidebar, route picker and toolbar buttons use native Liquid Glass. Cards and buttons use softer fills in light and dark appearances.
   - Local macOS builds can display a Git revision in About and Software Update without changing the release version.
@@ -15,7 +19,7 @@ All notable changes to FastDesk are documented in this file.
   - iPhone and iPad use native Liquid Glass for controls over the remote desktop on iOS and iPadOS 26 or later. Older systems retain standard material, with solid controls for increased contrast or reduced transparency.
   - iOS and Android adapt device cards to the window, group utility actions on narrow top bars and keep advanced network settings out of the initial pairing steps.
 - **Desktop settings and device page (`apps/desktop`)**:
-  - Keep the v0.3.15 device page layout, including the attached sidebar, desktop preview, tool strip and Quick Settings cards. Long device names can wrap in the sidebar.
+  - Keep the v0.3.15 device page layout, including the attached sidebar, desktop preview, tool strip and Quick Settings cards. Long device names are available on hover.
   - Display presets and appearance options use grouped rows in Settings. Filters share the same choices on both pages.
 - **Plain, consistent names everywhere (`apps/desktop`, `apps/mobile`, `crates/host-win`, `web`, READMEs)**:
   - Each feature has one name in the desktop app, mobile apps, website and READMEs: 文件传输, 剪贴板, 端口转发, 终端, 虚拟屏 (was 超级屏), 防窥, 自动解锁 (was 免密解锁) and 连接线路. Presets, filters, accent colors, background tints and corner options use plain names, and slogans are gone. The full table is in `docs/DESIGN.md`.
@@ -23,7 +27,7 @@ All notable changes to FastDesk are documented in this file.
   - Route rows show one short line; the full reason is in the tooltip. The device address line no longer shows codec names (they are in the tooltip).
   - Windows hosts name their virtual display 虚拟屏. Clients show 超级屏 from older hosts as 虚拟屏.
 - **A clearer header on narrow windows (`apps/desktop`)**:
-  - The device name and status share a baseline. The route picker wraps when space is tight, including on Windows. Hover over the name or route for its full text.
+  - The device name, status and route picker share a center line, including on Windows. Hover over the name or route for its full text.
 
 ### Fixed
 - Connection step names and states were shown in Chinese in the English UI.

@@ -1265,7 +1265,7 @@ impl MacStreamHandle {
 /// # Safety
 /// The pointer must be a live WKWebView on its owning main thread.
 #[cfg(target_os = "macos")]
-pub unsafe fn set_console_glass(webview: *mut c_void, rects: &[[f64; 5]; 4], width: f64) -> u32 {
+pub unsafe fn set_console_glass(webview: *mut c_void, rects: &[[f64; 5]; 9], width: f64) -> u32 {
     unsafe { fastdesk_mac_set_console_glass(webview, rects.as_ptr(), width) }
 }
 

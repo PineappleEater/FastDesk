@@ -19,5 +19,6 @@ typedef struct {
               orbWindow:(NSWindow *)orb;
 @end
 
-// Sidebar, header, toolbar group and route picker in the main WebView.
+// Sidebar, header, route picker, then up to six independent toolbar buttons.
+enum { FDConsoleSurfaceCount = 9 };
 uint32_t fastdesk_mac_set_console_glass(void *webview, const FDOrbRect *rects, double width);
