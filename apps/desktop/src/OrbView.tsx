@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Shield,
+  Eye,
   Monitor,
   MonitorSpeaker,
   X,
@@ -1873,6 +1874,7 @@ export default function OrbView() {
     return null;
   }
 
+  const hostName = resolveOrbHostName(tel.host_name);
   const fsCapsuleVisible = fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
   const topbarElement = (
@@ -1897,7 +1899,7 @@ export default function OrbView() {
       }
     >
       <div className="topbar-left">
-        <span className="topbar-host">{resolveOrbHostName(tel?.host_name)}</span>
+        <span className="topbar-host" title={hostName} onMouseDown={onDragStart}>{hostName}</span>
         {!isCoreEngine && (
           <span
             className="topbar-link-pill"
@@ -1935,14 +1937,14 @@ export default function OrbView() {
                 : setControlCenter(true, "screen");
             }}
           >
-            <Monitor size={12.5} strokeWidth={1.75} />
+            <Monitor size={14} strokeWidth={1.75} />
             <span className="topbar-pill-text">
               {canVirtualDisplay && (
-                <span className="topbar-pill-extra">{screenLabel} · </span>
+                <span className="topbar-pill-extra">{screenLabel}</span>
               )}
-              {activeResDisplay}
+              <span className="fd-num">{activeResDisplay}</span>
               {isWindowsHost && (
-                <span className="topbar-pill-extra"> · {dpiPct}%</span>
+                <span className="topbar-pill-extra fd-num">{dpiPct}%</span>
               )}
             </span>
           </button>
@@ -1994,11 +1996,12 @@ export default function OrbView() {
           {readOnly && (
             <button
               className="topbar-link-pill readonly"
-              style={{ border: "none", cursor: "pointer" }}
+              aria-label={tr("关闭只读模式", "Exit View Only mode")}
               title={tr("点击关闭只读模式", "Click to exit View Only mode")}
               onClick={() => pushWindowOptions({ readOnly: false })}
             >
-              {tr("只读", "View Only")}
+              <Eye size={14} aria-hidden="true" />
+              <span>{tr("只读", "View Only")}</span>
             </button>
           )}
         </div>
@@ -2066,7 +2069,7 @@ export default function OrbView() {
                 showTopbarTip(
                   e.currentTarget,
                   tr("线路与画面诊断", "Route & Stream Diagnostics"),
-                  tr("查看延迟或切换线路", "Check latency or switch routes")
+                  tr(`切换线路 · ${topbarRouteBadge}`, `Switch route · ${topbarRouteBadge}`)
                 )
               }
               onMouseLeave={() => hideTopbarTip()}
@@ -2142,7 +2145,7 @@ export default function OrbView() {
                   pushStreamOptions({ privacyScreen: !privacyScreen });
                 }}
               >
-                <Shield size={14} strokeWidth={1.75} />
+                <Shield size={15} strokeWidth={1.75} />
               </button>
             );
           })()}
@@ -2172,7 +2175,7 @@ export default function OrbView() {
               pushWindowOptions({ hostMuted: !hostMuted });
             }}
           >
-            <MonitorSpeaker size={14} strokeWidth={1.75} />
+            <MonitorSpeaker size={15} strokeWidth={1.75} />
           </button>
 
           <button
@@ -2200,7 +2203,7 @@ export default function OrbView() {
               pushStreamOptions({ audioMuted: !muted });
             }}
           >
-            {muted ? <VolumeX size={14.5} /> : <Volume2 size={14.5} />}
+            {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
 
           {(tel?.mini_mode || miniMode) ? (
@@ -2221,7 +2224,7 @@ export default function OrbView() {
                 pushWindowOptions({ miniMode: false });
               }}
             >
-              <Maximize2 size={14} />
+              <Maximize2 size={15} />
             </button>
           ) : (
             <button
@@ -2245,12 +2248,14 @@ export default function OrbView() {
                 invoke("toggle_fullscreen");
               }}
             >
-              {isFs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {isFs ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
           )}
 
           <button
             data-testid="topbar-cc-btn"
+            aria-label={tr("控制中心", "Controls")}
+            aria-expanded={menuOpen}
             className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
             onMouseEnter={() => hideTopbarTip(true)}
             onClick={() => {
@@ -2258,7 +2263,7 @@ export default function OrbView() {
               setControlCenter(!menuOpen);
             }}
           >
-            <SlidersHorizontal size={13} />
+            <SlidersHorizontal size={15} />
             <span className="topbar-cc-label">{tr("控制中心", "Controls")}</span>
           </button>
 
