@@ -242,24 +242,49 @@ fun DeviceListScreen(
 
     Scaffold(
         topBar = {
+            val compact = LocalDensity.current.fontScale >= 1.3f
+            val themeIcon = when (themePreference) {
+                ThemePreference.LIGHT -> Icons.Outlined.LightMode
+                ThemePreference.DARK -> Icons.Outlined.DarkMode
+                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
+            }
+            val actions = listOf(
+                DeviceAction(R.string.mobile_share, Icons.Outlined.QrCode2) { showQrDialog = true },
+                DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
+                DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace)
+            )
             TopAppBar(
-                title = { Text(stringResource(R.string.mobile_devices), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        stringResource(R.string.mobile_devices),
+                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                },
                 actions = {
-                    IconButton(onClick = { showQrDialog = true }) {
-                        Icon(Icons.Outlined.QrCode2, contentDescription = stringResource(R.string.mobile_share))
-                    }
-                    IconButton(onClick = onThemeCycle) {
-                        Icon(
-                            imageVector = when (themePreference) {
-                                ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                                ThemePreference.DARK -> Icons.Outlined.DarkMode
-                                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
-                            },
-                            contentDescription = stringResource(R.string.mobile_appearance)
-                        )
-                    }
-                    IconButton(onClick = onEditWorkspace) {
-                        Icon(Icons.Outlined.Settings, contentDescription = stringResource(R.string.mobile_settings))
+                    if (compact) {
+                        var open by remember { mutableStateOf(false) }
+                        IconButton(onClick = { open = true }) {
+                            Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
+                        }
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            actions.forEach { action ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(action.label)) },
+                                    leadingIcon = { Icon(action.icon, null) },
+                                    onClick = {
+                                        open = false
+                                        action.run()
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        actions.forEach { action ->
+                            IconButton(onClick = action.run) {
+                                Icon(action.icon, stringResource(action.label))
+                            }
+                        }
                     }
                 }
             )
@@ -1082,7 +1107,7 @@ private fun PeerCard(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.mobile_device_preview))
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = stringResource(R.string.mobile_device_preview))
                         }
                     }
                 }
@@ -1158,7 +1183,7 @@ private fun PeerCard(
                     DeviceAction(R.string.mobile_action_files, Icons.Outlined.Folder, onOpenFiles),
                     DeviceAction(R.string.mobile_action_clipboard, Icons.Outlined.ContentPaste, onOpenClipboard),
                     if (peer.isWindows() && !peer.isMacOs()) {
-                        DeviceAction(R.string.mobile_device_unlock, Icons.Outlined.LockOpen, onOpenUnlock)
+                        DeviceAction(R.string.mobile_unlock_short, Icons.Outlined.LockOpen, onOpenUnlock)
                     } else null
                 )
                 BoxWithConstraints(Modifier.fillMaxWidth()) {

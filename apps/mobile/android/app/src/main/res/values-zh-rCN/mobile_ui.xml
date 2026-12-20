@@ -1,4 +1,5 @@
 <resources>
+    <string name="mobile_unlock_short">解锁</string>
     <string name="mobile_show_key">显示密钥</string>
     <string name="mobile_hide_key">隐藏密钥</string>
     <string name="mobile_qr_title">配对二维码</string>

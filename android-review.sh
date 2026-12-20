@@ -15,7 +15,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) FastDeskDarkColors else FastDeskLightColors) {
+            val dark = isSystemInDarkTheme()
+            val colors = if (dark) FastDeskDarkColors else FastDeskLightColors
+            SideEffect { applySystemBars(dark, colors.surface) }
+            MaterialTheme(colorScheme = colors) {
                 if (intent.getStringExtra("page") == "pairing") {
                     OnboardingScreen(WorkspaceConfig(), {}, {}, ThemePreference.SYSTEM, {}, {})
                 } else DeviceListScreen(WorkspaceConfig(), emptyList(), "7fab321047856ec5", ThemePreference.SYSTEM,
