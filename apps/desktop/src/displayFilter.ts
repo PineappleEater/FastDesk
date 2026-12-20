@@ -3,6 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 export const DISPLAY_FILTER_MODE_KEY = "fastdesk_display_filter_mode";
 export const DISPLAY_FILTER_STRENGTH_KEY = "fastdesk_display_filter_strength";
 
+export const FILTER_SCOPE = {
+  zh: "滤镜只在本机生效，不改变远端画面",
+  en: "Filters only affect what you see on this device.",
+};
+
 export const FILTER_STRENGTH_STOPS = [25, 45, 65, 85, 100] as const;
 export const DEFAULT_FILTER_STRENGTH = 65;
 
@@ -13,9 +18,6 @@ export type DisplayFilterPreset = {
   id: number;
   zh: string;
   en: string;
-  tabEn: string;
-  shortZh: string;
-  shortEn: string;
   subZh: string;
   subEn: string;
 };
@@ -25,9 +27,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 0,
     zh: "原画",
     en: "Original",
-    tabEn: "Original",
-    shortZh: "原画",
-    shortEn: "Off",
     subZh: "不做处理",
     subEn: "No processing",
   },
@@ -35,9 +34,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 1,
     zh: "锐化",
     en: "Sharpen",
-    tabEn: "Sharpen",
-    shortZh: "锐化",
-    shortEn: "CAS",
     subZh: "只锐化亮度，文字更清楚，不出彩边",
     subEn: "Sharpens brightness only, without color fringes",
   },
@@ -45,9 +41,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 2,
     zh: "暖色",
     en: "Warm",
-    tabEn: "Warm",
-    shortZh: "暖色",
-    shortEn: "Warm",
     subZh: "降低色温，白色背景不刺眼",
     subEn: "Lowers color temperature to soften white backgrounds",
   },
@@ -55,9 +48,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 3,
     zh: "深色",
     en: "Dark",
-    tabEn: "Dark",
-    shortZh: "深色",
-    shortEn: "Dark",
     subZh: "白底页面变暗，颜色保持不变",
     subEn: "Darkens bright pages and keeps their colors",
   },
@@ -65,9 +55,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 4,
     zh: "鲜艳",
     en: "Vivid",
-    tabEn: "Vivid",
-    shortZh: "鲜艳",
-    shortEn: "Vivid",
     subZh: "提亮暗部，加强饱和度",
     subEn: "Lifts shadows and adds saturation",
   },
@@ -75,9 +62,6 @@ export const DISPLAY_FILTERS: DisplayFilterPreset[] = [
     id: 5,
     zh: "单色",
     en: "Mono",
-    tabEn: "Mono",
-    shortZh: "单色",
-    shortEn: "Mono",
     subZh: "暖白单色，适合长时间阅读",
     subEn: "Warm monochrome for long reading",
   },

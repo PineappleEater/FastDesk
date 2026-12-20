@@ -12,7 +12,7 @@ export interface LiquidTabsProps {
   items: LiquidTabItem[];
   activeId: string;
   onSelect: (id: string) => void;
-  size?: "xs" | "sm" | "md";
+  size?: "xs" | "sm";
   className?: string;
   fullWidth?: boolean;
   ariaLabel?: string;
@@ -37,7 +37,6 @@ export default function LiquidTabs({
   const [activeRect, setActiveRect] = useState<PillRect>({ x: 0, w: 0 });
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [hoverRect, setHoverRect] = useState<PillRect>({ x: 0, w: 0 });
-  const [pressedId, setPressedId] = useState<string | null>(null);
   const [animated, setAnimated] = useState(false);
 
   const measureId = useCallback((id: string | null): PillRect | null => {
@@ -91,8 +90,6 @@ export default function LiquidTabs({
   }, [syncMeasurements, itemsSig]);
 
   const showHoverSheen = Boolean(hoverId && hoverId !== activeId && hoverRect.w > 0);
-  const activeHovered = hoverId === activeId && activeRect.w > 0;
-  const activePressed = pressedId === activeId && activeRect.w > 0;
 
   return (
     <div
@@ -100,12 +97,8 @@ export default function LiquidTabs({
       role="tablist"
       aria-label={ariaLabel}
       className={`lg-tabs-track lg-size-${size} ${fullWidth ? "lg-full" : ""} ${className}`}
-      onMouseLeave={() => {
-        setHoverId(null);
-        setPressedId(null);
-      }}
+      onMouseLeave={() => setHoverId(null)}
     >
-      {/* Fluid translucent glass hover sheen */}
       <span
         aria-hidden="true"
         className={`lg-tabs-hover-pill ${showHoverSheen ? "visible" : ""}`}
@@ -115,12 +108,9 @@ export default function LiquidTabs({
         }}
       />
 
-      {/* Apple Liquid Glass active lens with specular highlight & spring glide */}
       <span
         aria-hidden="true"
-        className={`lg-tabs-active-pill ${animated ? "animated" : ""} ${
-          activePressed ? "pressed" : activeHovered ? "lifted" : ""
-        }`}
+        className={`lg-tabs-active-pill ${animated ? "animated" : ""}`}
         style={{
           ["--lg-x" as string]: `${activeRect.x}px`,
           width: `${activeRect.w}px`,
@@ -151,13 +141,6 @@ export default function LiquidTabs({
               setHoverId(item.id);
               const rect = measureId(item.id);
               if (rect && rect.w > 0) setHoverRect(rect);
-            }}
-            onMouseDown={() => {
-              if (!item.disabled) setPressedId(item.id);
-            }}
-            onMouseUp={() => setPressedId(null)}
-            onMouseLeave={() => {
-              setPressedId((cur) => (cur === item.id ? null : cur));
             }}
             onClick={() => {
               if (!item.disabled) {

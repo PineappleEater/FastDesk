@@ -14,8 +14,8 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
    are not used to rank content.
 3. Color carries meaning. The accent marks selection and the primary action.
    Green, amber and red describe state. Everything else is neutral.
-4. Surfaces in the console are opaque. Only layers drawn over remote video may
-   be translucent.
+4. Keep the console opaque except for the native macOS sidebar. The remote
+   overlay can show the video underneath.
 5. Motion confirms that something changed. It does not decorate.
 6. Labels are plain nouns. Settings do not carry slogans (see Copy).
 
@@ -44,7 +44,7 @@ and corner presets are applied at runtime by `apps/desktop/src/theme.ts`.
 | `--fs-sm` | 12px | Secondary lines and descriptions |
 | `--fs-md` | 13px | Body text and controls (default) |
 | `--fs-lg` | 15px | Page, drawer and dialog titles |
-| `--fs-xl` | 20px | The Connect action |
+| `--fs-xl` | 20px | The app name and Connect action |
 
 - `--fs-display` (32px) is reserved for the pairing PIN. Text inside SVG
   diagrams uses the diagram's own units.
@@ -68,6 +68,20 @@ offsets.
 - Circles are only for status dots and color swatches.
 - Buttons, tags, chips and segmented controls are rounded rectangles.
 
+## Components
+
+- Use the same grouped list on the device page and in Settings. Place a 12px
+  secondary heading 6px above the group. Use 13px labels and 12px values. Keep
+  short labels on the left, with the value and action aligned on the right.
+- A chevron opens a panel. A refresh icon runs a check in place. A checkmark
+  identifies the selected preset. Keep the other preset values aligned with it.
+- Use `LiquidTabs` for segmented controls. Buttons and segments are 28px high
+  with 12px type. Compact segments reduce horizontal padding only.
+- Metadata labels are 18px high with neutral text and fill. Use a colored
+  dot next to a written status. Keep counts and connection types neutral.
+- Use the same filter controls on the device page and in Settings. Hide
+  strength when the original picture is selected.
+
 ## Elevation
 
 - Cards, buttons and tags have no shadow. A 1px `--border` separates them.
@@ -81,6 +95,17 @@ offsets.
 
 `backdrop-filter` is used only by the remote-session overlay (top bar, control
 center, its menus and tooltips), always as `blur(16px)` without saturation.
+
+The macOS sidebar uses `NSGlassEffectView` when available and the native
+sidebar material on earlier versions. The web page reserves one rounded
+panel for it and tints that panel to keep labels readable. The rest of the
+window stays opaque. Keep the standard sidebar when installation fails.
+Use a solid fill for reduced transparency or increased contrast.
+
+Check the alignment after resizing the window and changing UI zoom. Check
+the selected row, offline devices and latency over both light and dark
+backgrounds, with the window focused and in the background. A theme change
+must preserve the transparent window background behind the sidebar.
 
 ## Motion
 
@@ -96,6 +121,7 @@ center, its menus and tooltips), always as `blur(16px)` without saturation.
 
 ## Copy
 
+- Put a space between a number and its unit, for example 18 ms or 120 Hz.
 - Give each feature one name and use it everywhere: sidebar, tool bar, drawer
   title, settings and messages.
 - Names are plain nouns. No coined four-character names and no selling words
@@ -110,6 +136,9 @@ center, its menus and tooltips), always as `blur(16px)` without saturation.
 - Visible text must fit at the smallest window (820 × 580) in Chinese and
   English. When a reason needs more room, the visible line gives the result in a
   few words and the full reason goes in the tooltip.
+- Test the header with Windows window buttons, a long device name and an
+  active stream. Allow the route picker to wrap, keep the full name in the
+  sidebar and tooltip, and keep the route menu inside the viewport at 150% zoom.
 - Everyday words: 线路 not 链路, 中继 not 中继节点, 检测 or 查找 not 探测,
   验证 not 鉴权, 切换 not 热切, 直接连接 not 打洞.
 
