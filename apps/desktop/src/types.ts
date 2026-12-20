@@ -366,6 +366,7 @@ export interface NetworkStatus {
 }
 
 export interface AppVersionInfo {
+  local_revision?: string | null;
   version: string;
   os: string;
   arch: string;

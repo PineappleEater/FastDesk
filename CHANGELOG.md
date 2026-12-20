@@ -5,6 +5,9 @@ All notable changes to FastDesk are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Desktop navigation and controls**:
+  - On macOS 26+, the sidebar, route picker and toolbar buttons use native Liquid Glass. Cards and buttons use softer fills in light and dark appearances.
+  - Local macOS builds can display a Git revision in About and Software Update without changing the release version.
 - **Preview connections and Mac remote controls**:
   - Click or tap a preview to connect on desktop, iPhone, iPad and Android. Hovering or pressing softly zooms and blurs the image. Refresh and offline wake remain separate.
   - macOS 26 and later use AppKit Liquid Glass on remote toolbars, floating menus, hints and performance overlays. Earlier versions retain standard materials. The console layout stays unchanged.
@@ -12,7 +15,7 @@ All notable changes to FastDesk are documented in this file.
   - iPhone and iPad use native Liquid Glass for controls over the remote desktop on iOS and iPadOS 26 or later. Older systems retain standard material, with solid controls for increased contrast or reduced transparency.
   - iOS and Android adapt device cards to the window, group utility actions on narrow top bars and keep advanced network settings out of the initial pairing steps.
 - **Desktop settings and device page (`apps/desktop`)**:
-  - Keep the v0.3.15 device page layout, including the opaque sidebar, desktop preview, tool strip and Quick Settings cards. Long device names can wrap in the sidebar.
+  - Keep the v0.3.15 device page layout, including the attached sidebar, desktop preview, tool strip and Quick Settings cards. Long device names can wrap in the sidebar.
   - Display presets and appearance options use grouped rows in Settings. Filters share the same choices on both pages.
 - **Plain, consistent names everywhere (`apps/desktop`, `apps/mobile`, `crates/host-win`, `web`, READMEs)**:
   - Each feature has one name in the desktop app, mobile apps, website and READMEs: 文件传输, 剪贴板, 端口转发, 终端, 虚拟屏 (was 超级屏), 防窥, 自动解锁 (was 免密解锁) and 连接线路. Presets, filters, accent colors, background tints and corner options use plain names, and slogans are gone. The full table is in `docs/DESIGN.md`.

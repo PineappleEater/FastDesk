@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 // Stable slots shared with FDOrbSurfaces. Coordinates are WebView CSS pixels.
-const surfaces = [
+const orbSurfaces = [
   ".fs-capsule.fs-shown",
   ".cc-menu:not(.closing)",
   ".cc-submenu:not(.closing)",
@@ -10,11 +10,27 @@ const surfaces = [
   ".route-upgrade-banner",
 ];
 
+// First two slots describe the edge-to-edge navigation regions. The last
+// two are independent interactive groups above the header material.
+const consoleSurfaces = [".fd-sidebar", ".fd-header", ".fd-header-actions", ".fd-route-pill"];
+
+export function useConsoleGlass(enabled: boolean) {
+  return useWindowGlass(enabled, false, "console");
+}
+
 export function useOrbGlass(enabled: boolean, fullscreen: boolean) {
+  return useWindowGlass(enabled, fullscreen, "orb");
+}
+
+function useWindowGlass(enabled: boolean, fullscreen: boolean, kind: "console" | "orb") {
+  const surfaces = kind === "orb" ? orbSurfaces : consoleSurfaces;
+  const command = kind === "orb" ? "set_orb_glass" : "set_console_glass";
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const host = root.current;
     if (!enabled || !host) return;
+    const header = kind === "console" ? host.querySelector(".fd-header") : null;
+    const select = (selector: string) => host.querySelector<HTMLElement>(selector);
     let last = "";
     let frame = 0;
     let disposed = false;
@@ -37,7 +53,7 @@ export function useOrbGlass(enabled: boolean, fullscreen: boolean) {
         queued = true;
         return;
       }
-      const next = surfaces.map((selector) => host!.querySelector<HTMLElement>(selector));
+      const next = surfaces.map(select);
       if (next.some((el, i) => el !== elements[i])) {
         resize.disconnect();
         for (const el of elements) el?.removeAttribute("data-native-glass");
@@ -58,7 +74,7 @@ export function useOrbGlass(enabled: boolean, fullscreen: boolean) {
       sending = true;
       // A short window can leave part of a menu outside the video. Only
       // replace individual backgrounds once AppKit confirms full coverage.
-      const mask = await invoke<number>("set_orb_glass", layout).catch(() => 0);
+      const mask = await invoke<number>(command, layout).catch(() => 0);
       if (disposed) return;
       next.forEach((el, i) => el?.toggleAttribute("data-native-glass", !!(mask & (1 << i))));
       sending = false;
@@ -68,9 +84,12 @@ export function useOrbGlass(enabled: boolean, fullscreen: boolean) {
       }
     }
 
-    host.setAttribute("data-mac-orb", "");
+    if (kind === "orb") host.setAttribute("data-mac-orb", "");
     const changes = new MutationObserver(schedule);
-    changes.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    changes.observe(header ?? host, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"],
+      characterData: kind === "console",
+    });
     changes.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     window.addEventListener("resize", invalidate);
     window.addEventListener("fastdesk-orb-layout", invalidate);
@@ -84,10 +103,10 @@ export function useOrbGlass(enabled: boolean, fullscreen: boolean) {
       window.removeEventListener("fastdesk-orb-layout", invalidate);
       host.removeAttribute("data-mac-orb");
       elements.forEach((el) => el?.removeAttribute("data-native-glass"));
-      void invoke("set_orb_glass", {
+      void invoke(command, {
         fullscreen, width: window.innerWidth, rects: surfaces.map(() => [0, 0, 0, 0, 0]),
       }).catch(() => {});
     };
-  }, [enabled, fullscreen]);
+  }, [enabled, fullscreen, kind, command, surfaces]);
   return root;
 }

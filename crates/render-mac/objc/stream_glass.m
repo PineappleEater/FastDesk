@@ -141,3 +141,78 @@ static BOOL fd_glass_available(void) {
     return mask;
 }
 @end
+
+// The content area stays opaque in WebKit. Only the fixed navigation regions
+// expose the material below the web view. They never consume input.
+@interface FDConsoleSurfaces : NSView
+@property(nonatomic, strong) FDStreamBackdrop *sidebar;
+@property(nonatomic, strong) NSVisualEffectView *header;
+@property(nonatomic, strong) FDStreamBackdrop *actions;
+@property(nonatomic, strong) FDStreamBackdrop *route;
+@end
+
+@implementation FDConsoleSurfaces
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _header = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
+    _header.material = NSVisualEffectMaterialHeaderView;
+    _header.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    _header.autoresizingMask = NSViewWidthSizable;
+    [self addSubview:_header];
+    _sidebar = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialSidebar];
+    _sidebar.autoresizingMask = NSViewHeightSizable;
+    [self addSubview:_sidebar];
+    _actions = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
+    _actions.autoresizingMask = NSViewMinXMargin;
+    [self addSubview:_actions];
+    _route = [[FDStreamBackdrop alloc] initWithFrame:NSZeroRect radius:0 material:NSVisualEffectMaterialMenu];
+    [self addSubview:_route];
+    return self;
+}
+@end
+
+uint32_t fastdesk_mac_set_console_glass(void *webview, const FDOrbRect *rects, double width) {
+    if (!fd_glass_available() || ![NSThread isMainThread] || !webview || !rects || width <= 0) return 0;
+    NSView *web = (__bridge NSView *)webview;
+    NSView *parent = web.superview;
+    if (!parent || !web.window || NSWidth(web.bounds) <= 0) return 0;
+    FDConsoleSurfaces *surfaces = nil;
+    for (NSView *view in parent.subviews) {
+        if ([view isKindOfClass:FDConsoleSurfaces.class]) {
+            surfaces = (FDConsoleSurfaces *)view;
+            break;
+        }
+    }
+    if (rects[0].width <= 0 || rects[1].height <= 0) {
+        [surfaces removeFromSuperview];
+        return 0;
+    }
+    if (!surfaces) {
+        surfaces = [[FDConsoleSurfaces alloc] initWithFrame:web.frame];
+        [parent addSubview:surfaces positioned:NSWindowBelow relativeTo:web];
+        web.window.opaque = NO;
+        web.window.backgroundColor = NSColor.clearColor;
+        [web.window invalidateShadow];
+    }
+    surfaces.frame = web.frame;
+    CGFloat scale = NSWidth(web.bounds) / width;
+    CGFloat split = round(rects[0].width * scale);
+    surfaces.sidebar.frame = NSMakeRect(0, 0, split, NSHeight(web.bounds));
+    surfaces.header.frame = NSMakeRect(split, 0, MAX(0, NSWidth(web.bounds) - split), ceil(rects[1].height * scale));
+    uint32_t mask = 3;
+    for (int i = 2; i < 4; i++) {
+        FDStreamBackdrop *group = i == 2 ? surfaces.actions : surfaces.route;
+        FDOrbRect r = rects[i];
+        group.hidden = r.width <= 0 || r.height <= 0;
+        if (group.hidden) continue;
+        NSRect frame = NSMakeRect(r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+        group.frame = frame;
+        group.radius = MIN(r.radius * scale, NSHeight(frame) * 0.5);
+        mask |= 1u << i;
+    }
+    return mask;
+}

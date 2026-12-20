@@ -141,6 +141,11 @@ extern "C" {
         audio_muted: bool,
     );
     fn fastdesk_mac_set_appearance(handle: *mut c_void, theme_mode: i32);
+    fn fastdesk_mac_set_console_glass(
+        webview: *mut c_void,
+        rects: *const [f64; 5],
+        width: f64,
+    ) -> u32;
     fn fastdesk_mac_set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32);
     fn fastdesk_mac_set_window_options(
         handle: *mut c_void,
@@ -1255,6 +1260,13 @@ impl MacStreamHandle {
             ..Default::default()
         }
     }
+}
+
+/// # Safety
+/// The pointer must be a live WKWebView on its owning main thread.
+#[cfg(target_os = "macos")]
+pub unsafe fn set_console_glass(webview: *mut c_void, rects: &[[f64; 5]; 4], width: f64) -> u32 {
+    unsafe { fastdesk_mac_set_console_glass(webview, rects.as_ptr(), width) }
 }
 
 pub fn set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32) {

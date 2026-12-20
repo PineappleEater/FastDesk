@@ -11,6 +11,12 @@ VERSION="${FASTDESK_VERSION:-0.3.15}"
 DMG_PATH="$OUT_DIR/FastDesk_${VERSION}_${ARCH}.dmg"
 EVERGREEN_DMG="$OUT_DIR/FastDesk-macOS-${ARCH}.dmg"
 
+# A local review build can share its release version with the last published DMG.
+if [ -n "${FASTDESK_LOCAL_REVISION:-}" ] && ! [[ "$FASTDESK_LOCAL_REVISION" =~ ^[[:xdigit:]]{7,40}$ ]]; then
+  echo "FASTDESK_LOCAL_REVISION must be a Git revision (7–40 hex digits)." >&2
+  exit 1
+fi
+
 echo "[1/5] Building FastDesk frontend assets..."
 cd "$ROOT_DIR/apps/desktop"
 npm ci --prefer-offline >/dev/null 2>&1 || npm install
@@ -101,6 +107,9 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
 </dict>
 </plist>
 PLIST
+if [ -n "${FASTDESK_LOCAL_REVISION:-}" ]; then
+  plutil -insert FastDeskLocalRevision -string "$FASTDESK_LOCAL_REVISION" "$APP_DIR/Contents/Info.plist"
+fi
 
 if [ -z "${FASTDESK_SIGN_IDENTITY:-}" ] && [ -z "${FASTDESK_SIGN_KEYCHAIN:-}" ] && [ -z "${FASTDESK_SIGN_P12:-}" ]; then
   SIGN_ENV_FILE="${FASTDESK_SIGN_ENV:-$HOME/.config/fastdesk/signing.env}"
