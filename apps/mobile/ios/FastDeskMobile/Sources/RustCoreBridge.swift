@@ -29,6 +29,7 @@ private struct ParseQrResp: Codable {
     var ok: Bool
     var v: Int?
     var passphrase: String?
+    var device_group_id: String?
     var rendezvous_url: String?
     var relay_url: String?
     var invite_code: String?
@@ -104,6 +105,20 @@ enum RustCoreBridge {
         consumeString(fastdesk_mobile_generate_passphrase())
     }
 
+    static func newDeviceIdentity() -> String {
+        consumeString(fastdesk_mobile_generate_device_identity())
+    }
+
+    static func configureDeviceIdentity(_ identity: String) -> Bool {
+        identity.withCString { fastdesk_mobile_set_device_identity($0) }
+    }
+
+    static func deviceGroupAction(_ request: String) async -> String {
+        await Task.detached(priority: .userInitiated) {
+            request.withCString { consumeString(fastdesk_mobile_device_group_action($0)) }
+        }.value
+    }
+
     static func deriveNamespaceId(passphrase: String) throws -> String {
         let raw = passphrase.withCString { cPass in
             consumeString(fastdesk_mobile_derive_workspace_json(cPass))
@@ -140,7 +155,8 @@ enum RustCoreBridge {
             peer_os: resp.peer_os,
             peer_direct_addrs: resp.peer_direct_addrs,
             peer_media_port: resp.peer_media_port,
-            peer_sidecar_port: resp.peer_sidecar_port
+            peer_sidecar_port: resp.peer_sidecar_port,
+            device_group_id: resp.device_group_id
         )
     }
 

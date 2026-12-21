@@ -215,6 +215,8 @@ pub fn decrypt_announcement_json(
 pub struct QrPairingPayload {
     pub v: u32,
     pub passphrase: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_group_id: String,
     #[serde(default)]
     pub rendezvous_url: String,
     #[serde(default)]
@@ -253,6 +255,7 @@ pub fn build_qr_uri(payload: &QrPairingPayload) -> Result<String, String> {
         return Err("passphrase cannot be empty".into());
     }
     let normalized = QrPairingPayload {
+        device_group_id: payload.device_group_id.clone(),
         v: if payload.v == 0 { 1 } else { payload.v },
         passphrase: trimmed_pass.to_string(),
         rendezvous_url: payload.rendezvous_url.trim().to_string(),

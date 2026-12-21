@@ -1,6 +1,7 @@
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
+pub mod device_group;
 pub mod ffi;
 pub mod jni_bridge;
 pub mod lan_mdns;
@@ -201,6 +202,7 @@ mod tests {
     #[test]
     fn test_qr_uri_roundtrip_and_validation() {
         let payload = QrPairingPayload {
+            device_group_id: String::new(),
             v: 1,
             passphrase: "maple-ridge-topaz-glade-88".into(),
             rendezvous_url: "https://rv.fastdesk.example".into(),

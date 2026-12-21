@@ -287,6 +287,8 @@ pub fn verify_tunnel_hmac(
 pub struct QrPairingPayload {
     pub v: u8,
     pub passphrase: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_group_id: String,
     #[serde(default)]
     pub rendezvous_url: String,
     #[serde(default)]
@@ -409,6 +411,7 @@ mod tests {
     #[test]
     fn qr_uri_roundtrip() {
         let p = QrPairingPayload {
+            device_group_id: String::new(),
             v: 1,
             passphrase: "ABCDE-FGHIJ-KLMNP-QRSTU-VWXYZ".into(),
             rendezvous_url: "https://rv.example.com".into(),

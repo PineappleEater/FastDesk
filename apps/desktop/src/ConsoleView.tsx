@@ -74,6 +74,7 @@ import type {
 import ConnectionRoutes, { ConnectionClock } from "./components/ConnectionRoutes";
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
+import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
 import {
@@ -694,6 +695,16 @@ export default function ConsoleView({
     setDeletingDevice(true);
     try {
       const displayLabel = getDeviceDisplayName(dev);
+      if (wsConfig.device_group_id) {
+        const member = directoryMember(dev);
+        if (!member || member.is_self) throw new Error(tr("请先刷新设备列表", "Refresh your devices first"));
+        await updateDirectory(await invoke<Group>("device_group_action", {
+          action: "remove", edit: { target: member.identity },
+        }));
+        setDeleteTarget(null);
+        showToast(tr("已从所有设备移除", "Removed from all devices"));
+        return;
+      }
       const extraIps = (dev.routes || [])
         .map((r) => r.target)
         .filter((t) => Boolean(t));
@@ -1723,9 +1734,81 @@ export default function ConsoleView({
     return () => window.clearInterval(timer);
   }, [wsConfig.host_mode_enabled, hostStatus?.sidecar_ready, hostStatus?.media_ready]);
 
-  async function renderWorkspaceQr() {
+  const [directory, setDirectory] = useState<Group>();
+  const [guestLink, setGuestLink] = useState("");
+  const [guestQr, setGuestQr] = useState("");
+  const [guestMode, setGuestMode] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  async function temporaryShare(cancel: boolean) {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const uri = await invoke<string>("temporary_share", { cancel });
+      setGuestLink(uri);
+      setGuestQr(uri ? await QRCode.toString(uri, { type: "svg", margin: 2, width: 200 }) : "");
+      if (cancel) showToast(tr("临时分享已结束", "Temporary sharing ended"));
+    } catch (e) { showToast(String(e)); }
+    finally { setSharing(false); }
+  }
+  useEffect(() => {
+    if (!guestLink) return;
+    const timer = window.setTimeout(() => { setGuestQr(""); setGuestLink(""); }, 300000);
+    return () => window.clearTimeout(timer);
+  }, [guestLink]);
+  const [joinCode, setJoinCode] = useState("");
+  const [recover, setRecover] = useState("");
+  const qrGeneration = useRef(0);
+  const joinGeneration = useRef(0);
+  useEffect(() => {
+    const unlisten = listen<Group>("fastdesk-device-group", ({ payload }) => {
+      setDirectory(payload);
+      if (payload.enabled && savedWsRef.current?.device_group_id !== payload.group_id) {
+        void invoke<WorkspaceConfig>("get_workspace_config").then(cfg => {
+          savedWsRef.current = cfg;
+          setWsConfig(cfg);
+        });
+      }
+      if (payload.requests.length && !drawerRef.current) { setGuestMode(false); setDrawer("workspace"); }
+      void refreshDevicesRef.current(true);
+    });
+    return () => { void unlisten.then(stop => stop()); joinGeneration.current++; };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    if (drawer !== "workspace") {
+      qrGeneration.current++;
+      setWsQrUri(""); setWsQrSvg(""); setRecover(""); setGuestMode(false);
+    } else if (wsConfig.device_group_id) {
+      void invoke<Group>("device_group_status", { refresh: true }).then(g => {
+        if (active) setDirectory(g);
+      }).catch(e => showToast(String(e)));
+      void renderWorkspaceQr();
+    }
+    return () => { active = false; };
+  }, [drawer, wsConfig.device_group_id]);
+  useEffect(() => {
+    if (!wsQrUri || !wsConfig.device_group_id) return;
+    const timer = window.setTimeout(() => { setWsQrSvg(""); setWsQrUri(""); }, 290000);
+    return () => window.clearTimeout(timer);
+  }, [wsQrUri, wsConfig.device_group_id]);
+
+  async function updateDirectory(group: Group) {
+    setDirectory(group);
+    if (group.group_id !== wsConfig.device_group_id && group.enabled) {
+      const cfg = await invoke<WorkspaceConfig>("get_workspace_config");
+      savedWsRef.current = cfg;
+      setWsConfig(cfg);
+      setWsQrUri(""); setWsQrSvg("");
+    }
+    await refreshDevices(true);
+  }
+
+  async function renderWorkspaceQr(legacy = false) {
+    if (!legacy && !wsConfig.device_group_id) return;
+    const generation = ++qrGeneration.current;
     try {
       const uri = await invoke<string>("get_workspace_qr");
+      if (generation !== qrGeneration.current) return;
       setWsQrUri(uri);
       const svg = await QRCode.toString(uri, {
         type: "svg",
@@ -1733,18 +1816,56 @@ export default function ConsoleView({
         width: 176,
         color: { dark: "#111827", light: "#ffffff" },
       });
-      setWsQrSvg(svg);
+      if (generation === qrGeneration.current) setWsQrSvg(svg);
     } catch {
+      if (generation !== qrGeneration.current) return;
       setWsQrUri("");
       setWsQrSvg("");
     }
   }
 
-  async function quickImportPairCode(rawInput: string) {
+  async function quickImportPairCode(rawInput: string, confirmed = false) {
     const trimmed = rawInput.trim();
     if (!trimmed || quickJoining) return;
     setQuickJoining(true);
     try {
+      const uri = trimmed.match(/fastdesk:\/\/join\?data=[A-Za-z0-9_=-]+/)?.[0] || trimmed;
+      const recovery = uri.startsWith("FD-RECOVER-");
+      const version = uri.startsWith("fastdesk://join?data=")
+        ? await invoke<number>("pair_link_version", { uri }) : 0;
+      if (version === 3) {
+        setQuickJoinText(""); setWsImportText(""); setDrawer(null);
+        await launchDesktop({
+          name: tr("临时分享", "Temporary session"), os: "unknown", id: "temporary", ip: "",
+          is_self: false, online: true, host_ready: true, media_port: 37989, sidecar_port: 27995,
+          link_mode: "direct", transport_kind: "p2p", codec_summary: "", relay_region: "", rtt_ms: null,
+        }, uri);
+        return;
+      }
+      if (version === 2 || recovery) {
+        if (recovery && !confirmed) { setRecover(uri); setGuestMode(false); setDrawer("workspace"); return; }
+        setRecover(""); setGuestMode(false); setDrawer("workspace");
+        const generation = ++joinGeneration.current;
+        let requestId = "";
+        try {
+          for (;;) {
+            const result = await invoke<{joined:boolean; request_id?: string}>("join_device_group",
+              { uri, submit: !requestId, requestId });
+            if (result.joined) break;
+            if (generation !== joinGeneration.current) return;
+            requestId = result.request_id || requestId;
+            setJoinCode(requestId.slice(0, 8));
+            await new Promise(resolve => window.setTimeout(resolve, 2200));
+            if (generation !== joinGeneration.current) return;
+          }
+        } finally { setJoinCode(""); }
+        const cfg = await invoke<WorkspaceConfig>("get_workspace_config");
+        savedWsRef.current = cfg; setWsConfig(cfg);
+        setQuickJoinText(""); setWsImportText(""); setDrawer(null);
+        await updateDirectory(await invoke<Group>("device_group_status", { refresh: true }));
+        showToast(tr("已加入我的设备", "Joined my devices"));
+        return;
+      }
       const isRelayOnly =
         trimmed.includes("fastdesk://relay") ||
         (trimmed.startsWith("{") &&
@@ -1874,7 +1995,14 @@ export default function ConsoleView({
     return (dev.endpoint_id || dev.id || dev.name).trim().toLowerCase();
   }
 
+  function directoryMember(dev: PeerDevice) {
+    if (!directory?.admitted || directory.group_id !== wsConfig.device_group_id) return;
+    return directory.members.find(m => dev.is_self ? m.is_self : m.endpoint === dev.endpoint_id);
+  }
+
   function getDeviceDisplayName(dev: PeerDevice): string {
+    const member = directoryMember(dev);
+    if (member) return member.profile.note || member.profile.name;
     if (dev.is_self) {
       return wsConfig.device_name.trim() || dev.name;
     }
@@ -1930,6 +2058,13 @@ export default function ConsoleView({
     renameSubmittingRef.current = true;
     setRenamingSaving(true);
     try {
+      const member = directoryMember(dev);
+      if (member) {
+        await updateDirectory(await invoke<Group>("device_group_action", {
+          action: "profile", edit: { target: member.identity, note: aliasToSave },
+        }));
+        return;
+      }
       const fallbackKeys = Array.from(
         new Set(
           [dev.endpoint_id || "", dev.id, dev.name]
@@ -2082,7 +2217,7 @@ export default function ConsoleView({
     return [w || 2560, h || 1600];
   }
 
-  async function launchDesktop(dev: PeerDevice) {
+  async function launchDesktop(dev: PeerDevice, guestUri?: string) {
     if (dev.is_self) {
       showToast(tr("请选择其他设备", "This is your local Mac; select another peer"));
       return;
@@ -2150,7 +2285,7 @@ export default function ConsoleView({
     };
 
     try {
-      const mode = await invoke<string>("open_stream_window", { config: cfg });
+      const mode = await invoke<string>("open_stream_window", { config: cfg, guestUri });
       if (mode === "live_stream" || mode === "live_stream_core") {
         if (!dev.host_ready) {
           setDevices((prev) =>
@@ -2464,7 +2599,7 @@ export default function ConsoleView({
   }
 
   const sortedDevices = [...devices].sort(
-    (a, b) => Number(a.is_self) - Number(b.is_self) || Number(b.online) - Number(a.online)
+    (a, b) => Number(a.is_self) - Number(b.is_self) || Number(!!directoryMember(b)?.profile.favorite) - Number(!!directoryMember(a)?.profile.favorite) || Number(b.online) - Number(a.online)
   );
 
   function resolveRemoteTarget(): PeerDevice | null {
@@ -2482,7 +2617,8 @@ export default function ConsoleView({
 
   async function copyPairLinkFromSelf() {
     try {
-      const uri = wsQrUri || (await invoke<string>("get_workspace_qr"));
+      if (!wsConfig.device_group_id) { setDrawer("workspace"); return; }
+      const uri = await invoke<string>("get_workspace_qr");
       if (!uri) {
         showToast(tr("请先生成或配置工作区密钥", "Generate or configure workspace key first"));
         setDrawer("workspace");
@@ -3484,7 +3620,7 @@ export default function ConsoleView({
                           onClick={() => copyPairLinkFromSelf()}
                         >
                           <Copy size={13.5} />
-                          <span>{tr("复制连接码", "Copy Link")}</span>
+                          <span>{wsConfig.device_group_id ? tr("复制邀请", "Copy invite") : tr("我的设备", "My devices")}</span>
                         </button>
                         <button
                           className="fd-btn-sm"
@@ -6681,13 +6817,42 @@ export default function ConsoleView({
             {renderedDrawer === "workspace" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">{tr("添加与配对设备", "Add & Pair Device")}</span>
+                  <span className="fd-drawer-title">{tr("添加设备", "Add device")}</span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
                 </div>
 
-                {wsQrSvg && (
+                <div className="fd-group-actions">
+                  <button className={guestMode ? "fd-btn-sm" : "fd-btn-primary"} onClick={() => setGuestMode(false)}>{tr("我的设备", "My devices")}</button>
+                  <button className={guestMode ? "fd-btn-primary" : "fd-btn-sm"} onClick={() => setGuestMode(true)}>{tr("临时分享", "Temporary share")}</button>
+                </div>
+                {guestMode && <div className="fd-host-card fd-group-panel">
+                  <p>{tr("持码人可控制本机一次。5 分钟内连接，断开即失效，最长 1 小时。", "Grants one control session on this computer. Connect within 5 minutes. Ends on disconnect or after 1 hour.")}</p>
+                  {guestQr && <div className="fd-qr-box"><div className="fd-qr-svg" dangerouslySetInnerHTML={{__html:guestQr}} /></div>}
+                  <div className="fd-group-actions">
+                    {guestLink ? <button className="fd-btn-primary" onClick={async () => {
+                      await navigator.clipboard.writeText(guestLink); showToast(tr("已复制", "Copied"));
+                    }}>{tr("复制临时链接", "Copy link")}</button> :
+                      <button className="fd-btn-primary" disabled={sharing} onClick={() => void temporaryShare(false)}>{tr("生成一次性链接", "Create one-time link")}</button>}
+                    <button className="fd-btn-sm fd-group-remove" disabled={sharing} onClick={() => void temporaryShare(true)}>{tr("结束分享", "Stop sharing")}</button>
+                  </div>
+                </div>}
+                {!guestMode && <>
+                {joinCode && <div className="fd-host-card" role="status">
+                  {tr("请在已有设备上确认", "Approve on another device")} · {joinCode}
+                  <button className="fd-btn-sm" onClick={() => { joinGeneration.current++; setJoinCode(""); }}>{tr("停止等待", "Stop waiting")}</button>
+                </div>}
+                {recover && <div className="fd-host-card" role="alert">
+                  <p>{tr("恢复后将移除其他所有设备，原密钥失效。", "Restoring removes all other devices and invalidates this key.")}</p>
+                  <div className="fd-group-actions">
+                    <button className="fd-btn-danger" onClick={() => void quickImportPairCode(recover, true)}>{tr("确认恢复", "Restore")}</button>
+                    <button className="fd-btn-sm" onClick={() => setRecover("")}>{tr("取消", "Cancel")}</button>
+                  </div>
+                </div>}
+                {!wsQrSvg && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
+                  onClick={() => void renderWorkspaceQr()}>{tr("生成邀请", "New invitation")}</button>}
+                {wsQrSvg && !joinCode && !recover && (
                   <div className="fd-qr-box">
                     <div
                       className="fd-qr-svg"
@@ -6695,8 +6860,8 @@ export default function ConsoleView({
                     />
                     <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr(
-                        "用另一台设备扫码配对",
-                        "Scan the code or paste the link on another device to pair"
+                        wsConfig.device_group_id ? "5 分钟内扫码，在已有设备上确认" : "旧版配对包含长期密钥，仅限自己的设备",
+                        wsConfig.device_group_id ? "Scan within 5 minutes, then approve on an existing device" : "Legacy link includes a permanent key. Share only with your own devices."
                       )}
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
@@ -6705,15 +6870,15 @@ export default function ConsoleView({
                         style={{ height: 30, fontSize: "var(--fs-sm)" }}
                         onClick={async () => {
                           await navigator.clipboard.writeText(wsQrUri);
-                          showToast(tr("已复制连接码", "Copied pairing link"));
+                          showToast(tr("已复制我的设备邀请", "Copied personal-device invitation"));
                         }}
                       >
                         <Copy size={12} />
-                        {tr("复制连接码", "Copy Link")}
+                        {tr("复制设备邀请", "Copy invitation")}
                       </button>
                       <button
                         className="fd-btn-sm"
-                        onClick={() => renderWorkspaceQr()}
+                        onClick={() => renderWorkspaceQr(!wsConfig.device_group_id)}
                       >
                         <QrCode size={12} />
                         {tr("刷新", "Refresh")}
@@ -6722,8 +6887,9 @@ export default function ConsoleView({
                   </div>
                 )}
 
+                </>}
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span className="fd-field-label">{tr("粘贴连接码加入", "Join with Pairing Link")}</span>
+                  <span className="fd-field-label">{tr("粘贴邀请或临时链接", "Paste invitation or temporary link")}</span>
                   <div style={{ display: "flex", gap: 6 }}>
                     <input
                       className="fd-input"
@@ -6748,28 +6914,8 @@ export default function ConsoleView({
                   </div>
                 </div>
 
-                <div className="fd-host-card">
-                  <div className="fd-setting-row">
-                    <span>{tr("已配对设备", "Paired Devices")}</span>
-                    <span className="fd-status-chip">
-                      {tr(`${wsConfig.known_peers.length} 台`, `${wsConfig.known_peers.length}`)}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <button
-                      className="fd-btn-sm"
-                      onClick={() => openSettings("host")}
-                    >
-                      {tr("本机与权限", "Host & Permissions")}
-                    </button>
-                    <button
-                      className="fd-btn-sm"
-                      onClick={() => openSettings("network")}
-                    >
-                      {tr("网络与中继", "Network & Relay")}
-                    </button>
-                  </div>
-                </div>
+                {!guestMode && <DeviceGroupPanel tr={tr} data={directory} onUpdated={updateDirectory}
+                  onLegacy={() => void renderWorkspaceQr(true)} />}
               </>
             )}
 
@@ -7089,7 +7235,7 @@ export default function ConsoleView({
                   lineHeight: 1.55,
                 }}
               >
-                {tr(
+                {wsConfig.device_group_id ? tr("将从所有设备移除，原恢复密钥失效。再次加入需要重新扫码。", "Removes this device everywhere and invalidates the recovery key. Scan again to rejoin.") : tr(
                   "将清除配对记录、连接偏好和证书指纹。可在「全部设备」恢复设备或重新配对。",
                   "Removes this device from your list and clears its pairing state and cert trust. You can restore it anytime under All Devices."
                 )}

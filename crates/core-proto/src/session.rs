@@ -549,6 +549,7 @@ impl CoreFrameSink {
 pub struct CoreHostConfig {
     pub auth_key: [u8; 32],
     pub allowed_clients: Option<HashSet<String>>,
+    pub membership: Option<Arc<fastdesk_workspace_sync::policy::Policy>>,
 }
 
 #[derive(Default)]
@@ -642,7 +643,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             return;
         };
 
-        let Ok(hello) = tokio::time::timeout(
+        let Ok(mut hello) = tokio::time::timeout(
             Duration::from_secs(5),
             read_json_frame::<_, ClientHello>(&mut ctrl_recv),
         )
@@ -678,10 +679,44 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             return;
         }
 
-        let (auth_key, allowed) = {
+        let (auth_key, mut allowed, membership) = {
             let g = self.cfg.read().unwrap_or_else(|e| e.into_inner());
-            (g.auth_key, g.allowed_clients.clone())
+            (g.auth_key, g.allowed_clients.clone(), g.membership.clone())
         };
+        let tag_bytes = hex::decode(hello.hmac_hex.trim()).ok().and_then(|v| {
+            let arr: [u8; 32] = v.try_into().ok()?;
+            Some(arr)
+        });
+        let auth_ok = tag_bytes
+            .map(|tag| {
+                verify_tunnel_hmac(
+                    &auth_key,
+                    remote_ep.as_bytes(),
+                    &host_ep_bytes,
+                    hello.timestamp_secs,
+                    now_unix_secs(),
+                    &tag,
+                )
+            })
+            .unwrap_or(false);
+        let guest_session = if !auth_ok && hello.protocol_version == CORE_PROTOCOL_VERSION && hello.resume_session_id.is_none() {
+            tag_bytes.and_then(|tag| crate::guest::consume(&hex::encode(host_ep_bytes), |pass| {
+                verify_tunnel_hmac(pass, remote_ep.as_bytes(), &host_ep_bytes, hello.timestamp_secs, now_unix_secs(), &tag)
+            }))
+        } else { None };
+        let guest = guest_session.is_some();
+        if guest {
+            hello.unlock_password = None;
+            hello.requested.display_mode = DisplayMode::Physical;
+            hello.requested.virtual_display = false;
+            hello.requested.privacy_screen = false;
+            hello.requested.target_display_id = None;
+            hello.requested.dpi_percent = None;
+            hello.requested.secondary_display = false;
+            allowed = None;
+        } else if membership.as_ref().is_some_and(|p| !p.permits(&remote_ep_str)) {
+            allowed = Some(HashSet::new());
+        }
 
         if let Some(allowset) = allowed {
             if !allowset.contains(&remote_ep_str) {
@@ -689,7 +724,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     &mut ctrl_send,
                     &ServerHello {
                         accepted: false,
-                        reject_reason: "设备不在本机信任白名单中".into(),
+                        reject_reason: "设备未获授权，或设备列表需要更新".into(),
                         session_id: 0,
                         resumed: false,
                         host_name: self.backend.host_name(),
@@ -710,23 +745,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
-        let tag_bytes = hex::decode(hello.hmac_hex.trim()).ok().and_then(|v| {
-            let arr: [u8; 32] = v.try_into().ok()?;
-            Some(arr)
-        });
-        let auth_ok = tag_bytes
-            .map(|tag| {
-                verify_tunnel_hmac(
-                    &auth_key,
-                    remote_ep.as_bytes(),
-                    &host_ep_bytes,
-                    hello.timestamp_secs,
-                    now_unix_secs(),
-                    &tag,
-                )
-            })
-            .unwrap_or(false);
-        if !auth_ok || hello.protocol_version != CORE_PROTOCOL_VERSION {
+        if (!auth_ok && !guest) || hello.protocol_version != CORE_PROTOCOL_VERSION {
             let _ = write_json_frame(
                 &mut ctrl_send,
                 &ServerHello {
@@ -841,6 +860,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         } else {
             let mut active_guard = self.active.lock().await;
+            if guest && (active_guard.is_some() || !self.aux_sessions.lock().await.is_empty()) {
+                conn.close(3u32.into(), b"host_busy");
+                return;
+            }
             let can_resume = hello.resume_session_id.is_some()
                 && active_guard
                     .as_ref()
@@ -1008,7 +1031,15 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             resumed,
             host_name: self.backend.host_name(),
             host_os: self.backend.host_os(),
-            capabilities: self.backend.capabilities(),
+            capabilities: {
+                let mut caps = self.backend.capabilities();
+                if guest {
+                    caps.supports_clipboard = false;
+                    caps.supports_virtual_display = false;
+                    caps.supports_privacy_screen = false;
+                }
+                caps
+            },
             negotiated,
             displays,
             active_display_id,
@@ -1025,6 +1056,31 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        let membership_watch = {
+            let server = Arc::clone(&self);
+            let connection = conn.clone();
+            let endpoint = remote_ep_str.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = connection.closed() => break,
+                        _ = tick.tick() => {
+                            let permitted = if let Some(id) = guest_session { crate::guest::live(id) } else {
+                                let cfg = server.cfg.read().unwrap_or_else(|e| e.into_inner());
+                                cfg.membership.as_ref().is_none_or(|p| p.permits(&endpoint))
+                                    && cfg.allowed_clients.as_ref().is_none_or(|set| set.contains(&endpoint))
+                            };
+                            if !permitted {
+                                connection.close(3u32.into(), b"membership_no_longer_valid");
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        };
+
         // Close evicted connection asynchronously AFTER ServerHello & IDR are in flight!
         if let Some(old_conn) = prev_conn_to_close {
             tokio::spawn(async move {
@@ -1033,7 +1089,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         }
 
         // 3b. Launch primary host->client clipboard watcher once per session when supported
-        if !is_secondary && !resumed && self.backend.capabilities().supports_clipboard {
+        if !guest && !is_secondary && !resumed && self.backend.capabilities().supports_clipboard {
             Self::spawn_clipboard_watcher(
                 Arc::clone(&self.backend),
                 Arc::clone(&active_conn_arc),
@@ -1090,6 +1146,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         return;
                     }
                     if magic[0] == MAGIC_CLIPBOARD_STREAM {
+                        if guest { return; }
                         if let Ok(pkt) = read_clipboard_stream_after_magic(&mut recv_uni).await {
                             if backend_c.capabilities().supports_clipboard {
                                 let _clip_guard = clip_op_c.lock().await;
@@ -1180,6 +1237,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         let mut lock_on_disconnect = false;
         let promote_busy = Arc::new(AtomicBool::new(false));
         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
+            if guest && !matches!(&msg, ControlMessage::Ping {..} | ControlMessage::ForceIdr {..}
+                | ControlMessage::Disconnect {..} | ControlMessage::SetBitrate {..} | ControlMessage::SetFec {..}) {
+                continue;
+            }
             match msg {
                 ControlMessage::SetBitrate { bitrate_kbps } => {
                     if encoder.set_bitrate(bitrate_kbps).is_ok() {
@@ -1436,7 +1497,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 }
                 ControlMessage::Disconnect { lock_host } => {
                     disconnect_requested = true;
-                    lock_on_disconnect = lock_host;
+                    lock_on_disconnect = !guest && lock_host;
                     break;
                 }
                 ControlMessage::UnlockDesktop { password } => {
@@ -1538,6 +1599,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        membership_watch.abort();
         input_task.abort();
         input_ack_task.abort();
         nack_task.abort();
@@ -2673,6 +2735,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guest_link_authenticates_once_without_workspace_access() {
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+
+        let starts = Arc::new(AtomicU32::new(0));
+        let bitrate = Arc::new(AtomicU32::new(0));
+        let idr_count = Arc::new(AtomicU32::new(0));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let last_sink = Arc::new(Mutex::new(None));
+
+        let backend = Arc::new(MockBackend {
+            starts: Arc::clone(&starts),
+            bitrate: Arc::clone(&bitrate),
+            idr_count: Arc::clone(&idr_count),
+            inputs: Arc::clone(&inputs),
+            last_sink: Arc::clone(&last_sink),
+        });
+        let server = CoreHostServer::new(
+            Arc::clone(&backend),
+            CoreHostConfig {
+                membership: None,
+                auth_key: keys.auth_key,
+                allowed_clients: Some(HashSet::new()),
+            },
+        );
+
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let srv_accept = Arc::clone(&server);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move {
+                        s.handle_connection(conn, host_id_bytes).await;
+                    });
+                }
+            }
+        });
+
+        let host_addr: EndpointAddr = host_ep.addr();
+
+        let pass=[58;32];
+        crate::guest::set(hex::encode(host_id_bytes),Some(pass)).unwrap();
+        for i in 0..2 {
+            let conn=client_ep.connect(host_addr.clone(),crate::CORE_ALPN).await.unwrap();
+            let result=CoreClientSession::attach(conn,*client_ep.id().as_bytes(),pass,"guest".into(),OsKind::MacOS,StreamSpec::default()).await;
+            if i==0{
+                let (client,_)=result.unwrap();
+                assert!(!client.supports_clipboard);
+                assert_eq!(client.server_hello.negotiated.display_mode,DisplayMode::Physical);
+                assert!(!client.server_hello.capabilities.supports_virtual_display);
+                client.close(false).await;
+            }else{
+                assert!(result.is_err());
+            }
+        }
+        assert_eq!(starts.load(Ordering::SeqCst),1);
+        accept_task.abort();
+        host_ep.close().await;
+        client_ep.close().await;
+    }
+
+    #[tokio::test]
     async fn e2e_single_quic_session_hot_path_switch_and_live_bitrate_reconfigure() {
         let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
         let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
@@ -2694,6 +2821,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -2912,6 +3040,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3060,6 +3189,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3142,6 +3272,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3357,6 +3488,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3502,6 +3634,7 @@ mod tests {
         let server = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3572,6 +3705,7 @@ mod tests {
         let srv = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3661,6 +3795,7 @@ mod tests {
         let srv = CoreHostServer::new(
             Arc::clone(&backend),
             CoreHostConfig {
+                membership: None,
                 auth_key,
                 allowed_clients: None,
             },
@@ -3820,6 +3955,7 @@ mod tests {
         let srv1 = CoreHostServer::new(
             Arc::clone(&backend1),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },
@@ -3902,6 +4038,7 @@ mod tests {
         let srv2 = CoreHostServer::new(
             Arc::clone(&backend2),
             CoreHostConfig {
+                membership: None,
                 auth_key: keys.auth_key,
                 allowed_clients: None,
             },

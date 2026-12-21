@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceOnboardingView: View {
+    @EnvironmentObject private var devices: MyDevices
     @Binding var config: WorkspaceConfig
     @Binding var themePreference: ThemePreference
     let onAddKnownPeer: (PeerDevice) -> Void
@@ -31,6 +32,7 @@ struct WorkspaceOnboardingView: View {
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .mobileButton(prominent: true).disabled(isJoining)
+                        Button(mobileActionLabel("我的设备", "My devices")) { devices.presented = true }
                     }
                     .padding(.horizontal, 20).padding(.vertical, 28)
                     Divider()
@@ -165,6 +167,7 @@ struct WorkspaceOnboardingView: View {
 
     private func importScannedURI(_ uri: String) -> String? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        if devices.accept(trimmed, config: config) { return nil }
         guard let uriKind = FastDeskURIKind.classify(trimmed) else {
             return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。"
         }

@@ -274,6 +274,10 @@ pub struct WorkspaceConfig {
     pub strict_peer_allowlist: bool,
     #[serde(default)]
     pub trusted_endpoint_ids: Vec<String>,
+    /// Pinned initial membership event of an explicitly enabled device group.
+    /// Empty retains the legacy workspace behavior.
+    #[serde(default)]
+    pub device_group_id: String,
     #[serde(default)]
     pub known_peers: Vec<KnownPeer>,
     #[serde(default)]
@@ -357,6 +361,7 @@ impl Default for WorkspaceConfig {
             direct_only: false,
             strict_peer_allowlist: false,
             trusted_endpoint_ids: Vec::new(),
+            device_group_id: String::new(),
             known_peers: Vec::new(),
             hidden_peers: Vec::new(),
             auto_switch_better_route: false,

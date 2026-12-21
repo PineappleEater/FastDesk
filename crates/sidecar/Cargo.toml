@@ -25,6 +25,7 @@ fastdesk-clipboard = { path = "../clipboard" }
 fastdesk-core-proto = { path = "../core-proto" }
 fastdesk-p2p = { path = "../p2p" }
 fastdesk-proto = { path = "../proto" }
+fastdesk-workspace-sync = { path = "../workspace-sync" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fastdesk-host-mac = { path = "../host-mac" }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DeviceListView: View {
+    @EnvironmentObject private var devices: MyDevices
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Environment(\.scenePhase) private var scenePhase
@@ -73,11 +74,11 @@ struct DeviceListView: View {
     }
 
     private var onlinePeers: [PeerDevice] {
-        peers.filter { $0.online }
+        devices.visible(peers, config).filter { $0.online }
     }
 
     private var offlinePeers: [PeerDevice] {
-        peers.filter { !$0.online }
+        devices.visible(peers, config).filter { !$0.online }
     }
 
     private var sideBySide: Bool {
@@ -176,14 +177,16 @@ struct DeviceListView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     UpdateAction()
                     Menu {
-                        Button { showQRShare = true } label: {
-                            Label(mobileActionLabel("分享二维码", "Share QR Code"), systemImage: "qrcode")
+                        Button { devices.presented = true } label: {
+                            Label(mobileActionLabel("我的设备", "My devices"), systemImage: "qrcode")
                         }
                         Button { cycleTheme() } label: {
                             Label(mobileActionLabel("切换外观", "Switch Appearance"), systemImage: themePreference.iconName)
                         }
-                        Button { onEditWorkspace() } label: {
-                            Label(mobileActionLabel("工作区设置", "Workspace Settings"), systemImage: "gearshape")
+                        if config.groupID.isEmpty {
+                            Button { onEditWorkspace() } label: {
+                                Label(mobileActionLabel("工作区设置", "Workspace Settings"), systemImage: "gearshape")
+                            }
                         }
                     } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel(mobileActionLabel("更多", "More"))

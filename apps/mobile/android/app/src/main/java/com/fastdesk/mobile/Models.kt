@@ -50,7 +50,8 @@ data class WorkspaceConfig(
     val rendezvousUrl: String = "",
     val relayUrl: String = "",
     val inviteCode: String = "",
-    val trustToken: String = ""
+    val trustToken: String = "",
+    val groupId: String = ""
 )
 
 @Serializable

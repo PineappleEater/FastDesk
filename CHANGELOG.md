@@ -6,6 +6,9 @@ All notable changes to FastDesk are documented in this file.
 
 ### Added
 
+- My devices syncs names, groups, favorites and offline computers without an account. Any member can confirm an invitation or remove another device. Existing installations can opt in and pair again.
+- Temporary sharing grants control of one physical desktop for a single session. Recovery keys can replace a lost set of devices. See [device sync](docs/DEVICE_SYNC.md).
+
 - Android can download and verify an update in the app, show progress and open the system installer. Both mobile apps can check for releases from the pairing screen or device list.
 - Online devices show a desktop screenshot on mobile. Tap to connect, expand the image or refresh it. Choose input and video settings before starting a session.
 

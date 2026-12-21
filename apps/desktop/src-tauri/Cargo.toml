@@ -28,6 +28,7 @@ dirs = "6"
 fastdesk-proto = { path = "../../../crates/proto" }
 fastdesk-core-proto = { path = "../../../crates/core-proto" }
 fastdesk-p2p = { path = "../../../crates/p2p" }
+fastdesk-workspace-sync = { path = "../../../crates/workspace-sync" }
 fastdesk-transport = { path = "../../../crates/transport" }
 fastdesk-input-map = { path = "../../../crates/input-map" }
 fastdesk-clipboard = { path = "../../../crates/clipboard" }

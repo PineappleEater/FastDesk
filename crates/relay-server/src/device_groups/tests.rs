@@ -1,7 +1,7 @@
 use super::*;
-use std::sync::Arc;
 use fastdesk_workspace_sync::{Change, Member};
 use iroh_base::SecretKey;
+use std::sync::Arc;
 
 fn key(n: u8) -> SecretKey {
     SecretKey::from_bytes(&[n; 32])
@@ -249,5 +249,106 @@ async fn native_client_round_trip_rejects_a_conflict_and_retains_its_checkpoint(
         second.directory().unwrap().head
     );
     assert!(second.accept(first.events.clone()).is_err());
+    task.abort();
+}
+
+#[tokio::test]
+async fn equal_members_invite_edit_and_revoke_over_http() {
+    use fastdesk_workspace_sync::{client::Client, personal::*, profile::Profile};
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = ServerState::new(crate::RelayServerSettings::default());
+    state.device_groups = Some(Arc::new(
+        Store::open(&folder.path().join("devices.json")).unwrap(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, crate::build_rendezvous_router(state))
+            .await
+            .unwrap();
+    });
+    let url = std::env::var("FD_LOOPBACK_TEST_PORT")
+        .ok()
+        .map(|v| format!("http://127.0.0.1:{}", v.parse::<u16>().unwrap()))
+        .unwrap_or_else(|| format!("http://{address}"));
+    let client = Client::new(reqwest::Client::new(), &url, "").unwrap();
+    let meta = [39; 32];
+    let a = key(16);
+    let b = key(17);
+    let c = key(18);
+    let pc = Profile {
+        name: "Computer".into(),
+        platform: "windows".into(),
+        can_host: true,
+        ..Default::default()
+    };
+    let phone = Profile {
+        name: "Phone".into(),
+        platform: "ios".into(),
+        ..Default::default()
+    };
+    let mut rep = client
+        .create(root(&a, a.public(), &meta, &pc).unwrap())
+        .await
+        .unwrap();
+    let cfg = Settings {
+        passphrase: "mock-key".into(),
+        device_group_id: rep.group_id.clone(),
+        rendezvous_url: url,
+        ..Default::default()
+    };
+    for (sender, recipient) in [(&a, &b), (&b, &c)] {
+        let invite = Invitation::parse(&Invitation::create(&cfg, &meta).unwrap()).unwrap();
+        let req = invite
+            .request(recipient, recipient.public(), &phone)
+            .unwrap();
+        client.request_admission(&req).await.unwrap();
+        let pending = client.pending(&rep.group_id).await.unwrap();
+        let v = view(&rep, sender, &meta, &pending).unwrap();
+        assert_eq!(v.requests.len(), 1);
+        assert!(receive(&rep, recipient, recipient.public())
+            .unwrap()
+            .is_none());
+        let row = &v.requests[0];
+        let grant = Edit {
+            target: row.identity.clone(),
+            request_id: row.request_id.clone(),
+            ..Default::default()
+        };
+        rep = edit(&client, &rep, sender, &cfg, &meta, "approve", grant)
+            .await
+            .unwrap();
+        let saved = client.load(&rep.group_id).await.unwrap();
+        assert_eq!(
+            receive(&saved, recipient, recipient.public())
+                .unwrap()
+                .unwrap()
+                .passphrase,
+            cfg.passphrase
+        );
+    }
+    let edit_name = Edit {
+        target: a.public().to_string(),
+        note: Some("Studio".into()),
+        group: Some("Home".into()),
+        favorite: Some(true),
+        ..Default::default()
+    };
+    rep = edit(&client, &rep, &b, &cfg, &meta, "profile", edit_name)
+        .await
+        .unwrap();
+    let saved = client.refresh(&rep).await.unwrap();
+    let v = view(&saved, &c, &meta, &[]).unwrap();
+    assert_eq!(v.members[0].profile.note, "Studio");
+    assert_eq!(v.members[0].profile.group, "Home");
+    let remove = Edit {
+        target: a.public().to_string(),
+        ..Default::default()
+    };
+    rep = edit(&client, &rep, &c, &cfg, &meta, "remove", remove)
+        .await
+        .unwrap();
+    assert!(!view(&rep, &a, &meta, &[]).unwrap().admitted);
+    assert_eq!(rep.directory().unwrap().members.len(), 2);
     task.abort();
 }

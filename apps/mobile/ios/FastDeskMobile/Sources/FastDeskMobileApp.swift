@@ -4,6 +4,7 @@ private struct ActiveSession: Identifiable {
     let id = UUID()
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
+    var guestConfig: WorkspaceConfig? = nil
 }
 
 @main
@@ -14,12 +15,15 @@ struct FastDeskMobileApp: App {
     @AppStorage("fd_workspace_relay") private var storedRelay: String = ""
     @AppStorage("fd_workspace_invite") private var storedInvite: String = ""
     @AppStorage("fd_workspace_trust_token") private var storedTrustToken: String = ""
+    @AppStorage("fd_device_group_id") private var storedDeviceGroupID: String = ""
     @AppStorage("fd_known_peers_json") private var storedKnownPeersJSON: String = "[]"
 
+    @StateObject private var devices = MyDevices()
     @State private var config = WorkspaceConfig.default
     @State private var knownPeers: [PeerDevice] = []
     @State private var activeNamespaceId: String?
     @State private var activeSession: ActiveSession?
+    @State private var credentialError: String?
 
     private var themePreference: Binding<ThemePreference> {
         Binding(
@@ -35,7 +39,7 @@ struct FastDeskMobileApp: App {
                     StreamView(
                         peer: session.peer,
                         tunnel: session.tunnel,
-                        config: config,
+                        config: session.guestConfig ?? config,
                         onDisconnect: {
                             RustCoreBridge.disconnectPeer(sessionId: session.tunnel.session_id)
                             activeSession = nil
@@ -65,19 +69,53 @@ struct FastDeskMobileApp: App {
                             mergeKnownPeer(peer)
                         },
                         onJoinWorkspace: { nsId in
-                            persistConfig()
-                            activeNamespaceId = nsId
+                            if persistConfig() { activeNamespaceId = nsId }
                         }
                     )
                 }
             }
+            .environmentObject(devices)
+            .sheet(isPresented: $devices.presented, onDismiss: { devices.stop() }) {
+                MyDevicesSheet(config: config).environmentObject(devices)
+            }
+            .task(id: config.groupID + String(activeSession != nil)) {
+                guard !config.groupID.isEmpty, activeSession == nil else { return }
+                while !Task.isCancelled {
+                    if !devices.presented || (devices.guest.isEmpty && devices.link.isEmpty && devices.recovery.isEmpty && devices.error.isEmpty) {
+                        devices.send("refresh", config)
+                    }
+                    try? await Task.sleep(nanoseconds: 7_000_000_000)
+                }
+            }
             .preferredColorScheme(themePreference.wrappedValue.colorScheme)
             .onAppear {
+                devices.connectGuest = { peer, guest in
+                    guard activeSession == nil else { return }
+                    let tunnel = TunnelConnectionInfo(session_id: 0, peer_endpoint_id: peer.endpoint_id, link_mode: "guest",
+                        rtt_ms: 0, local_sidecar_port: 0, local_media_http_port: 0, local_media_https_port: 0,
+                        local_rtsp_port: 0, local_video_udp_port: 0, local_control_udp_port: 0, local_audio_udp_port: 0)
+                    activeSession = ActiveSession(peer:peer, tunnel:tunnel, guestConfig:guest)
+                }
+                devices.install = { next in
+                    let old = config
+                    config = next
+                    if !persistConfig() { config = old; throw RustBridgeError.message("Unable to save credentials") }
+                    if old.groupID != next.groupID { knownPeers = []; persistKnownPeers() }
+                    Task { @MainActor in
+                        if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: next.passphrase),
+                           config == next { activeNamespaceId = ns }
+                    }
+                }
                 loadPersistedConfig()
             }
             .onOpenURL { url in
                 handleDeepLink(url)
             }
+            .alert(mobileActionLabel("设备凭据", "Device credentials"), isPresented: Binding(
+                get: { credentialError != nil }, set: { if !$0 { credentialError = nil } }
+            )) {
+                Button(mobileActionLabel("好", "OK"), role: .cancel) { credentialError = nil }
+            } message: { Text(credentialError ?? "") }
         }
     }
 
@@ -94,12 +132,27 @@ struct FastDeskMobileApp: App {
         {
             storedRelay = ""
         }
+        let secrets: WorkspaceSecrets
+        do {
+            secrets = try WorkspaceCredentialStore.secrets() ?? WorkspaceSecrets(
+                passphrase: storedPassphrase, invite: storedInvite, trustToken: storedTrustToken
+            )
+            if !secrets.passphrase.isEmpty {
+                try WorkspaceCredentialStore.saveSecrets(secrets)
+                storedPassphrase = ""; storedTrustToken = ""; storedInvite = ""
+            }
+            _ = try WorkspaceCredentialStore.identity()
+        } catch {
+            credentialError = error.localizedDescription
+            return
+        }
         config = WorkspaceConfig(
-            passphrase: storedPassphrase,
+            passphrase: secrets.passphrase,
             rendezvousURL: storedRendezvous,
             relayURL: storedRelay,
-            inviteCode: storedInvite,
-            trustToken: storedTrustToken
+            inviteCode: secrets.invite,
+            trustToken: secrets.trustToken,
+            deviceGroupID: storedDeviceGroupID
         )
         if let data = storedKnownPeersJSON.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([PeerDevice].self, from: data)
@@ -118,12 +171,21 @@ struct FastDeskMobileApp: App {
         }
     }
 
-    private func persistConfig() {
-        storedPassphrase = config.passphrase
+    @discardableResult
+    private func persistConfig() -> Bool {
+        do {
+            try WorkspaceCredentialStore.saveSecrets(WorkspaceSecrets(
+                passphrase: config.passphrase, invite: config.inviteCode, trustToken: config.trustToken
+            ))
+        } catch {
+            credentialError = error.localizedDescription
+            return false
+        }
+        storedPassphrase = ""; storedTrustToken = ""; storedInvite = ""
         storedRendezvous = config.rendezvousURL
         storedRelay = config.relayURL
-        storedInvite = config.inviteCode
-        storedTrustToken = config.trustToken
+        storedDeviceGroupID = config.groupID
+        return true
     }
 
     private func persistKnownPeers() {
@@ -179,7 +241,9 @@ struct FastDeskMobileApp: App {
     }
 
     private func handleDeepLink(_ url: URL) {
+        guard activeSession == nil else { return }
         let raw = url.absoluteString
+        if devices.accept(raw, config: config) || !config.groupID.isEmpty { return }
         guard let kind = FastDeskURIKind.classify(raw) else { return }
         if kind == .relay {
             guard let relay = try? RustCoreBridge.parseRelayURI(raw) else { return }
