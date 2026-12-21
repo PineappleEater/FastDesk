@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-21
+
 ### Added
 
 - Mac Core sessions can share a remote display and input with a [local MCP client](docs/local-agent.md). Sharing requires approval for each session and ends on manual takeover.
