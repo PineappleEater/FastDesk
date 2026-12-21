@@ -154,7 +154,8 @@ impl Drop for HeldLeft {
 impl Session {
     async fn drag(&self, events: Vec<CoreInputEvent>) -> Result<(), &'static str> {
         let mut held = HeldLeft(None);
-        for event in events {
+        let mut events = events.into_iter().peekable();
+        while let Some(event) = events.next() {
             if !self.valid() {
                 return Err("Sharing ended during drag.");
             }
@@ -164,6 +165,15 @@ impl Session {
                     50
                 }
                 CoreInputEvent::MouseButton { down: false, .. } => 0,
+                // Let the last mouse move reach the application before
+                // releasing. Coalesced motion can otherwise stop a step early.
+                _ if matches!(
+                    events.peek(),
+                    Some(CoreInputEvent::MouseButton { down: false, .. })
+                ) =>
+                {
+                    100
+                }
                 _ if held.0.is_some() => 22,
                 _ => 24,
             };
@@ -176,6 +186,14 @@ impl Session {
                 held.0 = None;
             } else {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
+                if matches!(event, CoreInputEvent::MouseButton { down: true, .. }) {
+                    // Core tracks discrete events, not motion. Wait briefly for
+                    // the host to receive the press before sending waypoints.
+                    let until = Instant::now() + Duration::from_millis(300);
+                    while self.core.client.unacked_input_count() > 0 && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                    }
+                }
             }
         }
         Ok(())

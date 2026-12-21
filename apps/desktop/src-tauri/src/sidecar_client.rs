@@ -110,11 +110,12 @@ where
             rest.len()
         };
         let (part, tail) = rest.split_at(n);
-        let next = tokio::time::Instant::now() + Duration::from_millis(16);
         send(part).await?;
         rest = tail;
         if !rest.is_empty() {
-            tokio::time::sleep_until(next).await;
+            // Count from the acknowledgement. A slow uplink can otherwise
+            // consume the whole gap before either event reaches Windows.
+            tokio::time::sleep(Duration::from_millis(16)).await;
         }
     }
     Ok(())
@@ -144,6 +145,29 @@ mod text_tests {
             assert_eq!(parts.concat(), mixed);
             assert_eq!(parts.len(), if windows { mixed.chars().count() } else { 1 });
         }
+    }
+
+    #[tokio::test]
+    async fn a_delayed_response_cannot_remove_the_gap_between_characters() {
+        use tokio::time::{sleep, Duration, Instant};
+        let ack = std::cell::Cell::new(None);
+        let ack = &ack;
+        send_text_parts(
+            "12",
+            true,
+            || true,
+            |part| async move {
+                if part == "1" {
+                    sleep(Duration::from_millis(30)).await;
+                    ack.set(Some(Instant::now()));
+                } else {
+                    assert!(ack.get().unwrap().elapsed() >= Duration::from_millis(15));
+                }
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
