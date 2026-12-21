@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 
 type VoiceSink = extern "C" fn(u64, *const c_char);
 extern "C" {
+    fn fastdesk_prepare_cloud_voice();
     fn fastdesk_voice_control(
         token: u64,
         operation: i32,
@@ -13,10 +14,14 @@ extern "C" {
     );
 }
 
+pub(super) fn prepare() {
+    unsafe { fastdesk_prepare_cloud_voice() };
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 struct Sink {
     token: u64,
-    events: mpsc::Sender<Value>,
+    events: mpsc::Sender<(u64, Value)>,
     app: AppHandle,
     core: std::sync::Weak<ActiveCoreSession>,
 }
@@ -50,6 +55,7 @@ extern "C" fn copy_frame(token: u64) -> *mut c_void {
 pub(super) struct VoiceGuard {
     token: AtomicU64,
     normal: AtomicBool,
+    utterance: AtomicU64,
 }
 
 impl VoiceGuard {
@@ -88,8 +94,18 @@ extern "C" fn receive(token: u64, raw: *const c_char) {
         return;
     }
     let bytes = unsafe { CStr::from_ptr(raw) }.to_bytes();
-    if let Ok(event) = serde_json::from_slice(bytes) {
-        let _ = sink.events.try_send(event);
+    let Some(core) = sink.core.upgrade() else {
+        return;
+    };
+    if let Ok(event) = serde_json::from_slice::<Value>(bytes) {
+        if event["op"] == "interrupt" {
+            // Invalidate queued actions even when a previous insertion is
+            // waiting for endpoint resolution.
+            core.voice.utterance.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let turn = core.voice.utterance.load(Ordering::Acquire);
+        let _ = sink.events.try_send((turn, event));
     }
 }
 
@@ -172,6 +188,7 @@ async fn insert(
     state: &AppState,
     core: &Arc<ActiveCoreSession>,
     token: u64,
+    turn: u64,
     text: &str,
 ) -> Result<(), String> {
     if text.is_empty()
@@ -200,6 +217,9 @@ async fn insert(
     {
         return Err("Voice session ended".into());
     }
+    if core.voice.utterance.load(Ordering::Acquire) != turn {
+        return Ok(());
+    }
     sidecar_client::insert_text(&ip, port, text).await
 }
 
@@ -211,7 +231,10 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
         .and_then(|s| s.as_ref()?.core.clone())
         .ok_or("No Core stream")?;
     if operation == "stop" {
-        core.voice.cancel();
+        let token = core.voice.token.swap(0, Ordering::AcqRel);
+        if token != 0 {
+            unsafe { fastdesk_voice_control(token, 0, receive, copy_frame) };
+        }
         return Ok(());
     }
     if !allowed(state, &core) {
@@ -224,9 +247,11 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
         "cancel" => 4,
         "access" => 5,
         "returnPolicy" => 6,
+        "cloud-zh-CN" => 7,
+        "cloud-en-US" => 8,
         _ => return Err("Unknown voice control".into()),
     };
-    if op > 2 {
+    if (3..=6).contains(&op) {
         let token = core.voice.token.load(Ordering::Acquire);
         if token != 0 {
             unsafe { fastdesk_voice_control(token, op, receive, copy_frame) };
@@ -257,7 +282,10 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
             else {
                 continue;
             };
-            let Some(event) = event else { break };
+            let Some((turn, event)) = event else { break };
+            if turn != core.voice.utterance.load(Ordering::Acquire) {
+                continue;
+            }
             if core.voice.token.load(Ordering::Acquire) != token || !allowed(&state, &core) {
                 break;
             }
@@ -279,9 +307,12 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
                 }
                 Some("insert") => {
                     let text = event["text"].as_str().unwrap_or_default();
-                    tokio::time::timeout(Duration::from_secs(5), insert(&state, &core, token, text))
-                        .await
-                        .unwrap_or_else(|_| Err("Voice input timed out".into()))
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        insert(&state, &core, token, turn, text),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err("Voice input timed out".into()))
                 }
                 _ => {
                     let Some(batch) = input(&event) else { continue };

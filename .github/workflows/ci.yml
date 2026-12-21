@@ -29,6 +29,12 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Check cloud voice actions and interruption handling offline
+        run: |
+          swiftc -parse-as-library apps/mobile/ios/FastDeskMobile/Sources/{VoiceCommands,VoiceTargets}.swift \
+            apps/desktop/src-tauri/src/MacLivePlan.swift apps/desktop/src-tauri/tests/CloudVoiceTests.swift \
+            -o "$RUNNER_TEMP/cloud-voice-tests"
+          "$RUNNER_TEMP/cloud-voice-tests"
       - name: Compile the macOS display probe without changing the display layout
         run: bash probes/probe2-mac-displays/run.sh --build-only
       - name: Check Mac fullscreen transitions and static-frame filter redraws

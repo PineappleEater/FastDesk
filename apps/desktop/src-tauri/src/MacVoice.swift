@@ -5,12 +5,13 @@ typealias FrameProvider = @convention(c) (UInt64) -> UnsafeMutableRawPointer?
 typealias VoiceSink = @convention(c) (UInt64, UnsafePointer<CChar>) -> Void
 
 /// The webview can show state and answer prompts, but it cannot supply transcripts
-/// or key events. Only the native recognizer feeds the active Core connection.
+/// or key events. Native sessions validate actions for the current Core connection.
 @MainActor
 private final class MacVoice {
     static var current: MacVoice?
     let token: UInt64
     let session = VoiceSession()
+    var cloud: MacLiveVoice?
     let sink: VoiceSink
     private var subscriptions: Set<AnyCancellable> = []
     private var scheduled = false
@@ -34,9 +35,21 @@ private final class MacVoice {
         }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
             .sink { [weak self] _ in
-                guard let self, session.phase != .permission else { return }
-                session.stop()
+                guard let self, session.phase != .permission, cloud?.requestingPermission != true else { return }
+                stop()
             }.store(in: &subscriptions)
+    }
+
+    func stop() {
+        if let cloud { cloud.stop() } else { session.stop() }
+    }
+
+    func startCloud(english: Bool) {
+        let live = MacLiveVoice(english: english, frame: { [weak self] in self?.session.frameProvider?() }) {
+            [weak self] event in self?.emit(event)
+        }
+        cloud = live
+        live.begin()
     }
 
     private func scheduleStatus() {
@@ -59,21 +72,37 @@ private final class MacVoice {
     }
 }
 
+// Prime Vision using only its synthetic label. No microphone, session frame,
+// credential contents or network access are needed for this.
+@_cdecl("fastdesk_prepare_cloud_voice")
+func prepareCloudVoice() {
+    if MacLiveConfig.configured { VoiceVision.prepare() }
+}
+
 @_cdecl("fastdesk_voice_control")
 func controlVoice(_ token: UInt64, _ operation: Int32, _ sink: @escaping VoiceSink, _ frame: @escaping FrameProvider) {
     DispatchQueue.main.async {
-        if operation == 1 || operation == 2 {
-            MacVoice.current?.session.stop()
+        if [1, 2, 7, 8].contains(operation) {
+            MacVoice.current?.stop()
             let voice = MacVoice(token: token, sink: sink)
             MacVoice.current = voice
             voice.session.frameProvider = {
                 guard let raw = frame(token) else { return nil }
                 return Unmanaged<CVPixelBuffer>.fromOpaque(raw).takeRetainedValue()
             }
-            voice.session.begin(VoiceStart(locale: operation == 1 ? "zh-CN" : "en-US"))
+            if operation >= 7 {
+                voice.startCloud(english: operation == 8)
+            } else {
+                voice.session.begin(VoiceStart(locale: operation == 1 ? "zh-CN" : "en-US"))
+            }
             return
         }
         guard let voice = MacVoice.current, voice.token == token else { return }
+        if let cloud = voice.cloud {
+            cloud.control(operation)
+            if operation == 0 { MacVoice.current = nil }
+            return
+        }
         switch operation {
         case 3: voice.session.confirm()
         case 4: voice.session.cancelPrompt()
