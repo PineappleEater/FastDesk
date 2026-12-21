@@ -1,15 +1,50 @@
 use super::*;
 use fastdesk_core_proto::control::CoreInputEvent as Input;
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use tokio::sync::mpsc;
 
 type VoiceSink = extern "C" fn(u64, *const c_char);
 extern "C" {
-    fn fastdesk_voice_control(token: u64, operation: i32, callback: VoiceSink);
+    fn fastdesk_voice_control(
+        token: u64,
+        operation: i32,
+        callback: VoiceSink,
+        frame: extern "C" fn(u64) -> *mut c_void,
+    );
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static SINK: Mutex<Option<(u64, mpsc::Sender<Value>)>> = Mutex::new(None);
+struct Sink {
+    token: u64,
+    events: mpsc::Sender<Value>,
+    app: AppHandle,
+    core: std::sync::Weak<ActiveCoreSession>,
+}
+static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+
+extern "C" fn copy_frame(token: u64) -> *mut c_void {
+    let get = || {
+        let (app, core) = {
+            let slot = SINK.try_lock().ok()?;
+            let sink = slot.as_ref().filter(|s| s.token == token)?;
+            (sink.app.clone(), sink.core.upgrade()?)
+        };
+        let state = app.state::<AppState>();
+        // Called on the main thread: never wait on a stream operation.
+        let meta = state.meta.try_lock().ok()?;
+        if !Arc::ptr_eq(meta.as_ref()?.core.as_ref()?, &core)
+            || core.voice.token.load(Ordering::Acquire) != token
+            || core.stop.load(Ordering::Acquire)
+            || core.reconnecting.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        drop(meta);
+        let stream = state.stream.try_lock().ok()?;
+        Some(stream.as_ref()?.copy_voice_frame())
+    };
+    get().unwrap_or(std::ptr::null_mut())
+}
 
 #[derive(Default)]
 pub(super) struct VoiceGuard {
@@ -46,15 +81,15 @@ extern "C" fn receive(token: u64, raw: *const c_char) {
         return;
     }
     let Ok(slot) = SINK.lock() else { return };
-    let Some((current, tx)) = slot.as_ref() else {
+    let Some(sink) = slot.as_ref() else {
         return;
     };
-    if *current != token {
+    if sink.token != token {
         return;
     }
     let bytes = unsafe { CStr::from_ptr(raw) }.to_bytes();
     if let Ok(event) = serde_json::from_slice(bytes) {
-        let _ = tx.try_send(event);
+        let _ = sink.events.try_send(event);
     }
 }
 
@@ -80,6 +115,27 @@ fn allowed(state: &AppState, core: &Arc<ActiveCoreSession>) -> bool {
 
 fn input(event: &Value) -> Option<Vec<Input>> {
     let events = match event["op"].as_str()? {
+        "target" => {
+            let x = i16::try_from(event["x"].as_u64()?).ok()?;
+            let y = i16::try_from(event["y"].as_u64()?).ok()?;
+            if x > 10000 || y > 10000 {
+                return None;
+            }
+            let mut batch = vec![Input::MouseMoveAbs {
+                x,
+                y,
+                ref_w: 10000,
+                ref_h: 10000,
+            }];
+            let count = event["count"].as_u64()?;
+            if count > 2 {
+                return None;
+            }
+            for _ in 0..count {
+                batch.extend([true, false].map(|down| Input::MouseButton { button: 1, down }));
+            }
+            batch
+        }
         "scroll" => vec![Input::MouseScroll {
             vertical: i16::try_from(event["delta"].as_i64()?).ok()?,
             horizontal: 0,
@@ -173,7 +229,7 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
     if op > 2 {
         let token = core.voice.token.load(Ordering::Acquire);
         if token != 0 {
-            unsafe { fastdesk_voice_control(token, op, receive) };
+            unsafe { fastdesk_voice_control(token, op, receive, copy_frame) };
         }
         return Ok(());
     }
@@ -184,10 +240,15 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
         if slot.is_some() {
             return Err("Voice busy".into());
         }
-        *slot = Some((token, tx));
+        *slot = Some(Sink {
+            token,
+            events: tx,
+            app: app.clone(),
+            core: Arc::downgrade(&core),
+        });
     }
     core.voice.token.store(token, Ordering::Release);
-    unsafe { fastdesk_voice_control(token, op, receive) };
+    unsafe { fastdesk_voice_control(token, op, receive, copy_frame) };
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let mut failed = false;
@@ -201,6 +262,10 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
                 break;
             }
             let result = match event["op"].as_str() {
+                Some("controls") => {
+                    let _ = app.emit_to("orb", "fastdesk-voice", json!({"controls":true}));
+                    break;
+                }
                 Some("status") => {
                     if event["visible"] != true {
                         break;
@@ -230,7 +295,7 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
             }
         }
         core.voice.cancel();
-        unsafe { fastdesk_voice_control(token, 0, receive) };
+        unsafe { fastdesk_voice_control(token, 0, receive, copy_frame) };
         if !failed {
             let _ = app.emit_to("orb", "fastdesk-voice", json!({"visible":false}));
         }
@@ -271,6 +336,26 @@ mod tests {
                 .len(),
             4
         );
+    }
+    #[test]
+    fn visual_targets_use_normalized_remote_coordinates() {
+        let batch = input(&json!({"op":"target","x":7500,"y":1000,"count":1})).unwrap();
+        assert!(matches!(
+            batch[..],
+            [
+                Input::MouseMoveAbs {
+                    x: 7500,
+                    y: 1000,
+                    ref_w: 10000,
+                    ref_h: 10000
+                },
+                Input::MouseButton { down: true, .. },
+                Input::MouseButton { down: false, .. }
+            ]
+        ));
+        for x in [-1, 10001] {
+            assert!(input(&json!({"op":"target","x":x,"y":1000,"count":1})).is_none());
+        }
     }
     #[test]
     fn manual_input_and_lock_revoke_voice() {

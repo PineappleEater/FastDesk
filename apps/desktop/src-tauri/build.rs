@@ -31,6 +31,8 @@ fn build_voice() {
     ]);
     for name in [
         "VoiceSession",
+        "VoiceTargets",
+        "VoiceVision",
         "VoiceCommands",
         "VoiceMicrophone",
         "VoiceRealtime",

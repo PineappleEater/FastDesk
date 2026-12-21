@@ -1442,7 +1442,7 @@ private final class StreamInputSession {
         let generation = voiceGeneration
         if onFailure != nil { pendingDictations += 1 }
         let order = textOrder
-        textQueue.async {
+        textQueue.async { [weak self] in
             defer { order.finish(expectedGen) }
             guard order.isCurrent(expectedGen) else { return }
             let ok = baseURL.withCString { cBase in
@@ -2357,6 +2357,12 @@ struct StreamView: View {
         guard let mode = pendingVoice, voiceAllowed, inputSession.acceptsInput,
               !anyModalSheetPresented, scenePhase == .active else { return }
         releaseInputState()
+        voice.frameProvider = { [weak canvas = inputSession.canvas] in
+            if #available(iOS 17.4, *) {
+                return canvas?.displayLayer.sampleBufferRenderer.displayedPixelBuffer()
+            }
+            return nil
+        }
         voice.begin(mode)
     }
 
@@ -2375,12 +2381,19 @@ struct StreamView: View {
                 return
             }
             sendSoftKey(vk: 0x0D, extended: false)
+        case .target(let x, let y, let clicks):
+            var events: [DecodedInputEvent] = [.mouseMoveAbs(x: x, y: y, refW: 10000, refH: 10000)]
+            for _ in 0..<clicks {
+                events += [.mouseButton(pressed: true, button: 1), .mouseButton(pressed: false, button: 1)]
+            }
+            inputSession.send(events)
         case .move(let dx, let dy):
             inputSession.send([.mouseMoveRel(dx: dx, dy: dy)])
         case .click(let button, let count):
             let click: [DecodedInputEvent] = [.mouseButton(pressed: true, button: button),
                                                .mouseButton(pressed: false, button: button)]
             inputSession.send(count == 2 ? click + click : click)
+        case .controls: showControlCenter = true
         case .keyboard: toggleNativeKeyboard()
         case .reset: resetZoomToken += 1
         case .zoom(let scale, let point): inputSession.canvas?.voiceZoom(scale, around: point)

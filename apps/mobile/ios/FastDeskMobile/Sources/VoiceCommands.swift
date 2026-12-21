@@ -6,11 +6,11 @@ enum VoiceCommand: String, CaseIterable {
     case zoomIn, zoomOut, zoomHere, resetZoom, keyboard, finish
     case focusOn, focusOff, focus125, focus150, focus175, focus200
     case accessOn, accessOff, askOn, askOff, type, send, confirmSend, confirmType, cancel
-    case left, right, higher, lower, click, rightClick, doubleClick
+    case left, right, higher, lower, click, rightClick, doubleClick, visual, controls
 
     static let phrases: [VoiceCommand: [String]] = [
-        .up: ["往上慢慢翻", "往上", "往上翻", "向上翻", "往上滚", "向上滚动", "往上滚动", "上滑", "scroll up", "go up"],
-        .down: ["往下慢慢翻", "往下", "往下翻", "向下翻", "往下滚", "向下滚动", "往下滚动", "下滑", "scroll down", "go down"],
+        .up: ["往上慢慢翻", "往上", "往上翻", "向上翻", "往上滚", "向上滚动", "往上滚动", "上滑", "往上滑", "往上滑动", "向上滚", "向上滑", "往上滚一点", "scroll up", "go up"],
+        .down: ["往下慢慢翻", "往下", "往下翻", "向下翻", "往下滚", "向下滚动", "往下滚动", "下滑", "往下滑", "往下滑动", "向下滚", "向下滑", "往下滚一点", "scroll down", "go down"],
         .slower: ["慢一点", "慢点", "再慢一点", "慢一些", "减速", "slower", "slow down"],
         .faster: ["快一点", "快点", "再快一点", "快一些", "加速", "faster", "speed up"],
         .pause: ["停就这里", "停在这", "stop here", "停", "停下", "暂停", "停止", "等一下", "停一下", "别动", "停在这里", "stop", "pause", "wait"],
@@ -41,6 +41,8 @@ enum VoiceCommand: String, CaseIterable {
         .right: ["鼠标右移", "向右移", "move right"],
         .higher: ["鼠标上移", "向上移", "move up"],
         .lower: ["鼠标下移", "向下移", "move down"],
+        .controls: ["打开控制中心", "打开中控台", "显示控制中心", "打开远控设置",
+                    "打开FastDesk控制中心", "open control center", "show remote controls"],
         .finish: ["退出语音", "结束语音", "关闭语音", "我来操作", "stop listening", "take over"]
     ]
 
@@ -63,6 +65,8 @@ struct VoicePhrases {
     private var raw = ""
     private var candidate: VoiceCommand?
     private(set) var payload: String?
+    private(set) var plan: VoiceTarget.Plan?
+    private(set) var selection: Int?
     private(set) var slowly = false
     private var changedAt = 0.0
 
@@ -74,10 +78,24 @@ struct VoicePhrases {
         changedAt = now
         candidate = nil
         payload = nil
+        plan = nil
+        selection = nil
         slowly = false
         if text.hasPrefix(consumed) {
             let suffix = String(text.dropFirst(consumed.count))
-            if let command = VoiceCommand.lookup[suffix] {
+            var remaining = transcript[...]
+            var skip = consumed.count
+            while skip > 0, let ch = remaining.popFirst() {
+                skip -= VoiceCommand.compact(String(ch)).count
+            }
+            let cleaned = VoiceTarget.clean(String(remaining))
+            let conversational = VoiceCommand.lookup[VoiceCommand.compact(cleaned)].flatMap { command -> VoiceCommand? in
+                switch command {
+                case .up, .down, .pause, .slower, .faster, .resume, .zoomIn, .zoomOut, .resetZoom, .controls: return command
+                default: return nil
+                }
+            }
+            if let command = VoiceCommand.lookup[suffix] ?? conversational {
                 if command == .pause || command == .finish {
                     consumed = text
                     return command
@@ -89,17 +107,19 @@ struct VoicePhrases {
             // Keep punctuation, spacing and case in the payload. A nested command
             // is literal text, even if it ends in “stop” or “confirm send”.
             if suffix.hasPrefix("输入") || suffix.hasPrefix("type") {
-                var remaining = transcript[...]
-                var skip = consumed.count
-                while skip > 0, let ch = remaining.popFirst() {
-                    skip -= VoiceCommand.compact(String(ch)).count
-                }
                 remaining = remaining.drop(while: { $0.isWhitespace || $0.isPunctuation })
                 let zh = remaining.hasPrefix("输入")
                 let body = remaining.dropFirst(zh ? 2 : 4)
                 guard zh || body.first?.isWhitespace == true else { return nil }
                 payload = VoiceDraft.prepare(String(body))
                 if payload != nil { candidate = .type }
+                return nil
+            }
+            let request = String(remaining.drop(while: { $0.isPunctuation || $0.isWhitespace }))
+            selection = VoiceTarget.choice(request)
+            if selection == nil { plan = VoiceTarget.parse(request) }
+            if selection != nil || plan != nil {
+                candidate = .visual
                 return nil
             }
             // Some recognizers return a single partial for two short phrases.
@@ -129,9 +149,10 @@ struct VoicePhrases {
         // Delay short prefixes like “放大” while the speaker may be saying “放大这里”.
         let wait: Double
         switch candidate {
+        case .visual: wait = plan?.text == nil ? 0.85 : 1.1
         case .type: wait = 1.1
         case .askOff, .send, .confirmSend, .confirmType, .accessOn, .click, .rightClick, .doubleClick: wait = 0.75
-        case .zoomIn: wait = 0.42
+        case .zoomIn, .controls: wait = 0.42
         default: wait = 0.24
         }
         guard final || now - changedAt >= wait else { return nil }

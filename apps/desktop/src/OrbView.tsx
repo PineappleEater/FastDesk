@@ -5,6 +5,7 @@ import {
   Shield,
   Mic,
   MicOff,
+  Pin,
   AudioLines,
   ShieldCheck,
   Eye,
@@ -106,6 +107,7 @@ function hidesPhysicalDisplays(mode: DisplayMode): boolean {
 
 type VoiceState = {
   visible: boolean;
+  controls?: boolean;
   message: string;
   prompt: "" | "type" | "send";
   full: boolean;
@@ -1885,6 +1887,10 @@ export default function OrbView() {
 
   const overlayRef = useOrbGlass(isMacClient && Boolean(tel?.active), isFs);
 
+  const openVoiceControls = useRef<() => void>(() => {});
+  openVoiceControls.current = () => {
+    if (tel?.active && !menuOpenRef.current) void setControlCenter(true);
+  };
   const canSpeak = isMacClient && Boolean(tel?.active) && isCoreEngine &&
     !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
 
@@ -1899,6 +1905,10 @@ export default function OrbView() {
   useEffect(() => {
     if (!isMacClient) return;
     const subscription = listen<VoiceState>("fastdesk-voice", ({ payload }) => {
+      if (payload.controls) {
+        openVoiceControls.current();
+        return;
+      }
       if (payload.failed) flashNotice(payload.message || tr("语音操作失败", "Voice action failed"));
       setVoice(payload.visible && !payload.failed ? payload : null);
     });
@@ -1925,7 +1935,7 @@ export default function OrbView() {
   }
 
   const hostName = resolveOrbHostName(tel.host_name);
-  const fsCapsuleVisible = voiceVisible || fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
+  const fsCapsuleVisible = fsPinTopbar || voiceVisible || fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
   const topbarElement = (
     <div
@@ -2304,6 +2314,20 @@ export default function OrbView() {
           >
             {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
+
+          {isFs && (
+            <button
+              type="button"
+              data-testid="topbar-pin-btn"
+              className={fsPinTopbar ? "topbar-icon-btn active" : "topbar-icon-btn"}
+              aria-pressed={fsPinTopbar}
+              aria-label={tr("固定顶栏", "Pin toolbar")}
+              title={fsPinTopbar ? tr("取消固定", "Unpin toolbar") : tr("固定顶栏", "Pin toolbar")}
+              onClick={() => pushWindowOptions({ fsPinTopbar: !fsPinTopbar })}
+            >
+              <Pin size={15} />
+            </button>
+          )}
 
           {(tel?.mini_mode || miniMode) ? (
             <button
@@ -3275,8 +3299,8 @@ export default function OrbView() {
                     pushWindowOptions({ fsPinTopbar: !fsPinTopbar })
                   }
                 >
-                  <span>{tr("全屏触顶显示顶栏", "Show Bar on Top Hover")}</span>
-                  {!fsPinTopbar && <Check size={13.5} />}
+                  <span>{tr("全屏时固定顶栏", "Pin Toolbar in Full Screen")}</span>
+                  {fsPinTopbar && <Check size={13.5} />}
                 </button>
                 <button
                   className="cc-item"

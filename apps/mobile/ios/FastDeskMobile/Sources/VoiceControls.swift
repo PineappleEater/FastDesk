@@ -22,7 +22,7 @@ struct VoiceOptionsSheet: View {
                         Label(mobileActionLabel("开始语音控制", "Start voice control"), systemImage: "waveform")
                     }
                 } footer: {
-                    Text(mobileActionLabel("录音时暂停远端声音。", "Remote audio pauses while listening."))
+                    Text(mobileActionLabel("说「点击设置」或「打开控制中心」。本机识别画面文字，录音时暂停远端声音。", "Say “Click Settings” or “Open control center”. Text recognition stays on device. Remote audio pauses while listening."))
                 }
                 Section {
                     Toggle(mobileActionLabel("自动聚焦", "Auto Focus"), isOn: $session.focusEnabled)

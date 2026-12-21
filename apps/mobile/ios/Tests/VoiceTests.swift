@@ -48,6 +48,42 @@ enum VoiceTests {
         precondition(corrected.settle(now: 3) == nil)
         print("Rolling transcripts, pause, corrections and takeover passed")
 
+        func plan(_ words: String) -> VoiceTarget.Plan {
+            var utterance = VoicePhrases()
+            precondition(utterance.update(words, now: 0) == nil)
+            precondition(utterance.settle(now: 0.4) == nil)
+            precondition(utterance.settle(now: 1.25) == .visual, words)
+            precondition(utterance.settle(now: 2) == nil)
+            return utterance.plan!
+        }
+        let settings = plan("请帮我点击屏幕右上角的设置按钮").steps[0]
+        let hits: [VoiceTarget.Hit] = [
+            .init(label: "设置", x: 0.1, y: 0.6),
+            .init(label: "设置", x: 0.8, y: 0.1),
+            .init(label: "重置设置", x: 0.9, y: 0.1),
+            .init(label: "设置", x: 2, y: 0.3)
+        ]
+        precondition(settings.matches(hits).map(\.x) == [0.8])
+        precondition(plan("Click Settings").steps[0].matches(hits).map(\.x) == [0.8, 0.1])
+        precondition(plan("先点设置，然后点通用").steps.map(\.name) == ["设置", "通用"])
+        precondition(plan("click settings then click general").steps.map(\.name) == ["settings", "general"])
+        precondition(plan("移到左边的设置").steps[0].clicks == 0)
+        precondition(plan("Double click Edit").steps[0].clicks == 2)
+        precondition(plan("在搜索框里输入FastDesk").steps.first?.name == "搜索")
+        precondition(plan("在搜索框里输入点击发送").text == "点击发送")
+        precondition(plan("点击搜索框，然后输入Open AI").text == "Open AI")
+        precondition(plan("Click Search and type Hello, there!").text == "Hello, there!")
+        precondition(plan("点击发送").steps.first?.requiresManualAction == true)
+        precondition(plan("点击删除").steps.first?.requiresManualAction == true)
+        precondition(VoiceTarget.parse("不要帮我点击设置") == nil)
+        precondition(VoiceTarget.parse("点设置然后点通用然后点显示然后点外观") == nil)
+        precondition(VoiceTarget.choice("选第二个") == 1)
+        var correctedTarget = VoicePhrases()
+        _ = correctedTarget.update("点击设置", now: 0)
+        _ = correctedTarget.update("不要点击设置", now: 0.3)
+        precondition(correctedTarget.settle(now: 2) == nil)
+        print("Spoken targets, geometry, repeated labels, literal text and negative phrases passed")
+
         var motion = VoiceScroll()
         motion.apply(.resume, now: 0)
         precondition(motion.tick(now: 0) == nil)
@@ -138,7 +174,7 @@ enum VoiceTests {
         precondition(live.result(reply("a", "up"), now: 2) == nil)
         precondition(live.result(reply("b", "down"), now: 2) == .down)
         precondition(live.result(reply("b", "down"), now: 2) == nil)
-        for command in ["askOff", "accessOn", "type", "click", "send", "confirmSend", "confirmType", "pageUp", "keyboard", "files", "find", "delete", "up\ndown", "tap", "confirm"] {
+        for command in ["visual", "controls", "askOff", "accessOn", "type", "click", "send", "confirmSend", "confirmType", "pageUp", "keyboard", "files", "find", "delete", "up\ndown", "tap", "confirm"] {
             live.began(id: "c")
             _ = live.commit(id: "c", now: 3)
             precondition(live.result(reply("c", command), now: 4) == nil)

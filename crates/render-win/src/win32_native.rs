@@ -55,7 +55,7 @@ const TOPBAR_LOGICAL_HEIGHT: i32 = 38;
 const TIMER_ELAPSED: usize = 1;
 const TIMER_ORB_DEBOUNCE: usize = 2;
 const TIMER_ORB_HIDE_DELAY: usize = 3;
-const ORB_HIDE_DEBOUNCE_MS: u32 = 350;
+const ORB_HIDE_DEBOUNCE_MS: u32 = 1400;
 const ORB_SW_HIDE_DELAY_MS: u32 = 210;
 
 #[repr(C)]
@@ -1539,9 +1539,8 @@ unsafe fn sync_mouse_pos(hwnd: HWND, ctx: &WindowCtx, x: i32, y: i32) {
         .unwrap_or((1920, 1080, false, 0, false, false));
 
     if fs && !ctx.orb_hwnd.0.is_null() {
-        let trigger_near = (y as f64) <= 8.0 * scale
-            && ((x as f64) - (cw as f64) * 0.5).abs() <= 460.0 * scale;
-        let away_from_top = (y as f64) > ((TOPBAR_LOGICAL_HEIGHT as f64) + 16.0) * scale;
+        let trigger_near = (y as f64) <= 28.0 * scale;
+        let away_from_top = (y as f64) > 92.0 * scale;
         let changed = ctx
             .layout
             .lock()
@@ -1762,18 +1761,13 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
     }
 
     if !ctx.orb_hwnd.0.is_null() && IsWindow(Some(ctx.orb_hwnd)).as_bool() {
-        let want_show_orb = !fs || fs_pin || orb_expanded || hover_topbar || fs_near_top;
+        let want_show_orb = fs_changed || !fs || fs_pin || orb_expanded || hover_topbar || fs_near_top;
         if !want_show_orb {
             let (should_start_debounce, already_hidden) = ctx
                 .layout
                 .lock()
                 .map(|mut l| {
-                    if fs_changed {
-                        l.orb_bar_visible = false;
-                        l.orb_debounce_pending = false;
-                        l.orb_hide_delay_pending = false;
-                        (false, true)
-                    } else if l.orb_bar_visible && !l.orb_debounce_pending {
+                    if l.orb_bar_visible && !l.orb_debounce_pending {
                         l.orb_debounce_pending = true;
                         (true, false)
                     } else {
@@ -1821,6 +1815,13 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
         );
         let _ = ShowWindowAsync(ctx.orb_hwnd, SW_SHOWNOACTIVATE);
         emit_orb_state_if_changed(ctx, fs, true);
+        // Keep the controls reachable on entry even before the first mouse move.
+        if fs_changed && fs && !fs_pin {
+            if let Ok(mut l) = ctx.layout.lock() {
+                l.orb_debounce_pending = true;
+            }
+            let _ = SetTimer(Some(hwnd), TIMER_ORB_DEBOUNCE, ORB_HIDE_DEBOUNCE_MS, None);
+        }
     }
 }
 
