@@ -623,6 +623,21 @@ final class VideoCanvasUIView: UIView {
         dispatchEvents(evs)
     }
 
+    func containsVideo(_ point: CGPoint) -> Bool {
+        let size = effectiveCanvasSize
+        let fit = fittedVideoSize(in: size)
+        return abs(point.x - size.width / 2 - currentPan.x) <= fit.width * currentZoom / 2
+            && abs(point.y - size.height / 2 - currentPan.y) <= fit.height * currentZoom / 2
+    }
+
+    func voiceZoom(_ scale: CGFloat, around point: CGPoint?) {
+        let viewport = VoiceViewport(size: effectiveCanvasSize, zoom: currentZoom, pan: currentPan)
+        let change = viewport.adjustment(scale: scale, point: point)
+        if let event = translator.pinch(scale: change.scale, dx: change.dx, dy: change.dy) {
+            dispatchEvents([event])
+        }
+    }
+
     func resetZoom() {
         if let ev = translator.resetZoom() {
             dispatchEvents([ev])

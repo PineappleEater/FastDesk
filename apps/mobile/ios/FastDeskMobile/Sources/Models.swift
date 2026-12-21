@@ -513,6 +513,7 @@ struct StreamStatusModel: Codable, Equatable {
     var display_mode: String?
     var active_display_id: String?
     var desktop_state: String?
+    var video_health: String?
     var core_fallback_recommended: Bool?
     var error: String?
 

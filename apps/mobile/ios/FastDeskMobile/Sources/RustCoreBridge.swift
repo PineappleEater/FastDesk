@@ -1028,6 +1028,13 @@ final class TouchTranslatorWrapper {
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
+    func pinch(scale: CGFloat, dx: CGFloat, dy: CGFloat) -> DecodedInputEvent? {
+        guard let handle else { return nil }
+        return RustCoreBridge.decodeCEvent(
+            fastdesk_mobile_touch_apply_pinch_pan(handle, Float(scale), Float(dx), Float(dy))
+        )
+    }
+
     func resetZoom() -> DecodedInputEvent? {
         guard let handle else { return nil }
         return RustCoreBridge.decodeCEvent(fastdesk_mobile_touch_reset_zoom(handle))

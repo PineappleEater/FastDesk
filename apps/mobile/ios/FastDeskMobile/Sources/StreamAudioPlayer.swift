@@ -16,6 +16,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
     // All mutable state, including playback buffers, belongs to the serial queue.
     private var generation: UInt64 = 0
     private var muted = false
+    private var microphone: VoiceMicrophone?
     private var timer: DispatchSourceTimer?
     private var playback: Playback?
     private var retryPlaybackAfter = DispatchTime.now()
@@ -57,7 +58,33 @@ final class StreamAudioPlayer: @unchecked Sendable {
         }
     }
 
+    // AVAudioSession is process-wide. Give voice exclusive use and restore
+    // playback only for the stream that is still active when recording ends.
+    func record(_ capture: VoiceMicrophone) {
+        queue.async {
+            self.stopPolling()
+            self.microphone?.stop()
+            self.microphone = capture
+            capture.start()
+        }
+    }
+
+    func release(_ capture: VoiceMicrophone) {
+        queue.async {
+            guard self.microphone === capture else { return }
+            capture.stop()
+            self.microphone = nil
+            guard self.generation != 0, !self.muted,
+                  RustCoreBridge.coreAudioGeneration() == self.generation else { return }
+            for _ in 0..<16 {
+                if self.pollPacket() == 0 { break }
+            }
+            self.startPolling()
+        }
+    }
+
     private func startPolling() {
+        guard microphone == nil else { return }
         retryPlaybackAfter = .now()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
@@ -122,7 +149,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
     }
 
     private func pump() {
-        guard !muted, generation != 0 else { return }
+        guard microphone == nil, !muted, generation != 0 else { return }
         guard RustCoreBridge.coreAudioGeneration() == generation else {
             stopOnQueue()
             return

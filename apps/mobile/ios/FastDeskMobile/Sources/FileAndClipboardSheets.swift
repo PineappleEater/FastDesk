@@ -8,6 +8,8 @@ struct FileTransferSheet: View {
     let trustToken: String
 
     @Environment(\.dismiss) private var dismiss
+    var voiceSearch: VoiceFileQuery? = nil
+    @State private var filter: VoiceFileQuery?
     @State private var currentPath: String = "::desktop"
     @State private var listing: RemoteDirListing?
     @State private var isLoading: Bool = false
@@ -19,6 +21,13 @@ struct FileTransferSheet: View {
     @State private var uploadLabel: String = ""
     @State private var exportedURL: URL?
     @State private var showExporter: Bool = false
+
+    private var visibleEntries: [RemoteFileEntry] {
+        let entries = listing?.entries ?? []
+        guard let filter else { return entries }
+        return entries.filter { !$0.is_dir && filter.matches(name: $0.name, modified: $0.modified_ts) }
+            .sorted { $0.modified_ts > $1.modified_ts }
+    }
 
     var body: some View {
         NavigationStack {
@@ -116,7 +125,19 @@ struct FileTransferSheet: View {
                     Spacer()
                 } else {
                     List {
-                        ForEach(listing?.entries ?? []) { entry in
+                        if let filter {
+                            HStack {
+                                let prefix = filter.yesterday ? mobileActionLabel("昨天 · ", "Yesterday · ") : ""
+                                Text(prefix + filter.term).font(.subheadline.weight(.medium))
+                                Spacer()
+                                Button(mobileActionLabel("全部文件", "All files")) { self.filter = nil }
+                            }
+                            if visibleEntries.isEmpty {
+                                Text(mobileActionLabel("当前列表没有匹配项", "No matches in this listing"))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        ForEach(visibleEntries) { entry in
                             Button {
                                 if entry.is_dir {
                                     Task { await loadDir(entry.path) }
@@ -132,6 +153,11 @@ struct FileTransferSheet: View {
                                             .font(.subheadline)
                                             .foregroundColor(.primary)
                                             .lineLimit(1)
+                                        if filter != nil {
+                                            Text(Date(timeIntervalSince1970: TimeInterval(entry.modified_ts)),
+                                                 format: .dateTime.month().day().hour().minute())
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
                                         Text(entry.formattedSize)
                                             .font(.caption2)
                                             .foregroundColor(.secondary)
@@ -180,7 +206,12 @@ struct FileTransferSheet: View {
                 }
             }
             .task {
-                await loadDir(currentPath)
+                if let voiceSearch {
+                    filter = voiceSearch
+                    await loadDir("::downloads")
+                } else {
+                    await loadDir(currentPath)
+                }
             }
             .onChange(of: selectedPhotoItems) { items in
                 guard !items.isEmpty else { return }
@@ -215,6 +246,7 @@ struct FileTransferSheet: View {
     }
 
     private func loadDir(_ path: String) async {
+        if path != "::downloads" { filter = nil }
         currentPath = path
         isLoading = true
         defer { isLoading = false }
