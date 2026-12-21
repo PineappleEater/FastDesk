@@ -4,6 +4,12 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-12-22
+
+### Upgrade notes
+
+Existing pairings stay in place until you choose to enable device sync. Enabling sync clears old device records and saved unlock passwords. Pair each device again. The Android release now uses a persistent signing certificate. See [Android upgrades](apps/mobile/ANDROID_RELEASE.md) before replacing an older installation.
+
 ### Added
 
 - My devices syncs names, groups, favorites and offline computers without an account. Any member can confirm an invitation or remove another device. Existing installations can opt in and pair again.
