@@ -115,7 +115,16 @@ where
         if !rest.is_empty() {
             // Count from the acknowledgement. A slow uplink can otherwise
             // consume the whole gap before either event reaches Windows.
-            tokio::time::sleep(Duration::from_millis(16)).await;
+            // The reply acknowledges SendInput, not consumption by the
+            // focused editor. Supplementary characters take two UTF-16
+            // units. Give the editor time to finish that pair before it
+            // receives the next VK_PACKET (e.g. digits after an emoji).
+            let gap = if part.len() == 4 || part == "\u{fe0f}" {
+                Duration::from_millis(180)
+            } else {
+                Duration::from_millis(16)
+            };
+            tokio::time::sleep(gap).await;
         }
     }
     Ok(())
@@ -168,6 +177,25 @@ mod text_tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_leaves_room_after_a_surrogate_pair() {
+        let mut sent = Vec::new();
+        send_text_parts(
+            "📝 0123456789",
+            true,
+            || true,
+            |part| {
+                sent.push((part, std::time::Instant::now()));
+                ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent[0].0, "📝");
+        assert!(sent[1].1.duration_since(sent[0].1).as_millis() >= 175);
+        assert_eq!(sent.iter().map(|v| v.0).collect::<String>(), "📝 0123456789");
     }
 
     #[tokio::test]
