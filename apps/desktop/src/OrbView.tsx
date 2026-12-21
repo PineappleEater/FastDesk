@@ -161,6 +161,7 @@ export default function OrbView() {
   const [voicePicker, setVoicePicker] = useState(false);
   const [agentPicker, setAgentPicker] = useState(false);
   const [agentActive, setAgentActive] = useState(false);
+  const [pasteLongText, setPasteLongText] = useState(false);
   const sharing = useRef(false);
   sharing.current = agentActive;
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
@@ -1819,6 +1820,14 @@ export default function OrbView() {
   useEffect(() => {
     if ((voicePicker || agentPicker) && (!canSpeak || switchingDisplayId)) setControlCenter(false);
   }, [voicePicker, agentPicker, canSpeak, switchingDisplayId]);
+
+  useEffect(() => {
+    if (canSpeak && isWindowsHost) {
+      void invoke<boolean>("windows_text_paste", { enabled: null })
+        .then(enabled => setPasteLongText(!!enabled))
+        .catch(() => setPasteLongText(false));
+    }
+  }, [canSpeak, isWindowsHost]);
 
   async function changeAgent(enable: boolean) {
     if (enable && (!canSpeak || switchingDisplayId)) return;
@@ -3479,6 +3488,29 @@ export default function OrbView() {
                   <span>{tr("物理键位直通", "Raw Key Passthrough")}</span>
                   {keymapMode === "passthrough" && <Check size={13.5} />}
                 </button>
+                {canSpeak && isWindowsHost && (
+                  <>
+                    <div className="cc-divider" />
+                    <div className="cc-section-label">{tr("语音与本地 Agent", "Voice & Local Agent")}</div>
+                    <button type="button" className="cc-item" data-testid="agent-text-paste"
+                      aria-pressed={pasteLongText}
+                      title={tr("临时使用 Windows 剪贴板，内容可能进入剪贴板历史", "Temporarily uses the Windows clipboard. Text may enter clipboard history.")}
+                      onClick={async () => {
+                        try {
+                          const enabled = await invoke<boolean>("windows_text_paste", { enabled: !pasteLongText });
+                          setPasteLongText(enabled);
+                          flashNotice(enabled
+                            ? tr("已开启，文字可能进入剪贴板历史", "Enabled. Text may enter clipboard history.")
+                            : tr("已切换到逐字输入", "Direct typing enabled"));
+                        } catch {
+                          flashNotice(tr("无法保存输入偏好", "Could not save input preference"));
+                        }
+                      }}>
+                      <span>{tr("用剪贴板粘贴长文本", "Paste long text via clipboard")}</span>
+                      {pasteLongText && <Check size={13.5} />}
+                    </button>
+                  </>
+                )}
               </div>
             )}
 

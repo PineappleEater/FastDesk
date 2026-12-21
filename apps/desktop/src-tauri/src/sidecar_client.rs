@@ -597,6 +597,30 @@ struct ClipGetResp {
     payload: Option<ClipboardPayload>,
 }
 
+#[cfg(target_os = "macos")]
+pub(super) async fn remote_text(ip: &str, port: u16) -> Option<ClipboardPayload> {
+    // Limit memory use even if the remote clipboard is an image. Missing
+    // and echo-suppressed payloads are both ineligible for temporary paste.
+    let mut response = build_http(2)
+        .ok()?
+        .get(sidecar_url(ip, port, "/v1/clipboard"))
+        .header("X-FastDesk-Token", load_trust_token_or_placeholder())
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if data.len() + chunk.len() > 512 * 1024 {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let reply = serde_json::from_slice::<ClipGetResp>(&data).ok()?;
+    reply.changed.then_some(reply.payload).flatten()
+}
+
 pub async fn push_clipboard_payload(
     ip: &str,
     sidecar_port: u16,

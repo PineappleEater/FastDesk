@@ -33,6 +33,12 @@ The client receives only the decoded remote display, without local UI. A model p
 
 Coordinates are pixels in the returned JPEG measured from its upper left. Wheel movement is positive down and right. Each input uses the latest frame ID once, within 60 seconds, and normally returns a new image. The ID prevents accidental replay. It does not guarantee the UI has stayed still. Inspect each result, wait for slow screens and request a fresh screenshot after an uncertain outcome. Never repeat an input blindly.
 
-On Windows hosts, FastDesk sends text one Unicode scalar at a time and waits for each acknowledgement. Long fields can take several seconds. Prefer shorter segments on high-latency connections and inspect the field after each one. The host acknowledges dispatch, so compare the visible result with the intended text before sending or submitting it. If interrupted, check how much appeared before entering any remaining text.
+### Windows text entry
+
+The Mac setting **Controls → Input & Keys → Paste long text via clipboard** is off by default. It also applies to voice dictation. For 12 or more Unicode scalars, an enabled controller tries to paste once with Ctrl+V. Enable it only for applications where Ctrl+V means paste. Clipboard history and other sync tools may keep a copy. Turn it off before entering sensitive text.
+
+FastDesk reads the remote clipboard over the existing authenticated connection. It requires stable text of at most 256 KiB, checks the temporary text before pasting, and checks again before attempting to restore the previous text. The MCP client receives a status message and a screenshot, never the previous clipboard value as a tool result. Windows may expose just the text of a rich clipboard item. Formatting and other native representations cannot be restored this way. Restoration is best effort because an interruption or a concurrent copy can happen between checks.
+
+If the clipboard is unavailable, unsupported, empty, paused or changing, FastDesk uses direct input. It never types a second copy after attempting Ctrl+V. Direct input sends one Unicode scalar at a time and waits for each acknowledgement. Long fields can take several seconds. Prefer shorter segments on high-latency connections and inspect the field after each one. The host acknowledges dispatch, so compare the visible result with the intended text before sending or submitting it. If interrupted, check how much appeared before entering any remaining text.
 
 The interface does not expose the local Mac, a device picker, stored credentials, file transfer, a shell or unattended access. The remote GUI itself can still perform consequential actions. This integration requires a client that calls MCP tools and uses image results.

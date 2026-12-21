@@ -4,6 +4,8 @@ Connect to a remote desktop in FastDesk Core mode with input enabled. Select the
 
 Try “Click Settings”, “The one on the right”, “Move to Bluetooth”, “Scroll down”, “Stop”, or “Type hello”. For a field with a visible label, try “Enter Bluetooth in Search”. Say “Press Return” separately. Confirm with the checkmark, or cancel with the cross. The shield enables Full Access for this voice session and skips the Return prompt. Named sensitive buttons still require manual interaction. The microphone button stops listening.
 
+For Windows, see the optional [clipboard setting for longer text](local-agent.md#windows-text-entry). Clipboard history may retain pasted text.
+
 ## Local setup
 
 The controller needs access to OpenAI Realtime and a project with available API usage. API charges may apply. A Mac launched from a terminal can use its own `OPENAI_API_KEY`. For Finder launches, create a private `~/.config/fastdesk/voice-source.json` that refers to an existing private env file. The following example uses a placeholder path.

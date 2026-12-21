@@ -14,6 +14,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- Mac controllers can opt into temporary Windows clipboard paste for longer voice and agent input under Controls → Input & Keys.
 - On Mac, voice and local agents pace text entry to Windows hosts to avoid repeated characters in applications such as Notepad. MCP drags now move in stages with the button held, and a missed frame only retries the screenshot.
 
 ## [0.3.17] - 2026-12-21

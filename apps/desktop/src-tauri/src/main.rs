@@ -5,6 +5,8 @@ mod display_request;
 #[cfg(target_os = "macos")]
 mod mac_agent;
 #[cfg(target_os = "macos")]
+mod mac_paste;
+#[cfg(target_os = "macos")]
 mod mac_voice;
 mod routing;
 mod sidecar_client;
@@ -10819,6 +10821,23 @@ fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<()
 }
 
 #[tauri::command]
+fn windows_text_paste(
+    window: tauri::Window,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
+    if window.label() != "orb" {
+        return Err("Use the remote toolbar".into());
+    }
+    #[cfg(target_os = "macos")]
+    return mac_paste::preference(enabled);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 fn control_local_agent(
     window: tauri::Window,
     app: AppHandle,
@@ -12874,6 +12893,7 @@ fn main() {
             set_topbar_dragging,
             move_stream_window,
             control_voice,
+            windows_text_paste,
             control_local_agent,
             set_topbar_hover,
             set_hud_prefs,
