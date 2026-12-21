@@ -53,7 +53,7 @@ impl Adapter {
                 ));
             }
             let socket = UnixStream::connect(endpoint()?)?;
-            socket.set_read_timeout(Some(Duration::from_secs(16)))?;
+            socket.set_read_timeout(Some(super::TEXT_TIMEOUT + Duration::from_secs(6)))?;
             socket.set_write_timeout(Some(Duration::from_secs(2)))?;
             BufReader::new(socket)
         };

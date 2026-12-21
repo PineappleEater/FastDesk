@@ -196,6 +196,7 @@ async fn insert(
             && core.voice.utterance.load(Ordering::Acquire) == turn
     })
     .await
+    .map(|_| ())
 }
 
 pub(super) async fn insert_checked(
@@ -203,7 +204,7 @@ pub(super) async fn insert_checked(
     core: &Arc<ActiveCoreSession>,
     text: &str,
     current: impl Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     if text.is_empty()
         || text.len() > 4096
         || text
@@ -212,25 +213,45 @@ pub(super) async fn insert_checked(
     {
         return Err("Invalid dictation".into());
     }
-    let (media, sidecar) = state
+    let (media, sidecar, host_os) = state
         .meta
         .lock()
         .ok()
         .and_then(|s| {
             s.as_ref()
-                .map(|m| (m.remote_media_port, m.remote_sidecar_port))
+                .filter(|m| m.core.as_ref().is_some_and(|c| Arc::ptr_eq(c, core)))
+                .map(|m| {
+                    (
+                        m.remote_media_port,
+                        m.remote_sidecar_port,
+                        m.current_config.host_os,
+                    )
+                })
         })
         .ok_or("Disconnected")?;
     // Bind Unicode insertion to the same authenticated endpoint as pointer input.
     let (ip, port, _, _, bridge) =
         resolve_peer_endpoint(state, &core.host_ep_id, media, sidecar).await?;
-    if bridge.is_none() || !allowed(state, core) {
+    let bridge = bridge.ok_or("Remote session ended")?;
+    if !allowed(state, core) {
         return Err("Remote session ended".into());
     }
-    if !current() {
-        return Ok(());
+    if host_os == OsKind::Windows {
+        if let Some(receipt) = mac_paste::try_paste(core, &ip, port, bridge.clone(), text, || {
+            current() && allowed(state, core)
+        })
+        .await?
+        {
+            return Ok(receipt);
+        }
     }
-    sidecar_client::insert_text(&ip, port, text).await
+    // An utterance can be interrupted while the sidecar is acknowledging
+    // an earlier character. Never dispatch the remainder to a new focus.
+    sidecar_client::insert_text(&ip, port, text, host_os == OsKind::Windows, || {
+        current() && allowed(state, core)
+    })
+    .await?;
+    Ok("Direct text input sent.")
 }
 
 pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Result<(), String> {
@@ -319,7 +340,7 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
                 Some("insert") => {
                     let text = event["text"].as_str().unwrap_or_default();
                     tokio::time::timeout(
-                        Duration::from_secs(5),
+                        mac_agent::TEXT_TIMEOUT,
                         insert(&state, &core, token, turn, text),
                     )
                     .await

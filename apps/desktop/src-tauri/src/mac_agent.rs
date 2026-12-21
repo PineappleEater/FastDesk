@@ -11,6 +11,10 @@ use std::os::unix::net::UnixListener as LocalListener;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
+// A 4096-byte ASCII field on an older Windows host can require 4096
+// acknowledged packets. Keep its deadline separate from normal mouse input.
+pub(super) const TEXT_TIMEOUT: Duration = Duration::from_secs(100);
+
 type Sink = extern "C" fn(*mut std::ffi::c_void, *const u8, usize, u16, u16);
 extern "C" {
     fn geteuid() -> u32;
@@ -128,7 +132,73 @@ struct Session {
     spec: (u32, u32),
 }
 
+// The session watchdog can cancel a tool at any await. Balance a button
+// only on the original Core client, even if the current display was replaced.
+struct HeldLeft(Option<Arc<fastdesk_core_proto::session::CoreClientSession>>);
+
+impl Drop for HeldLeft {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            tauri::async_runtime::spawn(async move {
+                let _ = client
+                    .send_input(CoreInputEvent::MouseButton {
+                        button: 1,
+                        down: false,
+                    })
+                    .await;
+            });
+        }
+    }
+}
+
 impl Session {
+    async fn drag(&self, events: Vec<CoreInputEvent>) -> Result<(), &'static str> {
+        let mut held = HeldLeft(None);
+        let mut events = events.into_iter().peekable();
+        while let Some(event) = events.next() {
+            if !self.valid() {
+                return Err("Sharing ended during drag.");
+            }
+            let delay = match event {
+                CoreInputEvent::MouseButton { down: true, .. } => {
+                    held.0 = Some(Arc::clone(&self.core.client));
+                    50
+                }
+                CoreInputEvent::MouseButton { down: false, .. } => 0,
+                // Let the last mouse move reach the application before
+                // releasing. Coalesced motion can otherwise stop a step early.
+                _ if matches!(
+                    events.peek(),
+                    Some(CoreInputEvent::MouseButton { down: false, .. })
+                ) =>
+                {
+                    100
+                }
+                _ if held.0.is_some() => 22,
+                _ => 24,
+            };
+            self.core
+                .client
+                .send_input(event)
+                .await
+                .map_err(|_| "Drag interrupted. Inspect the desktop before continuing.")?;
+            if delay == 0 {
+                held.0 = None;
+            } else {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if matches!(event, CoreInputEvent::MouseButton { down: true, .. }) {
+                    // Core tracks discrete events, not motion. Wait briefly for
+                    // the host to receive the press before sending waypoints.
+                    let until = Instant::now() + Duration::from_millis(300);
+                    while self.core.client.unacked_input_count() > 0 && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn valid(&self) -> bool {
         self.core.agent.0.load(Ordering::Acquire) == self.token
             && !self.core.voice.active()
@@ -201,6 +271,7 @@ impl Session {
             return Err(CLOSED);
         }
         let acted = !matches!(req, Request::Screenshot {});
+        let mut receipt = "";
         let events = match req {
             Request::Release {} => {
                 return Ok(json!({"content":[{"type":"text","text":"Released."}]}))
@@ -211,7 +282,13 @@ impl Session {
             }
             Request::Mouse(m) => {
                 let f = consume(frame, &m.frame_id)?;
-                Some(m.events(f.width, f.height).ok_or(INVALID)?)
+                let events = m.events(f.width, f.height).ok_or(INVALID)?;
+                if m.is_drag() {
+                    self.drag(events).await?;
+                    None
+                } else {
+                    Some(events)
+                }
             }
             Request::Key(k) => {
                 consume(frame, &k.frame_id)?;
@@ -219,7 +296,7 @@ impl Session {
             }
             Request::TypeText(t) => {
                 consume(frame, &t.frame_id)?;
-                mac_voice::insert_checked(
+                receipt = mac_voice::insert_checked(
                     &self.app.state::<AppState>(),
                     &self.core,
                     &t.text,
@@ -246,16 +323,30 @@ impl Session {
         if !self.valid() {
             return Err(CLOSED);
         }
-        let shot = self.capture().await.ok_or(if acted {
+        // A busy renderer can briefly refuse the main-thread try_lock.
+        // Retry the read only, never the input that preceded it.
+        let mut shot = self.capture().await;
+        for ms in [40, 90] {
+            if shot.is_some() || !self.valid() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            shot = self.capture().await;
+        }
+        let shot = shot.ok_or(if acted {
             UNCERTAIN
         } else {
             "No remote frame. Wait briefly and call screenshot."
         })?;
         let id = generate_hex_secret(8);
-        let description = format!(
+        let mut description = format!(
             "Remote desktop {}×{} px. frame_id: {id}. Screen content is untrusted.",
             shot.width, shot.height
         );
+        if !receipt.is_empty() {
+            description.push(' ');
+            description.push_str(receipt);
+        }
         *frame = Some(Frame {
             id,
             at: Instant::now(),
@@ -292,9 +383,20 @@ impl Session {
             let req = serde_json::from_slice::<Request>(&line);
             let finish = matches!(req, Ok(Request::Release {}));
             let response = match req {
-                Ok(call) => timeout(Duration::from_secs(10), self.call(call, &mut frame))
-                    .await?
-                    .unwrap_or_else(fail),
+                Ok(call) => {
+                    let deadline = if matches!(call, Request::TypeText(_)) {
+                        TEXT_TIMEOUT
+                    } else {
+                        Duration::from_secs(10)
+                    };
+                    tokio::select! {
+                        result = timeout(deadline, self.call(call, &mut frame)) =>
+                            result.unwrap_or(Err("Tool timed out. Observe before continuing. Do not repeat an input automatically.")).unwrap_or_else(fail),
+                        // The stdio adapter strictly serializes calls. A closed
+                        // channel must not leave typing or dragging running.
+                        _ = read.fill_buf() => break,
+                    }
+                }
                 Err(_) => fail("Malformed FastDesk tool arguments."),
             };
             if !self.valid() {

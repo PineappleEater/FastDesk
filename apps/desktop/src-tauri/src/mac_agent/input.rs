@@ -57,6 +57,10 @@ pub(super) enum Request {
 }
 
 impl Mouse {
+    pub fn is_drag(&self) -> bool {
+        matches!(self.action, Action::Drag)
+    }
+
     pub fn events(&self, w: u16, h: u16) -> Option<Vec<Input>> {
         let abs = |x, y| {
             (x < w && y < h).then_some(Input::MouseMoveAbs {
@@ -84,12 +88,16 @@ impl Mouse {
                     button: 1,
                     down: true,
                 });
-                // Cross the host drag threshold before reaching the drop point.
-                let step = |a: u16, b: u16| {
-                    (i32::from(a) + (i32::from(b) - i32::from(a)).clamp(-12, 12)) as u16
-                };
-                events.push(abs(step(self.x, tx), step(self.y, ty))?);
-                events.push(abs(tx, ty)?);
+                // The client sends these points on separate ticks. A single
+                // batch would coalesce consecutive absolute moves at both ends.
+                let distance = self.x.abs_diff(tx).max(self.y.abs_diff(ty));
+                let steps = i32::from(distance.div_ceil(24).clamp(4, 18));
+                for i in 1..=steps {
+                    let at = |a: u16, b: u16| {
+                        (i32::from(a) + (i32::from(b) - i32::from(a)) * i / steps) as u16
+                    };
+                    events.push(abs(at(self.x, tx), at(self.y, ty))?);
+                }
                 events.push(Input::MouseButton {
                     button: 1,
                     down: false,
@@ -209,11 +217,22 @@ mod tests {
                     ..
                 },
                 Input::MouseButton { down: true, .. },
-                _,
+                ..,
                 Input::MouseMoveAbs { x: 1, y: 46, .. },
                 Input::MouseButton { down: false, .. }
             ]
         ));
+        assert!(m.is_drag());
+        assert!(e.len() >= 7);
+        let mut last = (62, 7);
+        for event in &e[2..e.len() - 1] {
+            let Input::MouseMoveAbs { x, y, .. } = *event else {
+                panic!("unexpected drag event")
+            };
+            assert!(x < last.0 && y > last.1);
+            last = (x, y);
+        }
+        assert_eq!(last, (1, 46));
         m.to_y = Some(47);
         assert!(m.events(63, 47).is_none());
         m.action = Action::Click;

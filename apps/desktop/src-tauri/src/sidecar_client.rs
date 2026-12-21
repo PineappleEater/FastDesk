@@ -52,22 +52,185 @@ fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub async fn insert_text(ip: &str, port: u16, text: &str) -> Result<(), String> {
-    let body = build_http(3)?
-        .post(sidecar_url(ip, port, "/v1/input/text"))
-        .header("X-FastDesk-Token", load_trust_token_or_placeholder())
-        .json(&json!({"text": text}))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| "Text input failed")?
-        .json::<Value>()
-        .await
-        .map_err(|_| "Invalid text response")?;
-    if body["ok"] != true {
-        return Err("Text input rejected".into());
+pub async fn insert_text(
+    ip: &str,
+    port: u16,
+    text: &str,
+    windows: bool,
+    current: impl Fn() -> bool,
+) -> Result<(), String> {
+    let client = build_http(3)?;
+    let url = sidecar_url(ip, port, "/v1/input/text");
+    let token = load_trust_token_or_placeholder();
+    let (client, url, token) = (&client, url.as_str(), token.as_str());
+    send_text_parts(text, windows, current, |part| async move {
+        let body = client
+            .post(url)
+            .header("X-FastDesk-Token", token)
+            .json(&json!({"text": part}))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| "Text input failed")?
+            .json::<Value>()
+            .await
+            .map_err(|_| "Invalid text response")?;
+        if body["ok"] != true
+            || body["chars"]
+                .as_u64()
+                .is_some_and(|n| n != part.chars().count() as u64)
+        {
+            return Err("Text input rejected".into());
+        }
+        Ok(())
+    })
+    .await
+}
+
+// On deployed Windows hosts a fast burst of VK_PACKET events can repeat
+// the last character in Notepad. Keep each Unicode scalar intact, including
+// supplementary characters. No clipboard writes and no replay after an error.
+#[cfg(target_os = "macos")]
+async fn send_text_parts<'a, Fut>(
+    mut rest: &'a str,
+    windows: bool,
+    current: impl Fn() -> bool,
+    mut send: impl FnMut(&'a str) -> Fut,
+) -> Result<(), String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    while !rest.is_empty() {
+        if !current() {
+            break;
+        }
+        let n = if windows {
+            rest.chars().next().unwrap().len_utf8()
+        } else {
+            rest.len()
+        };
+        let (part, tail) = rest.split_at(n);
+        send(part).await?;
+        rest = tail;
+        if !rest.is_empty() {
+            // Count from the acknowledgement. A slow uplink can otherwise
+            // consume the whole gap before either event reaches Windows.
+            // The reply acknowledges SendInput, not consumption by the
+            // focused editor. Supplementary characters take two UTF-16
+            // units. Give the editor time to finish that pair before it
+            // receives the next VK_PACKET (e.g. digits after an emoji).
+            let gap = if part.len() == 4 || part == "\u{fe0f}" {
+                Duration::from_millis(180)
+            } else {
+                Duration::from_millis(16)
+            };
+            tokio::time::sleep(gap).await;
+        }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod text_tests {
+    use super::send_text_parts;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn windows_paces_scalars_and_other_hosts_keep_one_request() {
+        let mixed = "FastDesk + Codex  |  Windows 远控测试  |  2026-12-21 📝";
+        for windows in [true, false] {
+            let mut parts = Vec::new();
+            send_text_parts(
+                mixed,
+                windows,
+                || true,
+                |part| {
+                    parts.push(part);
+                    ready(Ok(()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(parts.concat(), mixed);
+            assert_eq!(parts.len(), if windows { mixed.chars().count() } else { 1 });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delayed_response_cannot_remove_the_gap_between_characters() {
+        use tokio::time::{sleep, Duration, Instant};
+        let ack = std::cell::Cell::new(None);
+        let ack = &ack;
+        send_text_parts(
+            "12",
+            true,
+            || true,
+            |part| async move {
+                if part == "1" {
+                    sleep(Duration::from_millis(30)).await;
+                    ack.set(Some(Instant::now()));
+                } else {
+                    assert!(ack.get().unwrap().elapsed() >= Duration::from_millis(15));
+                }
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_leaves_room_after_a_surrogate_pair() {
+        let mut sent = Vec::new();
+        send_text_parts(
+            "📝 0123456789",
+            true,
+            || true,
+            |part| {
+                sent.push((part, std::time::Instant::now()));
+                ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent[0].0, "📝");
+        assert!(sent[1].1.duration_since(sent[0].1).as_millis() >= 175);
+        assert_eq!(sent.iter().map(|v| v.0).collect::<String>(), "📝 0123456789");
+    }
+
+    #[tokio::test]
+    async fn never_repeat_or_continue_after_error_or_takeover() {
+        let sent = std::cell::Cell::new(0);
+        send_text_parts(
+            "abc",
+            true,
+            || sent.get() == 0,
+            |_| {
+                sent.set(sent.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.get(), 1);
+        let mut seen = String::new();
+        let result = send_text_parts(
+            "abc",
+            true,
+            || true,
+            |part| {
+                seen.push_str(part);
+                ready(if part == "b" {
+                    Err("interrupted".into())
+                } else {
+                    Ok(())
+                })
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(seen, "ab");
+    }
 }
 
 pub async fn fetch_sidecar_health(ip: &str, sidecar_port: u16) -> Option<Value> {
@@ -432,6 +595,30 @@ pub(crate) fn record_clip_history(
 struct ClipGetResp {
     changed: bool,
     payload: Option<ClipboardPayload>,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn remote_text(ip: &str, port: u16) -> Option<ClipboardPayload> {
+    // Limit memory use even if the remote clipboard is an image. Missing
+    // and echo-suppressed payloads are both ineligible for temporary paste.
+    let mut response = build_http(2)
+        .ok()?
+        .get(sidecar_url(ip, port, "/v1/clipboard"))
+        .header("X-FastDesk-Token", load_trust_token_or_placeholder())
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if data.len() + chunk.len() > 512 * 1024 {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let reply = serde_json::from_slice::<ClipGetResp>(&data).ok()?;
+    reply.changed.then_some(reply.payload).flatten()
 }
 
 pub async fn push_clipboard_payload(
