@@ -2,8 +2,6 @@ package com.fastdesk.mobile
 
 import android.content.Context
 import android.graphics.SurfaceTexture
-import android.media.MediaCodec
-import android.media.MediaFormat
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
@@ -92,15 +90,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-private const val FD_FRAME_FLAG_CONFIG = 0x01
-private const val FD_FRAME_FLAG_HEVC = 0x04
 
 private const val BUTTON_ACTION_PRESS = 0x07
 private const val BUTTON_ACTION_RELEASE = 0x08
@@ -125,148 +120,6 @@ private enum class StickyModState {
     OFF,
     ONE_SHOT,
     LOCKED
-}
-
-/**
- * Thread-safe hardware low-latency HEVC / H.264 MediaCodec wrapper bound to an Android Surface.
- * Automatically reconfigures when the negotiated codec or resolution changes.
- */
-class MediaCodecVideoDecoder(
-    initialWidth: Int = 2560,
-    initialHeight: Int = 1600
-) {
-    private var codec: MediaCodec? = null
-    private var activeSurface: Surface? = null
-    private var currentMime: String = MediaFormat.MIMETYPE_VIDEO_HEVC
-    private var currentWidth: Int = initialWidth.coerceAtLeast(64)
-    private var currentHeight: Int = initialHeight.coerceAtLeast(64)
-    private var cachedConfig: ByteArray? = null
-    private var activeSessionGen: Long = 0L
-    private var latestSessionGen: Long = 0L
-
-    @Synchronized
-    fun attachSurface(surface: Surface) {
-        activeSurface = surface
-        configureLocked(currentMime, currentWidth, currentHeight)
-        cachedConfig?.let { queueLocked(it, 0L, true) }
-        NativeCore.streamRequestIdr()
-    }
-
-    @Synchronized
-    fun detachSurface() {
-        releaseLocked()
-        activeSurface = null
-    }
-
-    @Synchronized
-    fun resetSession() {
-        activeSessionGen = 0L
-        releaseLocked()
-        cachedConfig = null
-    }
-
-    @Synchronized
-    fun beginSession(sessionGen: Long) {
-        if (sessionGen <= 0L || sessionGen < latestSessionGen) return
-        latestSessionGen = sessionGen
-        activeSessionGen = sessionGen
-        releaseLocked()
-        cachedConfig = null
-    }
-
-    @Synchronized
-    fun submitWirePacket(packet: ByteArray, sessionGen: Long = 0L) {
-        if (sessionGen > 0L && sessionGen != activeSessionGen) return
-        if (packet.size <= 17) return
-        val flags = packet[0].toInt() and 0xFF
-        val bb = ByteBuffer.wrap(packet, 1, 16)
-        val w = bb.int
-        val h = bb.int
-        val ptsUs = bb.long
-        val payload = packet.copyOfRange(17, packet.size)
-        val isConfig = (flags and FD_FRAME_FLAG_CONFIG) != 0
-        val isHevc = (flags and FD_FRAME_FLAG_HEVC) != 0
-        val targetMime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-        val targetW = if (w > 0) w else currentWidth
-        val targetH = if (h > 0) h else currentHeight
-
-        if (isConfig) {
-            cachedConfig = payload
-        }
-
-        val needsReconfig = codec == null ||
-            targetMime != currentMime ||
-            targetW != currentWidth ||
-            targetH != currentHeight
-        if (needsReconfig) {
-            currentMime = targetMime
-            currentWidth = targetW
-            currentHeight = targetH
-            if (activeSurface != null) {
-                configureLocked(currentMime, currentWidth, currentHeight)
-                if (!isConfig) {
-                    cachedConfig?.let { queueLocked(it, 0L, true) }
-                }
-            }
-        }
-
-        if (codec != null) {
-            queueLocked(payload, ptsUs, isConfig)
-        }
-    }
-
-    private fun configureLocked(mimeType: String, width: Int, height: Int) {
-        releaseLocked()
-        val surface = activeSurface ?: return
-        val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            }
-            setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-        }
-        runCatching {
-            val instance = MediaCodec.createDecoderByType(mimeType)
-            instance.configure(format, surface, null, 0)
-            instance.start()
-            codec = instance
-        }
-    }
-
-    private fun queueLocked(nalPayload: ByteArray, ptsUs: Long, isConfig: Boolean) {
-        val instance = codec ?: return
-        val inIdx = runCatching { instance.dequeueInputBuffer(8_000L) }.getOrDefault(-1)
-        if (inIdx >= 0) {
-            val buf: ByteBuffer? = instance.getInputBuffer(inIdx)
-            buf?.clear()
-            if (buf != null && buf.remaining() >= nalPayload.size) {
-                buf.put(nalPayload)
-                val flags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
-                runCatching { instance.queueInputBuffer(inIdx, 0, nalPayload.size, ptsUs, flags) }
-            }
-        }
-        val info = MediaCodec.BufferInfo()
-        var outIdx = runCatching { instance.dequeueOutputBuffer(info, 0L) }.getOrDefault(-1)
-        while (outIdx >= 0) {
-            runCatching { instance.releaseOutputBuffer(outIdx, true) }
-            outIdx = runCatching { instance.dequeueOutputBuffer(info, 0L) }.getOrDefault(-1)
-        }
-    }
-
-    private fun releaseLocked() {
-        runCatching {
-            codec?.stop()
-            codec?.release()
-        }
-        codec = null
-    }
-
-    @Synchronized
-    fun release() {
-        activeSessionGen = 0L
-        releaseLocked()
-        activeSurface = null
-        cachedConfig = null
-    }
 }
 
 /**
@@ -498,6 +351,8 @@ fun StreamScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
+    var usingCompatibleVideo by remember { mutableStateOf(false) }
+    var pictureReady by remember { mutableStateOf(false) }
     var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
@@ -549,7 +404,7 @@ fun StreamScreen(
         audioPlayer.setMuted(options.localAudioMuted)
     }
     val videoDecoder = remember {
-        MediaCodecVideoDecoder(initialWidth = options.width, initialHeight = options.height)
+        MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
     }
     val touchHandle = remember {
         NativeCore.touchCreate(
@@ -773,6 +628,7 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            pictureReady = false
             streamGeneration = 0L
             showClipboard = false
             val wasEnabled = inputDispatcher.enabled
@@ -852,7 +708,7 @@ fun StreamScreen(
             height = options.height,
             fps = options.fps,
             bitrate_kbps = options.bitrateKbps(),
-            codec = "hevc",
+            codec = options.videoCodec(),
             chroma444 = options.chroma444,
             ten_bit = options.chroma444,
             color_full_range = true,
@@ -871,8 +727,10 @@ fun StreamScreen(
         // or silently switch protocols after an established Core session drops.
         var established = false
         var failures = 0
+        usingCompatibleVideo = false
+        var compatibility = false
         while (isActive) {
-            val request = if (established) coreReq.copy(
+            val request = if (compatibility) coreReq.compatibleVideo() else if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
             val launchResult = nativeSession.start(
@@ -902,12 +760,12 @@ fun StreamScreen(
                 break
             }
             streamGeneration = sessionGen
+            val readiness = VideoReadiness()
+            var retryVideo = false
             val decoder = launch(Dispatchers.IO) {
                 while (isActive) {
-                    val packet = NativeCore.streamNextFrame(sessionGen, 50L)
-                    if (isActive && packet != null && packet.size > 17) {
-                        videoDecoder.submitWirePacket(packet, sessionGen)
-                    }
+                    val packet = NativeCore.streamNextFrame(sessionGen, 12L)
+                    if (isActive) videoDecoder.pump(packet, sessionGen)
                 }
             }
             var healthySince = 0L
@@ -931,7 +789,33 @@ fun StreamScreen(
                             nativeSession.stop()
                             break
                         }
-                        if (st.connected && st.frames_received > 0L) {
+                        val action = readiness.sample(
+                            android.os.SystemClock.elapsedRealtime(), st.connected, videoDecoder.attached,
+                            st.frames_received > 0, videoDecoder.presented, videoDecoder.failed,
+                            !compatibility && st.isCoreEngine() &&
+                                (coreReq.width > 1280 || coreReq.codec != "h264" || coreReq.fps > 60)
+                        )
+                        if (action == VideoReadiness.Action.KEYFRAME) NativeCore.streamRequestIdr()
+                        if (action == VideoReadiness.Action.COMPATIBLE ||
+                            action == VideoReadiness.Action.NO_VIDEO || action == VideoReadiness.Action.NO_RENDER
+                        ) {
+                            clearRemoteInput(flushBeforeStop = true)
+                            nativeSession.stop()
+                            retryVideo = action == VideoReadiness.Action.COMPATIBLE
+                            val message = when (action) {
+                                VideoReadiness.Action.COMPATIBLE -> R.string.video_fallback
+                                VideoReadiness.Action.NO_VIDEO -> R.string.video_no_data
+                                else -> R.string.video_no_picture
+                            }
+                            streamStatus = StreamStatusResp(
+                                stage = if (retryVideo) "starting" else "error",
+                                status_text = context.getString(message)
+                            )
+                            break
+                        }
+                        pictureReady = action == VideoReadiness.Action.READY
+                        if (pictureReady) {
+                            if (!inputDispatcher.enabled && compatibility) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()
                             reconnectAttempt = 0
@@ -939,15 +823,24 @@ fun StreamScreen(
                             if (healthySince == 0L) healthySince = now
                             if (now - healthySince >= 5_000L) failures = 0
                         } else {
+                            if (inputDispatcher.enabled) {
+                                releaseKeyboard(stoppingStream = true)
+                                inputDispatcher.invalidate()
+                            }
                             healthySince = 0L
                         }
                     }
-                    delay(500)
+                    delay(if (pictureReady) 500 else 150)
                 }
             } finally {
                 withContext(NonCancellable) {
                     decoder.cancelAndJoin()
                 }
+            }
+            if (retryVideo) {
+                compatibility = true
+                usingCompatibleVideo = true
+                continue
             }
             if (!retry) break
             delay(1_000L shl (failures - 1))
@@ -964,8 +857,8 @@ fun StreamScreen(
         panY = 0f
     }
 
-    val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
-    val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: options.height
+    val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: if (usingCompatibleVideo) 1280 else options.width
+    val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: if (usingCompatibleVideo) 720 else options.height
     val latestStreamSize by rememberUpdatedState(effectiveStreamW to effectiveStreamH)
     val latestZoom by rememberUpdatedState(zoom)
     val latestPanX by rememberUpdatedState(panX)
@@ -1333,6 +1226,7 @@ fun StreamScreen(
             else -> (h * .30f).coerceAtMost(120.dp)
         }
     }
+    val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
     val viewport = Modifier.fillMaxSize()
         .then(if (keyboardVisible) {
             Modifier.imePadding().padding(
@@ -1626,11 +1520,11 @@ fun StreamScreen(
                             return true
                         }
 
-                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = videoDecoder.textureUpdated()
                     }
                 }
             },
-            modifier = viewport.padding(bottom = padHeight)
+            modifier = viewport.videoSource(lens).padding(bottom = padHeight)
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -2055,7 +1949,7 @@ fun StreamScreen(
             modifier = viewport
         )
 
-        if (streamGeneration != 0L && !showQuickMenu && options.touchMode != TouchControlMode.DIRECT_TOUCH
+        if (pictureReady && streamGeneration != 0L && !showQuickMenu && options.touchMode != TouchControlMode.DIRECT_TOUCH
             && (streamStatus?.frames_received ?: 0L) > 0L
         ) {
             Box(viewport, contentAlignment = Alignment.BottomCenter) {
@@ -2064,9 +1958,9 @@ fun StreamScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // The pad itself passes all pointers through to the shared translator.
                         Box(Modifier.weight(1f).fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(26.dp)))
+                            .glass(RoundedCornerShape(26.dp), overVideo = true))
                         Box(Modifier.width(48.dp).fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                            .glass(CircleShape, overVideo = true)
                             .pointerInput(touchHandle) {
                                 detectDragGestures { change, offset ->
                                     change.consume()
@@ -2077,7 +1971,7 @@ fun StreamScreen(
                                 }
                             }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
-                                tint = MaterialTheme.colorScheme.onSurface)
+                                tint = Color.White)
                         }
                     }
                 }
@@ -2093,14 +1987,14 @@ fun StreamScreen(
             }
         }
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
-        if (failed || reconnectAttempt > 0 || (streamStatus?.frames_received ?: 0L) == 0L) {
+        if (failed || reconnectAttempt > 0 || !pictureReady) {
             Surface(
-                color = Color(0xCC151820),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                color = Color.Transparent,
+                contentColor = Color.White,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 32.dp)
+                    .glass(overVideo = true)
             ) {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -2143,8 +2037,8 @@ fun StreamScreen(
                             modifier = Modifier.size(26.dp)
                         )
                         Text(
-                            streamStatus?.status_text?.ifBlank { "正在建立 FastDesk Core 视频流..." }
-                                ?: "正在建立 FastDesk Core 视频流...",
+                            if (streamStatus?.connected == true) stringResource(R.string.video_wait_picture)
+                            else streamStatus?.status_text?.takeIf { it.isNotBlank() } ?: stringResource(R.string.video_start),
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
@@ -2162,16 +2056,17 @@ fun StreamScreen(
         if (options.showTopHud) {
             val st = streamStatus
             val codec = st?.codec?.takeIf { it.isNotBlank() }
-                ?: if (options.chroma444) "HEVC 10-bit 4:4:4" else "HEVC 4:2:0"
+                ?: if (options.videoCodec() == "h264") "H.264" else "HEVC"
             val telemetry = if (st != null && st.live_fps > 0.5f) {
                 String.format(
                     "%d×%d · %.0f fps · %.1f Mbps · %s",
                     effectiveStreamW, effectiveStreamH, st.live_fps, st.bitrate_mbps, codec
                 )
             } else {
-                "\${effectiveStreamW}×\${effectiveStreamH} · \${options.fps} Hz · $codec"
+                "\${effectiveStreamW}×\${effectiveStreamH} · \${st?.target_fps ?: options.fps} Hz · $codec"
             }
             StreamTopBar(
+                lens = lens,
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
                     .padding(top = 8.dp, start = 10.dp, end = 10.dp),
                 hostname = peer.hostname,
@@ -2541,6 +2436,7 @@ fun StreamScreen(
                 })
                 val moreLabel = stringResource(R.string.mobile_shortcuts_more)
                 StreamQuickBar(
+                    lens = lens,
                     labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
                     ballTop = ballY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
@@ -2695,12 +2591,11 @@ fun StreamScreen(
                     }
             ) {
                 Surface(
-                    color = StreamChrome,
+                    color = Color.Transparent,
                     shape = CircleShape,
-                    shadowElevation = 3.dp,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(CircleShape)
+                        .glass(CircleShape, overVideo = true)
                         .semantics {
                             contentDescription = shortcutLabel
                             stateDescription = liveLinkBadge
@@ -2749,6 +2644,7 @@ fun StreamScreen(
     }
 
     if (showControlCenter) {
+        val shown = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH) else options
         ControlCenterSheet(
             hostName = peer.hostname,
             hostOs = peer.os,
@@ -2758,8 +2654,18 @@ fun StreamScreen(
             isCoreEngine = isCoreEngine,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
-            options = options,
-            onOptionsChange = { options = it },
+            options = shown,
+            onOptionsChange = { updated ->
+                if (updated.touchMode != options.touchMode) releaseTouches()
+                if (usingCompatibleVideo && updated.preset == shown.preset && updated.fps == shown.fps) {
+                    // Keep the current recovery stream alive when changing unrelated controls.
+                    options = updated.copy(preset = options.preset, width = options.width, height = options.height,
+                        fps = options.fps, chroma444 = options.chroma444)
+                } else {
+                    if (usingCompatibleVideo) retryToken++
+                    options = updated
+                }
+            },
             onSendShortcut = { name ->
                 when (name) {
                     "alt_tab" -> if (peer.isMacOs()) {

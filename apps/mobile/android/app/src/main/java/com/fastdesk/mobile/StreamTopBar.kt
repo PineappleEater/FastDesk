@@ -40,13 +40,14 @@ internal fun StreamTopBar(
     onClipboard: () -> Unit,
     onControls: () -> Unit,
     onDisconnect: () -> Unit,
-    onHide: () -> Unit
+    onHide: () -> Unit,
+    lens: VideoLens? = null
 ) {
     Surface(
-        color = StreamChrome,
+        color = Color.Transparent,
         contentColor = Color.White,
         shape = RoundedCornerShape(28.dp),
-        modifier = modifier.widthIn(max = 920.dp).fillMaxWidth()
+        modifier = modifier.widthIn(max = 920.dp).fillMaxWidth().videoGlass(lens, RoundedCornerShape(28.dp))
     ) {
         BoxWithConstraints {
             val actions = buildList {

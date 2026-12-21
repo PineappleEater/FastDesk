@@ -123,7 +123,7 @@ fun FileTransferSheet(
 
     LaunchedEffect(Unit) { loadDir("::desktop") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -355,7 +355,7 @@ fun ClipboardSyncSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

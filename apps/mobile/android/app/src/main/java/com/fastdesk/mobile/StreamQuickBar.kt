@@ -53,15 +53,15 @@ internal fun StreamQuickBar(
     ballSize: Int,
     ballOnRight: Boolean,
     route: String,
+    lens: VideoLens? = null,
     content: @Composable () -> Unit
 ) {
     Layout(
         modifier = Modifier.fillMaxSize(),
         content = {
             Surface(
-                color = StreamChrome,
-                shape = RoundedCornerShape(24.dp),
-                shadowElevation = 3.dp
+                color = Color.Transparent, contentColor = Color.White,
+                modifier = Modifier.videoGlass(lens, RoundedCornerShape(26.dp))
             ) {
                 Column(Modifier.padding(horizontal = barInset, vertical = 5.dp)) {
                     Text(

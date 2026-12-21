@@ -58,8 +58,16 @@ leak from a menu into the desktop and that the next session starts released.
 - On earlier versions, use regular material. Increased Contrast or Reduce
   Transparency uses a solid system background with a visible outline and no
   idle dimming on the launcher. Keep Reduce Motion independent of contrast.
-- Android uses Material controls, with one dark surface color above video.
-  Match actions, reading order and reachable sizes across platforms.
+- On Android, use the FastDesk adaptive icon, translucent surfaces and a
+  high-contrast tint above video. On API 31 and later, the top bar and quick
+  palette blur the video behind the controls. Sheets use system window blur
+  when available. Keep the rest of the video and the controls sharp.
+- Android starts Core sessions at 1080p60 using 8-bit H.264. Only enable
+  input after the video texture updates. For a quiet desktop test a single
+  keyframe followed by no more packets. A connected Core session that
+  receives frames but fails to display them can retry once at 720p60 H.264.
+  Preserve privacy and display choices and never resend an unlock password
+  during this retry. Distinguish a missing video stream from a decode failure.
 - The optional top bar collapses utility actions into More on narrow screens.
   Keep disconnect, controls and hide visible. Keep route information in the
   expanded shortcuts even with the top bar hidden. Do not change video or
