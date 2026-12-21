@@ -4,6 +4,7 @@ private struct ActiveSession: Identifiable {
     let id = UUID()
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
+    var guestConfig: WorkspaceConfig? = nil
 }
 
 @main
@@ -38,7 +39,7 @@ struct FastDeskMobileApp: App {
                     StreamView(
                         peer: session.peer,
                         tunnel: session.tunnel,
-                        config: config,
+                        config: session.guestConfig ?? config,
                         onDisconnect: {
                             RustCoreBridge.disconnectPeer(sessionId: session.tunnel.session_id)
                             activeSession = nil
@@ -80,7 +81,7 @@ struct FastDeskMobileApp: App {
             .task(id: config.groupID + String(activeSession != nil)) {
                 guard !config.groupID.isEmpty, activeSession == nil else { return }
                 while !Task.isCancelled {
-                    if !devices.presented || (devices.link.isEmpty && devices.recovery.isEmpty && devices.error.isEmpty) {
+                    if !devices.presented || (devices.guest.isEmpty && devices.link.isEmpty && devices.recovery.isEmpty && devices.error.isEmpty) {
                         devices.send("refresh", config)
                     }
                     try? await Task.sleep(nanoseconds: 7_000_000_000)
@@ -88,6 +89,13 @@ struct FastDeskMobileApp: App {
             }
             .preferredColorScheme(themePreference.wrappedValue.colorScheme)
             .onAppear {
+                devices.connectGuest = { peer, guest in
+                    guard activeSession == nil else { return }
+                    let tunnel = TunnelConnectionInfo(session_id: 0, peer_endpoint_id: peer.endpoint_id, link_mode: "guest",
+                        rtt_ms: 0, local_sidecar_port: 0, local_media_http_port: 0, local_media_https_port: 0,
+                        local_rtsp_port: 0, local_video_udp_port: 0, local_control_udp_port: 0, local_audio_udp_port: 0)
+                    activeSession = ActiveSession(peer:peer, tunnel:tunnel, guestConfig:guest)
+                }
                 devices.install = { next in
                     let old = config
                     config = next

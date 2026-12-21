@@ -83,6 +83,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
             val scope = rememberCoroutineScope()
+            val personal = remember { PersonalDevices(prefs,scope) }
+            val stored = remember { runCatching { WorkspaceVault(prefs).load() } }
+            if (stored.isFailure) {
+                androidx.compose.material3.Text("无法读取安全凭据 / Device credentials unavailable")
+                return@setContent
+            }
+            val secure = stored.getOrThrow()
             var themePref by remember {
                 val saved = prefs.getString("theme", ThemePreference.SYSTEM.name)
                 mutableStateOf(
@@ -91,24 +98,25 @@ class MainActivity : ComponentActivity() {
                 )
             }
             var config by remember {
-                val rawRv = prefs.getString("rendezvous_url", "").orEmpty().trim()
+                val rawRv = secure.optString("rendezvous_url", prefs.getString("rendezvous_url", "").orEmpty()).trim()
                 val migratedRv = if (
                     rawRv == "https://rv.fastdesk.app" ||
                     rawRv == "https://rv.alex-liang.com" ||
                     rawRv == "https://rv.alex-liang.com/"
                 ) "" else rawRv
-                val rawRelay = prefs.getString("relay_url", "").orEmpty().trim()
+                val rawRelay = secure.optString("relay_url", prefs.getString("relay_url", "").orEmpty()).trim()
                 val migratedRelay = if (
                     rawRelay == "https://relay.alex-liang.com" ||
                     rawRelay == "https://relay.alex-liang.com/"
                 ) "" else rawRelay
                 mutableStateOf(
                     WorkspaceConfig(
-                        passphrase = prefs.getString("passphrase", "").orEmpty(),
+                        passphrase = secure.optString("passphrase", prefs.getString("passphrase", "").orEmpty()),
                         rendezvousUrl = migratedRv,
                         relayUrl = migratedRelay,
-                        inviteCode = prefs.getString("invite_code", "").orEmpty(),
-                        trustToken = prefs.getString("trust_token", "").orEmpty()
+                        inviteCode = secure.optString("invite_code", prefs.getString("invite_code", "").orEmpty()),
+                        trustToken = secure.optString("trust_token", prefs.getString("trust_token", "").orEmpty()),
+                        groupId = secure.optString("device_group_id")
                     )
                 )
             }
@@ -163,6 +171,36 @@ class MainActivity : ComponentActivity() {
                 mergeKnownPeers(listOf(peer))
             }
 
+            var temporaryConfig by remember { mutableStateOf<WorkspaceConfig?>(null) }
+            personal.connectGuest = { peer, guest ->
+                if (activePeer == null && activeTerminalPeer == null) {
+                    temporaryConfig = guest
+                    activePeer = peer
+                    activeTunnel = TunnelConnectResp(true,peer_endpoint_id = peer.endpoint_id,link_mode = "guest")
+                }
+            }
+            personal.install = { next, ns ->
+                saveConfig(prefs,next)
+                if (next.groupId != config.groupId) {
+                    knownPeers = emptyList()
+                    prefs.edit().remove("known_peers_json").apply()
+                }
+                config = next
+                namespaceId = ns
+            }
+            LaunchedEffect(config.groupId, activePeer, activeTerminalPeer) {
+                if (config.groupId.isBlank() || activePeer != null || activeTerminalPeer != null) return@LaunchedEffect
+                while (true) {
+                    personal.send("refresh",config)
+                    kotlinx.coroutines.delay(7000)
+                }
+            }
+            LaunchedEffect(Unit) {
+                if (config.passphrase.isNotBlank() && !secure.has("passphrase")) {
+                    runCatching { saveConfig(prefs,config) }.onFailure { personal.issue = "Device credentials unavailable" }
+                }
+            }
+
             // Offload initial 100k PBKDF2 key derivation off the main UI thread
             LaunchedEffect(Unit) {
                 if (incomingDeepLink == null && config.passphrase.isNotBlank() && namespaceId == null) {
@@ -183,6 +221,10 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(incomingDeepLink) {
                 val (uri, kind) = incomingDeepLink ?: return@LaunchedEffect
+                if (activePeer != null || activeTerminalPeer != null || personal.accept(uri,config) || config.groupId.isNotBlank()) {
+                    incomingDeepLink = null
+                    return@LaunchedEffect
+                }
                 if (kind == FastDeskUriKind.RELAY) {
                     val raw = withContext(Dispatchers.IO) { NativeCore.parseRelayUri(uri) }
                     val parsed = runCatching {
@@ -251,13 +293,15 @@ class MainActivity : ComponentActivity() {
                 extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
             )) {
                 if (!remoteCanvas) Box(Modifier.fillMaxSize().background(colors.background))
+                if (!remoteCanvas && personal.visible) MyDevicesDialog(personal,config)
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
-                        config = config,
+                        config = temporaryConfig ?: config,
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
+                            temporaryConfig = null
                             activePeer = null
                             activeTunnel = null
                             scope.launch(Dispatchers.IO) {
@@ -283,12 +327,13 @@ class MainActivity : ComponentActivity() {
                     )
                 } else if (namespaceId != null) {
                     DeviceListScreen(
+                        personal = personal,
                         config = config,
                         knownPeers = knownPeers,
                         namespaceId = namespaceId!!,
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
-                        onEditWorkspace = { namespaceId = null },
+                        onEditWorkspace = { if (config.groupId.isBlank()) namespaceId = null else personal.visible = true },
                         onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
                         onConnectPeer = { peer, tunnel ->
                             activePeer = peer
@@ -301,6 +346,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     OnboardingScreen(
+                        personal = personal,
                         config = config,
                         onConfigChange = { config = it },
                         onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
@@ -329,12 +375,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveConfig(prefs: android.content.SharedPreferences, cfg: WorkspaceConfig) {
-        prefs.edit()
-            .putString("passphrase", cfg.passphrase)
-            .putString("rendezvous_url", cfg.rendezvousUrl)
-            .putString("relay_url", cfg.relayUrl)
-            .putString("invite_code", cfg.inviteCode)
-            .putString("trust_token", cfg.trustToken)
-            .apply()
+        WorkspaceVault(prefs).save(cfg)
     }
 }

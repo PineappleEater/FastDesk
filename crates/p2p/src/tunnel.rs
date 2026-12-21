@@ -1900,6 +1900,7 @@ pub struct HostTunnelConfig {
     pub sidecar_port: u16,
     pub sidecar_trust_token: Option<String>,
     pub allowed_endpoint_ids: Option<HashSet<String>>,
+    pub membership: Option<Arc<fastdesk_workspace_sync::policy::Policy>>,
 }
 
 impl HostTunnelConfig {
@@ -1935,6 +1936,7 @@ impl HostTunnelConfig {
             sidecar_port,
             sidecar_trust_token,
             allowed_endpoint_ids: None,
+            membership: None,
         }
     }
 }
@@ -2088,6 +2090,11 @@ async fn handle_host_connection(
     }
     let ts = u64::from_be_bytes(auth_buf[2..10].try_into().unwrap());
     let tag: [u8; 32] = auth_buf[10..42].try_into().unwrap();
+    if cfg.membership.as_ref().is_some_and(|p| !p.permits(&remote_ep.to_string())) {
+        let _ = send0.write_all(&[MAGIC_AUTH_REQ, AUTH_DENY]).await;
+        let _ = send0.finish();
+        return Err("device membership unavailable".into());
+    }
     if let Some(ref allow) = cfg.allowed_endpoint_ids {
         if !allow.contains(&remote_ep.to_string()) {
             let _ = send0.write_all(&[MAGIC_AUTH_REQ, AUTH_DENY]).await;
@@ -2114,6 +2121,26 @@ async fn handle_host_connection(
     let _ = send0.finish();
 
     let cfg = Arc::new(cfg);
+    let membership_watch = {
+        let policy = cfg.membership.clone();
+        let connection = conn.clone();
+        let endpoint = remote_ep.to_string();
+        tokio::spawn(async move {
+            let Some(policy) = policy else { return; };
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = connection.closed() => break,
+                    _ = tick.tick() => {
+                        if !policy.permits(&endpoint) {
+                            connection.close(3u32.into(), b"membership_no_longer_valid");
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+    };
     let udp_map: Arc<AsyncMutex<HashMap<(u8, u16), Arc<UdpSocket>>>> =
         Arc::new(AsyncMutex::new(HashMap::new()));
     let udp_reply_tasks: Arc<AsyncMutex<Vec<tokio::task::JoinHandle<()>>>> =
@@ -2276,6 +2303,7 @@ async fn handle_host_connection(
     });
 
     conn.closed().await;
+    membership_watch.abort();
     tcp_task.abort();
     dg_task.abort();
     uni_task.abort();

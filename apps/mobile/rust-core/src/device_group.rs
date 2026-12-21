@@ -109,9 +109,7 @@ async fn execute(a: Action) -> Result<Value, String> {
                 .await?
         }
         "create" if cfg.device_group_id.is_empty() => {
-            if cfg.passphrase.is_empty() {
-                cfg.passphrase = personal::random_id()
-            }
+            cfg.passphrase = personal::random_id();
             let keys = crate::crypto::derive_workspace_keys(&cfg.passphrase)?;
             let rep = client(&cfg)?
                 .create(personal::root(&key, ep, keys.meta_key(), &a.profile)?)

@@ -154,6 +154,7 @@ export interface WorkspaceConfig {
   direct_only: boolean;
   strict_peer_allowlist: boolean;
   trusted_endpoint_ids: string[];
+  device_group_id?: string;
   known_peers: KnownPeer[];
   hidden_peers?: HiddenPeer[];
   auto_switch_better_route?: boolean;

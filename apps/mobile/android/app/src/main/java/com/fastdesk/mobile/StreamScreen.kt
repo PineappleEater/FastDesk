@@ -698,7 +698,7 @@ fun StreamScreen(
             virtual_display = useVirtualDisplay,
             wire_format = 1
         )
-        val savedUnlockPw = SecurePasswordStore.getPassword(
+        val savedUnlockPw = if (tunnel.link_mode == "guest") null else SecurePasswordStore.getPassword(
             context,
             peer.endpoint_id.ifBlank { peer.device_id }
         )
@@ -730,7 +730,7 @@ fun StreamScreen(
             fec_group_size = 4,
             unlock_password = savedUnlockPw?.ifEmpty { null },
             wire_format = 1,
-            fallback_moonlight = moonlightFallback
+            fallback_moonlight = if (tunnel.link_mode == "guest") null else moonlightFallback
         )
         // Each attempt owns its decoder reader. Never replay an unlock password
         // or silently switch protocols after an established Core session drops.
@@ -846,6 +846,7 @@ fun StreamScreen(
                     decoder.cancelAndJoin()
                 }
             }
+            if (tunnel.link_mode == "guest") break
             if (retryVideo) {
                 compatibility = true
                 usingCompatibleVideo = true

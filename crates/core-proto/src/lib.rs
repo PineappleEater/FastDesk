@@ -14,6 +14,7 @@ pub mod abr;
 pub mod control;
 pub mod input_queue;
 pub mod session;
+pub mod guest;
 pub mod wire;
 
 /// Dedicated QUIC ALPN for FastDesk Core v1, coexisting cleanly alongside legacy `fastdesk-tunnel/1`.

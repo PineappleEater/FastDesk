@@ -29,6 +29,15 @@ final class MyDevices: ObservableObject {
     @Published var link = ""
     @Published var recovery = ""
     var install: ((WorkspaceConfig) throws -> Void)?
+    var connectGuest: ((PeerDevice,WorkspaceConfig) -> Void)?
+    @Published var guest: String = ""
+    private var guestPeer: (PeerDevice,WorkspaceConfig)?
+    func openGuest() {
+        if let pair = guestPeer { connectGuest?(pair.0,pair.1) }
+        guest = ""
+        guestPeer = nil
+        presented = false
+    }
     private var waiting: Task<Void, Never>?
     private var generation = UUID()
 
@@ -53,6 +62,8 @@ final class MyDevices: ObservableObject {
         code = ""
         link = ""
         recovery = ""
+        guest = ""
+        guestPeer = nil
     }
 
     func accept(_ raw: String, config: WorkspaceConfig) -> Bool {
@@ -64,7 +75,25 @@ final class MyDevices: ObservableObject {
         while value.count % 4 != 0 { value.append("=") }
         guard let bytes = Data(base64Encoded: value),
               let obj = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              obj["v"] as? Int == 2 else { return false }
+              let version = obj["v"] as? Int else { return false }
+        if version == 3 {
+            guard let secret = obj["guest_secret"] as? String, secret.count == 64,
+                  let id = obj["endpoint"] as? String, id.count == 64,
+                  let expiry = obj["expires_at"] as? Double, expiry > Date().timeIntervalSince1970,
+                  expiry <= Date().timeIntervalSince1970 + 300 else { return false }
+            var temp = WorkspaceConfig.default
+            temp.passphrase = secret
+            let host = PeerDevice(device_id: id, hostname: obj["name"] as? String ?? "FastDesk",
+                os: obj["os"] as? String ?? "", endpoint_id: id, direct_addrs: obj["direct_addrs"] as? [String] ?? [],
+                relay_url: obj["relay_url"] as? String ?? "", media_port: 37989, sidecar_port: 27995,
+                codec_summary: "", ssh_user: "", updated_at: 0, online: true, link_mode: "guest")
+            stop()
+            guestPeer = (host,temp)
+            guest = host.hostname.isEmpty ? "FastDesk" : host.hostname
+            presented = true
+            return true
+        }
+        guard version == 2 else { return false }
         presented = true
         send("join", config, uri: text)
         return true
@@ -145,6 +174,11 @@ struct MyDevicesSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if !devices.guest.isEmpty {
+                    Section {
+                        Button(label("连接 ", "Connect to ") + devices.guest) { devices.openGuest() }
+                    } header: { Text(label("临时分享","Temporary share")) } footer: { Text(label("仅本次连接，不加入我的设备。","One session only. No devices are added.")) }
+                }
                 if !devices.code.isEmpty {
                     Section(label("请在已有设备上确认", "Approve on another device")) {
                         Text(devices.code).font(.title.monospaced())

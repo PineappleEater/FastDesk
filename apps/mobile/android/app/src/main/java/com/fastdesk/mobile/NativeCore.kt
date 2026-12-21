@@ -21,6 +21,9 @@ object NativeCore {
 
     external fun deriveWorkspaceJson(passphrase: String): String
     external fun generatePassphrase(): String
+    external fun generateDeviceIdentity(): String
+    external fun setDeviceIdentity(secretKeyHex: String): Boolean
+    external fun deviceGroupAction(requestJson: String): String
     external fun parseQrUri(uri: String): String
     external fun parseRelayUri(uri: String): String
     external fun buildQrUri(payloadJson: String): String

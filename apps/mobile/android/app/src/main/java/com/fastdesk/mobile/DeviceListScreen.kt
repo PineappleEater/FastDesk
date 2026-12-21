@@ -76,6 +76,7 @@ import kotlinx.serialization.builtins.serializer
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeviceListScreen(
+    personal: PersonalDevices,
     config: WorkspaceConfig,
     knownPeers: List<PeerDevice>,
     namespaceId: String,
@@ -95,9 +96,10 @@ fun DeviceListScreen(
 
     val discoveryKey = Triple(namespaceId, config.rendezvousUrl, config.inviteCode)
     val discoveryScope = remember(discoveryKey, config.passphrase) { DiscoveryRefreshState() }
-    var peers by remember(discoveryScope) {
+    var discoveredPeers by remember(discoveryScope) {
         mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
     }
+    val peers = personal.hosts(discoveredPeers,config)
     var previews by remember(discoveryScope) { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     var previewRequests by remember(discoveryScope) { mutableStateOf<Set<Pair<String, Int>>>(emptySet()) }
     var foreground by remember { mutableStateOf(false) }
@@ -181,14 +183,14 @@ fun DeviceListScreen(
                     else -> null
                 }
                 if (!lanOk && !rvOk) {
-                    val retainedIds = peers.mapTo(hashSetOf(), PeerDevice::discoveryId)
+                    val retainedIds = discoveredPeers.mapTo(hashSetOf(), PeerDevice::discoveryId)
                     val newlyKnown = latestKnownPeers.filter { it.discoveryId !in retainedIds }
-                    peers = peers + mergeDiscoveredPeers(emptyList(), emptyList(), newlyKnown)
+                    discoveredPeers = discoveredPeers + mergeDiscoveredPeers(emptyList(), emptyList(), newlyKnown)
                     return@async
                 }
 
                 val merged = mergeDiscoveredPeers(lanPeers, rvPeers, latestKnownPeers)
-                peers = merged
+                discoveredPeers = merged
                 val online = merged.filter { it.online }.mapTo(hashSetOf(), PeerDevice::discoveryId)
                 previews = previews.filterKeys { it in online }
                 wakeMessages = wakeMessages - advertisedOnline
@@ -330,7 +332,7 @@ fun DeviceListScreen(
                 ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
             }
             val actions = listOf(
-                DeviceAction(R.string.mobile_share, Icons.Outlined.QrCode2) { showQrDialog = true },
+                DeviceAction(R.string.mobile_share, Icons.Outlined.QrCode2) { personal.visible = true },
                 DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
                 DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace)
             )

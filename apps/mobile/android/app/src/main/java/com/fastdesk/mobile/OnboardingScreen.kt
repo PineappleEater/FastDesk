@@ -67,6 +67,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
+    personal: PersonalDevices,
     config: WorkspaceConfig,
     onConfigChange: (WorkspaceConfig) -> Unit,
     onAddKnownPeer: (PeerDevice) -> Unit,
@@ -114,6 +115,9 @@ fun OnboardingScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { Text("FastDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    androidx.compose.material3.TextButton(onClick = { personal.visible = true }) {
+                        Text(if (java.util.Locale.getDefault().language == "zh") "我的设备" else "My devices")
+                    }
                     UpdateAction()
                     LensButton(onClick = onThemeCycle) {
                         Icon(
@@ -327,7 +331,7 @@ fun OnboardingScreen(
             onDismiss = { showScanner = false },
             onDetectedUri = { uri ->
                 val trimmed = uri.trim()
-                when (classifyFastDeskUri(trimmed)) {
+                if (personal.accept(trimmed,config)) null else when (classifyFastDeskUri(trimmed)) {
                     FastDeskUriKind.RELAY -> {
                         val parsed = runCatching {
                             val raw = NativeCore.parseRelayUri(trimmed)
@@ -385,7 +389,7 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun QrScannerDialog(
+internal fun QrScannerDialog(
     onDismiss: () -> Unit,
     onDetectedUri: (String) -> String?
 ) {
@@ -725,7 +729,7 @@ private fun isFastDeskUri(uri: String): Boolean =
     runCatching { Uri.parse(uri.trim()).scheme }.getOrNull()
         .equals("fastdesk", ignoreCase = true)
 
-private fun generateQrBitmap(text: String, size: Int): Bitmap? = runCatching {
+internal fun generateQrBitmap(text: String, size: Int): Bitmap? = runCatching {
     val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     for (x in 0 until size) {

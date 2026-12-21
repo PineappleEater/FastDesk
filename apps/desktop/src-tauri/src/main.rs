@@ -9,6 +9,7 @@ mod mac_paste;
 #[cfg(target_os = "macos")]
 mod mac_voice;
 mod routing;
+mod device_group_ui;
 mod sidecar_client;
 mod updater;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1275,6 +1276,7 @@ async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &Workspace
         None
     };
     let core_cfg = CoreHostConfig {
+        membership: rt.membership_policy(),
         auth_key: keys.auth_key,
         allowed_clients: allowed,
     };
@@ -1595,8 +1597,14 @@ fn get_workspace_config(state: State<'_, AppState>) -> WorkspaceConfig {
 #[tauri::command]
 async fn save_workspace_config(
     state: State<'_, AppState>,
-    mut config: WorkspaceConfig,
+    config: WorkspaceConfig,
 ) -> Result<WorkspaceConfig, String> {
+    save_workspace_config_inner(state,config,false).await
+}
+
+async fn save_workspace_config_inner(
+    state:State<'_,AppState>,mut config:WorkspaceConfig,changing_membership:bool
+)->Result<WorkspaceConfig,String>{
     // Validate custom relay_url & relay_servers syntax BEFORE persisting or tearing down the live P2P runtime!
     let relay_trim = config.relay_url.trim();
     if !relay_trim.is_empty() {
@@ -1693,6 +1701,12 @@ async fn save_workspace_config(
     config.ui_zoom = normalize_ui_zoom(config.ui_zoom);
     {
         let mut cfg_guard = state.workspace_cfg.lock().map_err(|e| e.to_string())?;
+        if !changing_membership && cfg_guard.device_group_id != config.device_group_id {
+            return Err("设备组已更新，请刷新后重试".into());
+        }
+        if !changing_membership && !cfg_guard.device_group_id.is_empty() && config.passphrase!=cfg_guard.passphrase{
+            return Err("设备同步期间请保留当前密钥".into());
+        }
         let prev_relay = cfg_guard.relay_url.trim().to_string();
         let next_relay = config.relay_url.trim().to_string();
         if prev_relay != next_relay {
@@ -1708,7 +1722,11 @@ async fn save_workspace_config(
             }
         }
         // Preserve encrypted unlock secrets so frontend saves never overwrite ciphertexts with redacted markers.
-        config.peer_unlock_secrets = cfg_guard.peer_unlock_secrets.clone();
+        if changing_membership && cfg_guard.passphrase != config.passphrase {
+            config.peer_unlock_secrets.clear();
+        } else {
+            config.peer_unlock_secrets = cfg_guard.peer_unlock_secrets.clone();
+        }
         persist_workspace_config(&config)?;
         *cfg_guard = config.clone();
     }
@@ -1764,8 +1782,15 @@ async fn save_workspace_config(
         }
     }
     #[cfg(target_os = "windows")]
+    if !config.device_group_id.is_empty() && ctrl_tok_opt.is_none() {
+        return Err("后台服务未连接，暂时无法确认同步，请重启 FastDesk。".into());
+    }
+    #[cfg(target_os = "windows")]
     if let Some(ref ctrl_tok) = ctrl_tok_opt {
-        let _ = sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await;
+        if !sidecar_client::sync_local_p2p_config(ctrl_tok, &config).await && !config.device_group_id.is_empty() {
+            let _ = sidecar_client::set_local_host_active(ctrl_tok, false, true).await;
+            return Err("设备已保存，后台服务未确认同步。请更新服务后再开启连入。".into());
+        }
     }
 
     Ok(redact_workspace_config(config))
@@ -1886,6 +1911,10 @@ async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> 
     if cfg.passphrase.trim().is_empty() {
         return Err("请先设置或生成工作区密钥".into());
     }
+    if !cfg.device_group_id.is_empty(){
+        let rt=ensure_p2p_runtime(&state).await?;
+        return device_group_ui::invitation(&rt,&cfg).await;
+    }
     let (peer_ep, peer_name, peer_os, peer_addrs, peer_mport, peer_sport) =
         if let Ok(rt) = ensure_p2p_runtime(&state).await {
             let ann = rt.local_announcement().await;
@@ -1910,6 +1939,7 @@ async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> 
     let payload = QrPairingPayload {
         v: 1,
         passphrase: cfg.passphrase,
+        device_group_id: cfg.device_group_id,
         rendezvous_url: cfg.rendezvous_url,
         relay_url: cfg.relay_url,
         invite_code: cfg.invite_code,
@@ -1941,7 +1971,9 @@ async fn import_workspace_qr(
         uri.trim().to_string()
     };
     let parsed = QrPairingPayload::decode_uri_or_json(&extracted)?;
+    if parsed.v!=1 || !parsed.device_group_id.is_empty() { return Err("请使用新版个人设备邀请".into()) }
     let mut cfg = state.workspace_cfg.lock().unwrap().clone();
+    if !cfg.device_group_id.is_empty(){return Err("请使用对方的新版设备邀请".into())}
     cfg.passphrase = parsed.passphrase;
     if !parsed.rendezvous_url.trim().is_empty() {
         cfg.rendezvous_url = parsed.rendezvous_url;
@@ -3122,6 +3154,14 @@ async fn refresh_catalog_inner(state: &AppState) -> Vec<PeerDevice> {
     .await
     .unwrap_or_default();
 
+    if !cfg.device_group_id.is_empty(){
+        let group_cfg=cfg.clone();
+        let local_ep=p2p_rt_opt.as_ref().map(|r|r.canonical_host_endpoint_id());
+        list=tokio::task::spawn_blocking(move || {
+            device_group_ui::merge_hosts(&group_cfg,&mut list,local_ep);
+            list
+        }).await.unwrap_or_default();
+    }
     if !cfg.hidden_peers.is_empty() {
         list.retain(|dev| !cfg.hidden_peers.iter().any(|h| matches_hidden_peer(dev, h)));
     }
@@ -7191,7 +7231,16 @@ async fn open_stream_window(
     app: AppHandle,
     state: State<'_, AppState>,
     mut config: StreamConfig,
+    guest_uri: Option<String>,
 ) -> Result<String, String> {
+    let guest=guest_uri.as_deref().map(device_group_ui::GuestInvite::parse).transpose()?;
+    if let Some(ref g)=guest{
+        config.host_ip=g.endpoint.clone();
+        config.host_name=g.name.clone();
+        config.host_os=g.os;
+        config.display_mode=DisplayMode::Physical;
+        config.preferred_route=RouteKind::Auto;
+    }
     let target_ip = config.host_ip.trim();
     let is_loopback_target_addr = is_loopback_target(target_ip);
     let is_local_ep = state
@@ -7360,7 +7409,7 @@ async fn open_stream_window(
             })
             .map(|d| !d.host_ready)
             .unwrap_or(false);
-        if known_not_ready {
+        if guest.is_none() && known_not_ready {
             if let Ok((probe_ip, probe_sport, _, _, _)) =
                 resolve_peer_endpoint(&state, &raw_target, config.media_port, sidecar_port).await
             {
@@ -7400,7 +7449,7 @@ async fn open_stream_window(
             }
         }
 
-        let requested_route = if config.preferred_route != RouteKind::Auto {
+        let requested_route = if guest.is_some(){RouteKind::Auto} else if config.preferred_route != RouteKind::Auto {
             config.preferred_route
         } else {
             state
@@ -7419,8 +7468,8 @@ async fn open_stream_window(
             .lock()
             .map(|c| !c.use_apollo_fallback)
             .unwrap_or(true);
-        if use_core_engine {
-            let core_ep_opt = state
+        if use_core_engine || guest.is_some() {
+            let core_ep_opt = guest.as_ref().map(|g|g.endpoint.clone()).or_else(||state
                 .peer_catalog
                 .lock()
                 .ok()
@@ -7435,10 +7484,14 @@ async fn open_stream_window(
                         .parse::<fastdesk_p2p::iroh::EndpointId>()
                         .ok()
                         .map(|_| raw_target.trim().to_string())
-                });
+                }));
             if let Some(peer_ep_id) = core_ep_opt {
                 if let Ok(rt) = ensure_p2p_runtime(&state).await {
-                    if let Some(keys) = rt.workspace_keys().await {
+                    let keyset=if let Some(ref g)=guest {
+                        let secret=g.guest_secret.clone();
+                        Some(tokio::task::spawn_blocking(move||derive_workspace_keys(&secret)).await.map_err(|_|"临时分享验证失败")??)
+                    }else{rt.workspace_keys().await};
+                    if let Some(keys) = keyset {
                         let dial_mode = match requested_route {
                             RouteKind::P2pRelay => TunnelDialMode::RelayOnly,
                             RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale => {
@@ -7486,7 +7539,7 @@ async fn open_stream_window(
                         // & Core handshake so PBKDF2 adds 0ms once the session attaches!
                         let pre_unlock_task = {
                             let snap = state.workspace_cfg.lock().ok().and_then(|c| {
-                                if c.auto_unlock_on_connect && !c.peer_unlock_secrets.is_empty() {
+                                if guest.is_none() && c.auto_unlock_on_connect && !c.peer_unlock_secrets.is_empty() {
                                     Some((
                                         c.clone(),
                                         vec![
@@ -7533,7 +7586,9 @@ async fn open_stream_window(
                         } else {
                             None
                         };
-                        let dial = rt
+                        let dial = if let Some(ref g)=guest {
+                            rt.node.connect_core(&g.endpoint,&g.direct_addrs,g.relay_url.as_deref(),dial_mode).await
+                        } else { rt
                             .connect_core_observed(
                                 &peer_ep_id,
                                 dial_mode,
@@ -7554,7 +7609,7 @@ async fn open_stream_window(
                                     );
                                 },
                             )
-                            .await;
+                            .await };
                         if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
                             let path_st =
@@ -7586,7 +7641,7 @@ async fn open_stream_window(
                                 } else {
                                     path_st
                                 };
-                            if dial_mode != TunnelDialMode::RelayOnly && path_st.is_relay {
+                            if guest.is_none() && dial_mode != TunnelDialMode::RelayOnly && path_st.is_relay {
                                 let rt_punch = Arc::clone(&rt);
                                 let ep_punch = peer_ep_id.clone();
                                 let auth_punch = keys.auth_key;
@@ -7946,7 +8001,7 @@ async fn open_stream_window(
                                     let core_stop = Arc::new(AtomicBool::new(false));
                                     let clip_stop = Arc::new(AtomicBool::new(false));
                                     let monitor_stop = Arc::new(AtomicBool::new(false));
-                                    let core_clip = if client_arc.supports_clipboard {
+                                    let core_clip = if guest.is_none() && client_arc.supports_clipboard {
                                         Some(Arc::new(CoreClipboardSync::new(
                                             app.clone(),
                                             Arc::clone(&client_arc),
@@ -8870,6 +8925,7 @@ async fn open_stream_window(
                 }
             }
         }
+        if guest.is_some() {return Err("临时分享无法连接，请重新邀请".into())}
         let resolved = match resolve_route_for_session(
             &state,
             &config.host_name,
@@ -12614,6 +12670,7 @@ fn main() {
     }
     let wake_listener = bind_single_instance_listener();
 
+    let first_run = !workspace_config_path().exists();
     let initial_ws = load_workspace_config();
     let initial_host_enabled = initial_ws.host_mode_enabled;
     let context = tauri::generate_context!();
@@ -12814,6 +12871,14 @@ fn main() {
                 }
             });
 
+            let group_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if first_run {
+                    let st = group_app.state::<AppState>();
+                    let _ = device_group_ui::create_device_group(st).await;
+                }
+                device_group_ui::watch(group_app).await;
+            });
             // 5. Measure every route of every online peer once per second in the background
             spawn_route_latency_monitor(app.handle().clone());
             Ok(())
@@ -12833,12 +12898,19 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_workspace_config,
+            device_group_ui::device_group_status,
+            device_group_ui::create_device_group,
+            device_group_ui::device_group_action,
+            device_group_ui::join_device_group,
+            device_group_ui::device_group_recovery,
             save_workspace_config,
             save_peer_unlock_secret,
             unlock_remote_desktop,
             generate_workspace_passphrase,
             assess_passphrase,
             get_workspace_qr,
+            device_group_ui::pair_link_version,
+            device_group_ui::temporary_share,
             import_workspace_qr,
             import_relay_uri,
             export_relay_uri,

@@ -25,6 +25,7 @@ pub mod portmap;
 pub mod punch;
 pub mod relay_proxy;
 pub mod rendezvous;
+pub mod device_group;
 pub mod stun;
 pub mod tunnel;
 pub mod wol;
@@ -118,6 +119,7 @@ fn effective_known_peer_relay_url(
 /// Shared desktop P2P coordinator managing the persistent `iroh` node, workspace keys,
 /// cached peer tunnels (`TunnelBridge`), persistent LAN mDNS beacon, and optional local host acceptor.
 pub struct P2pRuntime {
+    device_group_policy: StdMutex<Option<Arc<fastdesk_workspace_sync::policy::Policy>>>,
     pub node: P2pNode,
     /// When running on Windows alongside `FastDeskService`, holds the SYSTEM sidecar's canonical
     /// host EndpointId so this UI runtime operates strictly as a non-colliding client identity
@@ -216,6 +218,7 @@ impl P2pRuntime {
             .filter(|host_ep| !host_ep.eq_ignore_ascii_case(&my_ep_str));
 
         let rt = Arc::new(Self {
+            device_group_policy: StdMutex::new(None),
             node,
             host_endpoint_id_override,
             cfg: AsyncMutex::new(cfg.clone()),
@@ -420,6 +423,7 @@ impl P2pRuntime {
 
     pub async fn apply_config(&self, cfg: WorkspaceConfig) -> Result<(), String> {
         *self.cfg.lock().await = cfg.clone();
+        let _ = self.synchronize_device_group().await;
         self.close_all_tunnels().await;
 
         let (media_ready, media_engine, media_port) = self.refresh_local_media_status().await;
@@ -443,6 +447,7 @@ impl P2pRuntime {
                 sidecar_tok,
             );
             hcfg.allowed_endpoint_ids = allowed_ids.clone();
+            hcfg.membership = self.membership_policy();
             *self.host_cfg_slot.lock().await = Some(hcfg);
             if let Ok(mut g) = self.punch_ctx.lock() {
                 *g = self.node.punch_context(keys.auth_key, allowed_ids);
@@ -1825,6 +1830,7 @@ mod tests {
             Arc::clone(&punch_ctx),
         );
         let rt = P2pRuntime {
+            device_group_policy: StdMutex::new(None),
             node,
             host_endpoint_id_override: None,
             cfg: AsyncMutex::new(cfg),

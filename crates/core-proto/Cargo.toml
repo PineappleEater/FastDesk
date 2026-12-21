@@ -8,6 +8,7 @@ license.workspace = true
 bytes = "1.11"
 fastdesk-p2p = { path = "../p2p" }
 fastdesk-proto = { path = "../proto" }
+fastdesk-workspace-sync = { path = "../workspace-sync" }
 hex = "0.4"
 iroh = "1.6.0"
 serde.workspace = true

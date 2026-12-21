@@ -5575,3 +5575,14 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
   .fs-wrap .cc-network .cc-route-item.disabled { opacity: 0.68; }
   .fs-wrap .cc-network .cc-item { min-height: 36px; }
 }
+.fd-group-panel { display: flex; flex-direction: column; gap: 12px; }
+.fd-group-panel p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+.fd-group-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.fd-group-member { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fd-group-name { flex: 1; text-align: left; color: inherit; border: none; padding: 0; background: none; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fd-group-name strong { font-size: var(--fs-md); font-weight: var(--fw-strong); overflow-wrap: anywhere; }
+.fd-group-name span { font-size: var(--fs-xs); color: var(--text-2); }
+.fd-group-fields { display: flex; gap: 8px; }
+.fd-group-fields .fd-input { min-width: 0; width: 50%; font-size: var(--fs-sm); }
+.fd-group-member-block, .fd-group-confirm { display: flex; flex-direction: column; gap: 10px; }
+.fd-group-panel .fd-group-error, .fd-group-remove { color: var(--danger-strong); }

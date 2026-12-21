@@ -288,6 +288,7 @@ pub async fn sync_local_p2p_config(
     let url = sidecar_url("127.0.0.1", 27995, "/v1/p2p-config");
     let body = json!({
         "workspace_passphrase": cfg.passphrase,
+        "device_group_id": cfg.device_group_id,
         "relay_url": cfg.relay_url,
         "rendezvous_url": cfg.rendezvous_url,
         "invite_code": cfg.invite_code,
@@ -305,6 +306,11 @@ pub async fn sync_local_p2p_config(
         .send()
         .await
     {
+        Ok(resp) if resp.status().is_success() && !cfg.device_group_id.is_empty() => {
+            resp.json::<serde_json::Value>().await.ok()
+                .and_then(|v| v.get("device_group_id")?.as_str().map(str::to_owned))
+                .is_some_and(|id| id == cfg.device_group_id)
+        }
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
@@ -1095,4 +1101,13 @@ mod live_tests {
             );
         });
     }
+}
+
+#[cfg(target_os = "windows")]
+pub async fn set_temporary_share(token:&str, host:&str, auth:Option<[u8;32]>)->Result<(),String>{
+ let client=build_http(4).map_err(|_|"无法连接后台服务")?;
+ let url=sidecar_url("127.0.0.1",27995,"/v1/temporary-share");
+ let response=client.post(url).header("X-FastDesk-Token",token.trim()).json(&json!({"host":host,"auth":auth})).send().await.map_err(|_|"无法连接后台服务")?;
+ if !response.status().is_success(){return Err("请更新后台服务后再试".into())}
+ Ok(())
 }

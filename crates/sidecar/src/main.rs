@@ -53,6 +53,8 @@ fn normalize_relay_selection_mode(raw: &str) -> String {
 
 #[derive(Debug, Clone, Deserialize)]
 struct SidecarConfig {
+    #[serde(default)]
+    device_group_id: String,
     #[serde(default = "default_listen")]
     listen: String,
     trust_token: String,
@@ -86,6 +88,7 @@ struct SidecarConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SidecarP2pConfig {
+    device_group_id: String,
     workspace_passphrase: String,
     rendezvous_url: String,
     relay_url: String,
@@ -102,6 +105,7 @@ struct SidecarP2pConfig {
 impl SidecarP2pConfig {
     fn from_sidecar_config(cfg: &SidecarConfig) -> Self {
         Self {
+            device_group_id: cfg.device_group_id.clone(),
             workspace_passphrase: cfg.workspace_passphrase.trim().to_string(),
             rendezvous_url: cfg.rendezvous_url.trim().to_string(),
             relay_url: cfg.relay_url.trim().to_string(),
@@ -118,6 +122,7 @@ impl SidecarP2pConfig {
 
     fn to_workspace_relay_view(&self) -> WorkspaceConfig {
         WorkspaceConfig {
+            device_group_id: self.device_group_id.clone(),
             passphrase: self.workspace_passphrase.clone(),
             rendezvous_url: self.rendezvous_url.clone(),
             relay_url: self.relay_url.clone(),
@@ -864,6 +869,8 @@ async fn host_resume(
 #[derive(Deserialize)]
 struct UpdateP2pConfigReq {
     #[serde(default)]
+    device_group_id: Option<String>,
+    #[serde(default)]
     workspace_passphrase: Option<String>,
     #[serde(default)]
     relay_url: String,
@@ -946,6 +953,7 @@ fn persist_p2p_fields_to_json(cfg_path: &Path, next: &SidecarP2pConfig) {
         Value::String(next.rendezvous_url.clone()),
     );
     obj.insert("invite_code".into(), Value::String(next.invite_code.clone()));
+    obj.insert("device_group_id".into(), Value::String(next.device_group_id.clone()));
     obj.insert("direct_only".into(), Value::Bool(next.direct_only));
     obj.insert("enable_lan_mdns".into(), Value::Bool(next.enable_lan_mdns));
     if let Ok(rs_val) = serde_json::to_value(&next.relay_servers) {
@@ -1059,6 +1067,28 @@ fn sync_p2p_fields_from_workspace_json(
     true
 }
 
+#[derive(Deserialize)]
+struct TemporaryShare {
+    host: String,
+    auth: Option<[u8; 32]>,
+}
+
+async fn temporary_share(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(st): State<Arc<SharedState>>,
+    Json(req): Json<TemporaryShare>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers)?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    if req.auth.is_some() && st.host_paused.load(Ordering::Acquire) {
+        return Err((StatusCode::CONFLICT,Json(json!({"error":"host paused"}))));
+    }
+    fastdesk_core_proto::guest::set(req.host,req.auth)
+        .map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"unavailable"}))))?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn update_p2p_config(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -1112,6 +1142,7 @@ async fn update_p2p_config(
         .map(ToString::to_string)
         .unwrap_or_else(|| prev.workspace_passphrase.clone());
     let next = SidecarP2pConfig {
+        device_group_id: req.device_group_id.unwrap_or(prev.device_group_id.clone()),
         workspace_passphrase: next_pass,
         rendezvous_url,
         relay_url,
@@ -1125,6 +1156,15 @@ async fn update_p2p_config(
         selected_relay_url,
     };
     persist_p2p_fields_to_json(&st.cfg_path, &next);
+    if !next.device_group_id.is_empty() {
+        let saved = std::fs::read(&st.cfg_path).ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        if saved.as_ref().and_then(|v| v.get("device_group_id")).and_then(Value::as_str)
+            != Some(next.device_group_id.as_str())
+        {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"device group configuration was not saved"}))));
+        }
+    }
     let changed = st.p2p_cfg_tx.send_if_modified(|cur| {
         if *cur != next {
             *cur = next.clone();
@@ -1136,6 +1176,7 @@ async fn update_p2p_config(
     Ok(Json(json!({
         "ok": true,
         "reloaded": changed,
+        "device_group_id":next.device_group_id,
         "direct_only": next.direct_only,
         "effective_relay_url": next.effective_relay_url(),
         "effective_rendezvous_url": next.effective_rendezvous_url(),
@@ -3714,6 +3755,7 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
         .route("/v1/p2p-config", post(update_p2p_config))
+        .route("/v1/temporary-share",post(temporary_share))
         .route("/v1/auto-pair", post(auto_pair))
         .route("/v1/grant-full-perm", post(grant_full_perm))
         .route("/v1/clipboard", get(get_clipboard).post(set_clipboard))
@@ -4045,6 +4087,11 @@ async fn run_sidecar_zk_p2p(
 
         let host_name = local_hostname();
         let ep_id = node.endpoint_id().to_string();
+        let membership = (!cfg.device_group_id.is_empty()).then(|| {
+            Arc::new(fastdesk_workspace_sync::policy::Policy::new(
+                cfg.device_group_id.clone(), Duration::from_secs(90),ep_id.clone(),
+            ))
+        });
 
         #[cfg(target_os = "windows")]
         let core_server = {
@@ -4058,6 +4105,7 @@ async fn run_sidecar_zk_p2p(
                 let srv = fastdesk_core_proto::session::CoreHostServer::new(
                     b,
                     fastdesk_core_proto::session::CoreHostConfig {
+                        membership: membership.clone(),
                         auth_key: keys.auth_key,
                         allowed_clients: None,
                     },
@@ -4073,6 +4121,7 @@ async fn run_sidecar_zk_p2p(
             let srv = fastdesk_core_proto::session::CoreHostServer::new(
                 backend,
                 fastdesk_core_proto::session::CoreHostConfig {
+                    membership: membership.clone(),
                     auth_key: keys.auth_key,
                     allowed_clients: None,
                 },
@@ -4103,12 +4152,13 @@ async fn run_sidecar_zk_p2p(
             }
         };
 
-        let host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
+        let mut host_cfg = HostTunnelConfig::for_native_host_and_sidecar(
             keys.auth_key,
             active_media_port,
             sidecar_port,
             Some(cfg.trust_token.clone()),
         );
+        host_cfg.membership = membership.clone();
         let slot = Arc::new(tokio::sync::Mutex::new(Some(host_cfg)));
         let punch_ctx: Arc<Mutex<Option<PunchContext>>> =
             Arc::new(Mutex::new(node.punch_context(keys.auth_key, None)));
@@ -4241,6 +4291,11 @@ async fn run_sidecar_zk_p2p(
             relay_opt
         );
         loop {
+            if let Some(policy) = membership.as_ref() {
+                let _ = fastdesk_p2p::device_group::refresh_policy(
+                    &cfg.to_workspace_relay_view(), policy, node.bypass_proxy_url(),
+                ).await;
+            }
             if host_paused.load(Ordering::Relaxed) {
                 if !was_paused {
                     was_paused = true;
@@ -4303,12 +4358,14 @@ async fn run_sidecar_zk_p2p(
                     }
                 }
                 *punch_ctx.lock().unwrap() = node.punch_context(keys.auth_key, None);
-                *slot.lock().await = Some(HostTunnelConfig::for_native_host_and_sidecar(
+                let mut updated_host = HostTunnelConfig::for_native_host_and_sidecar(
                     keys.auth_key,
                     cur_port,
                     sidecar_port,
                     Some(cfg.trust_token.clone()),
-                ));
+                );
+                updated_host.membership = membership.clone();
+                *slot.lock().await = Some(updated_host);
                 if cfg.enable_lan_mdns {
                     drop(beacon.take());
                     beacon = LanBeacon::start(&keys, Some(&latest)).ok();
@@ -4402,6 +4459,7 @@ mod tests {
     fn test_shared_state_with_path(token: &str, cfg_path: PathBuf) -> Arc<SharedState> {
         let (tx, _rx) = tokio::sync::watch::channel(true);
         let cfg = SidecarConfig {
+            device_group_id: String::new(),
             listen: "127.0.0.1:0".into(),
             trust_token: token.into(),
             engine_web_url: default_engine_web_url(),
@@ -4883,6 +4941,7 @@ mod tests {
     #[test]
     fn sidecar_p2p_defaults_and_workspace_json_resync() {
         let mut cfg = SidecarConfig {
+            device_group_id: String::new(),
             listen: "127.0.0.1:27995".into(),
             trust_token: "test-trust-token-0123456789abcdef".into(),
             engine_web_url: default_engine_web_url(),
@@ -4955,6 +5014,7 @@ mod tests {
         );
 
         let direct_only_cfg = SidecarP2pConfig {
+            device_group_id: String::new(),
             direct_only: true,
             ..p2p_hk
         };
@@ -4991,6 +5051,7 @@ mod tests {
         let state = test_shared_state_with_path(token, sc_path.clone());
         let mut rx = state.p2p_cfg_tx.subscribe();
         state.p2p_cfg_tx.send_replace(SidecarP2pConfig {
+            device_group_id: String::new(),
             workspace_passphrase: "EXISTING-SECRET-PASSPHRASE".into(),
             rendezvous_url: "http://52.220.1.233:3341".into(),
             relay_url: "http://52.220.1.233:3340".into(),
@@ -5135,6 +5196,7 @@ mod tests {
         .unwrap();
 
         let mut cfg = SidecarConfig {
+            device_group_id: String::new(),
             listen: "127.0.0.1:27995".into(),
             trust_token: token.into(),
             engine_web_url: default_engine_web_url(),

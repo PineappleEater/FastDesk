@@ -2640,6 +2640,7 @@ struct StreamView: View {
             let status = launchFailed ? nil : RustCoreBridge.streamStatus()
             if let status { streamStatus = status }
             let terminal = launchFailed || status?.stage == "error" || status?.stage == "stopped"
+            if terminal && tunnel.link_mode == "guest" { break }
             let hasFrames = (status?.frames_received ?? 0) > 0
             let isCore = status?.isCoreEngine == true
             let healthy = !terminal && status?.connected == true && hasFrames
@@ -2698,7 +2699,7 @@ struct StreamView: View {
     private func startLiveStream(automatic: Bool) -> Bool {
         let supportsHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         if !supportsHEVC { options.chroma444 = false }
-        let fallbackMoonlight = automatic ? nil : StreamStartRequestModel(
+        let fallbackMoonlight = automatic || tunnel.link_mode == "guest" ? nil : StreamStartRequestModel(
             host_ip: "127.0.0.1",
             media_http_port: tunnel.local_media_http_port,
             media_https_port: tunnel.local_media_https_port,
@@ -2724,7 +2725,7 @@ struct StreamView: View {
         }()
 
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedUnlockPw = !automatic && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
+        let savedUnlockPw = !automatic && tunnel.link_mode != "guest" && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
         let coreReq = CoreStreamStartRequestModel(
             passphrase: config.passphrase,
