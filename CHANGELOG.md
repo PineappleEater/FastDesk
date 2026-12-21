@@ -2,7 +2,7 @@
 
 All notable changes to FastDesk are documented in this file.
 
-## [Unreleased]
+## [0.3.17] - 2026-12-21
 
 ### Fixed
 

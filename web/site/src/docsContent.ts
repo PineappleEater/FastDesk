@@ -139,7 +139,7 @@ export interface DocsContent {
 
 export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   zh: {
-    versionLabel: "v0.3.16",
+    versionLabel: "v0.3.17",
     searchPlaceholder: "搜索权限、虚拟屏、快捷键或中继...",
     searchHint: "/",
     searchNoResults: "没有找到相关说明，试试输入 macOS、虚拟屏、快捷键、4:4:4 或中继。",
@@ -592,7 +592,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
   },
 
   en: {
-    versionLabel: "v0.3.16",
+    versionLabel: "v0.3.17",
     searchPlaceholder: "Search setup, virtual display, shortcuts...",
     searchHint: "/",
     searchNoResults: "No matching guide found. Try macOS, virtual display, shortcuts, 4:4:4, or relay.",

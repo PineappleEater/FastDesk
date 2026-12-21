@@ -157,11 +157,15 @@ jobs:
           Copy-Item -Force target\release\fastdesk-sidecar.exe dist-win-stage\
           Copy-Item -Force installers\windows\bootstrap_host.ps1 dist-win-stage\
           .\scripts\fetch-win-engine.ps1 -OutDir dist-win-stage\engine
-          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll") {
-            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll" dist-win-stage\
-          }
-          if (Test-Path "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll") {
-            Copy-Item -Force "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll" dist-win-stage\
+          # Package the matching runtime from the SDK used to link the app.
+          if ($env:OPENSSL_STATIC -ne "1") {
+            foreach ($major in 3, 4) {
+              $crypto = Join-Path $env:OPENSSL_DIR "bin\libcrypto-$major-x64.dll"
+              $ssl = Join-Path $env:OPENSSL_DIR "bin\libssl-$major-x64.dll"
+              if ((Test-Path $crypto) -and (Test-Path $ssl)) {
+                Copy-Item -Force -Path $crypto, $ssl -Destination dist-win-stage\
+              }
+            }
           }
           Compress-Archive -Path "dist-win-stage\*" -DestinationPath "dist-release\FastDesk-Windows-x64.zip" -Force
 
