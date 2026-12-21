@@ -522,6 +522,7 @@ static NSTextField *fd_make_hud_label(NSRect frame, NSFont *font, NSColor *color
     CGDirectDisplayID _dlDisplayId;
     _Atomic uint64_t _dlGen;
     _Atomic bool _dlAlive;
+    _Atomic bool _windowAttached;
     os_unfair_lock _geomLock;
     NSRect _cachedBounds;
     NSRect _cachedVideoRect;
@@ -690,12 +691,7 @@ static CVReturn fd_display_link_cb(CVDisplayLinkRef dl,
     (void)dl; (void)now; (void)outputTime; (void)flagsIn; (void)flagsOut;
     @autoreleasepool {
         FastDeskMetalView *view = (__bridge FastDeskMetalView *)ctx;
-        if (!view || !atomic_load(&view->_dlAlive)) return kCVReturnSuccess;
-        if (atomic_load(&view->_liveVideo) && atomic_load(&view->_metalVideoActive)) {
-            [view renderVideoVSync];
-        } else if (!atomic_load(&view->_liveVideo)) {
-            [view renderFrame];
-        }
+        [view onDisplayLinkTick:nil];
     }
     return kCVReturnSuccess;
 }
@@ -970,8 +966,12 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     FdPixelFmtDesc fd = fd_describe_pixel_format(CVPixelBufferGetPixelFormatType(pb));
     if (!fd.supported) return NO;
 
-    CVPixelBufferRetain(pb);
     os_unfair_lock_lock(&_vidLock);
+    if (!atomic_load(&_dlAlive)) {
+        os_unfair_lock_unlock(&_vidLock);
+        return NO;
+    }
+    CVPixelBufferRetain(pb);
     if (_vidCount >= 3) {
         CVPixelBufferRef oldest = _vidRing[_vidHead];
         _vidRing[_vidHead] = NULL;
@@ -1014,7 +1014,7 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
 
 - (void)onDisplayLinkTick:(id)sender {
     (void)sender;
-    if (!atomic_load(&_dlAlive)) return;
+    if (!atomic_load(&_dlAlive) || !atomic_load(&_windowAttached)) return;
     if (atomic_load(&_liveVideo) && atomic_load(&_metalVideoActive)) {
         [self renderVideoVSync];
     } else if (!atomic_load(&_liveVideo)) {
@@ -1357,8 +1357,8 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
         }];
 
         [self updateDrawableSize];
+        // viewDidMoveToWindow starts the link on the actual destination screen.
         atomic_store(&_dlAlive, true);
-        [self startOrSyncDisplayLink];
     }
     return self;
 }
@@ -1498,15 +1498,18 @@ static bool fd_encode_pixel_buffer_to_texture(id<MTLCommandQueue> queue,
     if (self.window && atomic_load(&_dlAlive)) {
         [self updateDrawableSize];
         [self startOrSyncDisplayLink];
+        atomic_store(&_windowAttached, true);
     }
 }
 
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
-    [super viewWillMoveToWindow:newWindow];
+    // A styleMask change temporarily detaches this view. Keep the decoder,
+    // frame mailbox and Metal cache alive until the stream actually closes.
     if (!newWindow) {
+        atomic_store(&_windowAttached, false);
         [self restoreLocalCursorNow];
-        [self stopDisplayLink];
     }
+    [super viewWillMoveToWindow:newWindow];
 }
 
 - (void)releaseCursorLock {
@@ -1944,6 +1947,9 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
     CAMetalLayer *ml = _metalLayer;
     id<CAMetalDrawable> drawable = ml ? [ml nextDrawable] : nil;
     if (!drawable) {
+        // Resizing can temporarily exhaust the drawable pool. A static desktop
+        // may not send another frame, so retry with the retained pixel buffer.
+        atomic_store(&_forceRedraw, true);
         CVPixelBufferRelease(pbToRender);
         return;
     }
@@ -2023,6 +2029,12 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
     if (_hudTimer) { [_hudTimer invalidate]; _hudTimer = nil; }
     [self stopDisplayLinkHandlesOnly];
     [self resetMetalVideoQueue];
+}
+
+- (void)dealloc {
+    [self stopDisplayLink];
+    // A VSync callback can still hold the view while shutdown is in progress.
+    // Its cache must remain valid until that last reference is gone.
     if (_texCache) {
         CVMetalTextureCacheFlush(_texCache, 0);
         CFRelease(_texCache);
@@ -2030,7 +2042,6 @@ static int fd_cmp_dbl_asc(const void *a, const void *b) {
     }
 }
 
-- (void)dealloc { [self stopDisplayLink]; }
 @end
 
 bool fd_metal_render_pixel_buffer_offscreen(CVPixelBufferRef pb, int outW, int outH,

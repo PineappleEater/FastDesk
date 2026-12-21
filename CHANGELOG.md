@@ -6,6 +6,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- On Mac, switching a remote desktop into or out of full screen could freeze the picture and leave filter changes invisible. Filters now also redraw on a static desktop after a temporary display interruption.
 - Full-screen desktop controls appear on entry, respond across the top edge and stay visible while the pointer returns. A toolbar pin keeps them in place. Mac remembers the setting.
 
 ### Added
