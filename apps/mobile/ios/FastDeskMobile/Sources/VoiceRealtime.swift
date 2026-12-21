@@ -19,9 +19,9 @@ struct VoiceRealtimeTurn {
                 ] as [String: Any]
             ] as [String: Any]],
             "instructions": """
-                You control a scrollable document. Classify the speaker's last deliberate instruction in
+                You classify spoken remote controls. Classify the speaker's last deliberate instruction in
                 Chinese or English. Output exactly one of: up, down, slower, faster, pause, resume,
-                pageUp, pageDown, zoomIn, zoomOut, zoomHere, resetZoom, finish, none.
+                zoomIn, zoomOut, zoomHere, resetZoom, finish, none.
                 up/down mean continuous scrolling. zoomHere means ask the user to point.
                 pause stops motion, finish exits voice control. Ignore ambient conversation.
                 For ambiguity, negation, unsafe or unsupported commands output none.
@@ -61,8 +61,8 @@ struct VoiceRealtimeTurn {
               let command = VoiceCommand(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines))
         else { return nil }
         switch command {
-        case .keyboard, .find, .files: return nil
-        default: return command
+        case .up, .down, .slower, .faster, .pause, .resume, .zoomIn, .zoomOut, .zoomHere, .resetZoom, .finish: return command
+        default: return nil
         }
     }
 }

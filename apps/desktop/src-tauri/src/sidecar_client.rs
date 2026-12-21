@@ -51,6 +51,25 @@ fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client: {e}"))
 }
 
+#[cfg(target_os = "macos")]
+pub async fn insert_text(ip: &str, port: u16, text: &str) -> Result<(), String> {
+    let body = build_http(3)?
+        .post(sidecar_url(ip, port, "/v1/input/text"))
+        .header("X-FastDesk-Token", load_trust_token_or_placeholder())
+        .json(&json!({"text": text}))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "Text input failed")?
+        .json::<Value>()
+        .await
+        .map_err(|_| "Invalid text response")?;
+    if body["ok"] != true {
+        return Err("Text input rejected".into());
+    }
+    Ok(())
+}
+
 pub async fn fetch_sidecar_health(ip: &str, sidecar_port: u16) -> Option<Value> {
     let client = build_http(2).ok()?;
     let url = sidecar_url(ip, sidecar_port, "/v1/health");

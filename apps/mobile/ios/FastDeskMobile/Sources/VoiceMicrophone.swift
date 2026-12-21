@@ -29,6 +29,7 @@ final class VoiceMicrophone: @unchecked Sendable {
 
     func start() {
         do {
+            #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             #if compiler(>=6.2)
             try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
@@ -37,6 +38,7 @@ final class VoiceMicrophone: @unchecked Sendable {
             #endif
             try session.setActive(true)
             active = true
+            #endif
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else { notify(false); return }
@@ -54,6 +56,7 @@ final class VoiceMicrophone: @unchecked Sendable {
                 self?.receive(buffer, converter: converter)
             }
             tapInstalled = true
+            #if os(iOS)
             let center = NotificationCenter.default
             for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
                 observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -67,6 +70,11 @@ final class VoiceMicrophone: @unchecked Sendable {
                       reason == .oldDeviceUnavailable || reason == .newDeviceAvailable else { return }
                 self?.notify(false)
             })
+            #else
+            observers.append(NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            ) { [weak self] _ in self?.notify(false) })
+            #endif
             engine.prepare()
             try engine.start()
             notify(true)
@@ -110,6 +118,8 @@ final class VoiceMicrophone: @unchecked Sendable {
         engine.stop()
         redirect(to: nil)
         pcm?.finish()
+        #if os(iOS)
         if active { try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }
+        #endif
     }
 }

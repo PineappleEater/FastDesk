@@ -1,28 +1,39 @@
-# Voice control preview for iPhone and iPad
+# Voice control on iPhone, iPad and Mac
 
-Open a connected desktop, expand the floating shortcuts and tap **Voice**. The optional top bar also has a microphone button. No Mac or Windows host update is required. Voice starts only after you choose a mode. Remote sound pauses during recording to keep the remote desktop from giving commands through the speaker.
+Connect to a desktop and tap the microphone in the remote toolbar. Speak Mandarin or English. On iOS, open **More → Voice and focus** or the gear in the listening bar to change language and focus settings. On Mac the microphone appears in an interactive FastDesk Core session and follows the interface language.
 
-## On device
+The first use requests system access to the microphone and speech recognition. Local mode requires the on-device language pack. Remote audio pauses while listening. A missing language pack stops local recognition without enabling any cloud service.
 
-Choose Mandarin or English, then **Start voice control**. The app requests microphone and speech recognition permission. The chosen locale needs on-device recognition on this device. If unavailable, the session stops without switching to a cloud service.
+| Say in Mandarin | Say in English | Action |
+| --- | --- | --- |
+| 鼠标左移、鼠标上移 | Move left, move up | Move the pointer one step. Right and down also work. |
+| 点击、双击、右键 | Click, double click, right click | Use the current pointer position. |
+| 往下滚动、慢一点、停、继续 | Scroll down, slower, stop, resume | Scroll for up to 12 seconds at a time. |
+| 输入明天下午见 | Type see you tomorrow | Dictate a single line. Say 确认输入 or Confirm text to insert it. |
+| 开启完全访问、关闭完全访问 | Enable Full Access, disable Full Access | Insert dictated text immediately while enabled. |
+| 发送、确认发送、取消 | Send, confirm send, cancel | Request Return, approve it, or dismiss the prompt. |
+| 关闭发送确认、开启发送确认 | Disable send confirmation, enable send confirmation | With Full Access, control whether a standalone Send presses Return immediately. |
+| 开启聚焦、聚焦一点五倍、关闭聚焦 | Focus on, focus 1.5, focus off | Follow the operation on iPhone or iPad, including manual input. |
+| 放大这里、恢复大小 | Zoom here, reset zoom | On iPhone or iPad, tap a point within eight seconds to zoom without clicking. Manual zoom stays until reset. |
+| 退出语音 | Stop listening | Release the microphone and resume remote audio. |
 
-| Try saying | Result |
-| --- | --- |
-| 往下翻 · 慢一点 · 停 · 继续 | Scroll down, slower, stop, continue. Motion stops after 12 seconds without a fresh instruction. |
-| 上一页 · 下一页 | Send Page Up or Page Down. |
-| 放大这里 | Say “Zoom here”, then tap a spot within 8 seconds. No remote click. Alternatively tap the target icon, point, then say “Zoom in”. |
-| 缩小 · 恢复大小 | Zoom out or reset zoom on the phone or tablet. |
-| 查找 · 打开键盘 | Open Find with the host shortcut, or show the software keyboard. |
-| 找昨天的周报 | Filter the host's Downloads listing by name and yesterday in the phone's calendar. Try “Search downloads for report” in English. Tap a file to download it. The listing includes up to 300 entries and does not recurse. |
-| 退出语音 | Stop listening. |
+## Text and Return
 
-Touch the desktop outside point selection, use a hardware keyboard, or tap **×** to take over. Changing displays, going to the background, connection loss and the 90-second inactivity timeout also end the session. Once ended, it never restarts automatically. Actions already received by the remote app cannot be undone.
+Focus an ordinary text field before speaking. The **Type** prefix keeps the rest of the phrase literal, including “send”. FastDesk rejects control characters, multiple lines and text over 4096 UTF-8 bytes. Pauses can end dictation. Check the text on screen before saying **Send** as a separate instruction.
 
-Choose **Dictate text** separately with an ordinary text field focused on the host. Review the draft before inserting it. FastDesk rejects multiline text, control characters and text over 4096 UTF-8 bytes. It never adds Return. Verify the destination on screen before confirming. Do not dictate secrets or commands for a terminal.
+Send presses the Return key in the focused app. Depending on the app this may send a message, create a line, or submit a form. FastDesk cannot identify the recipient or undo the action. Avoid dictating secrets or using this in terminals. Each prompt expires after eight seconds. Full Access is off initially and never persists across connections. Send confirmation returns when listening stops. Neither switch changes system permissions or pairing.
+
+On Mac use the shield to toggle Full Access and the lightning button to toggle direct Return. On iOS use the voice settings sheet. Full Access never enables cloud actions.
+
+## Automatic focus
+
+Off by default. Choose 1.25×, 1.5× (default), 1.75× or 2×. Typing uses the last pointer location, initially the center. Relative trackpads provide deltas, so the location can drift if the host moves its own cursor. Two idle seconds restore the full view. Pinching or explicitly zooming takes priority.
+
+On iOS, touching the desktop outside point selection or using the keyboard ends listening. On Mac a click or key on the controlled desktop ends listening. Disconnecting, locking the remote desktop or 90 seconds without recognized speech also ends listening.
 
 ## Live audio (experimental)
 
-This optional mode sends live microphone audio to OpenAI, which may incur provider charges. It does not transmit the remote screen, file names, host credentials or workspace information to the provider. It is for hands-free navigation only. The model returns a limited set of scroll, page and viewport controls. It has no access to the keyboard for dictation, the filesystem, a terminal, payments or approval actions.
+On iPhone and iPad, this optional mode sends live microphone audio to OpenAI, which may incur provider charges. It does not transmit the remote screen, file names, host credentials or workspace information to the provider. It is for hands-free navigation only. The model returns a limited set of scroll and viewport controls. It has no access to the keyboard for dictation, the filesystem, a terminal, payments or approval actions.
 
 For a development session, use your own trusted server to issue a short-lived [Realtime client secret](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create) for a realtime session with model `gpt-realtime-2.1`. Keep the project API key on that server. Enter only the temporary `ek_` credential into **Live audio** and explicitly opt in for that session. FastDesk does not save it. No hosted token issuer is bundled.
 

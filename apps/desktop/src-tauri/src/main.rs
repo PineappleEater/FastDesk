@@ -2,6 +2,8 @@
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod display_request;
+#[cfg(target_os = "macos")]
+mod mac_voice;
 mod routing;
 mod sidecar_client;
 mod updater;
@@ -470,6 +472,8 @@ fn spawn_core_input_pump(
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveCoreSession {
+    #[cfg(target_os = "macos")]
+    voice: Arc<mac_voice::VoiceGuard>,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     host_ep_id: String,
     owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
@@ -6676,6 +6680,8 @@ async fn reconnect_active_core_session(
     {
         return Err("正在重连中".into());
     }
+    #[cfg(target_os = "macos")]
+    core_sess.voice.set_normal(false);
     let _reset_guard = ReconnectFlagReset(&core_sess.reconnecting);
 
     let unlock_pw = core_sess
@@ -7945,6 +7951,8 @@ async fn open_stream_window(
                                     let (mut video_queue, video_queue_depth) =
                                         video_queue::VideoQueue::new(streams.video_rx);
                                     let active_core = Arc::new(ActiveCoreSession {
+                                        #[cfg(target_os = "macos")]
+                                        voice: Arc::default(),
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
                                         owned_relay_ep: Mutex::new(owned_relay_ep),
@@ -8052,6 +8060,8 @@ async fn open_stream_window(
                                             app.clone(),
                                             Arc::downgrade(&active_core),
                                         ));
+                                        #[cfg(target_os = "macos")]
+                                        let voice_input = Arc::clone(&active_core.voice);
                                         handle.attach_core_session(
                                             neg.width,
                                             neg.height,
@@ -8061,6 +8071,8 @@ async fn open_stream_window(
                                             neg.chroma444,
                                             neg.ten_bit,
                                             Arc::new(move |ev| {
+                                                #[cfg(target_os = "macos")]
+                                                voice_input.manual(&ev);
                                                 let _ = input_tx.send(ev);
                                             }),
                                         );
@@ -8175,12 +8187,18 @@ async fn open_stream_window(
                                     });
 
                                     // Pump 2: Lock-free Opus audio packets -> CoreAudio / WASAPI (ZERO state.stream lock!)
+                                    #[cfg(target_os = "macos")]
+                                    let voice_audio = Arc::clone(&active_core.voice);
                                     let feeder_a = core_feeder;
                                     let stop_a = Arc::clone(&core_stop);
                                     tauri::async_runtime::spawn(async move {
                                         while let Some(ap) = streams.audio_rx.recv().await {
                                             if stop_a.load(Ordering::Relaxed) {
                                                 break;
+                                            }
+                                            #[cfg(target_os = "macos")]
+                                            if voice_audio.active() {
+                                                continue;
                                             }
                                             feeder_a.submit_audio(&ap.opus_payload);
                                         }
@@ -8711,6 +8729,8 @@ async fn open_stream_window(
                                                             desktop_state,
                                                             ..
                                                         } => {
+                                                            #[cfg(target_os = "macos")]
+                                                            active_core_c.voice.set_normal(matches!(desktop_state, fastdesk_core_proto::control::DesktopState::Normal));
                                                             match desktop_state {
                                                                 fastdesk_core_proto::control::DesktopState::Normal => {
                                                                     saw_normal_desktop = true;
@@ -10738,6 +10758,25 @@ fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<()
 }
 
 #[tauri::command]
+fn control_voice(
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    operation: String,
+) -> Result<(), String> {
+    if window.label() != "orb" {
+        return Err("Voice requires the remote toolbar".into());
+    }
+    #[cfg(target_os = "macos")]
+    return mac_voice::control(app, &state, &operation);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, state, operation);
+        Err("Voice unavailable".into())
+    }
+}
+
+#[tauri::command]
 fn set_topbar_hover(state: State<'_, AppState>, hovered: bool) -> Result<(), String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -12732,6 +12771,7 @@ fn main() {
             toggle_fullscreen,
             set_topbar_dragging,
             move_stream_window,
+            control_voice,
             set_topbar_hover,
             set_hud_prefs,
             set_display_filter,

@@ -2553,6 +2553,37 @@ select {
   overflow: hidden;
 }
 
+.topbar-voice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  cursor: default;
+  font-size: var(--fs-md);
+  color: var(--text-1);
+}
+
+.topbar-voice > svg { color: var(--accent); flex-shrink: 0; }
+.topbar-voice > span {
+  min-width: 0;
+  max-width: 360px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-voice > button { flex-shrink: 0; }
+
+.stream-topbar.voice-active .topbar-left > :not(.topbar-host),
+.stream-topbar.voice-active .topbar-right > :not([data-testid="topbar-voice-btn"]) {
+  display: none;
+}
+.stream-topbar.voice-active .topbar-right::before { display: none; }
+
+@media (max-width: 580px) {
+  .stream-topbar.voice-active .topbar-left { display: none; }
+}
+
 .topbar-drag-fill:active {
   cursor: grabbing;
 }
