@@ -91,6 +91,10 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
   <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>FastDesk uses your microphone while you control a remote desktop by voice.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>FastDesk recognizes voice commands and dictation on this Mac.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>CFBundleURLTypes</key>
@@ -182,7 +186,8 @@ if [ -n "$SIGN_ID" ]; then
     SIGN_CMD+=(--options runtime --timestamp)
   fi
   "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.sidecar" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
-  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.desktop" "$APP_DIR"
+  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.desktop" \
+    --entitlements "$ROOT_DIR/installers/macos/desktop.entitlements" "$APP_DIR"
 else
   echo "    Signing $APP_NAME with ad-hoc identity (set FASTDESK_SIGN_IDENTITY or import 'FastDesk Release Signing' cert to keep macOS TCC grants across updates)"
   codesign --force --sign - "$APP_DIR/Contents/MacOS/fastdesk-sidecar"

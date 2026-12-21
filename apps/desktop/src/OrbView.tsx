@@ -3,6 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Shield,
+  Mic,
+  MicOff,
+  AudioLines,
+  ShieldCheck,
   Eye,
   Monitor,
   MonitorSpeaker,
@@ -99,6 +103,15 @@ function usesVirtualDisplay(mode: DisplayMode): boolean {
 function hidesPhysicalDisplays(mode: DisplayMode): boolean {
   return mode === "super_screen" || mode === "physical_privacy";
 }
+
+type VoiceState = {
+  visible: boolean;
+  message: string;
+  prompt: "" | "type" | "send";
+  full: boolean;
+  direct: boolean;
+  failed?: boolean;
+};
 
 function displayModeLabel(mode: DisplayMode, isEn = false): string {
   switch (mode) {
@@ -241,6 +254,9 @@ export default function OrbView() {
   const dragOrigin = useRef<{ x: number; y: number } | null>(null);
   const topbarRef = useRef<HTMLDivElement | null>(null);
   const fsCapsuleHoveredRef = useRef(false);
+  const [voice, setVoice] = useState<VoiceState | null>(null);
+  const listening = useRef(false);
+  listening.current = !!voice;
   const fsDisplayPickerActiveRef = useRef(false);
   const localDisplaySwitchRef = useRef<{ displayId: string } | null>(null);
   const nativeDisplaySwitchRef = useRef<string | null>(null);
@@ -284,7 +300,7 @@ export default function OrbView() {
   }
 
   const syncFsTopbarHover = useCallback((activate = false) => {
-    const hovered = fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
+    const hovered = listening.current || fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
     if (hovered) {
       if (activate) {
         invoke("set_topbar_hover", { hovered: true }).catch(() => {});
@@ -1869,18 +1885,52 @@ export default function OrbView() {
 
   const overlayRef = useOrbGlass(isMacClient && Boolean(tel?.active), isFs);
 
+  const canSpeak = isMacClient && Boolean(tel?.active) && isCoreEngine &&
+    !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
+
+  function voiceControl(operation: string) {
+    hideTopbarTip(true);
+    if (operation === "stop") setVoice(null);
+    invoke("control_voice", { operation }).catch(() => {
+      flashNotice(tr("语音暂不可用", "Voice unavailable"));
+    });
+  }
+
+  useEffect(() => {
+    if (!isMacClient) return;
+    const subscription = listen<VoiceState>("fastdesk-voice", ({ payload }) => {
+      if (payload.failed) flashNotice(payload.message || tr("语音操作失败", "Voice action failed"));
+      setVoice(payload.visible && !payload.failed ? payload : null);
+    });
+    return () => {
+      void subscription.then((off) => off());
+      if (listening.current) void invoke("control_voice", { operation: "stop" });
+    };
+  }, [isMacClient, isEn]);
+
+  const voiceVisible = !!voice;
+  useEffect(() => {
+    if (!voiceVisible) return;
+    if (!canSpeak || switchingDisplayId || menuOpen) {
+      voiceControl("stop");
+      return;
+    }
+    syncFsTopbarHover(true);
+    return () => syncFsTopbarHover();
+  }, [voiceVisible, canSpeak, switchingDisplayId, menuOpen, syncFsTopbarHover]);
+
   // Never render stale topbar chrome when no remote session is active (prevents orphaned ghost bar)
   if (!tel || !tel.active) {
     return null;
   }
 
   const hostName = resolveOrbHostName(tel.host_name);
-  const fsCapsuleVisible = fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
+  const fsCapsuleVisible = voiceVisible || fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
   const topbarElement = (
     <div
       ref={topbarRef}
-      className={`stream-topbar ${
+      className={`stream-topbar ${voice ? "voice-active" : ""} ${
         isFs
           ? `fs-capsule ${fsCapsuleVisible ? "fs-shown" : "fs-hidden"}`
           : isMacClient
@@ -1895,7 +1945,7 @@ export default function OrbView() {
       onMouseLeave={
         isFs
           ? undefined
-          : () => invoke("set_topbar_hover", { hovered: false }).catch(() => {})
+          : () => syncFsTopbarHover()
       }
     >
       <div className="topbar-left">
@@ -2007,7 +2057,43 @@ export default function OrbView() {
         </div>
 
         <div className="topbar-drag-fill" onMouseDown={onDragStart}>
-          {streamHealth.status === "reconnecting" ? (
+          {voice ? (
+            <div className="topbar-voice" onMouseDown={(e) => e.stopPropagation()}>
+              <AudioLines size={16} />
+              <span role="status" title={voice.message}>
+                {voice.prompt === "type" ? tr("确认输入 ", "Insert ") : ""}{voice.message}
+              </span>
+              {voice.prompt ? (
+                <>
+                  <button type="button" className="topbar-icon-btn active"
+                    aria-label={tr("确认", "Confirm")} onClick={() => voiceControl("confirm")}>
+                    <Check size={16} />
+                  </button>
+                  <button type="button" className="topbar-icon-btn"
+                    aria-label={tr("取消", "Cancel")} onClick={() => voiceControl("cancel")}>
+                    <X size={15} />
+                  </button>
+                </>
+              ) : (
+                <>
+                {voice.full && (
+                  <button type="button" className={voice.direct ? "topbar-icon-btn active" : "topbar-icon-btn"}
+                    aria-pressed={voice.direct} aria-label={tr("直接发送", "Send directly")}
+                    title={voice.direct ? tr("直接发送已开启", "Send directly is on") : tr("发送前需确认", "Confirm before sending")}
+                    onClick={() => voiceControl("returnPolicy")}>
+                    <Zap size={15} />
+                  </button>
+                )}
+                <button type="button" className={voice.full ? "topbar-icon-btn active" : "topbar-icon-btn"}
+                  aria-pressed={voice.full} aria-label={tr("完全访问", "Full Access")}
+                  title={tr("完全访问 · 直接输入", "Full Access · Insert directly")}
+                  onClick={() => voiceControl("access")}>
+                  <ShieldCheck size={16} />
+                </button>
+                </>
+              )}
+            </div>
+          ) : streamHealth.status === "reconnecting" ? (
             <span className="topbar-health-pill reconnecting" data-testid="topbar-health-reconnecting">
               <RefreshCw size={11.5} className="fd-spin" />
               <span>
@@ -2177,6 +2263,19 @@ export default function OrbView() {
           >
             <MonitorSpeaker size={15} strokeWidth={1.75} />
           </button>
+
+          {canSpeak && (
+            <button type="button" data-testid="topbar-voice-btn"
+              className={voice ? "topbar-icon-btn active" : "topbar-icon-btn"}
+              aria-label={voice ? tr("退出语音", "Stop listening") : tr("语音控制", "Voice control")}
+              title={voice ? tr("退出语音", "Stop listening") : tr("语音控制", "Voice control")}
+              onClick={() => {
+                if (!voice) setControlCenter(false);
+                voiceControl(voice ? "stop" : isEn ? "en-US" : "zh-CN");
+              }}>
+              {voice ? <MicOff size={15} /> : <Mic size={15} />}
+            </button>
+          )}
 
           <button
             data-testid="topbar-local-mute-btn"

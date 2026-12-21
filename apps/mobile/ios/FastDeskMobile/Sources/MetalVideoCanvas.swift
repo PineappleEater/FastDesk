@@ -291,6 +291,20 @@ final class VideoCanvasUIView: UIView {
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
     private var currentZoom: CGFloat = 1.0
+    private var focus = VoiceFocus()
+    private var focusTimer: Timer?
+    private var focusActive = false
+    private var changingFocus = false
+    private var heldButtons = Set<UInt8>()
+    var focusScale: Double? {
+        didSet {
+            guard oldValue != focusScale, focusActive else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusActive else { return }
+                if self.focusScale == nil { self.endFocus() } else { self.focusActivity() }
+            }
+        }
+    }
     private var currentPan: CGPoint = .zero
     private var lastViewportViewSize: CGSize = .zero
     private var lastViewportStreamSize: CGSize = .zero
@@ -582,6 +596,8 @@ final class VideoCanvasUIView: UIView {
     }
 
     func releaseInput() {
+        heldButtons.removeAll()
+        endFocus()
         pruneSwallowedTouches()
         if !touchIds.isEmpty { suppressThreeFingerTap = true }
         // Only ignore future Moved/Ended/Cancelled callbacks for touches that were live
@@ -628,6 +644,93 @@ final class VideoCanvasUIView: UIView {
         let fit = fittedVideoSize(in: size)
         return abs(point.x - size.width / 2 - currentPan.x) <= fit.width * currentZoom / 2
             && abs(point.y - size.height / 2 - currentPan.y) <= fit.height * currentZoom / 2
+    }
+
+    // Track source coordinates so a resize or a previous pan cannot be
+    // applied twice. Relative trackpads supply deltas, not host cursor positions.
+    func trackActivity(_ events: [DecodedInputEvent]) {
+        var active = false
+        var absolute = false
+        for event in events {
+            switch event {
+            case let .mouseMoveAbs(x, y, w, h) where w > 0 && h > 0:
+                focus.move(x: CGFloat(x) / CGFloat(w), y: CGFloat(y) / CGFloat(h), relative: false)
+                active = true
+                absolute = true
+            case let .mouseMoveRel(dx, dy):
+                focus.move(x: CGFloat(dx) / max(1, streamSize.width),
+                           y: CGFloat(dy) / max(1, streamSize.height), relative: true)
+                active = true
+            case let .mouseButton(pressed, button):
+                if pressed { heldButtons.insert(button) } else { heldButtons.remove(button) }
+                active = true
+            case .keyboard(_, true, _), .highResScroll: active = true
+            default: break
+            }
+        }
+        if active { focusActivity(absolute: absolute) }
+    }
+
+    func focusActivity(absolute: Bool = false) {
+        guard let scale = focusScale, currentZoom == 1 || focusActive else { return }
+        guard heldButtons.isEmpty, indirectButtonMap.isEmpty, touchIds.count < 2 else { return }
+        let fit = fittedVideoSize(in: effectiveCanvasSize)
+        // Preserve the hit point under a physical pointer. While hovering,
+        // keep the existing pan stable to avoid a feedback loop near edges.
+        if !absolute || !focusActive {
+            let pan = focus.pan(fit: fit, zoom: absolute ? scale - 1 : scale)
+            if let event = translator.pinch(scale: scale / currentZoom,
+                                            dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) {
+                focusActive = true
+                changeFocus(event)
+            }
+        }
+        let deadline = Date(timeIntervalSinceNow: VoiceFocus.delay)
+        if let focusTimer {
+            focusTimer.fireDate = deadline
+        } else {
+            let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.focusTimer = nil
+                    if !self.touchIds.isEmpty || !self.indirectButtonMap.isEmpty || !self.heldButtons.isEmpty {
+                        return
+                    }
+                    self.endFocus()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            focusTimer = timer
+        }
+    }
+
+    private func changeFocus(_ event: DecodedInputEvent) {
+        let from = displayLayer.presentation()?.transform ?? displayLayer.transform
+        changingFocus = true
+        dispatchEvents([event])
+        changingFocus = false
+        if !UIAccessibility.isReduceMotionEnabled {
+            let animation = CABasicAnimation(keyPath: "transform")
+            animation.fromValue = NSValue(caTransform3D: from)
+            animation.duration = 0.18
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            displayLayer.add(animation, forKey: "focus")
+        }
+    }
+
+    private func relinquishFocus() {
+        focusTimer?.invalidate()
+        focusTimer = nil
+        focusActive = false
+        displayLayer.removeAnimation(forKey: "focus")
+    }
+
+    private func endFocus() {
+        guard focusActive else { return }
+        if let event = translator.resetZoom() { changeFocus(event) }
+        focusTimer?.invalidate()
+        focusTimer = nil
+        focusActive = false
     }
 
     func voiceZoom(_ scale: CGFloat, around point: CGPoint?) {
@@ -719,6 +822,7 @@ final class VideoCanvasUIView: UIView {
         let events = translator.process(points: pts, nowMs: nowMs)
         if touchIds.isEmpty {
             stopLongPressTimer()
+            if focusActive && focusTimer == nil { focusActivity() }
         } else {
             startLongPressTimerIfNeeded()
         }
@@ -751,6 +855,7 @@ final class VideoCanvasUIView: UIView {
         var forwarded: [DecodedInputEvent] = []
         for ev in events {
             if case .viewportChanged(let zoom, let panX, let panY) = ev {
+                if !changingFocus { relinquishFocus() }
                 currentZoom = CGFloat(zoom)
                 currentPan = CGPoint(x: CGFloat(panX), y: CGFloat(panY))
                 CATransaction.begin()
@@ -845,6 +950,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var streamSize: CGSize
     var dragLock: Bool
     var resetZoomToken: Int
+    var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
@@ -864,6 +970,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         let v = VideoCanvasUIView(frame: .zero)
         v.touchMode = touchMode
         v.streamSize = streamSize
+        v.focusScale = focusScale
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
@@ -875,6 +982,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
+        uiView.focusScale = focusScale
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap

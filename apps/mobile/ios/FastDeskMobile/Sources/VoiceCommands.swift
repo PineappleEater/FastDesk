@@ -1,10 +1,12 @@
 import Foundation
 
-// Both recognizers produce the same closed vocabulary. No raw keycodes, coordinates,
-// file paths, shell commands or "confirm" action can come from a model.
+// Local speech and the separately allowlisted Realtime classifier share navigation.
 enum VoiceCommand: String, CaseIterable {
-    case up, down, slower, faster, pause, resume, pageUp, pageDown
-    case zoomIn, zoomOut, zoomHere, resetZoom, find, keyboard, files, finish
+    case up, down, slower, faster, pause, resume
+    case zoomIn, zoomOut, zoomHere, resetZoom, keyboard, finish
+    case focusOn, focusOff, focus125, focus150, focus175, focus200
+    case accessOn, accessOff, askOn, askOff, type, send, confirmSend, confirmType, cancel
+    case left, right, higher, lower, click, rightClick, doubleClick
 
     static let phrases: [VoiceCommand: [String]] = [
         .up: ["往上慢慢翻", "往上", "往上翻", "向上翻", "往上滚", "向上滚动", "往上滚动", "上滑", "scroll up", "go up"],
@@ -13,20 +15,39 @@ enum VoiceCommand: String, CaseIterable {
         .faster: ["快一点", "快点", "再快一点", "快一些", "加速", "faster", "speed up"],
         .pause: ["停就这里", "停在这", "stop here", "停", "停下", "暂停", "停止", "等一下", "停一下", "别动", "停在这里", "stop", "pause", "wait"],
         .resume: ["继续", "继续翻", "继续滚动", "resume", "continue", "keep going"],
-        .pageUp: ["上一页", "往上翻一页", "page up", "previous page"],
-        .pageDown: ["下一页", "往下翻一页", "page down", "next page"],
         .zoomIn: ["放大", "放大一点", "再放大", "zoom in"],
         .zoomOut: ["缩小", "缩小一点", "再缩小", "zoom out"],
         .zoomHere: ["放大这里", "放大这儿", "局部放大", "zoom here", "zoom in here"],
         .resetZoom: ["复位", "恢复原样", "恢复原大小", "恢复大小", "重置缩放", "reset zoom", "actual size"],
-        .find: ["查找", "打开查找", "find", "open find"],
         .keyboard: ["键盘", "打开键盘", "show keyboard", "keyboard"],
-        .files: ["文件", "打开文件传输", "文件传输", "show files", "open files"],
+        .focusOn: ["开启聚焦", "打开聚焦", "开启自动聚焦", "打开自动聚焦", "focus on", "enable focus"],
+        .focusOff: ["关闭聚焦", "关闭自动聚焦", "取消聚焦", "focus off", "disable focus"],
+        .focus125: ["聚焦1.25倍", "聚焦一点二五倍", "聚焦到1.25倍", "focus 1.25", "focus 1.25 times"],
+        .focus150: ["聚焦1.5倍", "聚焦一点五倍", "聚焦到1.5倍", "focus 1.5", "focus 1.5 times"],
+        .focus175: ["聚焦1.75倍", "聚焦一点七五倍", "聚焦到1.75倍", "focus 1.75", "focus 1.75 times"],
+        .focus200: ["聚焦2倍", "聚焦两倍", "聚焦二倍", "聚焦到2倍", "focus 2", "focus two", "focus 2 times"],
+        .accessOn: ["开启完全访问", "打开完全访问", "开启full access", "enable full access", "full access on"],
+        .accessOff: ["关闭完全访问", "关闭full access", "disable full access", "full access off"],
+        .askOn: ["开启发送确认", "打开发送确认", "enable send confirmation"],
+        .askOff: ["关闭发送确认", "disable send confirmation"],
+        .send: ["发送", "回车", "按回车", "send", "press return", "press enter"],
+        .confirmSend: ["确认发送", "确认回车", "confirm send", "confirm return"],
+        .confirmType: ["确认输入", "confirm text", "confirm input"],
+        .cancel: ["取消", "取消输入", "取消发送", "cancel"],
+        .click: ["点击", "单击", "左键", "click", "left click"],
+        .rightClick: ["右键", "右击", "right click"],
+        .doubleClick: ["双击", "double click"],
+        .left: ["鼠标左移", "向左移", "move left"],
+        .right: ["鼠标右移", "向右移", "move right"],
+        .higher: ["鼠标上移", "向上移", "move up"],
+        .lower: ["鼠标下移", "向下移", "move down"],
         .finish: ["退出语音", "结束语音", "关闭语音", "我来操作", "stop listening", "take over"]
     ]
 
     static func compact(_ raw: String) -> String {
-        raw.lowercased().components(separatedBy: .whitespacesAndNewlines.union(.punctuationCharacters)).joined()
+        raw.lowercased().replacingOccurrences(of: "．", with: ".")
+            .replacingOccurrences(of: #"(?<=\d)\.(?=\d)"#, with: "点", options: .regularExpression)
+            .components(separatedBy: .whitespacesAndNewlines.union(.punctuationCharacters)).joined()
     }
 
     static let lookup: [String: VoiceCommand] = Dictionary(uniqueKeysWithValues:
@@ -39,18 +60,20 @@ enum VoiceCommand: String, CaseIterable {
 struct VoicePhrases {
     private var consumed = ""
     private var observed = ""
+    private var raw = ""
     private var candidate: VoiceCommand?
-    private(set) var search: VoiceFileQuery?
+    private(set) var payload: String?
     private(set) var slowly = false
     private var changedAt = 0.0
 
     mutating func update(_ transcript: String, now: TimeInterval) -> VoiceCommand? {
         let text = VoiceCommand.compact(transcript)
-        guard text != observed else { return nil }
+        guard transcript != raw else { return nil }
+        raw = transcript
         observed = text
         changedAt = now
         candidate = nil
-        search = nil
+        payload = nil
         slowly = false
         if text.hasPrefix(consumed) {
             let suffix = String(text.dropFirst(consumed.count))
@@ -63,9 +86,20 @@ struct VoicePhrases {
                 candidate = command
                 return nil
             }
-            if let query = VoiceFileQuery(suffix) {
-                search = query
-                candidate = .files
+            // Keep punctuation, spacing and case in the payload. A nested command
+            // is literal text, even if it ends in “stop” or “confirm send”.
+            if suffix.hasPrefix("输入") || suffix.hasPrefix("type") {
+                var remaining = transcript[...]
+                var skip = consumed.count
+                while skip > 0, let ch = remaining.popFirst() {
+                    skip -= VoiceCommand.compact(String(ch)).count
+                }
+                remaining = remaining.drop(while: { $0.isWhitespace || $0.isPunctuation })
+                let zh = remaining.hasPrefix("输入")
+                let body = remaining.dropFirst(zh ? 2 : 4)
+                guard zh || body.first?.isWhitespace == true else { return nil }
+                payload = VoiceDraft.prepare(String(body))
+                if payload != nil { candidate = .type }
                 return nil
             }
             // Some recognizers return a single partial for two short phrases.
@@ -93,48 +127,85 @@ struct VoicePhrases {
 
     mutating func settle(now: TimeInterval, final: Bool = false) -> VoiceCommand? {
         // Delay short prefixes like “放大” while the speaker may be saying “放大这里”.
-        let wait = search != nil ? 0.7 : candidate == .zoomIn || candidate == .find ? 0.42 : 0.24
+        let wait: Double
+        switch candidate {
+        case .type: wait = 1.1
+        case .askOff, .send, .confirmSend, .confirmType, .accessOn, .click, .rightClick, .doubleClick: wait = 0.75
+        case .zoomIn: wait = 0.42
+        default: wait = 0.24
+        }
         guard final || now - changedAt >= wait else { return nil }
         defer { candidate = nil }
         if let candidate {
             consumed = observed
             return candidate
         }
-        if now - changedAt >= 0.75 { consumed = observed }
+        // An unknown partial ("不要", "输入") must not become a consumed
+        // prefix that could turn its continuation into a bare action.
         return nil
     }
 }
 
-// Search the existing, bounded Downloads listing. Speech is never used as a path.
-struct VoiceFileQuery: Equatable {
-    let term: String
-    let yesterday: Bool
+// Each prompt expires and can be consumed only once. Never combine text
+// insertion with Return, even when Full Access is on.
+struct VoiceInput {
+    enum Pending: Equatable { case text(String), send }
+    enum Effect: Equatable { case prompt, insert(String), enter, cancelled }
+    private(set) var pending: Pending?
+    private var deadline = 0.0
 
-    init?(_ phrase: String) {
-        var text = phrase
-        if text.hasPrefix("把"), text.hasSuffix("拿到手机上") {
-            text = String(text.dropFirst().dropLast("拿到手机上".count))
-        } else if let prefix = ["帮我找一下", "帮我找", "找一下", "找", "searchdownloadsfor"].first(where: text.hasPrefix) {
-            text.removeFirst(prefix.count)
-        } else { return nil }
-        let date = ["昨天的", "昨天", "yesterdays", "yesterday"].first(where: text.hasPrefix)
-        if let date { text.removeFirst(date.count) }
-        guard !text.isEmpty, text.count <= 64 else { return nil }
-        yesterday = date != nil
-        term = text
+    func hasExpired(now: TimeInterval) -> Bool {
+        pending != nil && now >= deadline
     }
 
-    func matches(name: String, modified: UInt64, date: Date = Date(), calendar: Calendar = .current) -> Bool {
-        guard VoiceCommand.compact(name).contains(term) else { return false }
-        if !yesterday { return true }
-        guard let day = calendar.date(byAdding: .day, value: -1, to: date) else { return false }
-        return calendar.isDate(day, inSameDayAs: Date(timeIntervalSince1970: TimeInterval(modified)))
+    mutating func expire(now: TimeInterval) -> Bool {
+        guard hasExpired(now: now) else { return false }
+        pending = nil
+        return true
+    }
+
+    mutating func apply(_ command: VoiceCommand, text: String?, fullAccess: Bool,
+                        askBeforeReturn: Bool = true, now: TimeInterval) -> Effect? {
+        _ = expire(now: now)
+        let prior = pending
+        pending = nil
+        switch (command, prior) {
+        case (.type, _):
+            guard let text, let safe = VoiceDraft.prepare(text) else { return .cancelled }
+            if fullAccess { return .insert(safe) }
+            pending = .text(safe)
+        case (.send, _):
+            if fullAccess && !askBeforeReturn { return .enter }
+            pending = .send
+        case (.confirmSend, .send): return .enter
+        case (.confirmType, .text(let value)): return .insert(value)
+        case (.confirmSend, _), (.confirmType, _), (.cancel, _): return .cancelled
+        default: return nil
+        }
+        deadline = now + 8
+        return .prompt
+    }
+}
+
+struct VoiceFocus {
+    static let scales: [Double] = [1.25, 1.5, 1.75, 2]
+    static let delay: TimeInterval = 2
+    var pointer = CGPoint(x: 0.5, y: 0.5)
+
+    mutating func move(x: CGFloat, y: CGFloat, relative: Bool) {
+        let origin = relative ? pointer : CGPoint(x: 0, y: 0)
+        pointer = CGPoint(x: min(1, max(0, origin.x + x)), y: min(1, max(0, origin.y + y)))
+    }
+
+    func pan(fit: CGSize, zoom: CGFloat) -> CGPoint {
+        CGPoint(x: (0.5 - pointer.x) * fit.width * zoom,
+                y: (0.5 - pointer.y) * fit.height * zoom)
     }
 }
 
 enum VoiceDraft {
     static func prepare(_ raw: String) -> String? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, text.utf8.count <= 4096,
               text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else {
             return nil

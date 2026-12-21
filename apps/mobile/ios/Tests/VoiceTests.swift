@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Runs on a Mac without a simulator, a microphone, API credentials or a remote host.
 @main
@@ -29,7 +30,7 @@ enum VoiceTests {
         precondition(speech.settle(now: 3.25) == nil)
         _ = speech.update("往下翻，慢一点，停。继续放大这里", now: 3.26)
         precondition(speech.settle(now: 3.6) == .zoomHere)
-        for phrase in ["不要往下翻", "别帮我查找", "Delete the file", "confirm", "发送", "运行命令", "解锁"] {
+        for phrase in ["不要往下翻", "别帮我查找", "Delete the file", "confirm", "发送这条", "发送确认发送", "找昨天的周报", "上一页", "查找", "show files", "运行命令", "解锁"] {
             var command = VoicePhrases()
             precondition(command.update(phrase, now: 0) == nil && command.settle(now: 2) == nil)
         }
@@ -73,20 +74,54 @@ enum VoiceTests {
         precondition(VoiceDraft.prepare("First line\nSecond line") == nil)
         precondition(VoiceDraft.prepare("\u{1b}clear") == nil)
         precondition(VoiceDraft.prepare(String(repeating: "你", count: 1500)) == nil)
-        var files = VoicePhrases()
-        _ = files.update("把昨天的周报拿到手机上。", now: 0)
-        precondition(files.settle(now: 0.4) == nil)
-        precondition(files.settle(now: 1) == .files)
-        let query = files.search!
-        let day = Date(timeIntervalSince1970: 1_800_000_000)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        precondition(query.matches(name: "项目周报.pdf", modified: 1_799_913_600, date: day, calendar: calendar))
-        precondition(!query.matches(name: "项目周报.pdf", modified: 1_800_000_000, date: day, calendar: calendar))
-        precondition(!query.matches(name: "纪要.pdf", modified: 1_799_913_600, date: day, calendar: calendar))
-        precondition(VoiceFileQuery("找昨天的周报") == query)
-        precondition(VoiceFileQuery("找昨天的") == nil)
-        print("Dictation limits and date-scoped file lookup passed")
+        var gate = VoiceInput()
+        func perform(_ word: VoiceCommand, _ time: TimeInterval, full: Bool = true, text: String? = nil) -> VoiceInput.Effect? {
+            gate.apply(word, text: text, fullAccess: full, now: time)
+        }
+        precondition(perform(.type, 0, full: false, text: "hello") == .prompt)
+        precondition(perform(.confirmSend, 1) == .cancelled)
+        precondition(perform(.confirmType, 2) == .cancelled)
+        precondition(perform(.type, 3, full: false, text: "中文") == .prompt)
+        precondition(perform(.confirmType, 4) == .insert("中文"))
+        precondition(perform(.type, 5, text: "发送") == .insert("发送"))
+        precondition(perform(.type, 6, text: "去掉这行\r") == .cancelled)
+        precondition(perform(.send, 7) == .prompt)
+        precondition(perform(.confirmSend, 15) == .cancelled)
+        precondition(perform(.send, 16) == .prompt)
+        precondition(perform(.confirmSend, 17) == .enter)
+        precondition(perform(.confirmSend, 18) == .cancelled)
+        precondition(perform(.send, 19) == .prompt)
+        precondition(perform(.cancel, 20) == .cancelled)
+        precondition(perform(.confirmSend, 21) == .cancelled)
+        precondition(perform(.send, 22) == .prompt)
+        precondition(perform(.click, 23) == nil && gate.pending == nil)
+        precondition(perform(.confirmSend, 24) == .cancelled)
+        precondition(gate.apply(.send, text: nil, fullAccess: false, askBeforeReturn: false, now: 25) == .prompt)
+        precondition(gate.apply(.send, text: nil, fullAccess: true, askBeforeReturn: false, now: 26) == .enter)
+        precondition(perform(.confirmSend, 27) == .cancelled)
+        for prefix in ["输入", "不要", "请勿"] {
+            var phrase = VoicePhrases()
+            _ = phrase.update(prefix, now: 0)
+            _ = phrase.settle(now: 1)
+            _ = phrase.update(prefix + "发送", now: 1.1)
+            precondition(phrase.settle(now: 3) != .send)
+        }
+        for (spoken, expected) in [("输入 明天 2:30！", "明天 2:30！"), ("输入确认发送", "确认发送"),
+                                   ("Type Hello, STOP", "Hello, STOP"), ("输入关闭完全访问", "关闭完全访问")] {
+            var phrase = VoicePhrases()
+            precondition(phrase.update(spoken, now: 0) == nil)
+            precondition(phrase.settle(now: 0.9) == nil)
+            precondition(phrase.settle(now: 1.2) == .type && phrase.payload == expected)
+            precondition(phrase.settle(now: 2) == nil)
+        }
+        var pointer = VoiceFocus()
+        pointer.move(x: 0.75, y: 0.25, relative: false)
+        precondition(pointer.pan(fit: CGSize(width: 800, height: 400), zoom: 1.5) == CGPoint(x: -300, y: 150))
+        pointer.move(x: 0.75, y: -0.5, relative: true)
+        precondition(pointer.pointer == CGPoint(x: 1, y: 0))
+        precondition(VoiceFocus.delay == 2 && VoiceFocus.scales.contains(1.5))
+        precondition(VoiceCommand.lookup[VoiceCommand.compact("聚焦15倍")] == nil)
+        print("Literal dictation, Full Access, confirmation expiry, single-use Return and pointer focus passed")
 
         func reply(_ id: String, _ command: String) -> [String: Any] {
             ["status": "completed", "metadata": ["turn": id],
@@ -103,7 +138,7 @@ enum VoiceTests {
         precondition(live.result(reply("a", "up"), now: 2) == nil)
         precondition(live.result(reply("b", "down"), now: 2) == .down)
         precondition(live.result(reply("b", "down"), now: 2) == nil)
-        for command in ["keyboard", "files", "find", "delete", "up\ndown", "tap", "confirm"] {
+        for command in ["askOff", "accessOn", "type", "click", "send", "confirmSend", "confirmType", "pageUp", "keyboard", "files", "find", "delete", "up\ndown", "tap", "confirm"] {
             live.began(id: "c")
             _ = live.commit(id: "c", now: 3)
             precondition(live.result(reply("c", command), now: 4) == nil)
