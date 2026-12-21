@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 
+typealias FrameProvider = @convention(c) (UInt64) -> UnsafeMutableRawPointer?
 typealias VoiceSink = @convention(c) (UInt64, UnsafePointer<CChar>) -> Void
 
 /// The webview can show state and answer prompts, but it cannot supply transcripts
@@ -20,9 +21,12 @@ private final class MacVoice {
         session.objectWillChange.sink { [weak self] in self?.scheduleStatus() }.store(in: &subscriptions)
         session.actions.sink { [weak self] action in
             switch action {
+            case .controls: self?.emit(["op": "controls"])
             case .scroll(let delta): self?.emit(["op": "scroll", "delta": delta])
             case .insert(let text): self?.emit(["op": "insert", "text": text])
             case .enter: self?.emit(["op": "enter"])
+            case .target(let x, let y, let count):
+                self?.emit(["op": "target", "x": x, "y": y, "count": count])
             case .move(let x, let y): self?.emit(["op": "move", "dx": x, "dy": y])
             case .click(let button, let count): self?.emit(["op": "click", "button": button, "count": count])
             default: break
@@ -56,12 +60,16 @@ private final class MacVoice {
 }
 
 @_cdecl("fastdesk_voice_control")
-func controlVoice(_ token: UInt64, _ operation: Int32, _ sink: @escaping VoiceSink) {
+func controlVoice(_ token: UInt64, _ operation: Int32, _ sink: @escaping VoiceSink, _ frame: @escaping FrameProvider) {
     DispatchQueue.main.async {
         if operation == 1 || operation == 2 {
             MacVoice.current?.session.stop()
             let voice = MacVoice(token: token, sink: sink)
             MacVoice.current = voice
+            voice.session.frameProvider = {
+                guard let raw = frame(token) else { return nil }
+                return Unmanaged<CVPixelBuffer>.fromOpaque(raw).takeRetainedValue()
+            }
             voice.session.begin(VoiceStart(locale: operation == 1 ? "zh-CN" : "en-US"))
             return
         }

@@ -13,7 +13,8 @@ struct VoiceStart {
 @MainActor
 final class VoiceSession: ObservableObject {
     enum Action {
-        case halt, scroll(Int16), keyboard, reset, enter
+        case halt, scroll(Int16), keyboard, reset, enter, controls
+        case target(Int16, Int16, Int)
         case move(Int16, Int16), click(button: UInt8, count: Int)
         case zoom(CGFloat, CGPoint?)
         case insert(String)
@@ -57,6 +58,9 @@ final class VoiceSession: ObservableObject {
     let actions = PassthroughSubject<Action, Never>()
     var visible: Bool { phase != .off }
     var moving: Bool { scroll.moving }
+    var frameProvider: (() -> CVPixelBuffer?)?
+    private var visualTask: Task<Void, Never>?
+    private var choice: (plan: VoiceTarget.Plan, hits: [VoiceTarget.Hit], deadline: TimeInterval)?
     private var scroll = VoiceScroll()
     private var phrases = VoicePhrases()
     private var microphone: VoiceMicrophone?
@@ -116,6 +120,7 @@ final class VoiceSession: ObservableObject {
                     fail(label("此语言的本机识别不可用", "On-device speech unavailable for this language"))
                     return
                 }
+                VoiceVision.prepare()
                 recognizer = speech
                 capture(token: token)
             }
@@ -231,13 +236,21 @@ final class VoiceSession: ObservableObject {
 
     private func receive(_ text: String, final: Bool) {
         guard phase == .listening else { return }
+        // New speech interrupts any outstanding scan before it can click.
+        visualTask?.cancel()
+        visualTask = nil
         heard = text
         lastActivity = now
         if let command = phrases.update(text, now: now) ?? phrases.settle(now: now, final: final) {
             perform(command)
         } else if final {
-            heard = ""
+            if !heard.isEmpty { unrecognized() }
         }
+    }
+
+    private func unrecognized() {
+        heard = ""
+        message = label("没听懂，试试「点击设置」", "Try “Click Settings”")
     }
 
     private func tick() {
@@ -249,8 +262,12 @@ final class VoiceSession: ObservableObject {
             listen()
         }
         if now - lastActivity > 90 { stop(); return }
-        if recognizer != nil && (now - turnStart > 45 || (!heard.isEmpty && now - lastActivity > 2)) {
-            heard = ""
+        if let choice, now > choice.deadline {
+            self.choice = nil
+            message = label("已取消", "Cancelled")
+        }
+        if recognizer != nil && (now - turnStart > 45 || (!heard.isEmpty && now - lastActivity > 1.6)) {
+            if !heard.isEmpty { unrecognized() }
             listen()
         }
         if let command = phrases.settle(now: now) { perform(command) }
@@ -279,21 +296,9 @@ final class VoiceSession: ObservableObject {
         defer {
             if recognizer != nil && phase == .listening && !moving { listen() }
         }
-        if let effect = input.apply(command, text: phrases.payload, fullAccess: fullAccess,
-                                    askBeforeReturn: askBeforeReturn, now: now) {
-            clearPoint()
-            switch effect {
-            case .prompt: break
-            case .insert(let text):
-                message = label("已输入", "Inserted")
-                actions.send(.insert(text))
-            case .enter:
-                message = label("已按回车", "Return sent")
-                actions.send(.enter)
-            case .cancelled: message = label("已取消", "Cancelled")
-            }
-            return
-        }
+        let priorChoice = choice
+        choice = nil
+        if applyInput(command, text: phrases.payload) { return }
         #if os(macOS)
         if [.zoomIn, .zoomOut, .zoomHere, .resetZoom, .keyboard, .focusOn, .focusOff,
             .focus125, .focus150, .focus175, .focus200].contains(command) {
@@ -307,6 +312,16 @@ final class VoiceSession: ObservableObject {
         case .up, .down, .resume, .slower, .faster:
             message = moving ? scrollingLabel : label("先说「往上翻」或「往下翻」", "Say “Scroll up” or “Scroll down”")
         case .pause: message = label("已暂停", "Paused")
+        case .visual:
+            if let plan = phrases.plan {
+                locate(plan)
+            } else if let selected = phrases.selection, let priorChoice, now < priorChoice.deadline {
+                var plan = priorChoice.plan
+                plan.steps[0].ordinal = selected
+                locate(plan, previous: priorChoice.hits)
+            } else {
+                message = label("请先说出目标名称", "Name the target first")
+            }
         case .left, .right, .higher, .lower:
             let dx: Int16 = command == .left ? -40 : command == .right ? 40 : 0
             let dy: Int16 = command == .higher ? -40 : command == .lower ? 40 : 0
@@ -341,10 +356,114 @@ final class VoiceSession: ObservableObject {
         case .resetZoom:
             message = label("已恢复大小", "Zoom reset")
             actions.send(.reset)
+        case .controls: actions.send(.controls); stop()
         case .keyboard: stop(); actions.send(.keyboard)
         case .finish: stop()
         }
     }
+
+    private func locate(_ plan: VoiceTarget.Plan, previous: [VoiceTarget.Hit]? = nil) {
+        guard !cloud, phase == .listening, !plan.steps.isEmpty else { return }
+        guard !plan.steps.contains(where: \.requiresManualAction) else {
+            message = label("请手动操作该按钮", "Use this button manually")
+            return
+        }
+        let token = generation
+        visualTask = Task { [weak self] in
+            guard let self else { return }
+            let scheduled = now
+            message = label("正在识别画面…", "Reading the screen…")
+            await VoiceVision.ready()
+            guard !Task.isCancelled, token == generation, phase == .listening else { return }
+            guard now - scheduled < 5 else {
+                message = label("识别已就绪，请再说一次", "Ready. Please repeat.")
+                return
+            }
+            for (i, target) in plan.steps.enumerated() {
+                if i > 0 { try? await Task.sleep(nanoseconds: 450_000_000) }
+                guard !Task.isCancelled, token == generation, phase == .listening else { return }
+                message = label("正在定位「\(target.name)」", "Locating “\(target.name)”")
+                let start = now
+                var hits = [VoiceTarget.Hit]()
+                // Resolve each step against its own frame. Allow a menu to settle
+                // once, without replaying a previously successful click.
+                for attempt in 0..<(i == 0 ? 1 : 2) {
+                    if attempt != 0 { try? await Task.sleep(nanoseconds: 320_000_000) }
+                    guard !Task.isCancelled, token == generation else { return }
+                    guard let frame = frameProvider?() else {
+                        message = label("暂时读不到远端画面", "Remote frame unavailable")
+                        return
+                    }
+                    hits = await VoiceVision.read(frame, target: target)
+                    guard !Task.isCancelled, token == generation, phase == .listening else { return }
+                    if !hits.isEmpty { break }
+                }
+                guard now - start < 3 else {
+                    message = label("画面识别超时，请重试", "Frame expired. Try again.")
+                    return
+                }
+                guard !hits.isEmpty else {
+                    message = label("没看到「\(target.name)」", "Couldn’t see “\(target.name)”")
+                    return
+                }
+                if hits.count > 1 && target.ordinal == nil {
+                    guard hits.count <= 5 else {
+                        message = label("同名项较多，请加上方位", "Several matches. Specify a position.")
+                        return
+                    }
+                    var remaining = plan
+                    remaining.steps.removeFirst(i)
+                    choice = (remaining, hits, now + 10)
+                    message = label("有 \(hits.count) 个「\(target.name)」，说第几个",
+                                    "\(hits.count) matches for “\(target.name)”. Say first or second.")
+                    return
+                }
+                let index = target.ordinal ?? 0
+                guard hits.indices.contains(index) else {
+                    message = label("没有这一项", "No such item")
+                    return
+                }
+                let hit = hits[index]
+                if let previous, i == 0 {
+                    guard previous.count == hits.count,
+                          abs(previous[index].x - hit.x) < 0.012,
+                          abs(previous[index].y - hit.y) < 0.012 else {
+                        message = label("画面已变化，请重试", "Screen changed. Try again.")
+                        return
+                    }
+                }
+                let x = Int16((hit.x * 10000).rounded())
+                let y = Int16((hit.y * 10000).rounded())
+                actions.send(.target(x, y, target.clicks))
+                message = target.clicks == 0 ? label("已移到「\(hit.label)」", "Moved to “\(hit.label)”")
+                                             : label("已点击「\(hit.label)」", "Clicked “\(hit.label)”")
+            }
+            if let text = plan.text {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled, token == generation, phase == .listening else { return }
+                applyInput(.type, text: text)
+            }
+        }
+    }
+
+    @discardableResult
+    private func applyInput(_ command: VoiceCommand, text: String?) -> Bool {
+        guard let effect = input.apply(command, text: text, fullAccess: fullAccess,
+                                       askBeforeReturn: askBeforeReturn, now: now) else { return false }
+        clearPoint()
+        switch effect {
+        case .prompt: break
+        case .insert(let text):
+            message = label("已输入", "Inserted")
+            actions.send(.insert(text))
+        case .enter:
+            message = label("已按回车", "Return sent")
+            actions.send(.enter)
+        case .cancelled: message = label("已取消", "Cancelled")
+        }
+        return true
+    }
+
 
     private func clearPoint() {
         pointing = false
@@ -394,6 +513,9 @@ final class VoiceSession: ObservableObject {
     }
 
     func stop() {
+        visualTask?.cancel()
+        visualTask = nil
+        choice = nil
         generation &+= 1
         phraseID &+= 1
         ticker?.cancel()

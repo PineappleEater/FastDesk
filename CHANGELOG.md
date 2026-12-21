@@ -4,8 +4,12 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Full-screen desktop controls appear on entry, respond across the top edge and stay visible while the pointer returns. A toolbar pin keeps them in place. Mac remembers the setting.
+
 ### Added
-- Voice control preview for iPhone, iPad and Mac. Tap the microphone to move, click, scroll or dictate. Full Access can insert text immediately. Return is a separate command with its own confirmation setting. Optional Auto Focus on iPhone and iPad follows pointer input and typing, then zooms out after two idle seconds.
+- Voice control preview for iPhone, iPad and Mac. Name a visible control, specify a position or ask to open FastDesk controls. Local recognition can follow up to three named steps and ask which matching label you meant. Tap the microphone to move, click, scroll or dictate. Full Access can insert text immediately. Return is a separate command with its own confirmation setting. Optional Auto Focus on iPhone and iPad follows pointer input and typing, then zooms out after two idle seconds.
 
 ## [0.3.16] - 2026-12-21
 

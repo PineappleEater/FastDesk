@@ -183,6 +183,7 @@ extern "C" {
     );
     fn fastdesk_mac_set_hide_local_cursor(handle: *mut c_void, hide: bool);
     fn fastdesk_mac_update_video_size(handle: *mut c_void, width: u32, height: u32);
+    fn fastdesk_mac_copy_voice_frame(handle: *mut c_void) -> *mut c_void;
     fn fastdesk_mac_get_stats(handle: *mut c_void, out: *mut FastDeskMacStats);
     fn fastdesk_mac_close_stream(
         handle: *mut c_void,
@@ -898,6 +899,12 @@ impl MacStreamHandle {
     #[cfg(target_os = "macos")]
     pub fn set_orb_glass(&self, rects: &[[f64; 5]; 5], width: f64, fullscreen: bool) -> u32 {
         unsafe { fastdesk_mac_set_orb_glass(self.raw, rects.as_ptr(), width, fullscreen) }
+    }
+
+    /// Transfers one retained CVPixelBuffer to the Swift recognition task.
+    #[cfg(target_os = "macos")]
+    pub fn copy_voice_frame(&self) -> *mut c_void {
+        unsafe { fastdesk_mac_copy_voice_frame(self.raw) }
     }
 
     pub fn set_topbar_hover(&self, hovered: bool) {

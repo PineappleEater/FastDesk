@@ -2575,7 +2575,7 @@ select {
 .topbar-voice > button { flex-shrink: 0; }
 
 .stream-topbar.voice-active .topbar-left > :not(.topbar-host),
-.stream-topbar.voice-active .topbar-right > :not([data-testid="topbar-voice-btn"]) {
+.stream-topbar.voice-active .topbar-right > :not([data-testid="topbar-voice-btn"], [data-testid="topbar-pin-btn"], .topbar-cc-btn) {
   display: none;
 }
 .stream-topbar.voice-active .topbar-right::before { display: none; }

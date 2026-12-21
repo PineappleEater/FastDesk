@@ -6,6 +6,9 @@
 #import <os/lock.h>
 
 static const CGFloat kTopBarHeight = 38.0;
+static const CGFloat kBarReveal = 28.0;
+static const CGFloat kBarHold = 92.0;
+static NSString *const kBarPinKey = @"FastDeskFullscreenBarPinned";
 static _Atomic bool g_fd_hide_local_cursor = true;
 static _Atomic int32_t g_fd_display_filter_mode = 0;
 static _Atomic float g_fd_display_filter_strength = 0.65f;
@@ -2512,12 +2515,21 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     [self cancelFsHideTimer];
     if (!_isFullScreen || _fsPinTopBar || _menuExpanded || _topbarHovered || _isDragging) return;
     __weak FastDeskWindowController *weakSelf = self;
-    _fsHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer *t) {
+    _fsHideTimer = [NSTimer scheduledTimerWithTimeInterval:1.4 repeats:NO block:^(NSTimer *t) {
         (void)t;
         FastDeskWindowController *s = weakSelf;
         if (!s) return;
         s->_fsHideTimer = nil;
         if (s->_isFullScreen && !s->_fsPinTopBar && !s->_menuExpanded && !s->_topbarHovered && !s->_isDragging) {
+            // The child WKWebView intercepts mouseMoved above the stream.
+            // A late mouseleave or an old timer cannot hide the bar under the cursor.
+            NSRect screen = s->_streamWindow.frame;
+            NSPoint mouse = NSEvent.mouseLocation;
+            CGFloat top = NSMaxY([s computeOrbFrame]);
+            if (NSPointInRect(mouse, screen) && mouse.y >= top - kBarHold) {
+                [s scheduleFsHideTimer];
+                return;
+            }
             s->_fsTopBarVisible = NO;
             [s layoutViews];
         }
@@ -2527,14 +2539,14 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
 - (void)onPointerPosInBounds:(NSPoint)pt bounds:(NSRect)b {
     if (!_isFullScreen || _fsPinTopBar || _isDragging || _morphingFrame) return;
     CGFloat dist = MAX(0.0, b.size.height - pt.y);
-    BOOL inCenterBand = fabs(pt.x - b.size.width * 0.5) <= 460.0;
-    if (dist <= 8.0 && inCenterBand) {
+    if (pt.x < NSMinX(b) || pt.x > NSMaxX(b)) return;
+    if (dist <= (_fsTopBarVisible ? kBarHold : kBarReveal)) {
         [self cancelFsHideTimer];
         if (!_fsTopBarVisible) {
             _fsTopBarVisible = YES;
             [self layoutViews];
         }
-    } else if (dist > kTopBarHeight + 16.0 && _fsTopBarVisible && !_menuExpanded && !_topbarHovered) {
+    } else if (dist > kBarHold && _fsTopBarVisible && !_menuExpanded && !_topbarHovered) {
         if (!_fsHideTimer) {
             [self scheduleFsHideTimer];
         }
@@ -2588,7 +2600,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         NSRect fsRect = scr ? scr.frame : win.frame;
         _isFullScreen = YES;
         _morphingFrame = YES;
-        _fsTopBarVisible = NO;
+        _fsTopBarVisible = YES;
         _topbarHovered = NO;
         _menuExpanded = NO;
         _overlayHeight = kTopBarHeight;
@@ -2596,7 +2608,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         // Detach child orbWindow BEFORE mutating parent styleMask or animating frame
         [self detachOrbWindowForTransition:YES];
         // Immediately notify React so .stream-topbar swaps to .fs-capsule in <16ms (zero chrome flash)
-        [self notifyOrbStateFullscreen:YES visible:(_fsPinTopBar ? YES : NO) force:YES];
+        [self notifyOrbStateFullscreen:YES visible:YES force:YES];
 
         win.styleMask = NSWindowStyleMaskBorderless;
         win.movableByWindowBackground = NO;
@@ -2620,6 +2632,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
             [s->_streamWindow setFrame:fsRect display:YES animate:NO];
             [s attachOrbWindowIfNeeded];
             [s layoutViews];
+            [s scheduleFsHideTimer];
             [s notifyOrbStateFullscreen:YES visible:(s->_fsPinTopBar || s->_fsTopBarVisible || s->_menuExpanded || s->_topbarHovered) force:YES];
             if (s->_metalView) {
                 [s->_streamWindow makeFirstResponder:s->_metalView];
@@ -2996,6 +3009,7 @@ void *fastdesk_mac_open_stream(const char *title,
                                void *cb_ctx) {
     FastDeskWindowController *ctrl = [[FastDeskWindowController alloc] init];
     ctrl->_statsLock = OS_UNFAIR_LOCK_INIT;
+    ctrl->_fsPinTopBar = [NSUserDefaults.standardUserDefaults boolForKey:kBarPinKey];
     ctrl->_overlayHeight = kTopBarHeight;
     ctrl->_menuExpanded = NO;
     ctrl->_closedCb = closed_cb;
@@ -3356,7 +3370,14 @@ void fastdesk_mac_set_window_options(void *handle,
         BOOL oldMini = ctrl->_miniMode;
         ctrl->_alwaysOnTop = always_on_top ? YES : NO;
         ctrl->_miniMode = mini_mode ? YES : NO;
-        ctrl->_fsPinTopBar = fs_pin_topbar ? YES : NO;
+        if (ctrl->_fsPinTopBar != fs_pin_topbar) {
+            ctrl->_fsPinTopBar = fs_pin_topbar;
+            [NSUserDefaults.standardUserDefaults setBool:fs_pin_topbar forKey:kBarPinKey];
+            if (wasFullScreen) {
+                ctrl->_fsTopBarVisible = YES;
+                [ctrl scheduleFsHideTimer];
+            }
+        }
         if (mini_mode && wasFullScreen) {
             // Lock styleMask / fullscreen exit during active drag, live resize, or Space transition
             if (ctrl->_isDragging || ctrl->_isLiveResizing || ctrl->_spaceTransitioning || ctrl->_morphingFrame) {
@@ -3533,6 +3554,27 @@ void fastdesk_mac_set_hud_meta(void *handle, const char *route_label, uint32_t t
     }
     ctrl->_hudIsRelay = is_relay;
     os_unfair_lock_unlock(&ctrl->_statsLock);
+}
+
+// Only the decoded remote surface, never the user's local desktop or toolbar.
+// The caller takes ownership of a single frame and performs recognition off-thread.
+void *fastdesk_mac_copy_voice_frame(void *handle) {
+    if (!handle) return NULL;
+    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+    os_unfair_lock_lock(&ctrl->_statsLock);
+    FastDeskMetalView *view = ctrl->_metalView;
+    os_unfair_lock_unlock(&ctrl->_statsLock);
+    if (!view || atomic_load(&view->_readOnly)) return NULL;
+    if (!view->_videoView.hidden) {
+        if (@available(macOS 14.4, *)) {
+            return [view->_videoLayer.sampleBufferRenderer copyDisplayedPixelBuffer];
+        }
+        return NULL;
+    }
+    os_unfair_lock_lock(&view->_vidLock);
+    CVPixelBufferRef frame = view->_currentPB ? CVPixelBufferRetain(view->_currentPB) : NULL;
+    os_unfair_lock_unlock(&view->_vidLock);
+    return frame;
 }
 
 void fastdesk_mac_get_stats(void *handle, FastDeskMacStats *out) {
