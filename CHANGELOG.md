@@ -2,6 +2,11 @@
 
 All notable changes to FastDesk are documented in this file.
 
+## [Unreleased]
+
+### Added
+- iPhone and iPad voice control preview. Open Voice from the remote toolbar to scroll, change speed, pause, point and zoom, or search the host’s Downloads listing. Review dictated text before inserting it. On-device recognition is the default. Live audio through OpenAI is an optional experiment that requires a temporary credential.
+
 ## [0.3.16] - 2026-12-21
 
 ### Changed

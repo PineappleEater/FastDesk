@@ -1362,6 +1362,25 @@ private final class StreamInputSession {
     private let queue = DispatchQueue(label: "com.fastdesk.mobile.stream-input", qos: .userInteractive)
     private let textQueue = DispatchQueue(label: "com.fastdesk.mobile.stream-text-input", qos: .userInitiated)
     private let textOrder = TextOrderBox()
+    private var queuedScroll: DispatchWorkItem?
+
+    func cancelScroll() {
+        queuedScroll?.cancel()
+        queuedScroll = nil
+    }
+
+    func scroll(_ delta: Int16) {
+        cancelScroll()
+        guard acceptsInput else { return }
+        // Keep at most one unsent tick. Manual input never waits behind a
+        // burst of stale scroll deltas when the transport is busy.
+        let work = DispatchWorkItem {
+            guard var event = RustCoreBridge.encodeCEvent(.highResScroll(deltaV: delta, deltaH: 0)) else { return }
+            _ = fastdesk_mobile_stream_send_input(&event, 1)
+        }
+        queuedScroll = work
+        queue.async(execute: work)
+    }
 
     func send(_ events: [DecodedInputEvent]) {
         guard acceptsInput else { return }
@@ -1425,6 +1444,7 @@ private final class StreamInputSession {
 
     func suspend() {
         acceptsInput = false
+        cancelScroll()
         textOrder.reset()
         // Deliver any queued releases to the old backend before stopping it.
         queue.sync {}
@@ -1452,6 +1472,10 @@ struct StreamView: View {
     @State private var dockedKeyboardInset: CGFloat = 0
     @State private var focusTriggerToken: Int = 0
     @State private var inputSession = StreamInputSession()
+    @StateObject private var voice = VoiceSession()
+    @State private var showVoiceOptions = false
+    @State private var pendingVoice: VoiceStart?
+    @State private var voiceFileQuery: VoiceFileQuery?
 
     @State private var stickyModifiers = StickyModifierStates()
     @State private var heldMouseStickyMask: UInt8 = 0
@@ -1493,7 +1517,8 @@ struct StreamView: View {
     }
 
     private var anyModalSheetPresented: Bool {
-        showControlCenter || showTerminal || showFiles || showClipboard || showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
+        showVoiceOptions || showControlCenter || showTerminal || showFiles || showClipboard ||
+            showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
     }
 
     private var streamHasVideo: Bool {
@@ -1502,6 +1527,12 @@ struct StreamView: View {
 
     private var streamEnded: Bool {
         streamStartError != nil || streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
+    }
+
+    private var voiceAllowed: Bool {
+        ownsStream && streamHasVideo && !streamEnded && !isLeaving && reconnectAttempt == nil &&
+            streamStatus?.video_health != "stalled" &&
+            ["", "normal"].contains(streamStatus?.desktop_state ?? "")
     }
 
     private var activeLinkMode: String {
@@ -1546,6 +1577,7 @@ struct StreamView: View {
                     sendSoftKey(vk: vk, extended: extended)
                 },
                 onHardwareEvents: { events in
+                    if !events.isEmpty { cancelVoice() }
                     inputSession.send(events)
                 }
             )
@@ -1570,11 +1602,32 @@ struct StreamView: View {
                     toggleNativeKeyboard()
                 },
                 dismissOverlayMenuIfOpen: {
-                    collapseFloatingMenuIfOpen()
+                    cancelVoice()
+                    return collapseFloatingMenuIfOpen()
                 },
                 onViewCreated: { inputSession.canvas = $0 }
             )
             .allowsHitTesting(streamHasVideo)
+            .overlay {
+                GeometryReader { proxy in
+                    Color.clear.allowsHitTesting(false)
+                        .onChange(of: proxy.size) { _ in
+                            if voice.pointing || voice.anchor != nil { cancelVoice() }
+                        }
+                }
+                if voice.pointing {
+                    // Consume the pointing tap completely, including in trackpad mode.
+                    Color.clear.contentShape(Rectangle()).onTapGesture { point in
+                        if inputSession.canvas?.containsVideo(point) == true { voice.select(point) }
+                    }
+                } else if let point = voice.anchor {
+                    Circle().stroke(.white, lineWidth: 2)
+                        .background(Color.accentColor.opacity(0.4), in: Circle())
+                        .frame(width: 30, height: 30)
+                        .position(point)
+                        .allowsHitTesting(false)
+                }
+            }
 
             if !streamHasVideo || reconnectAttempt != nil || streamEnded {
                 streamLoadingOverlay
@@ -1640,6 +1693,13 @@ struct StreamView: View {
                 Spacer()
             }
 
+            if voice.visible {
+                VStack {
+                    Spacer(minLength: 0)
+                    VoiceBar(session: voice)
+                }
+            }
+
             // Draggable shortcuts above the input surface
             ShortcutSurfaces { floatingOrbOverlay }
         }
@@ -1669,8 +1729,16 @@ struct StreamView: View {
                 streamStartError = streamStartError ?? "视频流已停止"
             }
         }
+        .onReceive(voice.actions, perform: handleVoice)
+        .onChange(of: voiceAllowed) { allowed in
+            if !allowed { cancelVoice() }
+        }
+        .onChange(of: streamStatus?.active_display_id) { _ in cancelVoice() }
+        .onChange(of: streamStatus?.width) { _ in cancelVoice() }
+        .onChange(of: streamStatus?.height) { _ in cancelVoice() }
         .onChange(of: anyModalSheetPresented) { presented in
             if presented {
+                cancelVoice()
                 releaseInputState()
                 systemKeyboardActive = false
                 collapseFloatingMenuIfOpen()
@@ -1680,6 +1748,7 @@ struct StreamView: View {
         }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
+            if phase == .background || (phase == .inactive && voice.phase != .permission) { cancelVoice() }
             if phase == .active {
                 focusTriggerToken &+= 1
             } else {
@@ -1688,10 +1757,17 @@ struct StreamView: View {
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
         .onChange(of: systemKeyboardActive) { active in
-            if !active { releaseInputState() }
+            if active { cancelVoice() } else { releaseInputState() }
         }
         .onChange(of: options.touchMode) { _ in
             releaseInputState()
+        }
+        .sheet(isPresented: $showVoiceOptions, onDismiss: beginPendingVoice) {
+            VoiceOptionsSheet { start in
+                pendingVoice = start
+                showVoiceOptions = false
+            }
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showControlCenter, onDismiss: {
             if pendingDisconnectConfirmation {
@@ -1723,11 +1799,12 @@ struct StreamView: View {
                 trustToken: config.trustToken
             )
         }
-        .sheet(isPresented: $showFiles) {
+        .sheet(isPresented: $showFiles, onDismiss: { voiceFileQuery = nil }) {
             FileTransferSheet(
                 hostName: peer.hostname,
                 baseURL: tunnel.sidecarBaseURL,
-                trustToken: config.trustToken
+                trustToken: config.trustToken,
+                voiceSearch: voiceFileQuery
             )
         }
         .sheet(isPresented: $showClipboard) {
@@ -1790,6 +1867,7 @@ struct StreamView: View {
                         DragGesture(minimumDistance: 4)
                             .onChanged { value in
                                 if !isDraggingOrb {
+                                    cancelVoice()
                                     isDraggingOrb = true
                                     wakeOrb()
                                     if isFloatingMenuOpen {
@@ -1823,6 +1901,7 @@ struct StreamView: View {
 
     private var floatingOrbButton: some View {
         Button {
+            cancelVoice()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             wakeOrb()
             withAnimation(
@@ -1905,6 +1984,9 @@ struct StreamView: View {
         }
         .disabled(!streamHasVideo)
         .opacity(streamHasVideo ? 1 : 0.55)
+
+        quickBarItem(icon: "mic", label: mobileActionLabel("语音", "Voice")) { openVoice() }
+            .disabled(!voiceAllowed)
 
         let directTouch = options.touchMode == .directTouch
         quickBarItem(
@@ -2089,6 +2171,8 @@ struct StreamView: View {
             .frame(minWidth: expanded ? 280 : 0, maxWidth: expanded ? 560 : .infinity, alignment: .leading)
             .padding(.horizontal, 4)
 
+            hudButton("mic", mobileActionLabel("语音控制", "Voice control"), action: openVoice)
+                .disabled(!voiceAllowed)
             if expanded {
                 if currentZoom > 1.02 {
                     Button(action: resetViewport) {
@@ -2143,6 +2227,7 @@ struct StreamView: View {
     }
 
     private func resetViewport() {
+        cancelVoice()
         resetZoomToken += 1
         flash(mobileActionLabel("已重置画面缩放", "Zoom reset"))
     }
@@ -2217,7 +2302,51 @@ struct StreamView: View {
 
     // MARK: - Native Keyboard Input Routing & Sticky Modifier Handling
 
+    private func cancelVoice() {
+        if pendingVoice != nil { pendingVoice = nil }
+        if voice.visible { voice.stop() }
+        inputSession.cancelScroll()
+    }
+
+    private func openVoice() {
+        guard voiceAllowed else { return }
+        cancelVoice()
+        collapseFloatingMenuIfOpen()
+        showVoiceOptions = true
+    }
+
+    private func beginPendingVoice() {
+        defer { pendingVoice = nil }
+        guard let mode = pendingVoice, voiceAllowed, inputSession.acceptsInput,
+              !anyModalSheetPresented, scenePhase == .active else { return }
+        releaseInputState()
+        voice.begin(mode)
+    }
+
+    private func handleVoice(_ action: VoiceSession.Action) {
+        if case .halt = action { inputSession.cancelScroll(); return }
+        guard voiceAllowed, inputSession.acceptsInput, !anyModalSheetPresented,
+              scenePhase == .active, !systemKeyboardActive else { cancelVoice(); return }
+        switch action {
+        case .halt: break
+        case .scroll(let delta): inputSession.scroll(delta)
+        case .page(let up): sendSoftKey(vk: up ? 0x21 : 0x22, extended: true)
+        case .find:
+            inputSession.sendTextOrdered(HardwareKeyMapper.wrapKeyPress(
+                vk: 0x46, extended: false, modifiers: peer.isMacOS ? HardwareKeyMapper.modMeta : HardwareKeyMapper.modCtrl
+            ))
+        case .keyboard: toggleNativeKeyboard()
+        case .files(let query):
+            voiceFileQuery = query
+            showFiles = true
+        case .reset: resetZoomToken += 1
+        case .zoom(let scale, let point): inputSession.canvas?.voiceZoom(scale, around: point)
+        case .insert(let text): sendUnicodeText(text)
+        }
+    }
+
     private func toggleNativeKeyboard() {
+        cancelVoice()
         guard streamHasVideo else { return }
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
             systemKeyboardActive.toggle()
@@ -2236,6 +2365,7 @@ struct StreamView: View {
     }
 
     private func handleCommittedNativeText(_ text: String) {
+        cancelVoice()
         guard inputSession.acceptsInput, !text.isEmpty else { return }
         let stickyMask = stickyModifiers.activeMask
         let hasNonASCII = text.unicodeScalars.contains { !$0.isASCII }
@@ -2295,6 +2425,7 @@ struct StreamView: View {
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
+        if !events.isEmpty { cancelVoice() }
         guard inputSession.acceptsInput else { return }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
@@ -2372,6 +2503,8 @@ struct StreamView: View {
     }
 
     private func stopLiveStream() {
+        cancelVoice()
+        showVoiceOptions = false
         syncStreamAudio(active: false)
         releaseInputState()
         inputSession.suspend()
@@ -2426,6 +2559,7 @@ struct StreamView: View {
             let hasFrames = (status?.frames_received ?? 0) > 0
             let isCore = status?.isCoreEngine == true
             let healthy = !terminal && status?.connected == true && hasFrames
+            if !healthy || status?.video_health == "stalled" { cancelVoice() }
             syncStreamAudio(active: healthy)
             // Core resets its frame count at launch and retains it on disconnect.
             // This also detects a connection that delivered frames between two polls.

@@ -144,6 +144,11 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-ios
           rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
+      - name: Check voice commands, takeover and realtime responses offline
+        working-directory: apps/mobile/ios
+        run: |
+          swiftc -parse-as-library FastDeskMobile/Sources/{VoiceCommands,VoiceRealtime}.swift Tests/VoiceTests.swift -o "$RUNNER_TEMP/voice-tests"
+          "$RUNNER_TEMP/voice-tests"
       - name: Build unsigned iOS app & verify static linkage
         working-directory: apps/mobile/ios
         run: |

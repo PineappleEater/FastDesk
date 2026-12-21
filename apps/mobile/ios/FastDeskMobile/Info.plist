@@ -39,6 +39,10 @@
     <array>
         <string>_fastdesk._udp</string>
     </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>用于语音控制和听写。只有选择原声模式时才会把语音发送给 OpenAI。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>在本机识别滚动、缩放等语音指令和听写内容。</string>
     <key>NSCameraUsageDescription</key>
     <string>用于扫描 FastDesk 端到端加密工作区配对二维码</string>
     <key>NSLocalNetworkUsageDescription</key>
