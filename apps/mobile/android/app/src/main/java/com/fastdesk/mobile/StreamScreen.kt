@@ -557,7 +557,8 @@ fun StreamScreen(
             1080f,
             1920f,
             options.width,
-            options.height
+            options.height,
+            density.density
         )
     }
 
@@ -992,7 +993,7 @@ fun StreamScreen(
     LaunchedEffect(touchHandle) {
         while (true) {
             delay(85)
-            val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, System.currentTimeMillis())
+            val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, android.os.SystemClock.uptimeMillis())
             if (jsonStr != "[]") {
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
@@ -1914,7 +1915,7 @@ fun StreamScreen(
                         // 3-finger quick tap (within 300ms, minimal movement) toggles native Android keyboard
                         when (actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
-                                gestureStartMs = System.currentTimeMillis()
+                                gestureStartMs = event.eventTime
                                 maxPointersInGesture = 1
                                 threeFingerCandidate = false
                                 threeFingerMoved = false
@@ -1947,7 +1948,7 @@ fun StreamScreen(
                                             ListSerializer(TouchPointDto.serializer()),
                                             cancelPts
                                         ),
-                                        System.currentTimeMillis()
+                                        event.eventTime
                                     )
                                     inputDispatcher.sendEvents(runCatching {
                                         NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(releases)
@@ -1983,7 +1984,7 @@ fun StreamScreen(
                             }
                             MotionEvent.ACTION_UP -> {
                                 if (maxPointersInGesture >= 3) {
-                                    val elapsed = System.currentTimeMillis() - gestureStartMs
+                                    val elapsed = event.eventTime - gestureStartMs
                                     if (threeFingerCandidate && !threeFingerMoved && elapsed <= 300L) {
                                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         latestToggleSystemKeyboard()
@@ -2029,7 +2030,7 @@ fun StreamScreen(
                         val outJson = NativeCore.touchProcessJson(
                             touchHandle,
                             ptsJson,
-                            System.currentTimeMillis()
+                            event.eventTime
                         )
                         val decoded = runCatching {
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)

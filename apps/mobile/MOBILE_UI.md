@@ -31,6 +31,11 @@ choice persists on this controller. The pressed button never persists.
 | Bottom trackpad | Slide to move, tap once to click. Swipe the right strip to scroll. | Tap then slide on the second touch |
 | Full-screen trackpad | Slide anywhere, including the letterbox area. Tap twice for one click. | Hold the second tap and slide |
 
+Both trackpads respond to finger speed. Move slowly for precise placement
+or swipe quickly to cross the desktop. Dragging reduces acceleration.
+Lifting a finger stops motion immediately. Direct touch and external
+pointers keep their own coordinate mapping.
+
 Both trackpads support **Hold left**. Move to the beginning of a selection,
 tap Hold left, then make as many strokes as necessary. Two-finger scrolling
 keeps the button down. Tap **Release** to finish. Two-finger taps normally

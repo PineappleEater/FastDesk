@@ -529,15 +529,17 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
     view_h: jfloat,
     stream_w: jint,
     stream_h: jint,
+    pixels_per_point: jfloat,
 ) -> jlong {
     let m = TouchMode::from_code(mode);
-    let t = TouchInputTranslator::new(
+    let mut t = TouchInputTranslator::new(
         m,
         view_w,
         view_h,
         stream_w.max(1) as u16,
         stream_h.max(1) as u16,
     );
+    t.trackpad_units_per_point = pixels_per_point;
     Box::into_raw(Box::new(t)) as jlong
 }
 
