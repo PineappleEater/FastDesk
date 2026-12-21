@@ -87,4 +87,15 @@ class VideoReadinessTest {
         assertNull(safe.unlock_password)
         assertNull(safe.fallback_moonlight)
     }
+
+    @Test fun profileSelectionUsesReportedCapabilitiesWithoutBlockingUnknownDevices() {
+        val high = VideoProfile(2560, 1600, 120, "hevc")
+        assertEquals(VideoPlan(false, 60), chooseVideoPlan(high) { true })
+        assertEquals(VideoPlan(false, 60), chooseVideoPlan(high) { null })
+        assertEquals(VideoPlan(true, 60), chooseVideoPlan(high) { it.codec == "h264" })
+        assertEquals(VideoPlan(true, 30), chooseVideoPlan(high) { it.fps <= 30 })
+        val slow = VideoProfile(1920, 1080, 30, "h264")
+        assertEquals(VideoPlan(false, 30), chooseVideoPlan(slow) { true })
+        assertEquals(VideoPlan(true, 30), chooseVideoPlan(slow) { false })
+    }
 }

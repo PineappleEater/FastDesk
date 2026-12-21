@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -58,6 +59,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.ensureActive
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -91,8 +98,19 @@ fun DeviceListScreen(
     var peers by remember(discoveryScope) {
         mutableStateOf(mergeDiscoveredPeers(emptyList(), emptyList(), knownPeers))
     }
-    var previews by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
-    var previewingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previews by remember(discoveryScope) { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var previewRequests by remember(discoveryScope) { mutableStateOf<Set<Pair<String, Int>>>(emptySet()) }
+    var foreground by remember { mutableStateOf(false) }
+    var previewEpoch by remember { mutableIntStateOf(0) }
+    val slots = remember { Semaphore(2) }
+    LifecycleResumeEffect(discoveryScope) {
+        foreground = true
+        onPauseOrDispose {
+            foreground = false
+            previewEpoch++
+            previews = emptyMap()
+        }
+    }
     val refreshing = discoveryScope.refreshing
     var connectingId by remember { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
@@ -171,6 +189,8 @@ fun DeviceListScreen(
 
                 val merged = mergeDiscoveredPeers(lanPeers, rvPeers, latestKnownPeers)
                 peers = merged
+                val online = merged.filter { it.online }.mapTo(hashSetOf(), PeerDevice::discoveryId)
+                previews = previews.filterKeys { it in online }
                 wakeMessages = wakeMessages - advertisedOnline
                 val freshlySeen = merged.filter { it.online && it.discoveryId in advertisedOnline }
                 if (freshlySeen.isNotEmpty()) onPeersDiscovered(freshlySeen)
@@ -228,6 +248,53 @@ fun DeviceListScreen(
         checkJob.start()
     }
 
+    suspend fun loadPreview(peer: PeerDevice, manual: Boolean, epoch: Int) {
+        val id = peer.discoveryId
+        val key = id to epoch
+        if (!foreground || epoch != previewEpoch || key in previewRequests || connectingId != null) return
+        previewRequests = previewRequests + key
+        try {
+            val image = slots.withPermit {
+                if (!foreground || epoch != previewEpoch || connectingId != null) return@withPermit null
+                withContext(Dispatchers.IO) {
+                    val request = NativeCore.json.encodeToString(
+                        ConnectPeerEnvelopeDto.serializer(), ConnectPeerEnvelopeDto.from(peer, config)
+                    )
+                    val raw = NativeCore.connectPeer(config.passphrase, request)
+                    val session = NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), raw)
+                    if (!session.ok) return@withContext null
+                    try {
+                        ensureActive()
+                        val payload = NativeCore.sidecarPreview(session.sidecarBaseUrl(), config.trustToken, manual, 960)
+                        val response = NativeCore.json.decodeFromString(PreviewResp.serializer(), payload)
+                        val text = response.data_base64?.takeIf { response.ok && it.isNotBlank() } ?: return@withContext null
+                        val bytes = Base64.decode(text, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } finally {
+                        NativeCore.disconnectPeer(session.session_id)
+                    }
+                }
+            }
+            if (foreground && epoch == previewEpoch && peers.any { it.discoveryId == id && it.online }) {
+                if (image != null) previews = previews + (id to image)
+                else if (manual) errorMsg = context.getString(R.string.failed_image)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            if (manual && foreground && epoch == previewEpoch) errorMsg = context.getString(R.string.failed_image)
+        } finally {
+            previewRequests = previewRequests - key
+        }
+    }
+
+    fun rescan() {
+        scope.launch {
+            refreshPeers().await()
+            previewEpoch++
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             val tun = utilityTunnel
@@ -249,11 +316,14 @@ fun DeviceListScreen(
         refreshPeers().await()
     }
 
+    val screen = LocalConfiguration.current
+    val singleWide = peers.size == 1 && screen.screenWidthDp >= 720 && LocalDensity.current.fontScale < 1.5f
+    val shortWide = singleWide && screen.screenHeightDp < 600
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
-            val compact = LocalDensity.current.fontScale >= 1.3f
+            val compact = screen.screenWidthDp < 600
             val themeIcon = when (themePreference) {
                 ThemePreference.LIGHT -> Icons.Outlined.LightMode
                 ThemePreference.DARK -> Icons.Outlined.DarkMode
@@ -266,21 +336,29 @@ fun DeviceListScreen(
             )
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                navigationIcon = { Box(Modifier.padding(start = 16.dp, end = 8.dp)) { BrandTile(36.dp) } },
+                navigationIcon = { Box(Modifier.padding(start = 16.dp, end = 8.dp)) { BrandTile(30.dp) } },
                 title = {
                     Text(
-                        stringResource(R.string.mobile_devices),
+                        "FastDesk",
                         style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 },
                 actions = {
+                    if (shortWide) {
+                        LensButton(onClick = { if (!refreshing) rescan() }) {
+                            if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.Outlined.Refresh, stringResource(R.string.mobile_scan))
+                        }
+                    }
+                    UpdateAction()
                     if (compact) {
                         var open by remember { mutableStateOf(false) }
                         LensButton(onClick = { open = true }) {
                             Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
                         }
-                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false },
+                            shape = RoundedCornerShape(10.dp), containerColor = MaterialTheme.colorScheme.surface) {
                             actions.forEach { action ->
                                 DropdownMenuItem(
                                     text = { Text(stringResource(action.label)) },
@@ -304,23 +382,23 @@ fun DeviceListScreen(
         }
     ) { padding ->
         val listContent: LazyGridScope.() -> Unit = {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            if (!shortWide) item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            stringResource(R.string.mobile_online_count, peers.count { it.online }),
-                            style = MaterialTheme.typography.titleSmall
+                            stringResource(R.string.mobile_devices),
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            stringResource(R.string.mobile_workspace, namespaceId.take(8), namespaceId.takeLast(6)),
+                            stringResource(R.string.mobile_online_count, peers.count { it.online }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    LensButton(onClick = { if (!refreshing) refreshPeers() }) {
+                    LensButton(onClick = { if (!refreshing) rescan() }) {
                         if (refreshing) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
@@ -392,7 +470,7 @@ fun DeviceListScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
                         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().glass()
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(if (peers.isEmpty()) 28.dp else 16.dp),
@@ -428,15 +506,22 @@ fun DeviceListScreen(
                 }
             }
 
-            items(peers, key = { it.discoveryId }) { peer ->
+            items(peers.sortedByDescending { it.online }, key = { it.discoveryId }) { peer ->
                 val peerKey = peer.discoveryId
+                if (peer.online && foreground && !refreshing) {
+                    val epoch = previewEpoch
+                    LaunchedEffect(peerKey, epoch, discoveryScope) {
+                        delay(250)
+                        loadPreview(peer, false, epoch)
+                    }
+                }
                 PeerCard(
                     peer = peer,
-                    previewBitmap = previews[peer.device_id],
+                    previewBitmap = previews[peerKey],
                     connecting = connectingId == peer.device_id,
                     waking = peerKey in wakingIds,
                     wakeMessage = wakeMessages[peerKey],
-                    previewing = peer.device_id in previewingIds,
+                    previewing = (peerKey to previewEpoch) in previewRequests,
                     busy = connectingId != null,
                     onConnect = {
                         if (connectingId != null) return@PeerCard
@@ -634,66 +719,32 @@ fun DeviceListScreen(
                         discoveryScope.wakeSendJobs[peerKey] = sendJob
                         sendJob.start()
                     },
-                    onRefreshPreview = {
-                        if (peer.device_id in previewingIds) return@PeerCard
-                        scope.launch {
-                            previewingIds = previewingIds + peer.device_id
-                            try {
-                                val reused = if (utilityPeer?.device_id == peer.device_id) utilityTunnel else null
-                                val envJson = NativeCore.json.encodeToString(
-                                    ConnectPeerEnvelopeDto.serializer(),
-                                    ConnectPeerEnvelopeDto.from(peer, config)
-                                )
-                                val bmp = withContext(Dispatchers.IO) {
-                                    val tun = reused ?: run {
-                                        val connRaw = NativeCore.connectPeer(config.passphrase, envJson)
-                                        runCatching {
-                                            NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
-                                        }.getOrNull()?.takeIf { it.ok }
-                                    } ?: return@withContext null
-                                    try {
-                                        val prevRaw = NativeCore.sidecarPreview(
-                                            tun.sidecarBaseUrl(),
-                                            config.trustToken,
-                                            true,
-                                            640
-                                        )
-                                        val prev = runCatching {
-                                            NativeCore.json.decodeFromString(PreviewResp.serializer(), prevRaw)
-                                        }.getOrNull()
-                                        val b64 = prev?.data_base64 ?: return@withContext null
-                                        runCatching {
-                                            val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                        }.getOrNull()
-                                    } finally {
-                                        if (reused == null) {
-                                            NativeCore.disconnectPeer(tun.session_id)
-                                        }
-                                    }
-                                }
-                                if (bmp != null) {
-                                    previews = previews + (peer.device_id to bmp)
-                                }
-                            } finally {
-                                previewingIds = previewingIds - peer.device_id
-                            }
-                        }
-                    }
+                    onRefreshPreview = { scope.launch { loadPreview(peer, true, previewEpoch) } }
                 )
+            }
+            item(span = { GridItemSpan(if (singleWide) 1 else maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!singleWide) {
+                        HorizontalDivider()
+                        Spacer(Modifier.height(2.dp))
+                    }
+                    Text(stringResource(R.string.quick_settings), Modifier.padding(start = 4.dp),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    HomePreferences()
+                }
             }
         }
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = { refreshPeers() },
+            onRefresh = { rescan() },
             modifier = Modifier.padding(padding).fillMaxSize()
         ) {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(if (LocalDensity.current.fontScale >= 1.5f) 480.dp else 332.dp),
+                columns = if (singleWide) GridCells.Fixed(2) else GridCells.Adaptive(if (LocalDensity.current.fontScale >= 1.5f) 480.dp else 332.dp),
                 modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 1440.dp)
                     .fillMaxSize().padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 12.dp),
+                contentPadding = PaddingValues(vertical = if (shortWide) 2.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = listContent
             )
@@ -1046,15 +1097,15 @@ private fun PeerCard(
 ) {
     Surface(
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().glass()
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).glass(RoundedCornerShape(14.dp), elevation = 1.dp),
+                Box(Modifier.size(28.dp),
                     contentAlignment = Alignment.Center) {
                     Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
                         null, tint = MaterialTheme.colorScheme.primary)
@@ -1087,22 +1138,63 @@ private fun PeerCard(
                         )
                     }
                 }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(
+                            if (peer.online) Color(0xFF19B365) else MaterialTheme.colorScheme.onSurfaceVariant))
+                        Text(stringResource(when {
+                            !peer.online -> R.string.mobile_device_offline
+                            peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
+                            else -> R.string.mobile_device_online
+                        }), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (peer.online) Text(mobileRouteLabel(peer.link_mode, peer.rtt_ms),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             if (peer.online) {
+                var enlarged by remember { mutableStateOf(false) }
+                if (enlarged && previewBitmap != null) {
+                    Dialog(onDismissRequest = { enlarged = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                            Image(previewBitmap.asImageBitmap(), peer.hostname, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            IconButton(onClick = { enlarged = false }, modifier = Modifier.align(Alignment.TopEnd)
+                                .systemBarsPadding().padding(12.dp).glass(CircleShape, overVideo = true)) {
+                                Icon(Icons.Outlined.Close, stringResource(android.R.string.cancel), tint = Color.White)
+                            }
+                        }
+                    }
+                }
+                val previewLens = rememberVideoLens(previewBitmap != null)
+                val aspect = previewBitmap?.let {
+                    (it.width.toFloat() / it.height).coerceIn(0.65f, 2.4f)
+                } ?: (16f / 10f)
+                val height = LocalConfiguration.current.screenHeightDp
+                val fit = if (height < 600) Modifier.widthIn(max = (height - 250).coerceAtLeast(134).dp * aspect)
+                    else Modifier
                 Box(
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                    modifier = fit.align(Alignment.CenterHorizontally).fillMaxWidth().aspectRatio(aspect)
+                        .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    PreviewTarget(peer, previewBitmap, busy, connecting, onConnect)
-                    FilledIconButton(
+                    Box(Modifier.fillMaxSize().videoSource(previewLens)) {
+                        PreviewTarget(peer, previewBitmap, busy, connecting, onConnect)
+                    }
+                    if (previewBitmap == null) {
+                        Text(stringResource(if (previewing) R.string.loading_preview else R.string.no_preview),
+                            modifier = Modifier.align(Alignment.Center).padding(top = 72.dp),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        IconButton(onClick = { enlarged = true }, modifier = Modifier.align(Alignment.BottomStart)
+                            .padding(8.dp).size(48.dp).videoGlass(previewLens, CircleShape)) {
+                            Icon(Icons.Outlined.OpenInFull, stringResource(R.string.see_image), tint = Color.White)
+                        }
+                    }
+                    IconButton(
                         onClick = onRefreshPreview,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp),
-                        enabled = !busy && !previewing,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            disabledContainerColor = MaterialTheme.colorScheme.surface
-                        )
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp)
+                            .videoGlass(previewLens, CircleShape),
+                        enabled = !busy && !previewing
                     ) {
                         if (previewing) {
                             val progressLabel = stringResource(R.string.mobile_device_previewing)
@@ -1111,40 +1203,12 @@ private fun PeerCard(
                                     contentDescription = progressLabel
                                     liveRegion = LiveRegionMode.Polite
                                 },
-                                strokeWidth = 2.dp
+                                color = Color.White, strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Outlined.PhotoCamera, contentDescription = stringResource(R.string.mobile_device_preview))
+                            Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh_image), tint = Color.White)
                         }
                     }
-                }
-            }
-
-            val presence = when {
-                !peer.online -> R.string.mobile_device_offline
-                peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
-                else -> R.string.mobile_device_online
-            }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(
-                        if (peer.online) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
-                    ))
-                    Text(stringResource(presence), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (peer.online) {
-                    Text(
-                        mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.End,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -1174,8 +1238,8 @@ private fun PeerCard(
 
             if (peer.online) {
                 val actions = listOfNotNull(
-                    DeviceAction(R.string.mobile_action_terminal, Icons.Outlined.Terminal, onOpenTerminal),
                     DeviceAction(R.string.mobile_action_files, Icons.Outlined.Folder, onOpenFiles),
+                    DeviceAction(R.string.mobile_action_terminal, Icons.Outlined.Terminal, onOpenTerminal),
                     DeviceAction(R.string.mobile_action_clipboard, Icons.Outlined.ContentPaste, onOpenClipboard),
                     if (peer.isWindows() && !peer.isMacOs()) {
                         DeviceAction(R.string.mobile_unlock_short, Icons.Outlined.LockOpen, onOpenUnlock)
@@ -1196,10 +1260,9 @@ private fun PeerCard(
                                     TextButton(
                                         onClick = action.run,
                                         enabled = !busy,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp).sizeIn(minWidth = 48.dp, minHeight = 54.dp)
-                                    .glass(RoundedCornerShape(16.dp), elevation = 0.dp),
+                                        modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 52.dp),
                                         contentPadding = PaddingValues(4.dp),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(8.dp),
                                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                                     ) {
                                         val label = stringResource(action.label)
@@ -1213,7 +1276,7 @@ private fun PeerCard(
                                                 horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
                                                 Icon(action.icon, null, modifier = Modifier.size(20.dp))
-                                                Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+                                                Text(label, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                                             }
                                         }
                                     }

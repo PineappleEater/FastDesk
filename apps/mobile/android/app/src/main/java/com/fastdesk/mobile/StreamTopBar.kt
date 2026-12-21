@@ -46,8 +46,8 @@ internal fun StreamTopBar(
     Surface(
         color = Color.Transparent,
         contentColor = Color.White,
-        shape = RoundedCornerShape(28.dp),
-        modifier = modifier.widthIn(max = 920.dp).fillMaxWidth().videoGlass(lens, RoundedCornerShape(28.dp))
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.widthIn(max = 920.dp).fillMaxWidth().videoGlass(lens, RoundedCornerShape(14.dp))
     ) {
         BoxWithConstraints {
             val actions = buildList {
