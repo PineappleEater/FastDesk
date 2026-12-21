@@ -143,6 +143,25 @@ pub extern "C" fn fastdesk_mobile_generate_passphrase() -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_generate_device_identity() -> *mut c_char {
+    to_c_string(crate::device_group::new_identity())
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_set_device_identity(raw: *const c_char) -> bool {
+    c_str_to_string(raw).ok().is_some_and(|v| crate::device_group::configure_identity(&v))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_device_group_action(raw: *const c_char) -> *mut c_char {
+    let Ok(raw) = c_str_to_string(raw) else { return json_err("invalid device group request"); };
+    match crate::device_group::run_json(&raw) {
+        Ok(mut result) => { result["ok"] = json!(true); json_ok(result) }
+        Err(error) => json_err(error),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_parse_qr_uri(uri: *const c_char) -> *mut c_char {
     let Ok(raw) = c_str_to_string(uri) else {
         return json_err("invalid uri string");
@@ -152,6 +171,7 @@ pub extern "C" fn fastdesk_mobile_parse_qr_uri(uri: *const c_char) -> *mut c_cha
             "ok": true,
             "v": p.v,
             "passphrase": p.passphrase,
+            "device_group_id": p.device_group_id,
             "rendezvous_url": p.rendezvous_url,
             "relay_url": p.relay_url,
             "invite_code": p.invite_code,

@@ -123,7 +123,7 @@ pub async fn build_iroh_endpoint_with_opts(
         .datagram_send_buffer_size(2 * 1024 * 1024);
 
     let mut builder = Endpoint::builder(presets::N0).transport_config(transport_cfg.build());
-    if let Some(sk) = secret_key_bytes {
+    if let Some(sk) = secret_key_bytes.or_else(crate::device_group::identity_bytes) {
         builder = builder.secret_key(SecretKey::from_bytes(&sk));
     }
     if listen_alpn {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DeviceListView: View {
+    @EnvironmentObject private var devices: MyDevices
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let config: WorkspaceConfig
@@ -68,11 +69,11 @@ struct DeviceListView: View {
     }
 
     private var onlinePeers: [PeerDevice] {
-        peers.filter { $0.online }
+        devices.visible(peers, config).filter { $0.online }
     }
 
     private var offlinePeers: [PeerDevice] {
-        peers.filter { !$0.online }
+        devices.visible(peers, config).filter { !$0.online }
     }
 
     private var deviceColumns: [GridItem] {
@@ -160,11 +161,11 @@ struct DeviceListView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        showQRShare = true
+                        devices.presented = true
                     } label: {
                         Image(systemName: "qrcode")
                     }
-                    .accessibilityLabel(Text(mobileActionLabel("分享二维码", "Share QR Code")))
+                    .accessibilityLabel(Text(mobileActionLabel("我的设备", "My devices")))
                     Button {
                         cycleTheme()
                     } label: {
@@ -172,7 +173,7 @@ struct DeviceListView: View {
                     }
                     .accessibilityLabel(Text(mobileActionLabel("切换外观", "Switch Appearance")))
                     Button {
-                        onEditWorkspace()
+                        if config.groupID.isEmpty { onEditWorkspace() } else { devices.presented = true }
                     } label: {
                         Image(systemName: "gearshape")
                     }

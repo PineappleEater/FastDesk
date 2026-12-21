@@ -94,6 +94,31 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_generatePassphrase(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_generateDeviceIdentity(
+    mut env: JNIEnv, _cls: JClass,
+) -> jstring {
+    ret_str(&mut env, crate::device_group::new_identity())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_setDeviceIdentity(
+    mut env: JNIEnv, _cls: JClass, raw: JString,
+) -> jboolean {
+    if crate::device_group::configure_identity(&get_str(&mut env, &raw)) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_deviceGroupAction(
+    mut env: JNIEnv, _cls: JClass, raw: JString,
+) -> jstring {
+    let raw = get_str(&mut env, &raw);
+    match crate::device_group::run_json(&raw) {
+        Ok(mut result) => { result["ok"] = json!(true); json_ok(&mut env, result) }
+        Err(error) => json_err(&mut env, error),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_parseQrUri(
     mut env: JNIEnv,
     _cls: JClass,
@@ -107,6 +132,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_parseQrUri(
                 "ok": true,
                 "v": p.v,
                 "passphrase": p.passphrase,
+                "device_group_id": p.device_group_id,
                 "rendezvous_url": p.rendezvous_url,
                 "relay_url": p.relay_url,
                 "invite_code": p.invite_code,

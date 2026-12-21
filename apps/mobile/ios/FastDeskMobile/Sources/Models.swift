@@ -162,6 +162,9 @@ struct WorkspaceConfig: Codable, Equatable {
     var relayURL: String
     var inviteCode: String
     var trustToken: String
+    var deviceGroupID: String? = nil
+
+    var groupID: String { deviceGroupID ?? "" }
 
     static let `default` = WorkspaceConfig(
         passphrase: "",
@@ -184,6 +187,7 @@ struct QrPayloadModel: Codable {
     var peer_direct_addrs: [String]?
     var peer_media_port: UInt16?
     var peer_sidecar_port: UInt16?
+    var device_group_id: String? = nil
 }
 
 struct RelayConfigModel: Codable {

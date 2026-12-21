@@ -32,6 +32,9 @@ char *fastdesk_mobile_derive_workspace_json(const char *passphrase);
 
 /* Generates a high-entropy readable workspace passphrase. */
 char *fastdesk_mobile_generate_passphrase(void);
+char *fastdesk_mobile_generate_device_identity(void);
+bool fastdesk_mobile_set_device_identity(const char *secret_key_hex);
+char *fastdesk_mobile_device_group_action(const char *request_json);
 
 /* Parses "fastdesk://join?data=<base64url_nopad_json>".
  * Returns JSON: {"ok":true,"v":1,"passphrase":"...","rendezvous_url":"...","relay_url":"...","invite_code":"...","peer_endpoint_id":"..."} */

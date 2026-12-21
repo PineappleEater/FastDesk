@@ -31,6 +31,7 @@ rsa = { version = "0.9", features = ["sha2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+fastdesk-workspace-sync = { path = "../../../crates/workspace-sync" }
 sha2 = "0.10"
 subtle = "2.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }

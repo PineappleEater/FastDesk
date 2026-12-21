@@ -2256,7 +2256,7 @@ async fn establish_core_session(
     } else {
         Some(crate::DEFAULT_PUBLIC_RELAY_URL)
     };
-    let sk = decode_secret_key_hex(req.secret_key_hex.as_deref());
+    let sk = decode_secret_key_hex(req.secret_key_hex.as_deref()).or_else(crate::device_group::identity_bytes);
     let endpoint = build_core_iroh_endpoint(relay_opt, req.invite_code.as_deref(), sk)
         .await
         .map_err(|e| CoreConnectError {
