@@ -457,7 +457,11 @@ fun StreamScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
-    var options by remember { mutableStateOf(StreamSessionOptions()) }
+    var options by remember {
+        val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
+        mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.values()
+            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH))
+    }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
@@ -622,6 +626,28 @@ fun StreamScreen(
         releaseHardwareKeys(stoppingStream)
     }
 
+    fun setDragLock(held: Boolean) {
+        if (held && !inputDispatcher.enabled) return
+        val raw = NativeCore.touchSetDragLockJson(touchHandle, held)
+        val events = runCatching {
+            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
+        }.getOrDefault(emptyList())
+        if (held) inputDispatcher.sendEvents(events) else inputDispatcher.sendReleaseEvents(events)
+        options = options.copy(dragLock = held)
+    }
+
+    fun releaseTouches() {
+        if (options.dragLock) setDragLock(false)
+        resetTouchOverlayState?.invoke()
+        val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
+        if (raw != "[]") {
+            val events = runCatching {
+                NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
+            }.getOrDefault(emptyList())
+            inputDispatcher.sendReleaseEvents(events)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, audioPlayer) {
         audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
@@ -630,6 +656,7 @@ fun StreamScreen(
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     audioPlayer.setBackgrounded(true)
+                    releaseTouches()
                     releaseKeyboard()
                 }
                 else -> Unit
@@ -928,15 +955,12 @@ fun StreamScreen(
 
     LaunchedEffect(options.touchMode) {
         releaseKeyboard()
-        val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
-        if (raw != "[]") {
-            val evs = runCatching {
-                NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-            }.getOrDefault(emptyList())
-            if (evs.isNotEmpty()) {
-                inputDispatcher.sendEvents(evs)
-            }
-        }
+        releaseTouches()
+        prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
+        NativeCore.touchResetZoomJson(touchHandle)
+        zoom = 1f
+        panX = 0f
+        panY = 0f
     }
 
     val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: options.width
@@ -1299,6 +1323,15 @@ fun StreamScreen(
     val availableHeight = (rootSizePx.height - safeIme).coerceAtLeast(0)
     val sideDock = keyboardVisible && safeIme > 0 && rootSizePx.width > 3 * availableHeight
     val dockWidth = with(density) { (rootSizePx.width * 0.4f).toDp().coerceAtMost(320.dp) }
+    val padHeight = with(density) {
+        val h = (availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0)
+            .coerceAtLeast(0).toDp()
+        when {
+            options.touchMode != TouchControlMode.TRACKPAD_RELATIVE || h < 230.dp -> 0.dp
+            availableHeight > rootSizePx.width -> (h * .39f).coerceAtMost(360.dp)
+            else -> (h * .30f).coerceAtMost(120.dp)
+        }
+    }
     val viewport = Modifier.fillMaxSize()
         .then(if (keyboardVisible) {
             Modifier.imePadding().padding(
@@ -1331,8 +1364,8 @@ fun StreamScreen(
     if (showGestureHelp) {
         AlertDialog(
             onDismissRequest = { showGestureHelp = false },
-            title = { Text("手势指南") },
-            text = { Text("触控模式下轻点定位，长按右键。指针模式下滑动移动鼠标，开启拖拽后再点一次即可松开。\n\n双指平移滚动，捏合缩放。三指轻点可打开或收起键盘。") },
+            title = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
+            text = { Text(stringResource(R.string.mobile_pad_help), Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { showGestureHelp = false }) { Text("知道了") } }
         )
     }
@@ -1596,7 +1629,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport
+            modifier = viewport.padding(bottom = padHeight)
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -2021,6 +2054,43 @@ fun StreamScreen(
             modifier = viewport
         )
 
+        if (streamGeneration != 0L && !showQuickMenu && options.touchMode != TouchControlMode.DIRECT_TOUCH
+            && (streamStatus?.frames_received ?: 0L) > 0L
+        ) {
+            Box(viewport, contentAlignment = Alignment.BottomCenter) {
+                if (padHeight > 0.dp) {
+                    Row(Modifier.fillMaxWidth().height(padHeight).padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // The pad itself passes all pointers through to the shared translator.
+                        Box(Modifier.weight(1f).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(26.dp)))
+                        Box(Modifier.width(48.dp).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                            .pointerInput(touchHandle) {
+                                detectDragGestures { change, offset ->
+                                    change.consume()
+                                    val delta = (offset.y * 2.4f).roundToInt().coerceIn(-32767, 32767)
+                                    if (delta != 0) inputDispatcher.sendEvents(listOf(
+                                        MoonlightInputEventDto(kind = "high_res_scroll", delta_v = delta.toShort())
+                                    ))
+                                }
+                            }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
+                                tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        setDragLock(!options.dragLock)
+                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    },
+                    modifier = Modifier.padding(end = if (padHeight > 0.dp) 56.dp else 0.dp, bottom = 10.dp)
+                ) {
+                    Text(stringResource(if (options.dragLock) R.string.mobile_pad_release else R.string.mobile_pad_hold))
+                }
+            }
+        }
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
         if (failed || reconnectAttempt > 0 || (streamStatus?.frames_received ?: 0L) == 0L) {
             Surface(
@@ -2461,13 +2531,13 @@ fun StreamScreen(
                         }
                 )
 
-                val isPointerMode = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
+                val isPointerMode = options.touchMode != TouchControlMode.DIRECT_TOUCH
                 val keyboardLabel = stringResource(R.string.mobile_shortcuts_keyboard)
-                val pointerModeLabel = stringResource(R.string.mobile_shortcuts_pointer_mode)
-                val touchModeLabel = stringResource(R.string.mobile_shortcuts_touch_mode)
-                val modeLabel = stringResource(
-                    if (isPointerMode) R.string.mobile_shortcuts_pointer else R.string.mobile_shortcuts_touch
-                )
+                val modeLabel = stringResource(when (options.touchMode) {
+                    TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch
+                    TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom
+                    TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full
+                })
                 val moreLabel = stringResource(R.string.mobile_shortcuts_more)
                 StreamQuickBar(
                     labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
@@ -2481,25 +2551,37 @@ fun StreamScreen(
                         label = keyboardLabel,
                         onClick = { latestToggleSystemKeyboard() }
                     )
-                    QuickBarActionItem(
-                        icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
-                        label = modeLabel,
-                        active = isPointerMode,
-                        spokenState = if (isPointerMode) pointerModeLabel else touchModeLabel,
-                        onClick = {
-                            val nextMode = if (isPointerMode) {
-                                TouchControlMode.DIRECT_TOUCH
-                            } else {
-                                TouchControlMode.TRACKPAD_RELATIVE
+                    var modeOpen by remember { mutableStateOf(false) }
+                    Box {
+                        QuickBarActionItem(
+                            icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
+                            label = modeLabel,
+                            active = isPointerMode,
+                            spokenState = modeLabel,
+                            onClick = { modeOpen = true }
+                        )
+                        DropdownMenu(expanded = modeOpen, onDismissRequest = { modeOpen = false }) {
+                            for (mode in TouchControlMode.values()) {
+                                val label = stringResource(when (mode) {
+                                    TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
+                                    TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
+                                    TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
+                                })
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { RadioButton(selected = options.touchMode == mode, onClick = null) },
+                                    onClick = {
+                                        modeOpen = false
+                                        showQuickMenu = false
+                                        releaseTouches()
+                                        options = options.copy(touchMode = mode, dragLock = false)
+                                        toastMsg = label
+                                        ballInteractionNonce++
+                                    }
+                                )
                             }
-                            options = options.copy(
-                                touchMode = nextMode,
-                                dragLock = nextMode == TouchControlMode.TRACKPAD_RELATIVE && options.dragLock
-                            )
-                            toastMsg = if (isPointerMode) touchModeLabel else pointerModeLabel
-                            ballInteractionNonce++
                         }
-                    )
+                    }
                     var moreOpen by remember { mutableStateOf(false) }
                     Box {
                         QuickBarActionItem(
@@ -2511,31 +2593,6 @@ fun StreamScreen(
                             fun dismiss() {
                                 moreOpen = false
                                 showQuickMenu = false
-                            }
-                            if (isPointerMode) {
-                                val dragEnabledToast = stringResource(R.string.mobile_shortcuts_drag_enabled)
-                                val dragDisabledToast = stringResource(R.string.mobile_shortcuts_drag_disabled)
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(stringResource(
-                                            if (options.dragLock) R.string.mobile_shortcuts_drag_disable
-                                            else R.string.mobile_shortcuts_drag_enable
-                                        ))
-                                    },
-                                    onClick = {
-                                        dismiss()
-                                        val next = !options.dragLock
-                                        options = options.copy(dragLock = next)
-                                        val raw = NativeCore.touchSetDragLockJson(touchHandle, next)
-                                        val evs = runCatching {
-                                            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-                                        }.getOrDefault(emptyList())
-                                        inputDispatcher.sendEvents(evs)
-                                        toastMsg = if (next) dragEnabledToast else dragDisabledToast
-                                        ballInteractionNonce++
-                                    }
-                                )
-                                HorizontalDivider()
                             }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.mobile_action_terminal)) },

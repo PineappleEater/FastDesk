@@ -18,6 +18,17 @@ pub const MOD_EXTENDED: u8 = 0x10;
 pub enum TouchMode {
     TrackpadRelative = 0,
     DirectTouch = 1,
+    FullTrackpad = 2,
+}
+
+impl TouchMode {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            1 => Self::DirectTouch,
+            2 => Self::FullTrackpad,
+            _ => Self::TrackpadRelative,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +175,7 @@ pub struct TouchInputTranslator {
     two_finger_moved: bool,
     last_two_finger_dist: Option<f32>,
     last_two_finger_mid: Option<(f32, f32)>,
-    last_tap_up_ms: Option<u64>,
+    last_tap_up_ms: Option<(u64, f32, f32)>,
     double_tap_drag_holding: bool,
     direct_dragging: bool,
     accum_dx: f32,
@@ -209,7 +220,7 @@ impl TouchInputTranslator {
 
     pub fn set_mode_releasing(&mut self, mode: TouchMode) -> Vec<MoonlightInputEvent> {
         let mut out = self.release_active_drag_events();
-        if mode == TouchMode::DirectTouch && self.drag_lock_active {
+        if (mode != self.mode || mode == TouchMode::DirectTouch) && self.drag_lock_active {
             self.drag_lock_active = false;
             out.push(MoonlightInputEvent::MouseButton {
                 action: BUTTON_ACTION_RELEASE,
@@ -247,6 +258,11 @@ impl TouchInputTranslator {
         let mut out = Vec::new();
         if self.drag_lock_active != enabled {
             self.drag_lock_active = enabled;
+            let already_held = self.direct_dragging;
+            self.reset_gesture_state();
+            if enabled && already_held {
+                return out;
+            }
             out.push(MoonlightInputEvent::MouseButton {
                 action: if enabled {
                     BUTTON_ACTION_PRESS
@@ -346,6 +362,23 @@ impl TouchInputTranslator {
         let Some((&id, finger)) = self.fingers.iter().next() else {
             return out;
         };
+        if self.drag_lock_active {
+            return out;
+        }
+        if self.mode == TouchMode::FullTrackpad {
+            // A stationary second touch becomes a held button. A lone resting
+            // finger must never open a context menu while reading.
+            if self.double_tap_drag_holding && !self.direct_dragging
+                && now_ms.saturating_sub(finger.down_ms) >= 160
+            {
+                self.direct_dragging = true;
+                out.push(MoonlightInputEvent::MouseButton {
+                    action: BUTTON_ACTION_PRESS,
+                    button: BUTTON_LEFT,
+                });
+            }
+            return out;
+        }
         if finger.moved_beyond_tap || finger.long_press_fired || self.double_tap_drag_holding {
             return out;
         }
@@ -395,13 +428,12 @@ impl TouchInputTranslator {
                         self.two_finger_moved = false;
                         self.last_two_finger_dist = None;
                         self.last_two_finger_mid = None;
-                        if self.mode == TouchMode::TrackpadRelative {
-                            if let Some(prev_up) = self.last_tap_up_ms {
-                                if now_ms.saturating_sub(prev_up) <= 300 {
-                                    self.double_tap_drag_holding = true;
-                                }
-                            }
-                        }
+                        self.double_tap_drag_holding = self.mode != TouchMode::DirectTouch
+                            && !self.drag_lock_active
+                            && self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
+                                now_ms.saturating_sub(up) <= 300
+                                    && (pt.x - x).hypot(pt.y - y) <= 48.0
+                            });
                     }
                     self.fingers.insert(
                         pt.id,
@@ -432,6 +464,7 @@ impl TouchInputTranslator {
                             self.double_tap_drag_holding = false;
                         }
                         if self.direct_dragging {
+                            self.two_finger_moved = true;
                             self.direct_dragging = false;
                             out.push(MoonlightInputEvent::MouseButton {
                                 action: BUTTON_ACTION_RELEASE,
@@ -478,10 +511,12 @@ impl TouchInputTranslator {
                                             button: BUTTON_LEFT,
                                         });
                                     }
-                                } else if !f.moved_beyond_tap
+                                } else if !self.drag_lock_active
+                                    && !f.moved_beyond_tap
                                     && !f.long_press_fired
                                     && now_ms.saturating_sub(f.down_ms) <= 260
                                 {
+                                    let second = self.double_tap_drag_holding;
                                     self.double_tap_drag_holding = false;
                                     if self.mode == TouchMode::DirectTouch {
                                         let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
@@ -492,19 +527,24 @@ impl TouchInputTranslator {
                                             ref_h: self.stream_h as i16,
                                         });
                                     }
-                                    out.push(MoonlightInputEvent::MouseButton {
-                                        action: BUTTON_ACTION_PRESS,
-                                        button: BUTTON_LEFT,
-                                    });
-                                    out.push(MoonlightInputEvent::MouseButton {
-                                        action: BUTTON_ACTION_RELEASE,
-                                        button: BUTTON_LEFT,
-                                    });
-                                    self.last_tap_up_ms = Some(now_ms);
+                                    if self.mode != TouchMode::FullTrackpad || second {
+                                        out.push(MoonlightInputEvent::MouseButton {
+                                            action: BUTTON_ACTION_PRESS,
+                                            button: BUTTON_LEFT,
+                                        });
+                                        out.push(MoonlightInputEvent::MouseButton {
+                                            action: BUTTON_ACTION_RELEASE,
+                                            button: BUTTON_LEFT,
+                                        });
+                                    }
+                                    if self.mode != TouchMode::FullTrackpad || !second {
+                                        self.last_tap_up_ms = Some((now_ms, pt.x, pt.y));
+                                    }
                                 } else {
                                     self.double_tap_drag_holding = false;
                                 }
                             } else if self.max_fingers_in_gesture == 2
+                                && !self.drag_lock_active
                                 && !self.two_finger_moved
                                 && now_ms.saturating_sub(f.down_ms) <= 320
                             {
@@ -563,20 +603,23 @@ impl TouchInputTranslator {
                     .next()
                     .is_some_and(|f| f.moved_beyond_tap && !f.long_press_fired);
                 match self.mode {
-                    TouchMode::TrackpadRelative => {
-                        if self.double_tap_drag_holding && f_moved && !self.drag_lock_active {
-                            // Emit initial left-press once drag actually moves past tap slop
-                            // Tracked via accum check or direct flag; avoid duplicate press:
-                            // We convert double_tap_drag_holding into active press via drag_lock_active?
-                            // Better: use `direct_dragging` as "left button currently held for drag".
-                            if !self.direct_dragging {
-                                self.direct_dragging = true;
-                                out.push(MoonlightInputEvent::MouseButton {
-                                    action: BUTTON_ACTION_PRESS,
-                                    button: BUTTON_LEFT,
-                                });
+                    TouchMode::TrackpadRelative | TouchMode::FullTrackpad => {
+                        let mut delta = (dx, dy);
+                        if self.double_tap_drag_holding && !self.direct_dragging {
+                            // Keep the selection anchor stationary until the
+                            // second touch becomes a drag, then replay its delta.
+                            if !f_moved {
+                                return out;
                             }
+                            let finger = self.fingers.values().next().unwrap();
+                            delta = (cur_x - finger.start_x, cur_y - finger.start_y);
+                            self.direct_dragging = true;
+                            out.push(MoonlightInputEvent::MouseButton {
+                                action: BUTTON_ACTION_PRESS,
+                                button: BUTTON_LEFT,
+                            });
                         }
+                        let (dx, dy) = delta;
                         self.accum_dx += dx * self.trackpad_sensitivity;
                         self.accum_dy += dy * self.trackpad_sensitivity;
                         let ix = self.accum_dx.trunc() as i16;
@@ -638,7 +681,8 @@ impl TouchInputTranslator {
                     self.two_finger_moved = true;
                 }
 
-                let is_pinch = (scale_ratio - 1.0).abs() > 0.035;
+                let is_pinch = self.mode != TouchMode::FullTrackpad
+                    && !self.drag_lock_active && (scale_ratio - 1.0).abs() > 0.035;
                 if is_pinch {
                     self.two_finger_moved = true;
                     out.push(self.apply_pinch_pan(scale_ratio, pan_dx, pan_dy));
@@ -647,7 +691,7 @@ impl TouchInputTranslator {
                     // scroll starts, lifting both fingers must not also right-click.
                     self.two_finger_moved = true;
                     match self.mode {
-                        TouchMode::TrackpadRelative => {
+                        TouchMode::TrackpadRelative | TouchMode::FullTrackpad => {
                             self.accum_scroll_v += pan_dy * self.scroll_sensitivity;
                             self.accum_scroll_h += pan_dx * self.scroll_sensitivity;
                             let sv = self.accum_scroll_v.trunc() as i16;
@@ -727,6 +771,83 @@ mod gesture_tests {
                     .is_empty());
             }
         }
+    }
+
+    fn pad() -> TouchInputTranslator {
+        TouchInputTranslator::new(TouchMode::from_code(2), 390., 844., 1920, 1080)
+    }
+
+    fn left(action: u8) -> MoonlightInputEvent {
+        MoonlightInputEvent::MouseButton { action, button: BUTTON_LEFT }
+    }
+
+    fn begin_second(tr: &mut TouchInputTranslator) {
+        for (phase, ts) in [(Began, 0), (Ended, 70), (Began, 140)] {
+            assert!(tr.process_touches(&[point(1, 40., 30., phase)], ts).is_empty());
+        }
+    }
+
+    #[test]
+    fn full_pad_double_tap_clicks_once_and_single_taps_never_reposition() {
+        let mut tr = pad();
+        begin_second(&mut tr);
+        assert_eq!(tr.process_touches(&[point(1, 40., 30., Ended)], 190),
+                   [left(BUTTON_ACTION_PRESS), left(BUTTON_ACTION_RELEASE)]);
+        tr.process_touches(&[point(1, 50., 30., Began)], 210);
+        assert!(tr.tick_long_press(1700).is_empty());
+        assert!(tr.process_touches(&[point(1, 50., 30., Ended)], 1800).is_empty());
+    }
+
+    #[test]
+    fn full_pad_drag_starts_at_pointer_and_always_releases() {
+        for stationary in [false, true] {
+            for phase in [Ended, Cancelled] {
+                let mut tr = pad();
+                begin_second(&mut tr);
+                assert!(tr.process_touches(&[point(1, 43., 30., Moved)], 150).is_empty());
+                if stationary {
+                    assert_eq!(tr.tick_long_press(360), [left(BUTTON_ACTION_PRESS)]);
+                    assert!(tr.tick_long_press(560).is_empty());
+                }
+                let events = tr.process_touches(&[point(1, 60., 30., Moved)], 600);
+                if !stationary {
+                    assert_eq!(events[0], left(BUTTON_ACTION_PRESS));
+                    assert_eq!(events[1], MoonlightInputEvent::MouseMoveRel { dx: 29, dy: 0 });
+                } else {
+                    assert_eq!(events.len(), 1);
+                }
+                assert_eq!(tr.process_touches(&[point(1, 60., 30., phase)], 700),
+                           [left(BUTTON_ACTION_RELEASE)]);
+                assert!(tr.set_mode_releasing(TouchMode::DirectTouch).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn drag_lock_survives_lifting_and_scrolling_until_released_or_switched() {
+        let mut tr = pad();
+        assert_eq!(tr.set_drag_lock(true), [left(BUTTON_ACTION_PRESS)]);
+        for time in [0, 300] {
+            tr.process_touches(&[point(1, 20., 20., Began)], time);
+            assert!(matches!(tr.process_touches(&[point(1, 70., 50., Moved)], time + 40).as_slice(),
+                             [MoonlightInputEvent::MouseMoveRel { .. }]));
+            assert!(tr.process_touches(&[point(1, 70., 50., Ended)], time + 60).is_empty());
+        }
+        tr.process_touches(&[point(1, 10., 20., Began), point(2, 75., 20., Began)], 800);
+        assert!(matches!(tr.process_touches(&[point(1, 10., 40., Moved),
+            point(2, 75., 40., Moved)], 840).as_slice(), [MoonlightInputEvent::HighResScroll { .. }]));
+        assert_eq!(tr.set_mode_releasing(TouchMode::TrackpadRelative), [left(BUTTON_ACTION_RELEASE)]);
+        assert!(tr.set_drag_lock(false).is_empty());
+    }
+
+    #[test]
+    fn full_pad_two_finger_tap_clicks_right_at_pointer() {
+        let mut tr = pad();
+        tr.process_touches(&[point(1, 10., 20., Began), point(2, 75., 20., Began)], 0);
+        let events = tr.process_touches(&[point(1, 10., 20., Ended), point(2, 75., 20., Ended)], 75);
+        assert_eq!(events, [BUTTON_ACTION_PRESS, BUTTON_ACTION_RELEASE].map(|action| {
+            MoonlightInputEvent::MouseButton { action, button: BUTTON_RIGHT }
+        }));
     }
 
     #[test]

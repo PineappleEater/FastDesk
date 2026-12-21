@@ -1752,8 +1752,6 @@ struct TerminalView: View {
     @State private var sessionPendingKill: TerminalSessionInfo?
 
     private let canvasBg = Color.black
-    private let topBarBg = Color(red: 0.08, green: 0.08, blue: 0.09)
-    private let accessoryBg = Color(red: 0.11, green: 0.11, blue: 0.12)
     private let keyCapBg = Color(red: 0.21, green: 0.21, blue: 0.23)
     private let separatorColor = Color.white.opacity(0.12)
     private let statusGreen = Color(red: 0.19, green: 0.82, blue: 0.35)
@@ -1954,7 +1952,8 @@ struct TerminalView: View {
             .padding(.trailing, 6)
         }
         .frame(height: 42)
-        .background(topBarBg)
+        .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
             Rectangle().fill(separatorColor).frame(height: 0.5)
         }
@@ -2078,7 +2077,8 @@ struct TerminalView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .background(accessoryBg)
+            .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .environment(\.colorScheme, .dark)
         }
     }
 

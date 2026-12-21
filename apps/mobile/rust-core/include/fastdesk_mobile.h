@@ -191,6 +191,7 @@ typedef struct FdTouchTranslator FdTouchTranslator;
 /* mode values */
 #define FD_TOUCH_MODE_TRACKPAD_RELATIVE 0
 #define FD_TOUCH_MODE_DIRECT_TOUCH      1
+#define FD_TOUCH_MODE_FULL_TRACKPAD     2
 
 /* phase values */
 #define FD_TOUCH_PHASE_BEGAN     0

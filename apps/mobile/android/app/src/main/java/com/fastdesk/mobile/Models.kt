@@ -20,7 +20,8 @@ enum class ThemePreference(val label: String) {
 
 enum class TouchControlMode(val code: Int, val title: String) {
     DIRECT_TOUCH(1, "触摸控制"),
-    TRACKPAD_RELATIVE(0, "触控板鼠标")
+    TRACKPAD_RELATIVE(0, "底部触控板"),
+    FULL_TRACKPAD(2, "全屏触控板")
 }
 
 enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean) {

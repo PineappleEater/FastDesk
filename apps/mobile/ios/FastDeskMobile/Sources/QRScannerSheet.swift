@@ -95,7 +95,7 @@ struct QRScannerSheet: View {
                         importError = nil
                         scanAttempt += 1
                     }
-                    .buttonStyle(.borderedProminent)
+                    .mobileButton(prominent: true)
                 } else {
                     Button {
                         torchOn.toggle()
@@ -107,7 +107,8 @@ struct QRScannerSheet: View {
             }
             .frame(maxWidth: .infinity)
             .padding(12)
-            .background(.regularMaterial)
+            .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 12)
         }
     }
 
@@ -328,7 +329,7 @@ struct QRGeneratorSheet: View {
                               systemImage: copied ? "checkmark" : "doc.on.doc")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .mobileButton(prominent: true)
                     .disabled(uriString.isEmpty)
 
                     if !uriString.isEmpty {

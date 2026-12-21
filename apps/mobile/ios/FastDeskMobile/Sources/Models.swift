@@ -35,18 +35,36 @@ enum ThemePreference: String, CaseIterable, Codable {
 enum TouchControlMode: Int, CaseIterable {
     case directTouch = 1
     case trackpadRelative = 0
+    case fullTrackpad = 2
+
+    var icon: String {
+        switch self {
+        case .directTouch: return "hand.point.up.left"
+        case .trackpadRelative: return "rectangle.bottomhalf.filled"
+        case .fullTrackpad: return "arrow.up.left.and.arrow.down.right"
+        }
+    }
+
+    func padHeight(in size: CGSize) -> CGFloat {
+        guard self == .trackpadRelative, size.height >= 230 else { return 0 }
+        return size.height > size.width
+            ? min(360, size.height * 0.39)
+            : min(120, size.height * 0.30)
+    }
 
     var title: String {
         switch self {
-        case .directTouch: return "触摸控制"
-        case .trackpadRelative: return "触控板鼠标"
+        case .directTouch: return mobileActionLabel("直接触控", "Direct touch")
+        case .trackpadRelative: return mobileActionLabel("底部触控板", "Bottom trackpad")
+        case .fullTrackpad: return mobileActionLabel("全屏触控板", "Full-screen trackpad")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .directTouch: return "触摸"
-        case .trackpadRelative: return "鼠标"
+        case .directTouch: return mobileActionLabel("触控", "Touch")
+        case .trackpadRelative: return mobileActionLabel("触控板", "Trackpad")
+        case .fullTrackpad: return mobileActionLabel("全屏", "Full pad")
         }
     }
 }
