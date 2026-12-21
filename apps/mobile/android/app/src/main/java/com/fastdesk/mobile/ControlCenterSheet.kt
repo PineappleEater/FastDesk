@@ -1,7 +1,11 @@
 package com.fastdesk.mobile
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -94,22 +98,17 @@ fun ControlCenterSheet(
     val coreActive = isCoreEngine || (displaysSnapshot?.active == true)
     val isMacHost = hostOs.contains("mac", ignoreCase = true) || hostOs.contains("darwin", ignoreCase = true)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+    var section by remember { mutableIntStateOf(0) }
+    GlassSheet(onDismiss) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 800.dp).fillMaxHeight(.83f).padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(hostName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(hostName, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         listOf(hostOs, engineBadge, linkBadge).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
@@ -126,632 +125,654 @@ fun ControlCenterSheet(
                     Text(stringResource(R.string.mobile_shortcuts_disconnect))
                 }
             }
-
-            HorizontalDivider()
-
-            // Display Mode Selector (FastDesk Core native modes)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("显示模式", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    if (coreActive) {
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    val raw = withContext(Dispatchers.IO) { NativeCore.coreForceIdr() }
-                                    val res = runCatching {
-                                        NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                    }.getOrNull()
-                                    notice = if (res?.ok == true) "已强制刷新关键帧" else (res?.error ?: "刷新关键帧失败")
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("刷新画面", fontSize = 12.sp)
-                        }
+            val tabs = listOf(R.string.tab_quality, R.string.tab_display, R.string.tab_controls, R.string.tab_session)
+            Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), elevation = 0.dp).padding(4.dp)) {
+                tabs.forEachIndexed { index, title ->
+                    val active = index == section
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .selectable(selected = active, role = Role.Tab, onClick = { section = index; notice = null }),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(stringResource(title), style = MaterialTheme.typography.labelLarge,
+                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DisplayModeOption.entries.forEach { mode ->
-                        val selected = options.displayMode == mode
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                val nextPrivacy = mode == DisplayModeOption.SUPER_SCREEN ||
-                                    mode == DisplayModeOption.PHYSICAL_PRIVACY
-                                onOptionsChange(
-                                    options.copy(
-                                        displayMode = mode,
-                                        privacyScreen = nextPrivacy
-                                    )
-                                )
-                                scope.launch {
+            }
+            key(section) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    when (section) {
+                        0 -> {
+                            Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp), elevation = 0.dp)) {
+                                StreamPreset.entries.forEach { preset ->
+                                    val selected = options.preset == preset
+                                    val next = options.withPreset(preset)
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .selectable(selected, role = Role.RadioButton) { onOptionsChange(next) }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val icon = when (preset) {
+                                            StreamPreset.BALANCED -> Icons.Outlined.Tune
+                                            StreamPreset.TRUE_COLOR_OFFICE -> Icons.Outlined.TextFields
+                                            StreamPreset.SMOOTH_LOW_BANDWIDTH -> Icons.Outlined.DataSaverOn
+                                            StreamPreset.LOW_LATENCY_GAMING -> Icons.Outlined.Bolt
+                                        }
+                                        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(stringResource(preset.label), fontWeight = FontWeight.Medium)
+                                            val format = if (next.chroma444) "HEVC 4:4:4" else if (next.videoCodec() == "h264") "H.264" else "HEVC"
+                                            Text("${next.width} × ${next.height}  ·  ${if (selected) options.fps else next.fps} Hz  ·  $format",
+                                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (selected) Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("帧率上限")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(60, 120).forEach { fpsVal ->
+                                        GlassOption(
+                                            selected = options.fps == fpsVal,
+                                            onClick = { onOptionsChange(options.copy(fps = fpsVal)) },
+                                            label = { Text("${fpsVal}Hz") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        1 -> {
+                            // Display Mode Selector (FastDesk Core native modes)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("显示模式", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                     if (coreActive) {
-                                        val raw = withContext(Dispatchers.IO) {
-                                            NativeCore.coreSetDisplay(
-                                                mode.wireValue,
-                                                options.activeDisplayId,
-                                                options.width,
-                                                options.height,
-                                                options.fps,
-                                                options.dpiPercent
-                                            )
-                                        }
-                                        val res = runCatching {
-                                            NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                        }.getOrNull()
-                                        if (res?.ok == true) {
-                                            notice = "已切换为「${mode.title}」"
-                                            delay(350)
-                                            refreshCoreDisplays()
-                                        } else {
-                                            notice = res?.error ?: "切换显示模式失败"
-                                        }
-                                    } else {
-                                        val raw = withContext(Dispatchers.IO) {
-                                            NativeCore.sidecarSetPrivacy(sidecarBaseUrl, trustToken, nextPrivacy)
-                                        }
-                                        val res = runCatching {
-                                            NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                        }.getOrNull()
-                                        notice = if (res?.ok == true) {
-                                            "已应用「${mode.title}」（兼容模式）"
-                                        } else {
-                                            res?.error ?: "兼容模式切换失败"
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val raw = withContext(Dispatchers.IO) { NativeCore.coreForceIdr() }
+                                                    val res = runCatching {
+                                                        NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                                    }.getOrNull()
+                                                    notice = if (res?.ok == true) "已请求刷新" else (res?.error ?: "刷新失败")
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("刷新画面", fontSize = 12.sp)
                                         }
                                     }
                                 }
-                            },
-                            label = { Text(mode.title, fontSize = 12.sp) }
-                        )
-                    }
-                }
-                Text(
-                    options.displayMode.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
 
-            // Multi-Monitor Switcher & Per-Display Toggle
-            val remoteDisplays = displaysSnapshot?.displays.orEmpty()
-            if (coreActive) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("多显示器切换与开关", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        IconButton(
-                            onClick = { scope.launch { refreshCoreDisplays() } },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            if (loadingDisplays) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新显示器", modifier = Modifier.size(18.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DisplayModeOption.entries.forEach { mode ->
+                                        val selected = options.displayMode == mode
+                                        GlassOption(
+                                            selected = selected,
+                                            onClick = {
+                                                val nextPrivacy = mode == DisplayModeOption.SUPER_SCREEN ||
+                                                    mode == DisplayModeOption.PHYSICAL_PRIVACY
+                                                onOptionsChange(
+                                                    options.copy(
+                                                        displayMode = mode,
+                                                        privacyScreen = nextPrivacy
+                                                    )
+                                                )
+                                                scope.launch {
+                                                    if (coreActive) {
+                                                        val raw = withContext(Dispatchers.IO) {
+                                                            NativeCore.coreSetDisplay(
+                                                                mode.wireValue,
+                                                                options.activeDisplayId,
+                                                                options.width,
+                                                                options.height,
+                                                                options.fps,
+                                                                options.dpiPercent
+                                                            )
+                                                        }
+                                                        val res = runCatching {
+                                                            NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                                        }.getOrNull()
+                                                        if (res?.ok == true) {
+                                                            notice = "已切换为「${mode.title}」"
+                                                            delay(350)
+                                                            refreshCoreDisplays()
+                                                        } else {
+                                                            notice = res?.error ?: "切换显示模式失败"
+                                                        }
+                                                    } else {
+                                                        val raw = withContext(Dispatchers.IO) {
+                                                            NativeCore.sidecarSetPrivacy(sidecarBaseUrl, trustToken, nextPrivacy)
+                                                        }
+                                                        val res = runCatching {
+                                                            NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                                        }.getOrNull()
+                                                        notice = if (res?.ok == true) {
+                                                            "已应用「${mode.title}」（兼容模式）"
+                                                        } else {
+                                                            res?.error ?: "兼容模式切换失败"
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            label = { Text(mode.title, fontSize = 12.sp) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    options.displayMode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            // Multi-Monitor Switcher & Per-Display Toggle
+                            val remoteDisplays = displaysSnapshot?.displays.orEmpty()
+                            if (coreActive) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("显示器", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        IconButton(
+                                            onClick = { scope.launch { refreshCoreDisplays() } },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            if (loadingDisplays) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新显示器", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+
+                                    if (remoteDisplays.isEmpty()) {
+                                        Text(
+                                            "暂未获取显示器",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        remoteDisplays.forEach { disp ->
+                                            val isActive = disp.id == (displaysSnapshot?.active_display_id?.ifBlank { options.activeDisplayId })
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                tonalElevation = if (isActive) 3.dp else 1.dp,
+                                                border = BorderStroke(
+                                                    width = if (isActive) 1.2.dp else 0.75.dp,
+                                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = disp.enabled) {
+                                                        onOptionsChange(options.copy(activeDisplayId = disp.id))
+                                                        scope.launch {
+                                                            val raw = withContext(Dispatchers.IO) {
+                                                                NativeCore.coreSetDisplay(
+                                                                    options.displayMode.wireValue,
+                                                                    disp.id,
+                                                                    if (disp.width > 0) disp.width else options.width,
+                                                                    if (disp.height > 0) disp.height else options.height,
+                                                                    options.fps,
+                                                                    options.dpiPercent
+                                                                )
+                                                            }
+                                                            val res = runCatching {
+                                                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                                            }.getOrNull()
+                                                            if (res?.ok == true) {
+                                                                notice = "已切换至显示器：${disp.name.ifBlank { disp.id }}"
+                                                                delay(300)
+                                                                refreshCoreDisplays()
+                                                            } else {
+                                                                notice = res?.error ?: "切换显示器失败"
+                                                            }
+                                                        }
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Monitor,
+                                                        contentDescription = null,
+                                                        tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                disp.name.ifBlank { disp.id },
+                                                                fontWeight = FontWeight.Medium,
+                                                                fontSize = 13.sp,
+                                                                maxLines = 1
+                                                            )
+                                                            if (disp.is_primary) {
+                                                                Text("主屏", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                            if (disp.is_virtual) {
+                                                                Text("虚拟", fontSize = 10.sp, color = Color(0xFF059669))
+                                                            }
+                                                            if (isActive) {
+                                                                Text("当前", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                        }
+                                                        Text(
+                                                            "${disp.width}×${disp.height} @ ${disp.fps}Hz",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Switch(
+                                                        checked = disp.enabled,
+                                                        onCheckedChange = { enable ->
+                                                            scope.launch {
+                                                                val raw = withContext(Dispatchers.IO) {
+                                                                    NativeCore.coreSetDisplayEnabled(disp.id, enable)
+                                                                }
+                                                                val res = runCatching {
+                                                                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                                                }.getOrNull()
+                                                                if (res?.ok == true) {
+                                                                    notice = "${disp.name.ifBlank { disp.id }} 已${if (enable) "启用" else "关闭"}"
+                                                                    delay(300)
+                                                                    refreshCoreDisplays()
+                                                                } else {
+                                                                    notice = res?.error ?: "显示器开关失败"
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("防窥")
+                                    Text(
+                                        "关闭远端实体屏显示",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = options.privacyScreen,
+                                    onCheckedChange = { enabled ->
+                                        val prev = options.privacyScreen
+                                        onOptionsChange(options.copy(privacyScreen = enabled))
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                val coreRes = if (coreActive) {
+                                                    runCatching {
+                                                        NativeCore.json.decodeFromString(
+                                                            GenericOkResp.serializer(),
+                                                            NativeCore.coreSetPrivacy(enabled)
+                                                        )
+                                                    }.getOrNull()
+                                                } else {
+                                                    null
+                                                }
+                                                if (coreRes?.ok == true) {
+                                                    coreRes
+                                                } else {
+                                                    runCatching {
+                                                        NativeCore.json.decodeFromString(
+                                                            GenericOkResp.serializer(),
+                                                            NativeCore.sidecarSetPrivacy(sidecarBaseUrl, trustToken, enabled)
+                                                        )
+                                                    }.getOrNull()
+                                                }
+                                            }
+                                            if (res?.ok == true) {
+                                                notice = if (enabled) "防窥已开启" else "防窥已关闭"
+                                            } else {
+                                                onOptionsChange(options.copy(privacyScreen = prev))
+                                                notice = res?.error ?: "防窥切换失败"
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            if (hostOs.contains("win", ignoreCase = true)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("显示缩放", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        dpiOptions.forEach { pct ->
+                                            GlassOption(
+                                                selected = options.dpiPercent == pct,
+                                                onClick = {
+                                                    val prev = options.dpiPercent
+                                                    onOptionsChange(options.copy(dpiPercent = pct))
+                                                    scope.launch {
+                                                        val raw = withContext(Dispatchers.IO) {
+                                                            NativeCore.sidecarSetDisplayScale(sidecarBaseUrl, trustToken, pct)
+                                                        }
+                                                        val res = runCatching {
+                                                            NativeCore.json.decodeFromString(DisplayScaleResp.serializer(), raw)
+                                                        }.getOrNull()
+                                                        if (res?.ok == true) {
+                                                            notice = "远端 DPI 已设为 $pct%"
+                                                        } else {
+                                                            onOptionsChange(options.copy(dpiPercent = prev))
+                                                            notice = res?.error ?: "设置远端 DPI 失败"
+                                                        }
+                                                    }
+                                                },
+                                                label = { Text("$pct%") }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    if (remoteDisplays.isEmpty()) {
-                        Text(
-                            "暂无多屏拓扑信息（连接后点击右上刷新获取）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        remoteDisplays.forEach { disp ->
-                            val isActive = disp.id == (displaysSnapshot?.active_display_id?.ifBlank { options.activeDisplayId })
+                        2 -> {
+                            Column(Modifier.fillMaxWidth().glass(elevation = 0.dp).padding(6.dp)) {
+                                TouchControlMode.entries.forEach { mode ->
+                                    val label = when (mode) {
+                                        TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
+                                        TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
+                                        TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
+                                    }
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        .selectable(options.touchMode == mode, role = Role.RadioButton) {
+                                            onOptionsChange(options.copy(touchMode = mode, dragLock = false))
+                                        }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(label), Modifier.weight(1f))
+                                        if (options.touchMode == mode) Icon(
+                                            Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                var help by remember { mutableStateOf(false) }
+                                TextButton(onClick = { help = !help }) {
+                                    Text(stringResource(R.string.mobile_shortcuts_gesture_guide))
+                                    Icon(if (help) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                                }
+                                if (help) Text(stringResource(R.string.mobile_pad_help), Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                tonalElevation = if (isActive) 3.dp else 1.dp,
-                                border = BorderStroke(
-                                    width = if (isActive) 1.2.dp else 0.75.dp,
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = disp.enabled) {
-                                        onOptionsChange(options.copy(activeDisplayId = disp.id))
+                                color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth().glass(elevation = 0.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("键盘和鼠标", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Caps Lock 映射为 Esc", fontSize = 14.sp)
+                                            Text(
+                                                "适配无独立 Esc 键的平板磁吸或蓝牙键盘",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = options.capsLockAsEsc,
+                                            onCheckedChange = { onOptionsChange(options.copy(capsLockAsEsc = it)) }
+                                        )
+                                    }
+
+                                    if (!isMacHost) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("将 Meta 映射为 Ctrl", fontSize = 14.sp)
+                                                Text(
+                                                    "外接键盘 ⌘/Meta 快捷键按 Ctrl 发送",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Switch(
+                                                checked = options.swapMetaCtrlOnWindows,
+                                                onCheckedChange = { onOptionsChange(options.copy(swapMetaCtrlOnWindows = it)) }
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("显示顶部状态栏", fontSize = 14.sp)
+                                            Text(
+                                                "显示帧率和连接延迟",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = options.showTopHud,
+                                            onCheckedChange = { onOptionsChange(options.copy(showTopHud = it)) }
+                                        )
+                                    }
+
+                                }
+                            }
+                        }
+                        3 -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("本机静音")
+                                Switch(
+                                    checked = options.localAudioMuted,
+                                    onCheckedChange = { onOptionsChange(options.copy(localAudioMuted = it)) }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("远端静音")
+                                Switch(
+                                    checked = options.hostAudioMuted,
+                                    onCheckedChange = { muted ->
+                                        val prev = options.hostAudioMuted
+                                        onOptionsChange(options.copy(hostAudioMuted = muted))
                                         scope.launch {
                                             val raw = withContext(Dispatchers.IO) {
-                                                NativeCore.coreSetDisplay(
-                                                    options.displayMode.wireValue,
-                                                    disp.id,
-                                                    if (disp.width > 0) disp.width else options.width,
-                                                    if (disp.height > 0) disp.height else options.height,
-                                                    options.fps,
-                                                    options.dpiPercent
+                                                NativeCore.sidecarSystemAction(
+                                                    sidecarBaseUrl,
+                                                    trustToken,
+                                                    "mute_host",
+                                                    if (muted) 1 else 0
                                                 )
                                             }
                                             val res = runCatching {
                                                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                             }.getOrNull()
-                                            if (res?.ok == true) {
-                                                notice = "已切换至显示器：${disp.name.ifBlank { disp.id }}"
-                                                delay(300)
-                                                refreshCoreDisplays()
-                                            } else {
-                                                notice = res?.error ?: "切换显示器失败"
+                                            if (res?.ok != true) {
+                                                onOptionsChange(options.copy(hostAudioMuted = prev))
+                                                notice = res?.error ?: "主机静音设置失败"
                                             }
                                         }
                                     }
+                                )
+                            }
+                            HorizontalDivider()
+
+                            Text("系统操作", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { showUnlockDialog = true },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Outlined.Monitor,
-                                        contentDescription = null,
-                                        tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                disp.name.ifBlank { disp.id },
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 13.sp,
-                                                maxLines = 1
-                                            )
-                                            if (disp.is_primary) {
-                                                Text("主屏", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("解锁", fontSize = 12.sp)
+                                }
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = {
+                                        onSendShortcut("ctrl_alt_del")
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Text("Ctrl+Alt+Del", fontSize = 12.sp)
+                                }
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = {
+                                        scope.launch {
+                                            val raw = withContext(Dispatchers.IO) {
+                                                NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "taskmgr", -1)
                                             }
-                                            if (disp.is_virtual) {
-                                                Text("虚拟", fontSize = 10.sp, color = Color(0xFF059669))
-                                            }
-                                            if (isActive) {
-                                                Text("当前", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                            }
+                                            val res = runCatching {
+                                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                            }.getOrNull()
+                                            notice = if (res?.ok == true) "已发送任务管理器指令" else (res?.error ?: "发送指令失败")
                                         }
-                                        Text(
-                                            "${disp.width}×${disp.height} @ ${disp.fps}Hz",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = disp.enabled,
-                                        onCheckedChange = { enable ->
-                                            scope.launch {
-                                                val raw = withContext(Dispatchers.IO) {
-                                                    NativeCore.coreSetDisplayEnabled(disp.id, enable)
-                                                }
-                                                val res = runCatching {
-                                                    NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                                }.getOrNull()
-                                                if (res?.ok == true) {
-                                                    notice = "${disp.name.ifBlank { disp.id }} 已${if (enable) "启用" else "关闭"}"
-                                                    delay(300)
-                                                    refreshCoreDisplays()
-                                                } else {
-                                                    notice = res?.error ?: "显示器开关失败"
-                                                }
-                                            }
-                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Text("任务管理器", fontSize = 12.sp)
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!isMacHost) {
+                                    ShortcutButton(
+                                        onClick = {
+                                            onSendShortcut("win_d")
+                                            onDismiss()
+                                        },
+                                        label = { Text("Win+D 显示桌面", fontSize = 12.sp) }
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider()
-
-            Text("画质预设", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StreamPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = options.preset == preset,
-                        onClick = {
-                            val updated = options.copy(
-                                preset = preset,
-                                fps = preset.fps,
-                                chroma444 = preset.chroma444
-                            )
-                            onOptionsChange(updated)
-                            if (coreActive) {
-                                scope.launch(Dispatchers.IO) {
-                                    NativeCore.coreSetBitrate(updated.bitrateKbps())
-                                }
-                            }
-                        },
-                        label = { Text(preset.title) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("帧率上限")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(60, 120).forEach { fpsVal ->
-                        FilterChip(
-                            selected = options.fps == fpsVal,
-                            onClick = { onOptionsChange(options.copy(fps = fpsVal)) },
-                            label = { Text("${fpsVal}Hz") }
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("HEVC 10-bit 4:4:4 无损文字")
-                    Text(
-                        if (options.chroma444) "开启真彩 4:4:4 采样" else "标准 4:2:0 省流量采样",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = options.chroma444,
-                    onCheckedChange = { onOptionsChange(options.copy(chroma444 = it)) }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("防窥")
-                    Text(
-                        "被控端物理显示器关闭显示",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = options.privacyScreen,
-                    onCheckedChange = { enabled ->
-                        val prev = options.privacyScreen
-                        onOptionsChange(options.copy(privacyScreen = enabled))
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                val coreRes = if (coreActive) {
-                                    runCatching {
-                                        NativeCore.json.decodeFromString(
-                                            GenericOkResp.serializer(),
-                                            NativeCore.coreSetPrivacy(enabled)
-                                        )
-                                    }.getOrNull()
-                                } else {
-                                    null
-                                }
-                                if (coreRes?.ok == true) {
-                                    coreRes
-                                } else {
-                                    runCatching {
-                                        NativeCore.json.decodeFromString(
-                                            GenericOkResp.serializer(),
-                                            NativeCore.sidecarSetPrivacy(sidecarBaseUrl, trustToken, enabled)
-                                        )
-                                    }.getOrNull()
-                                }
-                            }
-                            if (res?.ok == true) {
-                                notice = if (enabled) "防窥已开启" else "防窥已关闭"
-                            } else {
-                                onOptionsChange(options.copy(privacyScreen = prev))
-                                notice = res?.error ?: "防窥切换失败"
-                            }
-                        }
-                    }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("静音本机播放")
-                Switch(
-                    checked = options.localAudioMuted,
-                    onCheckedChange = { onOptionsChange(options.copy(localAudioMuted = it)) }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("静音被控主机扬声器")
-                Switch(
-                    checked = options.hostAudioMuted,
-                    onCheckedChange = { muted ->
-                        val prev = options.hostAudioMuted
-                        onOptionsChange(options.copy(hostAudioMuted = muted))
-                        scope.launch {
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.sidecarSystemAction(
-                                    sidecarBaseUrl,
-                                    trustToken,
-                                    "mute_host",
-                                    if (muted) 1 else 0
+                                ShortcutButton(
+                                    onClick = {
+                                        onSendShortcut("alt_tab")
+                                        onDismiss()
+                                    },
+                                    label = { Text(if (isMacHost) "⌘+Tab 切换窗口" else "Alt+Tab 切换窗口", fontSize = 12.sp) }
+                                )
+                                ShortcutButton(
+                                    onClick = {
+                                        onSendShortcut("cmd_palette")
+                                        onDismiss()
+                                    },
+                                    label = { Text(if (isMacHost) "⌘+Shift+P" else "Ctrl+Shift+P", fontSize = 12.sp) }
                                 )
                             }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                            }.getOrNull()
-                            if (res?.ok != true) {
-                                onOptionsChange(options.copy(hostAudioMuted = prev))
-                                notice = res?.error ?: "主机静音设置失败"
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = {
+                                        scope.launch {
+                                            val raw = withContext(Dispatchers.IO) {
+                                                NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "lock", -1)
+                                            }
+                                            val res = runCatching {
+                                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
+                                            }.getOrNull()
+                                            notice = if (res?.ok == true) "远端已锁屏" else (res?.error ?: "锁屏指令失败")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("锁屏", fontSize = 12.sp)
+                                }
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { pendingPowerAction = "sleep" to "睡眠" },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Bedtime, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("睡眠", fontSize = 12.sp)
+                                }
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { pendingPowerAction = "reboot" to "重启" },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("重启", fontSize = 12.sp)
+                                }
                             }
                         }
                     }
-                )
-            }
-
-            if (hostOs.contains("win", ignoreCase = true)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Windows DPI 缩放", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        dpiOptions.forEach { pct ->
-                            FilterChip(
-                                selected = options.dpiPercent == pct,
-                                onClick = {
-                                    val prev = options.dpiPercent
-                                    onOptionsChange(options.copy(dpiPercent = pct))
-                                    scope.launch {
-                                        val raw = withContext(Dispatchers.IO) {
-                                            NativeCore.sidecarSetDisplayScale(sidecarBaseUrl, trustToken, pct)
-                                        }
-                                        val res = runCatching {
-                                            NativeCore.json.decodeFromString(DisplayScaleResp.serializer(), raw)
-                                        }.getOrNull()
-                                        if (res?.ok == true) {
-                                            notice = "远端 DPI 已设为 $pct%"
-                                        } else {
-                                            onOptionsChange(options.copy(dpiPercent = prev))
-                                            notice = res?.error ?: "设置远端 DPI 失败"
-                                        }
-                                    }
-                                },
-                                label = { Text("$pct%") }
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider()
-
-            // Peripheral & Interaction card (tablet / Bluetooth keyboard & gesture guide)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                tonalElevation = 1.dp,
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("外设与交互（平板 / 蓝牙）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Caps Lock 映射为 Esc", fontSize = 14.sp)
-                            Text(
-                                "适配无独立 Esc 键的平板磁吸或蓝牙键盘",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = options.capsLockAsEsc,
-                            onCheckedChange = { onOptionsChange(options.copy(capsLockAsEsc = it)) }
+                    if (notice != null) {
+                        Text(
+                            notice ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
-
-                    if (!isMacHost) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Windows 主机 Meta→Ctrl", fontSize = 14.sp)
-                                Text(
-                                    "外接键盘 ⌘/Meta 快捷键按 Ctrl 发送",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = options.swapMetaCtrlOnWindows,
-                                onCheckedChange = { onOptionsChange(options.copy(swapMetaCtrlOnWindows = it)) }
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("显示顶部状态栏", fontSize = 14.sp)
-                            Text(
-                                "默认隐藏保持满屏，可随时展开帧率与延迟胶囊",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = options.showTopHud,
-                            onCheckedChange = { onOptionsChange(options.copy(showTopHud = it)) }
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                    Text(
-                        "单击左键 · 长按/双指轻点右键 · 双指滑滚轮 · 双指捏合缩放 · 三指轻点呼出原生键盘",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.5.sp
-                    )
                 }
-            }
-
-            HorizontalDivider()
-
-            Text("远端解锁与系统快捷操作", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = { showUnlockDialog = true },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("解锁", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = {
-                        onSendShortcut("ctrl_alt_del")
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text("Ctrl+Alt+Del", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "taskmgr", -1)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                            }.getOrNull()
-                            notice = if (res?.ok == true) "已发送任务管理器指令" else (res?.error ?: "发送指令失败")
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text("任务管理器", fontSize = 12.sp)
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (!isMacHost) {
-                    AssistChip(
-                        onClick = {
-                            onSendShortcut("win_d")
-                            onDismiss()
-                        },
-                        label = { Text("Win+D 显示桌面", fontSize = 12.sp) }
-                    )
-                }
-                AssistChip(
-                    onClick = {
-                        onSendShortcut("alt_tab")
-                        onDismiss()
-                    },
-                    label = { Text(if (isMacHost) "⌘+Tab 切换窗口" else "Alt+Tab 切换窗口", fontSize = 12.sp) }
-                )
-                AssistChip(
-                    onClick = {
-                        onSendShortcut("cmd_palette")
-                        onDismiss()
-                    },
-                    label = { Text(if (isMacHost) "⌘+Shift+P" else "Ctrl+Shift+P", fontSize = 12.sp) }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val raw = withContext(Dispatchers.IO) {
-                                NativeCore.sidecarSystemAction(sidecarBaseUrl, trustToken, "lock", -1)
-                            }
-                            val res = runCatching {
-                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                            }.getOrNull()
-                            notice = if (res?.ok == true) "远端已锁屏" else (res?.error ?: "锁屏指令失败")
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("锁屏", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { pendingPowerAction = "sleep" to "睡眠" },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Outlined.Bedtime, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("睡眠", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { pendingPowerAction = "reboot" to "重启" },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("重启", fontSize = 12.sp)
-                }
-            }
-
-            if (notice != null) {
-                Text(
-                    notice ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
         }
     }
@@ -847,4 +868,24 @@ fun ControlCenterSheet(
             }
         )
     }
+}
+
+@Composable
+private fun GlassOption(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    Box(Modifier.heightIn(min = 44.dp).clip(shape)
+        .background(if (selected) palette.primary else palette.surface.copy(alpha = .75f))
+        .selectable(selected, role = Role.RadioButton, onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        CompositionLocalProvider(LocalContentColor provides if (selected) palette.onPrimary else palette.onSurface) {
+            label()
+        }
+    }
+}
+
+@Composable
+private fun ShortcutButton(onClick: () -> Unit, label: @Composable () -> Unit) {
+    FilledTonalButton(onClick = onClick, shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { label() }
 }

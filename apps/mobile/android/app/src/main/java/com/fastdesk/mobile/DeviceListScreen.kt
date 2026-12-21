@@ -250,6 +250,8 @@ fun DeviceListScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             val compact = LocalDensity.current.fontScale >= 1.3f
             val themeIcon = when (themePreference) {
@@ -263,6 +265,8 @@ fun DeviceListScreen(
                 DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace)
             )
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                navigationIcon = { Box(Modifier.padding(start = 16.dp, end = 8.dp)) { BrandTile(36.dp) } },
                 title = {
                     Text(
                         stringResource(R.string.mobile_devices),
@@ -273,7 +277,7 @@ fun DeviceListScreen(
                 actions = {
                     if (compact) {
                         var open by remember { mutableStateOf(false) }
-                        IconButton(onClick = { open = true }) {
+                        LensButton(onClick = { open = true }) {
                             Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
                         }
                         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -290,7 +294,7 @@ fun DeviceListScreen(
                         }
                     } else {
                         actions.forEach { action ->
-                            IconButton(onClick = action.run) {
+                            LensButton(onClick = action.run) {
                                 Icon(action.icon, stringResource(action.label))
                             }
                         }
@@ -316,7 +320,7 @@ fun DeviceListScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { refreshPeers() }, enabled = !refreshing) {
+                    LensButton(onClick = { if (!refreshing) refreshPeers() }) {
                         if (refreshing) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
@@ -387,9 +391,8 @@ fun DeviceListScreen(
             if (!refreshing && (peers.none { it.online } || discoveryError != null)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().glass()
                     ) {
                         Column(
                             modifier = Modifier.padding(if (peers.isEmpty()) 28.dp else 16.dp),
@@ -1042,46 +1045,53 @@ private fun PeerCard(
     onRefreshPreview: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
+        color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().glass()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    peer.hostname,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    listOf(peer.os, peer.codec_summary).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!peer.online && peer.macAddrs.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).glass(RoundedCornerShape(14.dp), elevation = 1.dp),
+                    contentAlignment = Alignment.Center) {
+                    Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
+                        null, tint = MaterialTheme.colorScheme.primary)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        stringResource(R.string.mobile_device_wake_supported, peer.macAddrs.first()),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary
+                        peer.hostname,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                } else if (peer.online && peer.media_engine.equals("paused", ignoreCase = true)) {
                     Text(
-                        stringResource(R.string.mobile_device_video_paused),
-                        style = MaterialTheme.typography.labelSmall,
+                        peer.os,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!peer.online && peer.macAddrs.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.mobile_device_wake_supported, peer.macAddrs.first()),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (peer.online && peer.media_engine.equals("paused", ignoreCase = true)) {
+                        Text(
+                            stringResource(R.string.mobile_device_video_paused),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
-
             if (peer.online) {
                 Box(
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     PreviewTarget(peer, previewBitmap, busy, connecting, onConnect)
                     FilledIconButton(
@@ -1180,12 +1190,14 @@ private fun PeerCard(
                     }
                     Column {
                         actions.chunked(columns).forEach { group ->
-                            Row(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 group.forEach { action ->
                                     TextButton(
                                         onClick = action.run,
                                         enabled = !busy,
-                                        modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp).sizeIn(minWidth = 48.dp, minHeight = 54.dp)
+                                    .glass(RoundedCornerShape(16.dp), elevation = 0.dp),
                                         contentPadding = PaddingValues(4.dp),
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)

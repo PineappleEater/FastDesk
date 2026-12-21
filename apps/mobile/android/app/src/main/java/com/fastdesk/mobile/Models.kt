@@ -24,17 +24,18 @@ enum class TouchControlMode(val code: Int, val title: String) {
     FULL_TRACKPAD(2, "全屏触控板")
 }
 
-enum class StreamPreset(val title: String, val fps: Int, val chroma444: Boolean) {
-    TRUE_COLOR_OFFICE("办公 (4:4:4 10-bit)", 120, true),
-    SMOOTH_LOW_BANDWIDTH("省流量 (4:2:0)", 60, false),
-    LOW_LATENCY_GAMING("高帧率 (120Hz)", 120, false)
+enum class StreamPreset(val label: Int, val fps: Int, val chroma444: Boolean) {
+    BALANCED(R.string.profile_standard, 60, false),
+    TRUE_COLOR_OFFICE(R.string.profile_text, 60, true),
+    SMOOTH_LOW_BANDWIDTH(R.string.profile_low, 60, false),
+    LOW_LATENCY_GAMING(R.string.profile_fast, 120, false)
 }
 
 enum class DisplayModeOption(val wireValue: String, val title: String, val subtitle: String) {
-    SUPER_SCREEN("super_screen", "虚拟屏", "在远端新增一块屏幕，物理屏熄灭"),
-    PHYSICAL("physical", "物理屏", "使用远端现有屏幕"),
-    PHYSICAL_PRIVACY("physical_privacy", "物理屏防窥", "使用远端现有屏幕，远端显示器熄灭"),
-    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "物理屏保持点亮，另加一块虚拟屏");
+    SUPER_SCREEN("super_screen", "虚拟屏", "在远端新增一块屏幕，实体屏熄灭"),
+    PHYSICAL("physical", "实体屏", "使用远端现有屏幕"),
+    PHYSICAL_PRIVACY("physical_privacy", "实体屏防窥", "使用远端现有屏幕，远端显示器熄灭"),
+    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "实体屏保持点亮，另加一块虚拟屏");
 
     companion object {
         fun fromWire(raw: String?): DisplayModeOption =
@@ -479,11 +480,11 @@ data class MoonlightInputEventDto(
 )
 
 data class StreamSessionOptions(
-    val preset: StreamPreset = StreamPreset.TRUE_COLOR_OFFICE,
-    val width: Int = 2560,
-    val height: Int = 1600,
-    val fps: Int = 120,
-    val chroma444: Boolean = true,
+    val preset: StreamPreset = StreamPreset.BALANCED,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val chroma444: Boolean = false,
     val privacyScreen: Boolean = true,
     val displayMode: DisplayModeOption = DisplayModeOption.SUPER_SCREEN,
     val activeDisplayId: String = "",
@@ -496,10 +497,22 @@ data class StreamSessionOptions(
     val swapMetaCtrlOnWindows: Boolean = true,
     val showTopHud: Boolean = false
 ) {
+    fun videoCodec(): String = if (chroma444 || preset == StreamPreset.LOW_LATENCY_GAMING) "hevc" else "h264"
+
+    fun withPreset(value: StreamPreset): StreamSessionOptions {
+        val (w, h) = when (value) {
+            StreamPreset.TRUE_COLOR_OFFICE -> 2560 to 1600
+            StreamPreset.SMOOTH_LOW_BANDWIDTH -> 1280 to 720
+            else -> 1920 to 1080
+        }
+        return copy(preset = value, width = w, height = h, fps = value.fps, chroma444 = value.chroma444)
+    }
+
     fun bitrateKbps(): Int = when (preset) {
+        StreamPreset.BALANCED -> 20000
         StreamPreset.TRUE_COLOR_OFFICE -> 60000
         StreamPreset.LOW_LATENCY_GAMING -> 45000
-        StreamPreset.SMOOTH_LOW_BANDWIDTH -> 18000
+        StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
     }
 }
 
@@ -513,11 +526,11 @@ data class StreamStartRequestDto(
     val trust_token: String = "",
     val device_name: String = "FastDesk Android",
     val storage_dir: String? = null,
-    val width: Int = 2560,
-    val height: Int = 1600,
-    val fps: Int = 120,
-    val bitrate_kbps: Int = 60000,
-    val chroma444: Boolean = true,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val bitrate_kbps: Int = 20000,
+    val chroma444: Boolean = false,
     val virtual_display: Boolean = true,
     val wire_format: Int = 1
 )
@@ -532,13 +545,13 @@ data class CoreStreamStartRequestDto(
     val secret_key_hex: String? = null,
     val client_name: String = "FastDesk Android",
     val client_os: String = "android",
-    val width: Int = 2560,
-    val height: Int = 1600,
-    val fps: Int = 120,
-    val bitrate_kbps: Int = 60000,
-    val codec: String = "hevc",
-    val chroma444: Boolean = true,
-    val ten_bit: Boolean = true,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val bitrate_kbps: Int = 20000,
+    val codec: String = "h264",
+    val chroma444: Boolean = false,
+    val ten_bit: Boolean = false,
     val color_full_range: Boolean = true,
     val display_mode: String = "super_screen",
     val virtual_display: Boolean = true,
@@ -550,7 +563,15 @@ data class CoreStreamStartRequestDto(
     val unlock_password: String? = null,
     val wire_format: Int = 1,
     val fallback_moonlight: StreamStartRequestDto? = null
-)
+) {
+    // Preserve the chosen display and privacy settings. A decode retry must
+    // not resubmit the unlock password or change the transport.
+    fun compatibleVideo() = copy(
+        width = 1280, height = 720, fps = 60, bitrate_kbps = 8000,
+        codec = "h264", chroma444 = false, ten_bit = false,
+        unlock_password = null, fallback_moonlight = null
+    )
+}
 
 @Serializable
 data class StreamStatusResp(

@@ -4,6 +4,14 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Android now uses the FastDesk launcher icon, a simpler pairing screen and a control center with separate tabs for quality, display, input and session controls.
+
+### Fixed
+
+- Android starts Core sessions in H.264 at 1080p60, drains the decoder even when the desktop is static and waits for a displayed picture before enabling input. If video arrives but the first picture cannot be displayed, FastDesk retries once at 720p60.
+
 ## [0.3.18] - 2026-12-21
 
 ### Added

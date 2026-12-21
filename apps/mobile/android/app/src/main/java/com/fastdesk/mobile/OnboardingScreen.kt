@@ -34,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,6 +80,7 @@ fun OnboardingScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     var nsPreview by remember { mutableStateOf("") }
+    var showKey by rememberSaveable { mutableStateOf(config.passphrase.isNotBlank()) }
     var showNetwork by rememberSaveable { mutableStateOf(false) }
     var joining by remember { mutableStateOf(false) }
 
@@ -103,11 +105,14 @@ fun OnboardingScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.mobile_add), fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { Text("FastDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    IconButton(onClick = onThemeCycle) {
+                    LensButton(onClick = onThemeCycle) {
                         Icon(
                             imageVector = when (themePreference) {
                                 ThemePreference.LIGHT -> Icons.Outlined.LightMode
@@ -117,6 +122,7 @@ fun OnboardingScreen(
                             contentDescription = stringResource(R.string.mobile_appearance)
                         )
                     }
+                    Spacer(Modifier.width(10.dp))
                 }
             )
         }
@@ -132,155 +138,168 @@ fun OnboardingScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            OutlinedButton(
-                onClick = { showScanner = true },
-                enabled = !joining,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth().glass().padding(horizontal = 22.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.mobile_pair))
+                Spacer(Modifier.height(12.dp))
+                BrandTile(82.dp)
+                Spacer(Modifier.height(2.dp))
+                Text(stringResource(R.string.mobile_add), style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.mobile_pair_tip),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = { showScanner = true }, enabled = !joining,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+                    Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(stringResource(R.string.mobile_pair), fontWeight = FontWeight.SemiBold)
+                }
             }
-
-            Text(
-                stringResource(R.string.mobile_pair_tip),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            importMessage?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                )
-            }
-
-            OutlinedTextField(
-                value = config.passphrase,
-                onValueChange = {
-                    importMessage = null
-                    onConfigChange(config.copy(passphrase = it))
-                },
-                label = { Text(stringResource(R.string.mobile_key)) },
-                singleLine = true,
-                visualTransformation = if (revealPass) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { revealPass = !revealPass }) {
-                        Icon(
-                            if (revealPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = stringResource(if (revealPass) R.string.mobile_hide_key else R.string.mobile_show_key)
+            Column(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsEntry(Icons.Outlined.Key, R.string.use_key, showKey) { showKey = !showKey }
+                if (showKey) {
+                    importMessage?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                         )
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
 
-            TextButton(onClick = {
-                val generated = NativeCore.generatePassphrase()
-                onConfigChange(config.copy(passphrase = generated))
-                errorMsg = null
-                importMessage = null
-            }) {
-                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.mobile_generate))
-            }
-            if (nsPreview.isNotEmpty()) {
-                Text(
-                    stringResource(R.string.mobile_workspace, nsPreview.take(8), nsPreview.takeLast(6)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+                    OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
+                        value = config.passphrase,
+                        onValueChange = {
+                            importMessage = null
+                            onConfigChange(config.copy(passphrase = it))
+                        },
+                        label = { Text(stringResource(R.string.mobile_key)) },
+                        singleLine = true,
+                        visualTransformation = if (revealPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { revealPass = !revealPass }) {
+                                Icon(
+                                    if (revealPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = stringResource(if (revealPass) R.string.mobile_hide_key else R.string.mobile_show_key)
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-            if (errorMsg != null) {
-                Text(
-                    text = errorMsg ?: "",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Button(
-                onClick = {
-                    if (joining) return@Button
-                    joining = true
-                    val pass = config.passphrase
-                    scope.launch {
-                        val raw = withContext(Dispatchers.IO) {
-                            NativeCore.deriveWorkspaceJson(pass)
-                        }
-                        val parsed = runCatching {
-                            NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
-                        }.getOrNull()
-                        joining = false
-                        if (parsed?.ok == true && parsed.namespace_id != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            val generated = NativeCore.generatePassphrase()
+                            onConfigChange(config.copy(passphrase = generated))
                             errorMsg = null
-                            onJoinWorkspace(parsed.namespace_id)
-                        } else {
-                            errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                            importMessage = null
+                        }) {
+                            Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.mobile_generate))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (config.passphrase.isNotEmpty()) {
+                            IconButton(onClick = { showQrDialog = true }, enabled = !joining) {
+                                Icon(Icons.Outlined.QrCode2, stringResource(R.string.mobile_show_code))
+                            }
                         }
                     }
-                },
-                enabled = config.passphrase.isNotBlank() && !joining,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-            ) {
-                Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
-            }
+                    if (nsPreview.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.mobile_workspace, nsPreview.take(8), nsPreview.takeLast(6)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-            TextButton(
-                onClick = { showNetwork = !showNetwork },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            ) {
-                Text(stringResource(R.string.mobile_network), modifier = Modifier.weight(1f))
-                Icon(if (showNetwork) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
-            }
-            if (showNetwork) {
-                OutlinedTextField(
-                    value = config.inviteCode,
-                    visualTransformation = PasswordVisualTransformation(),
-                    onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
-                    label = { Text(stringResource(R.string.mobile_relay_token)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg ?: "",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
 
-                OutlinedTextField(
-                    value = config.rendezvousUrl,
-                    onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
-                    label = { Text(stringResource(R.string.mobile_discovery)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    Button(
+                        onClick = {
+                            if (joining) return@Button
+                            joining = true
+                            val pass = config.passphrase
+                            scope.launch {
+                                val raw = withContext(Dispatchers.IO) {
+                                    NativeCore.deriveWorkspaceJson(pass)
+                                }
+                                val parsed = runCatching {
+                                    NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
+                                }.getOrNull()
+                                joining = false
+                                if (parsed?.ok == true && parsed.namespace_id != null) {
+                                    errorMsg = null
+                                    onJoinWorkspace(parsed.namespace_id)
+                                } else {
+                                    errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                                }
+                            }
+                        },
+                        enabled = config.passphrase.isNotBlank() && !joining,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+                SettingsEntry(Icons.Outlined.Tune, R.string.mobile_network, showNetwork) { showNetwork = !showNetwork }
+                if (showNetwork) {
+                    OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
+                        value = config.inviteCode,
+                        visualTransformation = PasswordVisualTransformation(),
+                        onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
+                        label = { Text(stringResource(R.string.mobile_relay_token)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                OutlinedTextField(
-                    value = config.relayUrl,
-                    onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
-                    label = { Text(stringResource(R.string.mobile_relay)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
+                        value = config.rendezvousUrl,
+                        onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
+                        label = { Text(stringResource(R.string.mobile_discovery)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                OutlinedTextField(
-                    value = config.trustToken,
-                    onValueChange = { onConfigChange(config.copy(trustToken = it)) },
-                    label = { Text(stringResource(R.string.mobile_sidecar)) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+                    OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
+                        value = config.relayUrl,
+                        onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
+                        label = { Text(stringResource(R.string.mobile_relay)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-            OutlinedButton(
-                onClick = { showQrDialog = true },
-                enabled = config.passphrase.isNotEmpty() && !joining,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.mobile_show_code))
+                    OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
+                        value = config.trustToken,
+                        onValueChange = { onConfigChange(config.copy(trustToken = it)) },
+                        label = { Text(stringResource(R.string.mobile_sidecar)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
             }
         }
     }
@@ -308,6 +327,7 @@ fun OnboardingScreen(
                             )
                             errorMsg = null
                             showNetwork = true
+                            showKey = true
                             importMessage = "已导入中继配置。配对需要工作区密钥或桌面配对二维码。"
                             null
                         }
@@ -330,7 +350,8 @@ fun OnboardingScreen(
                             )
                             PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
                             errorMsg = null
-                            importMessage = "已导入桌面配对配置。点击「进入工作区」继续。"
+                            showKey = true
+                            importMessage = "已读取配对信息，点击「进入工作区」继续。"
                             null
                         }
                     }
@@ -482,6 +503,7 @@ private fun QrScannerDialog(
                 }
 
                 OutlinedTextField(
+                        shape = RoundedCornerShape(16.dp),
                     value = pasteText,
                     onValueChange = { pasteText = it },
                     label = { Text("粘贴配对或中继链接") },

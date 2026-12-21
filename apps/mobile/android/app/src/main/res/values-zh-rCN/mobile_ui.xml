@@ -7,7 +7,7 @@
     <string name="mobile_copy_link">复制连接码</string>
     <string name="mobile_add">添加设备</string>
     <string name="mobile_pair">扫码或粘贴连接码</string>
-    <string name="mobile_pair_tip">在电脑的 FastDesk 中打开「添加设备」，扫描二维码或在下方输入同一工作区的密钥。</string>
+    <string name="mobile_pair_tip">在电脑的 FastDesk 中打开「添加设备」</string>
     <string name="mobile_key">工作区密钥</string>
     <string name="mobile_generate">生成新密钥</string>
     <string name="mobile_join">进入工作区</string>
@@ -76,4 +76,19 @@
     <string name="mobile_pad_release">松开左键</string>
     <string name="mobile_pad_scroll">滚动</string>
     <string name="mobile_pad_help">直接触控时轻点目标。底部触控板轻点单击，右侧上下滑动滚页。\n\n全屏触控板可在任意位置移动指针。轻点两下单击，第二下按住拖动。长文本可点「按住左键」，抬手续拖，选完点「松开左键」。\n\n双指轻点右击，双指滑动滚动，三指轻点切换键盘。</string>
+    <string name="video_start">正在连接…</string>
+    <string name="video_wait_picture">正在等待首帧…</string>
+    <string name="video_fallback">正在切换到 H.264 · 720p…</string>
+    <string name="video_no_data">未收到视频，请检查远端显示器</string>
+    <string name="video_no_picture">画面解码失败，请重试连接</string>
+    <string name="video_compatible">已切换到 H.264 · 720p</string>
+    <string name="tab_quality">画质</string>
+    <string name="tab_display">显示</string>
+    <string name="tab_controls">输入</string>
+    <string name="tab_session">会话</string>
+    <string name="profile_standard">标准</string>
+    <string name="profile_text">精细文字</string>
+    <string name="profile_low">省流量</string>
+    <string name="profile_fast">高帧率</string>
+    <string name="use_key">使用工作区密钥</string>
 </resources>

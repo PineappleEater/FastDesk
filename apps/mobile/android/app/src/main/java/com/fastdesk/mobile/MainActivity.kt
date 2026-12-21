@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
@@ -20,24 +21,35 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 
 private val FastDeskLightColors = lightColorScheme(
-    primary = Color(0xFF2563EB),
-    background = Color(0xFFFFFFFF),
-    surface = Color(0xFFF5F6F8),
-    surfaceVariant = Color(0xFFF0F2F6),
-    onBackground = Color(0xFF16181D),
-    onSurface = Color(0xFF16181D),
-    onSurfaceVariant = Color(0xFF595E69)
+    primary = Color(0xFF1262D5),
+    onPrimary = Color.White,
+    secondary = Color(0xFF28558C),
+    primaryContainer = Color(0xFFD9E9FF), onPrimaryContainer = Color(0xFF164A8F),
+    secondaryContainer = Color(0xFFDDEAFD), onSecondaryContainer = Color(0xFF163D77),
+    surfaceContainerHigh = Color(0xFFF6FAFF), outline = Color(0xFF7588A3),
+    outlineVariant = Color(0x33294A76),
+    background = Color(0xFFEFF5FC),
+    surface = Color(0xFFF6F9FF),
+    surfaceVariant = Color(0xFFE4EDF8),
+    onBackground = Color(0xFF101E33),
+    onSurface = Color(0xFF101E33),
+    onSurfaceVariant = Color(0xFF485D76)
 )
 
 private val FastDeskDarkColors = darkColorScheme(
-    primary = Color(0xFF9CC2FF),
+    primary = Color(0xFF96C6FF),
+    secondary = Color(0xFFBAD8FF),
+    primaryContainer = Color(0xFF183D71), onPrimaryContainer = Color(0xFFDFECFF),
+    secondaryContainer = Color(0xFF254266), onSecondaryContainer = Color(0xFFE5F0FE),
+    surfaceContainerHigh = Color(0xFF1E3049), outline = Color(0xFF869AB8),
+    outlineVariant = Color(0x33B6C9E6),
     onPrimary = Color(0xFF0B305E),
-    background = Color(0xFF18191D),
-    surface = Color(0xFF23262D),
-    surfaceVariant = Color(0xFF282B33),
-    onBackground = Color(0xFFEEF0F4),
-    onSurface = Color(0xFFEEF0F4),
-    onSurfaceVariant = Color(0xFFA0A6B3)
+    background = Color(0xFF0B1322),
+    surface = Color(0xFF152136),
+    surfaceVariant = Color(0xFF21334A),
+    onBackground = Color(0xFFF1F6FF),
+    onSurface = Color(0xFFF1F6FF),
+    onSurfaceVariant = Color(0xFFB2C3D9)
 )
 
 // Android 15 draws the app under the system bars. Earlier versions still
@@ -48,6 +60,7 @@ private fun ComponentActivity.applySystemBars(dark: Boolean, background: Color) 
         window.statusBarColor = background.toArgb()
         window.navigationBarColor = background.toArgb()
     }
+    if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
     WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !dark
         isAppearanceLightNavigationBars = !dark
@@ -227,7 +240,13 @@ class MainActivity : ComponentActivity() {
             SideEffect {
                 applySystemBars(darkTheme || remoteCanvas, if (remoteCanvas) Color.Black else colors.surface)
             }
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
+                small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                medium = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(30.dp)
+            )) {
+                if (!remoteCanvas) DeskBackdrop()
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
                         config = config,
