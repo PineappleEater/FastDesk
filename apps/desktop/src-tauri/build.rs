@@ -42,7 +42,12 @@ fn build_voice() {
         println!("cargo:rerun-if-changed={}", file.display());
         swift.arg(file);
     }
-    for name in ["MacLiveConfig", "MacLivePlan", "MacLiveVoice"] {
+    for name in [
+        "MacLiveConfig",
+        "MacLivePlan",
+        "MacLiveVoice",
+        "MacAgentFrame",
+    ] {
         let file = format!("src/{name}.swift");
         println!("cargo:rerun-if-changed={file}");
         swift.arg(file);

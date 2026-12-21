@@ -2820,6 +2820,18 @@ select {
   }
 }
 
+.topbar-icon-btn.fd-stop-agent {
+  display: inline-flex;
+  width: auto;
+  flex: none;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+
 .cc-menu.cc-voice-picker {
   width: min(292px, calc(100vw - 24px));
 }

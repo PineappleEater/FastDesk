@@ -6,6 +6,8 @@ All notable changes to FastDesk are documented in this file.
 
 ### Added
 
+- Mac Core sessions can share a remote display and input with a [local MCP client](docs/local-agent.md). Sharing requires approval for each session and ends on manual takeover.
+
 - [Mobile trackpads](apps/mobile/MOBILE_UI.md#touch-layouts) now offer bottom and full-screen layouts alongside direct touch. Hold the left button across multiple strokes to select longer passages. iOS and iPadOS 26 use system glass on more controls.
 
 - Mac controllers can choose [cloud voice](docs/mac-cloud-voice.md) or on-device recognition from the session microphone. Cloud voice uses microphone audio and a remote image per utterance. It supports spoken corrections, text targets, scrolling and dictation. Return requires confirmation by default.
