@@ -20,6 +20,27 @@ Use one key term for the workspace key. Pairing starts with scanning or
 pasting a link. Keep custom network fields in Advanced Network Settings.
 Do not display the raw pairing link alongside its QR code.
 
+## Touch layouts
+
+Choose a layout from the hand or pointer item in the shortcut palette. The
+choice persists on this controller. The pressed button never persists.
+
+| Layout | Point and click | Drag |
+| --- | --- | --- |
+| Direct touch | Tap a visible target | Slide from the target |
+| Bottom trackpad | Slide to move, tap once to click. Swipe the right strip to scroll. | Tap then slide on the second touch |
+| Full-screen trackpad | Slide anywhere, including the letterbox area. Tap twice for one click. | Hold the second tap and slide |
+
+Both trackpads support **Hold left**. Move to the beginning of a selection,
+tap Hold left, then make as many strokes as necessary. Two-finger scrolling
+keeps the button down. Tap **Release** to finish. Two-finger taps normally
+right-click. Both layouts keep the desktop aspect ratio. The full-screen pad
+keeps the desktop fitted when two fingers move.
+
+For regression checks, try cancelling a drag, switching modes, backgrounding
+the app and disconnecting with the left button down. Check that input cannot
+leak from a menu into the desktop and that the next session starts released.
+
 ## Controls over video
 
 - On iOS and iPadOS 26 or later, use SwiftUI Liquid Glass for the shortcut
@@ -27,7 +48,8 @@ Do not display the raw pairing link alongside its QR code.
   preview refresh control. Use regular glass over the changing desktop for
   legibility. Single controls have interactive glass. The palette and launcher
   share one GlassEffectContainer. Native toolbars and sheets handle their own
-  materials. Cards, preview images and status text remain content surfaces.
+  materials. Use system glass on device panels, buttons, the keyboard row
+  and terminal controls. Keep preview images, QR codes, text and video sharp.
 - On earlier versions, use regular material. Increased Contrast or Reduce
   Transparency uses a solid system background with a visible outline and no
   idle dimming on the launcher. Keep Reduce Motion independent of contrast.

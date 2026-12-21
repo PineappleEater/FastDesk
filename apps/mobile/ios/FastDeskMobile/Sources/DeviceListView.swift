@@ -97,7 +97,7 @@ struct DeviceListView: View {
                             Button { self.infoBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .remoteSurface(RoundedRectangle(cornerRadius: 12))
                     }
 
                     if let errorBanner {
@@ -111,7 +111,7 @@ struct DeviceListView: View {
                             Button { self.errorBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .remoteSurface(RoundedRectangle(cornerRadius: 12))
                     }
 
                     if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
@@ -302,12 +302,12 @@ struct DeviceListView: View {
             Button(mobileActionLabel("重新扫描", "Scan Again")) {
                 Task { await refreshPeers() }
             }
-            .buttonStyle(.bordered)
+            .mobileButton()
             .controlSize(.large)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, peers.isEmpty ? 36 : 16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - Online Device Card
@@ -353,7 +353,7 @@ struct DeviceListView: View {
             }
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder
@@ -497,7 +497,7 @@ struct DeviceListView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
                 .controlSize(.regular)
                 .disabled(isWaking || connectingId != nil)
                 if let message = wakeMessages[peer.id] {
@@ -509,7 +509,7 @@ struct DeviceListView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - Unlock Password Prompt Sheet

@@ -469,11 +469,10 @@ private final class RemoteAccessoryToolbarView: UIInputView {
             systemName: "keyboard.chevron.compact.down",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
         )
-        dismissButton.setImage(dismissImage, for: .normal)
-        dismissButton.tintColor = .white
-        dismissButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        dismissButton.layer.cornerRadius = 7
-        dismissButton.layer.cornerCurve = .continuous
+        var dismiss = keyStyle()
+        dismiss.image = dismissImage
+        dismiss.contentInsets = .zero
+        dismissButton.configuration = dismiss
         dismissButton.translatesAutoresizingMaskIntoConstraints = false
         dismissButton.addTarget(self, action: #selector(handleDismissTap), for: .touchUpInside)
         addSubview(dismissButton)
@@ -542,10 +541,31 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         refreshModifierVisuals()
     }
 
+    private func keyStyle(accent: UIColor? = nil) -> UIButton.Configuration {
+        var style: UIButton.Configuration
+        if #available(iOS 26, *), !UIAccessibility.isReduceTransparencyEnabled,
+           !UIAccessibility.isDarkerSystemColorsEnabled {
+            style = accent == nil ? .glass() : .prominentGlass()
+        } else {
+            style = accent == nil ? .gray() : .filled()
+        }
+        style.baseForegroundColor = accent == nil ? .label : .white
+        style.baseBackgroundColor = accent
+        return style
+    }
+
+    private func updateKey(_ button: UIButton, accent: UIColor?) {
+        let old = button.configuration
+        var style = keyStyle(accent: accent)
+        style.title = old?.title
+        style.titleTextAttributesTransformer = old?.titleTextAttributesTransformer
+        style.contentInsets = old?.contentInsets ?? .zero
+        button.configuration = style
+    }
+
     private func makePillButton(title: String, minWidth: CGFloat = 36) -> UIButton {
-        var config = UIButton.Configuration.plain()
+        var config = keyStyle()
         config.title = title
-        config.baseForegroundColor = .white
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
@@ -553,9 +573,6 @@ private final class RemoteAccessoryToolbarView: UIInputView {
             return outgoing
         }
         let btn = UIButton(configuration: config)
-        btn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        btn.layer.cornerRadius = 7
-        btn.layer.cornerCurve = .continuous
         btn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             btn.heightAnchor.constraint(equalToConstant: 30),
@@ -633,31 +650,18 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         for kind in StickyModifierKind.allCases {
             guard let btn = modifierButtons[kind], let lockBar = modifierLockBars[kind] else { continue }
             switch stickyStates[kind] {
-            case .off:
-                btn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-                btn.layer.borderWidth = 0
-                btn.layer.borderColor = nil
-                lockBar.isHidden = true
-            case .latched:
-                btn.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.90)
-                btn.layer.borderWidth = 0
-                btn.layer.borderColor = nil
-                lockBar.isHidden = true
-            case .locked:
-                btn.backgroundColor = UIColor.systemIndigo.withAlphaComponent(0.95)
-                btn.layer.borderWidth = 1.25
-                btn.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
-                lockBar.isHidden = false
+            case .off: updateKey(btn, accent: nil)
+            case .latched: updateKey(btn, accent: .systemBlue)
+            case .locked: updateKey(btn, accent: .systemIndigo)
             }
+            lockBar.isHidden = stickyStates[kind] != .locked
         }
     }
 
     @objc private func handleFnToggle() {
         lightHaptic.impactOccurred()
         fnExpanded.toggle()
-        fnToggleButton?.backgroundColor = fnExpanded
-            ? UIColor.systemBlue.withAlphaComponent(0.88)
-            : UIColor.white.withAlphaComponent(0.14)
+        if let fnToggleButton { updateKey(fnToggleButton, accent: fnExpanded ? .systemBlue : nil) }
         UIView.animate(withDuration: 0.2) {
             self.fnStackView.isHidden = !self.fnExpanded
             self.stackView.layoutIfNeeded()
@@ -1490,6 +1494,7 @@ struct StreamView: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     @State private var options = StreamSessionOptions()
+    @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
     @State private var currentZoom: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1707,10 +1712,9 @@ struct StreamView: View {
                 if let toastMessage {
                     Text(toastMessage)
                         .font(.caption.weight(.medium))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .remoteSurface(Capsule())
                         .padding(.top, 4)
                         .transition(.opacity)
                 }
@@ -1722,6 +1726,15 @@ struct StreamView: View {
                 VStack {
                     Spacer(minLength: 0)
                     VoiceBar(session: voice, settings: openVoiceSettings)
+                }
+            }
+
+            if streamHasVideo && options.touchMode != .directTouch && !voice.visible && !isFloatingMenuOpen {
+                TrackpadControls(mode: options.touchMode, holding: options.dragLock) {
+                    cancelVoice()
+                    options.dragLock.toggle()
+                } scroll: { delta in
+                    handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
                 }
             }
 
@@ -1738,6 +1751,7 @@ struct StreamView: View {
         .ignoresSafeArea(.keyboard)
         .statusBarHidden(!options.showTopHUD)
         .onAppear {
+            options.touchMode = TouchControlMode(rawValue: savedTouchMode) ?? .directTouch
             scheduleOrbIdleDim()
         }
         .task(id: streamRetryToken) {
@@ -1785,8 +1799,15 @@ struct StreamView: View {
         .onChange(of: systemKeyboardActive) { active in
             if active { cancelVoice() } else { releaseInputState() }
         }
-        .onChange(of: options.touchMode) { _ in
+        .onChange(of: options.touchMode) { mode in
+            if isFloatingMenuOpen {
+                collapseFloatingMenuIfOpen()
+                flash(mode.title)
+            }
+            savedTouchMode = mode.rawValue
+            cancelVoice()
             releaseInputState()
+            resetZoomToken += 1
         }
         .sheet(isPresented: $showVoiceOptions, onDismiss: beginPendingVoice) {
             VoiceOptionsSheet(session: voice) { start in
@@ -2013,32 +2034,26 @@ struct StreamView: View {
         quickBarItem(icon: "mic", label: mobileActionLabel("语音", "Voice")) { openVoice() }
             .disabled(!voiceAllowed)
 
-        let directTouch = options.touchMode == .directTouch
-        quickBarItem(
-            icon: directTouch ? "hand.point.up.left" : "computermouse",
-            label: directTouch ? mobileActionLabel("触控", "Touch") : mobileActionLabel("指针", "Pointer"),
-            highlighted: !directTouch
-        ) {
-            if directTouch {
-                options.touchMode = .trackpadRelative
-                flash(mobileActionLabel("已切换为指针模式", "Pointer mode"))
-            } else {
-                options.touchMode = .directTouch
-                options.dragLock = false
-                flash(mobileActionLabel("已切换为直接触控", "Direct touch mode"))
+        Menu {
+            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
+                ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                    Label(mode.title, systemImage: mode.icon).tag(mode)
+                }
             }
+            Button { showGestureGuide = true } label: {
+                Label(mobileActionLabel("手势指南", "Gestures"), systemImage: "hand.draw")
+            }
+        } label: {
+            quickBarLabel(icon: options.touchMode.icon, label: options.touchMode.shortTitle)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(mobileActionLabel("操作方式", "Input mode"))
+        .accessibilityValue(options.touchMode.title)
     }
 
     private var quickBarMore: some View {
         Menu {
             Section {
-                if options.touchMode == .trackpadRelative {
-                    Toggle(isOn: $options.dragLock) {
-                        Label(mobileActionLabel("拖拽锁定", "Drag Lock"), systemImage: "hand.tap")
-                    }
-                    .disabled(!streamHasVideo)
-                }
                 if peer.isWindows {
                     Button(action: togglePrivacyFromQuickBar) {
                         Label(
@@ -2079,22 +2094,30 @@ struct StreamView: View {
     private var gestureGuide: some View {
         NavigationStack {
             List {
-                Section("直接触控") {
-                    Text("轻点直接点击远端对应位置，单指滑动拖拽。")
+                Section(TouchControlMode.trackpadRelative.title) {
+                    Text(mobileActionLabel("底部滑动移动指针，轻点单击，右侧上下滑动滚页。",
+                                           "Slide to move, tap to click, or swipe the right edge to scroll."))
                 }
-                Section("指针模式") {
-                    Text("单指滑动移动指针，轻点执行左键，双击后按住滑动可拖拽。")
+                Section(TouchControlMode.fullTrackpad.title) {
+                    Text(mobileActionLabel("任意位置滑动移动指针。轻点两下单击，第二下按住拖动。",
+                                           "Slide anywhere to move. Tap twice to click. Hold the second tap to drag."))
                 }
-                Section("通用手势") {
-                    Text("长按或双指轻点执行右键。")
-                    Text("双指滑动滚动，捏合缩放。")
-                    Text("三指轻点显示或隐藏键盘。")
+                Section(mobileActionLabel("跨页拖选", "Long selections")) {
+                    Text(mobileActionLabel("指向起点，点「按住左键」。可以抬手继续拖动，或双指滚页。选好后点「松开左键」。",
+                                           "Point to the start and tap Hold left. Lift and continue dragging or scroll with two fingers. Tap Release to finish."))
+                }
+                Section(TouchControlMode.directTouch.title) {
+                    Text(mobileActionLabel("轻点目标直接点击，单指滑动拖动。", "Tap a target directly or slide to drag."))
+                }
+                Section(mobileActionLabel("通用手势", "All layouts")) {
+                    Text(mobileActionLabel("双指轻点右击，双指滑动滚动，三指轻点切换键盘。",
+                                           "Tap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard."))
                 }
             }
-            .navigationTitle("手势指南")
+            .navigationTitle(mobileActionLabel("手势指南", "Gestures"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showGestureGuide = false }
+                    Button(mobileActionLabel("完成", "Done")) { showGestureGuide = false }
                 }
             }
         }
@@ -2274,16 +2297,16 @@ struct StreamView: View {
     private var streamLoadingOverlay: some View {
         VStack(spacing: 12) {
             if let reconnectAttempt {
-                ProgressView().tint(.white)
+                ProgressView().tint(.primary)
                 Text("正在重新连接（\(reconnectAttempt)/\(Self.reconnectDelays.count)）")
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.primary)
                 HStack(spacing: 12) {
                     Button("立即重试", action: retryManually)
-                        .buttonStyle(.borderedProminent)
+                        .mobileButton(prominent: true)
                     Button("取消重连", action: cancelReconnect)
-                        .buttonStyle(.bordered)
-                        .tint(.white)
+                        .mobileButton()
+                        .tint(.primary)
                 }
                 .controlSize(.small)
             } else if streamEnded {
@@ -2292,39 +2315,39 @@ struct StreamView: View {
                     .foregroundColor(.orange)
                 Text(streamStartError ?? streamStatus?.status_text ?? "视频流连接失败")
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button("重试连接", action: retryManually)
-                    .buttonStyle(.borderedProminent)
+                    .mobileButton(prominent: true)
                     .controlSize(.small)
 
                     Button("打开终端") {
                         showTerminal = true
                     }
-                    .buttonStyle(.bordered)
+                    .mobileButton()
                     .tint(.green)
                     .controlSize(.small)
 
                     Button("返回", action: disconnect)
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                    .mobileButton()
+                    .tint(.primary)
                     .controlSize(.small)
                 }
             } else {
                 ProgressView()
-                    .tint(.white)
+                    .tint(.primary)
                 Text(streamStatus?.status_text ?? "正在建立 FastDesk Core 视频流...")
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(.white.opacity(0.9))
+                    .foregroundStyle(.primary)
                 Text("\(peer.hostname) · \(liveLinkBadgeText)")
                     .font(.caption)
-                    .foregroundColor(.white.opacity(0.6))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
-        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(.horizontal, 32)
     }
 

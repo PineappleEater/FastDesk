@@ -45,3 +45,100 @@ struct ShortcutSurfaces<Content: View>: View {
         }
     }
 }
+
+/// Standard button sizes, tint and pressed feedback stay with the system.
+private struct MobileButton: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
+            if prominent { content.buttonStyle(.glassProminent) }
+            else { content.buttonStyle(.glass) }
+        } else if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+    }
+}
+
+extension View {
+    func mobileButton(prominent: Bool = false) -> some View {
+        modifier(MobileButton(prominent: prominent))
+    }
+}
+
+struct TrackpadControls: View {
+    let mode: TouchControlMode
+    let holding: Bool
+    let toggleHold: () -> Void
+    let scroll: (Int16) -> Void
+    @GestureState private var scrolling = false
+    @State private var previous: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = mode.padHeight(in: proxy.size)
+            ZStack(alignment: .bottom) {
+                if height > 0 {
+                    HStack(spacing: 8) {
+                        // Leave the whole pad transparent to the canvas's
+                        // multi-touch handler, apart from the scroll strip.
+                        VStack {
+                            if height > 140 {
+                                Image(systemName: "hand.draw")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.bottom, 48)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .remoteSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .allowsHitTesting(false)
+                        Image(systemName: "arrow.up.arrow.down")
+                            .frame(width: 48)
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Capsule())
+                            .remoteSurface(Capsule(), interactive: true)
+                            .gesture(DragGesture(minimumDistance: 2)
+                                .updating($scrolling) { _, active, _ in active = true }
+                                .onChanged { value in
+                                    let delta = value.translation.height - previous
+                                    previous = value.translation.height
+                                    scroll(Int16(clamping: Int((delta * 2.4).rounded())))
+                                })
+                            .onChange(of: scrolling) { if !$0 { previous = 0 } }
+                            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+                            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(height: height)
+                }
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    toggleHold()
+                } label: {
+                    Label(holding ? mobileActionLabel("松开左键", "Release")
+                                  : mobileActionLabel("按住左键", "Hold left"),
+                          systemImage: holding ? "hand.raised.fill" : "hand.tap")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 16)
+                        .lineLimit(1)
+                        .contentShape(Capsule())
+                        .remoteSurface(Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(holding ? .isSelected : [])
+                .padding(.trailing, height > 0 ? 56 : 0)
+                .padding(.bottom, height > 0 ? 12 : 8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+}

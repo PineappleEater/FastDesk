@@ -756,11 +756,7 @@ fn write_c_events(events: Vec<MoonlightInputEvent>, out_ptr: *mut FdInputEvent, 
 }
 
 fn touch_mode_from_u8(m: u8) -> TouchMode {
-    if m == 1 {
-        TouchMode::DirectTouch
-    } else {
-        TouchMode::TrackpadRelative
-    }
+    TouchMode::from_code(i32::from(m))
 }
 
 #[no_mangle]

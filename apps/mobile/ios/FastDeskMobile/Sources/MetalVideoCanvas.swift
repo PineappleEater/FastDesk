@@ -261,6 +261,7 @@ final class VideoCanvasUIView: UIView {
         didSet {
             if oldValue != touchMode {
                 releaseInput()
+                updateViewportIfNeeded()
             }
         }
     }
@@ -428,7 +429,10 @@ final class VideoCanvasUIView: UIView {
     }
 
     private var effectiveCanvasSize: CGSize {
-        CGSize(width: max(bounds.width, 1), height: max(bounds.height, 1))
+        // Keep the input view full-height. Only the video is inset so a drag
+        // can cross the edge of the pad without losing the pressed button.
+        CGSize(width: max(bounds.width, 1),
+               height: max(bounds.height - touchMode.padHeight(in: bounds.size), 1))
     }
 
     private func layoutDisplayLayer() {

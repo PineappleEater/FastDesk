@@ -68,4 +68,12 @@
     <string name="mobile_shortcuts_disconnect">断开连接</string>
     <string name="mobile_shortcuts_disconnect_title">断开与 %1$s 的连接？</string>
     <string name="mobile_action_cancel">取消</string>
+    <string name="mobile_pad_bottom">触控板</string>
+    <string name="mobile_pad_full">全屏</string>
+    <string name="mobile_pad_bottom_title">底部触控板</string>
+    <string name="mobile_pad_full_title">全屏触控板</string>
+    <string name="mobile_pad_hold">按住左键</string>
+    <string name="mobile_pad_release">松开左键</string>
+    <string name="mobile_pad_scroll">滚动</string>
+    <string name="mobile_pad_help">直接触控时轻点目标。底部触控板轻点单击，右侧上下滑动滚页。\n\n全屏触控板可在任意位置移动指针。轻点两下单击，第二下按住拖动。长文本可点「按住左键」，抬手续拖，选完点「松开左键」。\n\n双指轻点右击，双指滑动滚动，三指轻点切换键盘。</string>
 </resources>

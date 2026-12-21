@@ -37,14 +37,14 @@ struct FileTransferSheet: View {
                                 Label("上一级", systemImage: "arrow.up.left")
                                     .font(.caption.weight(.medium))
                             }
-                            .buttonStyle(.bordered)
+                            .mobileButton()
                             .controlSize(.small)
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                 }
-                .background(Color(.secondarySystemGroupedBackground))
+                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
                 // Quick upload action bar (Photos Album + iOS Files)
                 HStack(spacing: 10) {
@@ -57,7 +57,7 @@ struct FileTransferSheet: View {
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .mobileButton(prominent: true)
                     .controlSize(.small)
                     .disabled(isUploading)
 
@@ -68,13 +68,13 @@ struct FileTransferSheet: View {
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .mobileButton()
                     .controlSize(.small)
                     .disabled(isUploading)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground).opacity(0.6))
+                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
                 if isUploading {
                     VStack(alignment: .leading, spacing: 6) {
@@ -209,7 +209,7 @@ struct FileTransferSheet: View {
         Button(title) {
             Task { await loadDir(path) }
         }
-        .buttonStyle(.bordered)
+        .mobileButton()
         .controlSize(.small)
         .tint(currentPath == path ? .accentColor : .secondary)
     }
@@ -393,7 +393,7 @@ struct ClipboardSyncSheet: View {
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .mobileButton(prominent: true)
                         .controlSize(.small)
 
                         Button {
@@ -403,7 +403,7 @@ struct ClipboardSyncSheet: View {
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .mobileButton()
                         .controlSize(.small)
                     }
                     .padding(.vertical, 4)

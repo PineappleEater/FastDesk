@@ -530,11 +530,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
     stream_w: jint,
     stream_h: jint,
 ) -> jlong {
-    let m = if mode == 1 {
-        TouchMode::DirectTouch
-    } else {
-        TouchMode::TrackpadRelative
-    };
+    let m = TouchMode::from_code(mode);
     let t = TouchInputTranslator::new(
         m,
         view_w,
@@ -566,11 +562,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetMode(
     mode: jint,
 ) {
     if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
-        let _ = t.set_mode_releasing(if mode == 1 {
-            TouchMode::DirectTouch
-        } else {
-            TouchMode::TrackpadRelative
-        });
+        let _ = t.set_mode_releasing(TouchMode::from_code(mode));
     }
 }
 
@@ -584,11 +576,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetModeReleasing
     let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
         return ret_str(&mut env, "[]".into());
     };
-    let events = t.set_mode_releasing(if mode == 1 {
-        TouchMode::DirectTouch
-    } else {
-        TouchMode::TrackpadRelative
-    });
+    let events = t.set_mode_releasing(TouchMode::from_code(mode));
     ret_str(
         &mut env,
         serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),

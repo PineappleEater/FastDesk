@@ -68,4 +68,12 @@
     <string name="mobile_shortcuts_disconnect">Disconnect</string>
     <string name="mobile_shortcuts_disconnect_title">Disconnect from %1$s?</string>
     <string name="mobile_action_cancel">Cancel</string>
+    <string name="mobile_pad_bottom">Trackpad</string>
+    <string name="mobile_pad_full">Full pad</string>
+    <string name="mobile_pad_bottom_title">Bottom trackpad</string>
+    <string name="mobile_pad_full_title">Full-screen trackpad</string>
+    <string name="mobile_pad_hold">Hold left</string>
+    <string name="mobile_pad_release">Release</string>
+    <string name="mobile_pad_scroll">Scroll</string>
+    <string name="mobile_pad_help">Direct touch clicks at your finger. On the bottom pad, tap to click and use the right edge to scroll.\n\nOn the full pad, slide anywhere to move. Tap twice to click or hold the second tap to drag. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
 </resources>

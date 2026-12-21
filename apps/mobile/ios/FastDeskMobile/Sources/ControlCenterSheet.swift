@@ -498,7 +498,7 @@ struct ControlCenterSheet: View {
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
 
                 Button {
                     Task {
@@ -519,7 +519,7 @@ struct ControlCenterSheet: View {
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
             }
             .padding(.vertical, 2)
 
@@ -543,7 +543,7 @@ struct ControlCenterSheet: View {
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
 
                 Button {
                     pendingPowerAction = .sleep
@@ -552,7 +552,7 @@ struct ControlCenterSheet: View {
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
                 .tint(.indigo)
 
                 Button(role: .destructive) {
@@ -562,7 +562,7 @@ struct ControlCenterSheet: View {
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .mobileButton()
                 .tint(.red)
             }
             .padding(.vertical, 2)
