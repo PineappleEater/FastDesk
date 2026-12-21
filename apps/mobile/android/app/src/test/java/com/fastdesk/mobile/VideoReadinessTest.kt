@@ -28,6 +28,26 @@ class VideoReadinessTest {
         assertEquals(Action.READY, sample(13000, shown = true))
     }
 
+    @Test fun aQuietHostCanPrimeADecoderWithTwoFramesOfDelay() {
+        assertEquals(Action.WAIT, sample(0))
+        assertEquals(Action.WAIT, sample(300))
+        assertEquals(Action.KEYFRAME, sample(450))
+        assertEquals(Action.WAIT, sample(750))
+        assertEquals(Action.KEYFRAME, sample(900))
+        assertEquals(Action.READY, sample(1050, shown = true))
+        assertEquals(Action.READY, sample(3000, shown = true))
+    }
+
+    @Test fun recoveryRequestsAreBoundedAndDoNotBurstAfterALatePoll() {
+        sample(0)
+        assertEquals(Action.KEYFRAME, sample(2000))
+        assertEquals(Action.WAIT, sample(2020))
+        assertEquals(Action.KEYFRAME, sample(2400))
+        assertEquals(Action.KEYFRAME, sample(2800))
+        assertEquals(Action.WAIT, sample(4000))
+        assertEquals(Action.COMPATIBLE, sample(4500))
+    }
+
     @Test fun requestsOneFallbackAndReportsFailureIfItCannotRender() {
         sample(0)
         assertEquals(Action.COMPATIBLE, sample(4500))
