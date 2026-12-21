@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -74,6 +75,7 @@ fun OnboardingScreen(
     onJoinWorkspace: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val compact = LocalConfiguration.current.screenHeightDp < 480
     var revealPass by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
@@ -139,20 +141,34 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().glass().padding(horizontal = 22.dp, vertical = 26.dp),
+                modifier = Modifier.fillMaxWidth().glass()
+                    .padding(horizontal = 22.dp, vertical = if (compact) 14.dp else 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Spacer(Modifier.height(12.dp))
-                BrandTile(82.dp)
-                Spacer(Modifier.height(2.dp))
-                Text(stringResource(R.string.mobile_add), style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.mobile_pair_tip),
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(10.dp))
+                if (compact) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        BrandTile(54.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.mobile_add), style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.mobile_pair_tip), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                    BrandTile(82.dp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(stringResource(R.string.mobile_add), style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.mobile_pair_tip),
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                }
                 Button(onClick = { showScanner = true }, enabled = !joining,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
                     Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(22.dp))
