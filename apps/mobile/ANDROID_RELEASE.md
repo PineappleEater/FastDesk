@@ -2,6 +2,19 @@
 
 ## Upgrading an installed app
 
+In FastDesk, tap the up arrow on either the pairing screen or the device list.
+When a newer stable release is available, choose **Download update**. The app
+downloads the official universal APK to its private cache. You can cancel while
+it downloads. The app checks the byte count and SHA-256 from the release
+manifest, then checks the APK package name, signing certificate, version name
+and increasing version code against the installed app. The installer receives
+temporary read access to the verified file.
+
+On the first update, allow installs from FastDesk if prompted, return to
+FastDesk and confirm the update in the system installer. If the download
+finishes in the background, tap **Install** on return. The independent preview
+app has a separate package name and keeps its own pairings.
+
 Use an APK from a trusted FastDesk release. Android can update the existing installation when the package name and signing identity match and the version code is compatible. A debug build from another runner may have a different certificate even if the filename is unchanged.
 
 If Android reports a signature conflict, first confirm that you can recover your workspace from a trusted desktop or your saved pairing information. Uninstalling clears the phone's local app data. Install the verified new APK and pair again. Do not post pairing links, passphrases or keystores in bug reports.

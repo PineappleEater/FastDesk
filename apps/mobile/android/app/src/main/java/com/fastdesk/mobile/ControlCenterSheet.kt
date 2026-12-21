@@ -126,11 +126,11 @@ fun ControlCenterSheet(
                 }
             }
             val tabs = listOf(R.string.tab_quality, R.string.tab_display, R.string.tab_controls, R.string.tab_session)
-            Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), elevation = 0.dp).padding(4.dp)) {
+            Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(10.dp)).padding(4.dp)) {
                 tabs.forEachIndexed { index, title ->
                     val active = index == section
                     Box(
-                        Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp))
+                        Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp))
                             .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .selectable(selected = active, role = Role.Tab, onClick = { section = index; notice = null }),
                         contentAlignment = Alignment.Center
@@ -145,7 +145,7 @@ fun ControlCenterSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     when (section) {
                         0 -> {
-                            Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp), elevation = 0.dp)) {
+                            Column(Modifier.fillMaxWidth()) {
                                 StreamPreset.entries.forEach { preset ->
                                     val selected = options.preset == preset
                                     val next = options.withPreset(preset)
@@ -497,14 +497,14 @@ fun ControlCenterSheet(
                             }
                         }
                         2 -> {
-                            Column(Modifier.fillMaxWidth().glass(elevation = 0.dp).padding(6.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(6.dp)) {
                                 TouchControlMode.entries.forEach { mode ->
                                     val label = when (mode) {
                                         TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
                                         TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
                                         TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
                                     }
-                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                         .selectable(options.touchMode == mode, role = Role.RadioButton) {
                                             onOptionsChange(options.copy(touchMode = mode, dragLock = false))
                                         }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
@@ -525,7 +525,7 @@ fun ControlCenterSheet(
                             }
                             Surface(
                                 color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.fillMaxWidth().glass(elevation = 0.dp)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -648,7 +648,7 @@ fun ControlCenterSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = { showUnlockDialog = true },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
@@ -658,7 +658,7 @@ fun ControlCenterSheet(
                                     Text("解锁", fontSize = 12.sp)
                                 }
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = {
                                         onSendShortcut("ctrl_alt_del")
                                         onDismiss()
@@ -669,7 +669,7 @@ fun ControlCenterSheet(
                                     Text("Ctrl+Alt+Del", fontSize = 12.sp)
                                 }
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = {
                                         scope.launch {
                                             val raw = withContext(Dispatchers.IO) {
@@ -722,7 +722,7 @@ fun ControlCenterSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = {
                                         scope.launch {
                                             val raw = withContext(Dispatchers.IO) {
@@ -742,7 +742,7 @@ fun ControlCenterSheet(
                                     Text("锁屏", fontSize = 12.sp)
                                 }
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = { pendingPowerAction = "sleep" to "睡眠" },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
@@ -752,7 +752,7 @@ fun ControlCenterSheet(
                                     Text("睡眠", fontSize = 12.sp)
                                 }
                                 FilledTonalButton(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     onClick = { pendingPowerAction = "reboot" to "重启" },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
@@ -873,7 +873,7 @@ fun ControlCenterSheet(
 @Composable
 private fun GlassOption(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
     val palette = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(8.dp)
     Box(Modifier.heightIn(min = 44.dp).clip(shape)
         .background(if (selected) palette.primary else palette.surface.copy(alpha = .75f))
         .selectable(selected, role = Role.RadioButton, onClick = onClick)
@@ -886,6 +886,6 @@ private fun GlassOption(selected: Boolean, onClick: () -> Unit, label: @Composab
 
 @Composable
 private fun ShortcutButton(onClick: () -> Unit, label: @Composable () -> Unit) {
-    FilledTonalButton(onClick = onClick, shape = RoundedCornerShape(16.dp),
+    FilledTonalButton(onClick = onClick, shape = RoundedCornerShape(8.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { label() }
 }

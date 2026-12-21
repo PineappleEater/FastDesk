@@ -4,13 +4,18 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Android can download and verify an update in the app, show progress and open the system installer. Both mobile apps can check for releases from the pairing screen or device list.
+- Online devices show a desktop screenshot on mobile. Tap to connect, expand the image or refresh it. Choose input and video settings before starting a session.
+
 ### Changed
 
-- Android now uses the FastDesk launcher icon, a simpler pairing screen and a control center with separate tabs for quality, display, input and session controls.
+- Android uses the FastDesk launcher icon. Android, iPhone and iPad share a simpler device list, pairing screen and control center. Glass is reserved for navigation and floating controls.
 
 ### Fixed
 
-- Android starts Core sessions in H.264 at 1080p60, drains the decoder even when the desktop is static and waits for a displayed picture before enabling input. If video arrives but the first picture cannot be displayed, FastDesk retries once at 720p60.
+- Mobile clients check decoder capabilities before connecting. Android defaults to H.264 at 1080p60, drains the decoder even when the desktop is static and waits for a displayed picture before enabling input. If video arrives but the first picture cannot be displayed, FastDesk can retry once at 720p.
 
 ## [0.3.18] - 2026-12-21
 

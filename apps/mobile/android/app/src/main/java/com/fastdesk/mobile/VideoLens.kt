@@ -1,6 +1,8 @@
 package com.fastdesk.mobile
 
+import android.app.ActivityManager
 import android.os.Build
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +29,10 @@ internal class VideoLens(val video: GraphicsLayer) {
 @Composable
 internal fun rememberVideoLens(visible: Boolean): VideoLens? {
     if (!visible || Build.VERSION.SDK_INT < 31) return null
+    val view = LocalView.current
+    if (!view.isHardwareAccelerated ||
+        remember(view) { view.context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true }
+    ) return null
     val layer = rememberGraphicsLayer()
     return remember(layer) { VideoLens(layer) }
 }

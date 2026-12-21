@@ -61,7 +61,7 @@ internal fun StreamQuickBar(
         content = {
             Surface(
                 color = Color.Transparent, contentColor = Color.White,
-                modifier = Modifier.videoGlass(lens, RoundedCornerShape(26.dp))
+                modifier = Modifier.videoGlass(lens, RoundedCornerShape(14.dp))
             ) {
                 Column(Modifier.padding(horizontal = barInset, vertical = 5.dp)) {
                     Text(

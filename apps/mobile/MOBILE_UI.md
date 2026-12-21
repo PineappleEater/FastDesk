@@ -9,12 +9,24 @@ rises to 480 at accessibility text sizes (1.5× font scale on Android). A 390
 point phone shows one column, an 834 point window shows two and a 1194 point
 window shows three at the default size.
 
-Keep the hostname above the 16:9 preview. Show the host OS and reported codec
-without inventing a codec when the host has none to report. Refresh belongs on
-the preview. Presence uses a dot and a word. Route and latency use secondary
-text. Tap the preview or its placeholder to connect. Place Terminal, Files, Clipboard
-and Windows Unlock below it, with icon and text. Large text stacks the
-actions. Offline devices omit the preview and keep Wake when available.
+When a single device has room for a second column, place Quick Settings
+beside it. Group the hostname, OS, presence and route above the screenshot.
+Keep these labels and settings on the page background. Reserve glass for
+navigation and controls over images or video.
+
+Fetch online previews through the paired host's authenticated sidecar at
+960 pixels wide. The device screen keeps images in memory while active.
+A manual refresh bypasses the host cache. The expand control shows the
+complete screenshot. Tap the preview or its placeholder to connect. Place
+Files, Terminal, Clipboard and Windows Unlock below it, with icon and text.
+Large text stacks the actions. Offline devices omit the preview and keep
+Wake when available. A preview failure must leave the connection available.
+
+Choose the initial input mode and video preset in Quick Settings. Both
+platforms group the control center into Quality, Display, Input and Session.
+Check for updates from either the pairing screen or the device list.
+See [Android upgrades](ANDROID_RELEASE.md) for the installer flow.
+The unsigned iOS archive needs signing before installation.
 
 Use one key term for the workspace key. Pairing starts with scanning or
 pasting a link. Keep custom network fields in Advanced Network Settings.
@@ -53,19 +65,23 @@ leak from a menu into the desktop and that the next session starts released.
   preview refresh control. Use regular glass over the changing desktop for
   legibility. Single controls have interactive glass. The palette and launcher
   share one GlassEffectContainer. Native toolbars and sheets handle their own
-  materials. Use system glass on device panels, buttons, the keyboard row
+  materials. Use system glass on floating buttons, the keyboard row
   and terminal controls. Keep preview images, QR codes, text and video sharp.
 - On earlier versions, use regular material. Increased Contrast or Reduce
   Transparency uses a solid system background with a visible outline and no
   idle dimming on the launcher. Keep Reduce Motion independent of contrast.
 - On Android, use the FastDesk adaptive icon, translucent surfaces and a
   high-contrast tint above video. On API 31 and later, the top bar and quick
-  palette blur the video behind the controls. Sheets use system window blur
-  when available. Keep the rest of the video and the controls sharp.
-- Android starts Core sessions at 1080p60 using 8-bit H.264. Only enable
+  palette blur the video behind the controls on hardware-accelerated devices
+  with enough memory. Sheets use system window blur when available. Devices
+  without those effects still show the same actions. Keep the rest of the video and the controls sharp.
+- The standard Android Core preset requests 1080p60 using 8-bit H.264.
+  A negative decoder capability check selects H.264 at 720p, down to 30 fps
+  if necessary. Missing information leaves the requested profile intact.
+  On Apple devices without HEVC hardware decoding request H.264. Only enable
   input after the video texture updates. For a quiet desktop test a single
   keyframe followed by no more packets. A connected Core session that
-  receives frames but fails to display them can retry once at 720p60 H.264.
+  receives frames but fails to display them can retry once at 720p H.264.
   Preserve privacy and display choices and never resend an unlock password
   during this retry. Distinguish a missing video stream from a decode failure.
 - The optional top bar collapses utility actions into More on narrow screens.

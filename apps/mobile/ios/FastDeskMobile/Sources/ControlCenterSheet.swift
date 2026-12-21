@@ -63,22 +63,44 @@ struct ControlCenterSheet: View {
         ("2560×1600", 2560, 1600),
         ("1920×1200", 1920, 1200),
         ("1920×1080", 1920, 1080),
+        ("1280×720", 1280, 720),
         ("3024×1890", 3024, 1890),
     ]
 
+    @State private var section = 0
+
     var body: some View {
         NavigationStack {
-            List {
-                headerSection
-                if isCoreEngine {
-                    coreDisplayModeSection
-                    coreMultiMonitorSection
+            VStack(spacing: 8) {
+                Picker(mobileActionLabel("控制中心", "Controls"), selection: $section) {
+                    Text(mobileActionLabel("画质", "Quality")).tag(0)
+                    Text(mobileActionLabel("显示", "Display")).tag(1)
+                    Text(mobileActionLabel("输入", "Input")).tag(2)
+                    Text(mobileActionLabel("会话", "Session")).tag(3)
+                }.pickerStyle(.segmented).padding(.horizontal)
+                List {
+                    headerSection
+                    switch section {
+                    case 0: qualitySection
+                    case 1:
+                        if isCoreEngine {
+                            coreDisplayModeSection
+                            coreMultiMonitorSection
+                        }
+                        displaySecuritySection
+                    case 2:
+                        Section {
+                            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
+                                ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                        }
+                        peripheralsAndInteractionSection
+                    default: systemPowerSection
+                    }
+                    statusNoticeSection
                 }
-                qualitySection
-                displaySecuritySection
-                peripheralsAndInteractionSection
-                systemPowerSection
-                statusNoticeSection
             }
             .navigationTitle("控制中心")
             .navigationBarTitleDisplayMode(.inline)
@@ -179,7 +201,7 @@ struct ControlCenterSheet: View {
                 }
             } header: {
                 HStack {
-                    Text("多显示器切换 (<10ms)")
+                    Text("屏幕选择")
                     Spacer()
                     Button {
                         refreshCoreDisplays()
@@ -252,14 +274,16 @@ struct ControlCenterSheet: View {
     }
 
     private var qualitySection: some View {
-        Section("画质预设与编码") {
-            Picker("预设模式", selection: $options.preset) {
+        Section("画质预设") {
+            Picker("预设", selection: $options.preset) {
                 ForEach(StreamPreset.allCases) { p in
                     Text(p.title).tag(p)
                 }
             }
             .onChange(of: options.preset) { next in
                 options.fps = next.defaultFps
+                options.resolutionWidth = next.resolution.width
+                options.resolutionHeight = next.resolution.height
                 let chromaChanged = (options.chroma444 != next.defaultChroma444)
                 options.chroma444 = next.defaultChroma444
                 if isCoreEngine {
@@ -277,7 +301,7 @@ struct ControlCenterSheet: View {
                     if chromaChanged {
                         onRequestStreamRestart()
                     } else {
-                        statusNotice = "已实时应用「\(next.title)」预设"
+                        statusNotice = "已应用「\(next.title)」预设"
                     }
                 } else {
                     onRequestStreamRestart()
@@ -325,17 +349,17 @@ struct ControlCenterSheet: View {
                     if isCoreEngine {
                         do {
                             try await RustCoreBridge.coreForceIdr()
-                            statusNotice = "已请求 Core 立即刷新关键帧"
+                            statusNotice = "已请求刷新画面"
                         } catch {
                             statusNotice = "刷新关键帧失败: \(error.localizedDescription)"
                         }
                     } else {
                         RustCoreBridge.requestIdrFrame()
-                        statusNotice = "已请求刷新关键帧"
+                        statusNotice = "已请求刷新画面"
                     }
                 }
             } label: {
-                Label("刷新画面关键帧 (IDR)", systemImage: "sparkles")
+                Label("刷新画面", systemImage: "arrow.clockwise")
             }
         }
     }
@@ -434,24 +458,19 @@ struct ControlCenterSheet: View {
     }
 
     private var peripheralsAndInteractionSection: some View {
-        Section("外设与交互（iPad / 蓝牙）") {
+        Section("键盘和鼠标") {
             Toggle("Caps Lock 映射为 Esc", isOn: $options.capsLockAsEsc)
 
             if !isMacHost {
                 Toggle("Windows 主机 Cmd→Ctrl", isOn: $options.swapCmdCtrlOnWindows)
             }
 
-            Toggle("显示顶部状态胶囊", isOn: $options.showTopHUD)
-
-            Text("单击左键 · 长按/双指轻点右键 · 双指滑滚轮\n双指捏合缩放 · 三指轻点呼出原生键盘")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Toggle("显示顶部状态栏", isOn: $options.showTopHUD)
         }
     }
 
     private var systemPowerSection: some View {
-        Section("远端系统控制与电源") {
+        Section("系统操作") {
             if isWindowsHost {
                 Button {
                     triggerUnlock()

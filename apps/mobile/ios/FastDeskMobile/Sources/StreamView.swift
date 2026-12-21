@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import VideoToolbox
 
 // MARK: - Sticky Modifier State & Hardware HID -> Windows VK Mapping
 
@@ -1493,7 +1494,7 @@ struct StreamView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    @State private var options = StreamSessionOptions()
+    @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
     @State private var currentZoom: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
@@ -2286,7 +2287,7 @@ struct StreamView: View {
     private var hudTelemetryText: String {
         let w = Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth
         let h = Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
-        let codec = streamStatus?.codec ?? (options.chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 4:2:0")
+        let codec = streamStatus?.codec ?? (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? (options.chroma444 ? "HEVC 10-bit 4:4:4" : "HEVC 4:2:0") : "H.264")
         if let fps = streamStatus?.live_fps, fps > 0.5 {
             let mbps = streamStatus?.bitrate_mbps ?? 0
             return String(format: "%d×%d · %.0f fps · %.1f Mbps · %@", w, h, fps, mbps, codec)
@@ -2695,6 +2696,8 @@ struct StreamView: View {
     }
 
     private func startLiveStream(automatic: Bool) -> Bool {
+        let supportsHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        if !supportsHEVC { options.chroma444 = false }
         let fallbackMoonlight = automatic ? nil : StreamStartRequestModel(
             host_ip: "127.0.0.1",
             media_http_port: tunnel.local_media_http_port,
@@ -2736,7 +2739,7 @@ struct StreamView: View {
             height: UInt32(options.resolutionHeight),
             fps: UInt32(options.fps),
             bitrate_kbps: options.bitrateKbps,
-            codec: "hevc",
+            codec: supportsHEVC ? "hevc" : "h264",
             chroma444: options.chroma444,
             ten_bit: options.chroma444,
             color_full_range: true,
