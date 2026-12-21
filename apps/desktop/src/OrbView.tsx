@@ -7,6 +7,8 @@ import {
   MicOff,
   Pin,
   AudioLines,
+  Bot,
+  CircleStop,
   Cloud,
   Laptop,
   ShieldCheck,
@@ -157,6 +159,10 @@ export default function OrbView() {
   const { isEn, tr, loc } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const [voicePicker, setVoicePicker] = useState(false);
+  const [agentPicker, setAgentPicker] = useState(false);
+  const [agentActive, setAgentActive] = useState(false);
+  const sharing = useRef(false);
+  sharing.current = agentActive;
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
   const [submenuTop, setSubmenuTop] = useState(0);
   const [submenuSide, setSubmenuSide] = useState<"left" | "right">("left");
@@ -302,7 +308,7 @@ export default function OrbView() {
   }
 
   const syncFsTopbarHover = useCallback((activate = false) => {
-    const hovered = listening.current || fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
+    const hovered = sharing.current || listening.current || fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
     if (hovered) {
       if (activate) {
         invoke("set_topbar_hover", { hovered: true }).catch(() => {});
@@ -384,7 +390,7 @@ export default function OrbView() {
 
   // A click can dismiss a tip and open a menu in the same render. Give the
   // native child window one size per commit, with the menu taking priority.
-  const overlayHeight = menuOpen ? (voicePicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
+  const overlayHeight = menuOpen ? (voicePicker || agentPicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
   useLayoutEffect(() => {
     void invoke("set_orb_expanded", {
       expanded: overlayHeight > 38, width: 0, height: overlayHeight,
@@ -952,6 +958,11 @@ export default function OrbView() {
   // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (sharing.current && e.key === "Escape") {
+        e.preventDefault();
+        void changeAgent(false);
+        return;
+      }
       if (listening.current && e.key === "Escape") {
         e.preventDefault();
         voiceControl("stop");
@@ -1005,6 +1016,15 @@ export default function OrbView() {
     return (isFsInstant ?? tel?.is_fullscreen) && window.innerWidth >= 820 ? 396 : 308;
   }
 
+  function controlsRight(edge: number) {
+    const right = Math.max(12, Math.round(window.innerWidth - edge));
+    // A short fullscreen bar is centered. Keep both menu columns on screen
+    // when there is not enough space for the submenu to open on the right.
+    if (right >= roomForSubmenu()) return right;
+    const columns = window.innerWidth <= 580 ? 440 : 552;
+    return Math.min(right, Math.max(12, window.innerWidth - columns));
+  }
+
   function resolveSubmenuSide(): "left" | "right" {
     const menuEl = menuRef.current;
     if (menuEl) {
@@ -1030,7 +1050,7 @@ export default function OrbView() {
     const align = () => {
       const bar = topbarRef.current?.getBoundingClientRect();
       if (fsNow && bar?.width) {
-        const right = Math.max(12, Math.round(window.innerWidth - bar.right));
+        const right = controlsRight(bar.right);
         setFsMenuRight(right);
         setSubmenuSide(right >= roomForSubmenu() ? "right" : "left");
       } else {
@@ -1049,6 +1069,7 @@ export default function OrbView() {
 
   function setControlCenter(open: boolean, initialSubmenu: SubmenuKey = null, chooseVoice = false) {
     setVoicePicker(open && chooseVoice);
+    setAgentPicker(false);
     cancelHoverIntent();
     menuOpenRef.current = open;
     setMenuOpen(open);
@@ -1059,7 +1080,7 @@ export default function OrbView() {
       if (fsNow && topbarRef.current) {
         const barRect = topbarRef.current.getBoundingClientRect();
         if (barRect.width > 0) {
-          const nextRight = Math.max(12, Math.round(window.innerWidth - barRect.right));
+          const nextRight = controlsRight(barRect.right);
           setFsMenuRight(nextRight);
           setSubmenuSide(nextRight >= roomForSubmenu() ? "right" : "left");
         }
@@ -1796,8 +1817,45 @@ export default function OrbView() {
     !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
 
   useEffect(() => {
-    if (voicePicker && (!canSpeak || switchingDisplayId)) setControlCenter(false);
-  }, [voicePicker, canSpeak, switchingDisplayId]);
+    if ((voicePicker || agentPicker) && (!canSpeak || switchingDisplayId)) setControlCenter(false);
+  }, [voicePicker, agentPicker, canSpeak, switchingDisplayId]);
+
+  async function changeAgent(enable: boolean) {
+    if (enable && (!canSpeak || switchingDisplayId)) return;
+    setControlCenter(false);
+    try {
+      setAgentActive(await invoke<boolean>("control_local_agent", { operation: enable ? "start" : "stop" }));
+    } catch {
+      flashNotice(tr("本地 Agent 暂不可用", "Local Agent unavailable"));
+    }
+  }
+
+  useEffect(() => {
+    if (!isMacClient || !tel?.active) return;
+    let mounted = true;
+    const refresh = () => {
+      void invoke<boolean>("control_local_agent", { operation: "status" })
+        .then(active => { if (mounted) setAgentActive(!!active); })
+        .catch(() => { if (mounted) setAgentActive(false); });
+    };
+    const subscription = listen("fastdesk-agent-ended", refresh);
+    refresh();
+    return () => {
+      mounted = false;
+      void subscription.then(off => off());
+      if (sharing.current) void invoke("control_local_agent", { operation: "stop" }).catch(() => {});
+    };
+  }, [isMacClient, tel?.active]);
+
+  useEffect(() => {
+    if (!agentActive) return;
+    if (!canSpeak || switchingDisplayId) {
+      void changeAgent(false);
+      return;
+    }
+    syncFsTopbarHover(true);
+    return () => syncFsTopbarHover();
+  }, [agentActive, canSpeak, switchingDisplayId, syncFsTopbarHover]);
 
   function startVoice(cloud: boolean) {
     if (!canSpeak || switchingDisplayId) return;
@@ -2189,7 +2247,15 @@ export default function OrbView() {
             <MonitorSpeaker size={15} strokeWidth={1.75} />
           </button>
 
-          {canSpeak && (
+          {agentActive ? (
+            <button type="button" className="topbar-icon-btn fd-stop-agent" data-testid="agent-stop"
+              title={tr("停止 Agent 控制", "Stop Agent control")}
+              aria-label={tr("停止 Agent 控制", "Stop Agent control")}
+              onClick={() => void changeAgent(false)}>
+              <CircleStop size={16} />
+              <span>Agent</span>
+            </button>
+          ) : canSpeak && (
             <button type="button" data-testid="topbar-voice-btn"
               className={voice || voicePicker ? "topbar-icon-btn active" : "topbar-icon-btn"}
               aria-expanded={voicePicker}
@@ -3423,6 +3489,22 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="tools"
               >
+                {canSpeak && (
+                  <button type="button" className="cc-item" data-testid="agent-menu"
+                    onClick={() => {
+                      if (agentActive) void changeAgent(false);
+                      else {
+                        cancelHoverIntent();
+                        setSubmenu(null);
+                        setAgentPicker(true);
+                      }
+                    }}>
+                    <span className="cc-item-left">
+                      <Bot size={14.5} strokeWidth={1.7} />
+                      <span>{agentActive ? tr("停止 Agent 控制", "Stop Agent control") : tr("本地 Agent (MCP)", "Local Agent (MCP)")}</span>
+                    </span>
+                  </button>
+                )}
                 {isWindowsHost && (
                   <button
                     className="cc-item"
@@ -3527,7 +3609,21 @@ export default function OrbView() {
               </div>
             )}
 
-            {voicePicker ? (
+            {agentPicker ? (
+              <div className="cc-menu cc-voice-picker" role="dialog" aria-label={tr("本地 Agent", "Local Agent")} ref={menuRef}>
+                <button type="button" data-testid="agent-start" onClick={() => void changeAgent(true)}>
+                  <Bot size={17} />
+                  <span>
+                    <strong>{tr("允许控制本次远程桌面", "Share this remote desktop")}</strong>
+                    <small>{tr("本机首个接入的 MCP 客户端可查看画面、输入文字和操作键鼠。画面可能发给它的模型。手动点击远端即可接管。", "The first local MCP client can see, click and type. It may send images to its model. Click the remote desktop to take over.")}</small>
+                  </span>
+                </button>
+                <div className="cc-divider" />
+                <button type="button" onClick={() => setControlCenter(false)}>
+                  <X size={17} /><strong>{tr("取消", "Cancel")}</strong>
+                </button>
+              </div>
+            ) : voicePicker ? (
               <div className="cc-menu cc-voice-picker" role="dialog" aria-label={tr("语音控制", "Voice control")} ref={menuRef}>
                 <button type="button" data-testid="voice-cloud" onClick={() => startVoice(true)}>
                   <Cloud size={17} />

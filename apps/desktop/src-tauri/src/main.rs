@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod display_request;
 #[cfg(target_os = "macos")]
+mod mac_agent;
+#[cfg(target_os = "macos")]
 mod mac_voice;
 mod routing;
 mod sidecar_client;
@@ -474,6 +476,8 @@ fn spawn_core_input_pump(
 struct ActiveCoreSession {
     #[cfg(target_os = "macos")]
     voice: Arc<mac_voice::VoiceGuard>,
+    #[cfg(target_os = "macos")]
+    agent: Arc<mac_agent::Grant>,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     host_ep_id: String,
     owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
@@ -6682,6 +6686,8 @@ async fn reconnect_active_core_session(
     }
     #[cfg(target_os = "macos")]
     core_sess.voice.set_normal(false);
+    #[cfg(target_os = "macos")]
+    core_sess.agent.stop();
     let _reset_guard = ReconnectFlagReset(&core_sess.reconnecting);
 
     let unlock_pw = core_sess
@@ -7953,6 +7959,8 @@ async fn open_stream_window(
                                     let active_core = Arc::new(ActiveCoreSession {
                                         #[cfg(target_os = "macos")]
                                         voice: Arc::default(),
+                                        #[cfg(target_os = "macos")]
+                                        agent: Arc::default(),
                                         client: Arc::clone(&client_arc),
                                         host_ep_id: peer_ep_id.clone(),
                                         owned_relay_ep: Mutex::new(owned_relay_ep),
@@ -8062,6 +8070,8 @@ async fn open_stream_window(
                                         ));
                                         #[cfg(target_os = "macos")]
                                         let voice_input = Arc::clone(&active_core.voice);
+                                        #[cfg(target_os = "macos")]
+                                        let agent_input = Arc::clone(&active_core.agent);
                                         handle.attach_core_session(
                                             neg.width,
                                             neg.height,
@@ -8073,6 +8083,8 @@ async fn open_stream_window(
                                             Arc::new(move |ev| {
                                                 #[cfg(target_os = "macos")]
                                                 voice_input.manual(&ev);
+                                                #[cfg(target_os = "macos")]
+                                                agent_input.manual(&ev);
                                                 let _ = input_tx.send(ev);
                                             }),
                                         );
@@ -8737,7 +8749,13 @@ async fn open_stream_window(
                                                             ..
                                                         } => {
                                                             #[cfg(target_os = "macos")]
-                                                            active_core_c.voice.set_normal(matches!(desktop_state, fastdesk_core_proto::control::DesktopState::Normal));
+                                                            {
+                                                                let normal = matches!(desktop_state, fastdesk_core_proto::control::DesktopState::Normal);
+                                                                active_core_c.voice.set_normal(normal);
+                                                                if !normal {
+                                                                    active_core_c.agent.stop();
+                                                                }
+                                                            }
                                                             match desktop_state {
                                                                 fastdesk_core_proto::control::DesktopState::Normal => {
                                                                     saw_normal_desktop = true;
@@ -10206,6 +10224,8 @@ fn display_shortcut_hook(
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl ActiveCoreSession {
     async fn switch_display(&self, display_id: String) -> Result<Value, String> {
+        #[cfg(target_os = "macos")]
+        self.agent.stop();
         let spec = self
             .spec
             .lock()
@@ -10796,6 +10816,25 @@ fn move_stream_window(state: State<'_, AppState>, dx: f64, dy: f64) -> Result<()
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+fn control_local_agent(
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    operation: String,
+) -> Result<bool, String> {
+    if window.label() != "orb" {
+        return Err("Agent requires the remote toolbar".into());
+    }
+    #[cfg(target_os = "macos")]
+    return mac_agent::control(app, &state, &operation);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, state, operation);
+        Err("Agent unavailable".into())
+    }
 }
 
 #[tauri::command]
@@ -12543,6 +12582,13 @@ async fn quit_app_completely(app: AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if mac_agent::mcp::stdio().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let start_bg = std::env::args().any(|a| a == "--background" || a == "--autostart");
     if try_wake_existing_instance(start_bg) {
         return;
@@ -12828,6 +12874,7 @@ fn main() {
             set_topbar_dragging,
             move_stream_window,
             control_voice,
+            control_local_agent,
             set_topbar_hover,
             set_hud_prefs,
             set_display_filter,

@@ -60,6 +60,8 @@
   </picture>
 </p>
 
+For agent-assisted remote control on Mac, see [Local Agent and MCP setup](docs/local-agent.md).
+
 ## Download
 
 | Platform | Download | Notes |

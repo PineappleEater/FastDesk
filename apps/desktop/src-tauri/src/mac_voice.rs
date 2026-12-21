@@ -109,7 +109,7 @@ extern "C" fn receive(token: u64, raw: *const c_char) {
     }
 }
 
-fn allowed(state: &AppState, core: &Arc<ActiveCoreSession>) -> bool {
+pub(super) fn allowed(state: &AppState, core: &Arc<ActiveCoreSession>) -> bool {
     if core.stop.load(Ordering::Acquire)
         || core.reconnecting.load(Ordering::Acquire)
         || !core.voice.normal.load(Ordering::Acquire)
@@ -191,6 +191,19 @@ async fn insert(
     turn: u64,
     text: &str,
 ) -> Result<(), String> {
+    insert_checked(state, core, text, || {
+        core.voice.token.load(Ordering::Acquire) == token
+            && core.voice.utterance.load(Ordering::Acquire) == turn
+    })
+    .await
+}
+
+pub(super) async fn insert_checked(
+    state: &AppState,
+    core: &Arc<ActiveCoreSession>,
+    text: &str,
+    current: impl Fn() -> bool,
+) -> Result<(), String> {
     if text.is_empty()
         || text.len() > 4096
         || text
@@ -211,13 +224,10 @@ async fn insert(
     // Bind Unicode insertion to the same authenticated endpoint as pointer input.
     let (ip, port, _, _, bridge) =
         resolve_peer_endpoint(state, &core.host_ep_id, media, sidecar).await?;
-    if bridge.is_none()
-        || core.voice.token.load(Ordering::Acquire) != token
-        || !allowed(state, core)
-    {
-        return Err("Voice session ended".into());
+    if bridge.is_none() || !allowed(state, core) {
+        return Err("Remote session ended".into());
     }
-    if core.voice.utterance.load(Ordering::Acquire) != turn {
+    if !current() {
         return Ok(());
     }
     sidecar_client::insert_text(&ip, port, text).await
@@ -258,6 +268,7 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
         }
         return Ok(());
     }
+    core.agent.stop();
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel(32);
     {
