@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod motion;
+use motion::PointerMotion;
+
+#[cfg(test)]
+mod trackpad_tests;
+
 pub const BUTTON_ACTION_PRESS: u8 = 0x07;
 pub const BUTTON_ACTION_RELEASE: u8 = 0x08;
 pub const BUTTON_LEFT: u8 = 0x01;
@@ -154,6 +160,7 @@ struct TrackedFinger {
     down_ms: u64,
     moved_beyond_tap: bool,
     long_press_fired: bool,
+    motion: PointerMotion,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +174,8 @@ pub struct TouchInputTranslator {
     pub pan_x: f32,
     pub pan_y: f32,
     pub trackpad_sensitivity: f32,
+    /// UIKit points or Android physical pixels per logical point.
+    pub trackpad_units_per_point: f32,
     pub scroll_sensitivity: f32,
     pub drag_lock_active: bool,
 
@@ -178,8 +187,6 @@ pub struct TouchInputTranslator {
     last_tap_up_ms: Option<(u64, f32, f32)>,
     double_tap_drag_holding: bool,
     direct_dragging: bool,
-    accum_dx: f32,
-    accum_dy: f32,
     accum_scroll_v: f32,
     accum_scroll_h: f32,
 }
@@ -195,7 +202,8 @@ impl TouchInputTranslator {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-            trackpad_sensitivity: 1.45,
+            trackpad_sensitivity: 1.0,
+            trackpad_units_per_point: 1.0,
             scroll_sensitivity: 2.4,
             drag_lock_active: false,
             fingers: HashMap::new(),
@@ -206,8 +214,6 @@ impl TouchInputTranslator {
             last_tap_up_ms: None,
             double_tap_drag_holding: false,
             direct_dragging: false,
-            accum_dx: 0.0,
-            accum_dy: 0.0,
             accum_scroll_v: 0.0,
             accum_scroll_h: 0.0,
         }
@@ -295,8 +301,6 @@ impl TouchInputTranslator {
         self.last_two_finger_mid = None;
         self.double_tap_drag_holding = false;
         self.direct_dragging = false;
-        self.accum_dx = 0.0;
-        self.accum_dy = 0.0;
         self.accum_scroll_v = 0.0;
         self.accum_scroll_h = 0.0;
     }
@@ -415,10 +419,10 @@ impl TouchInputTranslator {
         now_ms: u64,
     ) -> Vec<MoonlightInputEvent> {
         let mut out = Vec::new();
-        let tap_slop_sq = 10.0_f32 * 10.0_f32;
+        let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
 
         // Track deltas per incoming frame
-        let mut moved_single: Option<(f32, f32, f32, f32)> = None;
+        let mut moved_single = None;
 
         for pt in points {
             match pt.phase {
@@ -432,7 +436,7 @@ impl TouchInputTranslator {
                             && !self.drag_lock_active
                             && self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
                                 now_ms.saturating_sub(up) <= 300
-                                    && (pt.x - x).hypot(pt.y - y) <= 48.0
+                                    && (pt.x - x).hypot(pt.y - y) <= 48.0 * units
                             });
                     }
                     self.fingers.insert(
@@ -445,6 +449,7 @@ impl TouchInputTranslator {
                             down_ms: now_ms,
                             moved_beyond_tap: false,
                             long_press_fired: false,
+                            motion: PointerMotion::new(now_ms),
                         },
                     );
                     self.max_fingers_in_gesture =
@@ -475,16 +480,28 @@ impl TouchInputTranslator {
                 }
                 TouchPhase::Moved => {
                     if let Some(f) = self.fingers.get_mut(&pt.id) {
-                        let dx = pt.x - f.last_x;
-                        let dy = pt.y - f.last_y;
+                        // Replay the small initial displacement once a stroke
+                        // starts. Tap jitter must neither move nor drag a target.
+                        let (x, y) = if f.moved_beyond_tap {
+                            (f.last_x, f.last_y)
+                        } else {
+                            (f.start_x, f.start_y)
+                        };
                         f.last_x = pt.x;
                         f.last_y = pt.y;
+                        let slop = if self.mode == TouchMode::DirectTouch {
+                            10.0
+                        } else if self.double_tap_drag_holding && !self.direct_dragging {
+                            10.0 * units
+                        } else {
+                            1.5 * units
+                        };
                         let dist_sq = (pt.x - f.start_x).powi(2) + (pt.y - f.start_y).powi(2);
-                        if dist_sq > tap_slop_sq {
+                        if dist_sq > slop * slop {
                             f.moved_beyond_tap = true;
                         }
                         if self.fingers.len() == 1 && self.max_fingers_in_gesture == 1 {
-                            moved_single = Some((dx, dy, pt.x, pt.y));
+                            moved_single = Some((pt.x - x, pt.y - y, pt.x, pt.y));
                         }
                     }
                 }
@@ -604,29 +621,25 @@ impl TouchInputTranslator {
                     .is_some_and(|f| f.moved_beyond_tap && !f.long_press_fired);
                 match self.mode {
                     TouchMode::TrackpadRelative | TouchMode::FullTrackpad => {
-                        let mut delta = (dx, dy);
+                        if !f_moved {
+                            return out;
+                        }
                         if self.double_tap_drag_holding && !self.direct_dragging {
-                            // Keep the selection anchor stationary until the
-                            // second touch becomes a drag, then replay its delta.
-                            if !f_moved {
-                                return out;
-                            }
-                            let finger = self.fingers.values().next().unwrap();
-                            delta = (cur_x - finger.start_x, cur_y - finger.start_y);
                             self.direct_dragging = true;
                             out.push(MoonlightInputEvent::MouseButton {
                                 action: BUTTON_ACTION_PRESS,
                                 button: BUTTON_LEFT,
                             });
                         }
-                        let (dx, dy) = delta;
-                        self.accum_dx += dx * self.trackpad_sensitivity;
-                        self.accum_dy += dy * self.trackpad_sensitivity;
-                        let ix = self.accum_dx.trunc() as i16;
-                        let iy = self.accum_dy.trunc() as i16;
+                        let finger = self.fingers.values_mut().next().unwrap();
+                        let (ix, iy) = finger.motion.translate(
+                            (dx / units, dy / units),
+                            now_ms,
+                            self.stream_w.max(self.stream_h),
+                            self.direct_dragging || self.drag_lock_active,
+                            self.trackpad_sensitivity,
+                        );
                         if ix != 0 || iy != 0 {
-                            self.accum_dx -= ix as f32;
-                            self.accum_dy -= iy as f32;
                             out.push(MoonlightInputEvent::MouseMoveRel { dx: ix, dy: iy });
                         }
                     }
@@ -812,7 +825,8 @@ mod gesture_tests {
                 let events = tr.process_touches(&[point(1, 60., 30., Moved)], 600);
                 if !stationary {
                     assert_eq!(events[0], left(BUTTON_ACTION_PRESS));
-                    assert_eq!(events[1], MoonlightInputEvent::MouseMoveRel { dx: 29, dy: 0 });
+                    // Replay the entire 20-point displacement at precision speed.
+                    assert_eq!(events[1], MoonlightInputEvent::MouseMoveRel { dx: 16, dy: 0 });
                 } else {
                     assert_eq!(events.len(), 1);
                 }

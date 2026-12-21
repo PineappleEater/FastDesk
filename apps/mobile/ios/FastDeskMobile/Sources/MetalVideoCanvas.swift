@@ -578,7 +578,7 @@ final class VideoCanvasUIView: UIView {
                 self.stopLongPressTimer()
                 return
             }
-            let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+            let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
             if !evs.isEmpty {
                 if self.containsRightClickPress(evs) {
@@ -810,7 +810,9 @@ final class VideoCanvasUIView: UIView {
 
     private func handleDirectTouches(_ touches: [UITouch], phase: UInt8) {
         guard !touches.isEmpty else { return }
-        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+        // Use the hardware sample time. A busy main queue can deliver
+        // several events together even when the finger moved steadily.
+        let nowMs = UInt64((touches.map(\.timestamp).max() ?? ProcessInfo.processInfo.systemUptime) * 1000)
         var pts: [FdTouchPoint] = []
         pts.reserveCapacity(touches.count)
         for t in touches {

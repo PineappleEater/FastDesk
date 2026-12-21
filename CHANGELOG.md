@@ -14,6 +14,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- Mobile trackpads adapt pointer travel to finger speed and remote resolution. Slow movements stay precise, fast swipes cover more of the desktop, and dragging uses less acceleration.
 - Direct connections in automatic bitrate mode wait for sustained video traffic before increasing the rate. A latency spike pauses the increase, and persistent congestion reduces the rate.
 - Mac controllers can opt into temporary Windows clipboard paste for longer voice and agent input under Controls → Input & Keys.
 - On Mac, voice and local agents pace text entry to Windows hosts to avoid repeated characters in applications such as Notepad. MCP drags now move in stages with the button held, and a missed frame only retries the screenshot.
