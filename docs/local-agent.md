@@ -33,4 +33,6 @@ The client receives only the decoded remote display, without local UI. A model p
 
 Coordinates are pixels in the returned JPEG measured from its upper left. Wheel movement is positive down and right. Each input uses the latest frame ID once, within 60 seconds, and normally returns a new image. The ID prevents accidental replay. It does not guarantee the UI has stayed still. Inspect each result, wait for slow screens and request a fresh screenshot after an uncertain outcome. Never repeat an input blindly.
 
+On Windows hosts, FastDesk sends text one Unicode scalar at a time and waits for each acknowledgement. Long fields can take several seconds. Prefer shorter segments on high-latency connections and inspect the field after each one. The host acknowledges dispatch, so compare the visible result with the intended text before sending or submitting it. If interrupted, check how much appeared before entering any remaining text.
+
 The interface does not expose the local Mac, a device picker, stored credentials, file transfer, a shell or unattended access. The remote GUI itself can still perform consequential actions. This integration requires a client that calls MCP tools and uses image results.

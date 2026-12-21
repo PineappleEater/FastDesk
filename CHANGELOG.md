@@ -12,6 +12,10 @@ All notable changes to FastDesk are documented in this file.
 
 - Mac controllers can choose [cloud voice](docs/mac-cloud-voice.md) or on-device recognition from the session microphone. Cloud voice uses microphone audio and a remote image per utterance. It supports spoken corrections, text targets, scrolling and dictation. Return requires confirmation by default.
 
+### Fixed
+
+- On Mac, voice and local agents pace text entry to Windows hosts to avoid repeated characters in applications such as Notepad. MCP drags now move in stages with the button held, and a missed frame only retries the screenshot.
+
 ## [0.3.17] - 2026-12-21
 
 ### Fixed

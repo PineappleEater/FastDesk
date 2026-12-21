@@ -52,22 +52,133 @@ fn build_http(timeout_secs: u64) -> Result<reqwest::Client, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub async fn insert_text(ip: &str, port: u16, text: &str) -> Result<(), String> {
-    let body = build_http(3)?
-        .post(sidecar_url(ip, port, "/v1/input/text"))
-        .header("X-FastDesk-Token", load_trust_token_or_placeholder())
-        .json(&json!({"text": text}))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| "Text input failed")?
-        .json::<Value>()
-        .await
-        .map_err(|_| "Invalid text response")?;
-    if body["ok"] != true {
-        return Err("Text input rejected".into());
+pub async fn insert_text(
+    ip: &str,
+    port: u16,
+    text: &str,
+    windows: bool,
+    current: impl Fn() -> bool,
+) -> Result<(), String> {
+    let client = build_http(3)?;
+    let url = sidecar_url(ip, port, "/v1/input/text");
+    let token = load_trust_token_or_placeholder();
+    let (client, url, token) = (&client, url.as_str(), token.as_str());
+    send_text_parts(text, windows, current, |part| async move {
+        let body = client
+            .post(url)
+            .header("X-FastDesk-Token", token)
+            .json(&json!({"text": part}))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| "Text input failed")?
+            .json::<Value>()
+            .await
+            .map_err(|_| "Invalid text response")?;
+        if body["ok"] != true
+            || body["chars"]
+                .as_u64()
+                .is_some_and(|n| n != part.chars().count() as u64)
+        {
+            return Err("Text input rejected".into());
+        }
+        Ok(())
+    })
+    .await
+}
+
+// On deployed Windows hosts a fast burst of VK_PACKET events can repeat
+// the last character in Notepad. Keep each Unicode scalar intact, including
+// supplementary characters. No clipboard writes and no replay after an error.
+#[cfg(target_os = "macos")]
+async fn send_text_parts<'a, Fut>(
+    mut rest: &'a str,
+    windows: bool,
+    current: impl Fn() -> bool,
+    mut send: impl FnMut(&'a str) -> Fut,
+) -> Result<(), String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    while !rest.is_empty() {
+        if !current() {
+            break;
+        }
+        let n = if windows {
+            rest.chars().next().unwrap().len_utf8()
+        } else {
+            rest.len()
+        };
+        let (part, tail) = rest.split_at(n);
+        let next = tokio::time::Instant::now() + Duration::from_millis(16);
+        send(part).await?;
+        rest = tail;
+        if !rest.is_empty() {
+            tokio::time::sleep_until(next).await;
+        }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod text_tests {
+    use super::send_text_parts;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn windows_paces_scalars_and_other_hosts_keep_one_request() {
+        let mixed = "FastDesk + Codex  |  Windows 远控测试  |  2026-12-21 📝";
+        for windows in [true, false] {
+            let mut parts = Vec::new();
+            send_text_parts(
+                mixed,
+                windows,
+                || true,
+                |part| {
+                    parts.push(part);
+                    ready(Ok(()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(parts.concat(), mixed);
+            assert_eq!(parts.len(), if windows { mixed.chars().count() } else { 1 });
+        }
+    }
+
+    #[tokio::test]
+    async fn never_repeat_or_continue_after_error_or_takeover() {
+        let sent = std::cell::Cell::new(0);
+        send_text_parts(
+            "abc",
+            true,
+            || sent.get() == 0,
+            |_| {
+                sent.set(sent.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.get(), 1);
+        let mut seen = String::new();
+        let result = send_text_parts(
+            "abc",
+            true,
+            || true,
+            |part| {
+                seen.push_str(part);
+                ready(if part == "b" {
+                    Err("interrupted".into())
+                } else {
+                    Ok(())
+                })
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(seen, "ab");
+    }
 }
 
 pub async fn fetch_sidecar_health(ip: &str, sidecar_port: u16) -> Option<Value> {
