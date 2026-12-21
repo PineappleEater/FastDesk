@@ -114,6 +114,7 @@ fun OnboardingScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { Text("FastDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    UpdateAction()
                     LensButton(onClick = onThemeCycle) {
                         Icon(
                             imageVector = when (themePreference) {
@@ -141,7 +142,7 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().glass()
+                modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 22.dp, vertical = if (compact) 14.dp else 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -159,7 +160,7 @@ fun OnboardingScreen(
                     }
                 } else {
                     Spacer(Modifier.height(12.dp))
-                    BrandTile(82.dp)
+                    BrandTile(76.dp)
                     Spacer(Modifier.height(2.dp))
                     Text(stringResource(R.string.mobile_add), style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold)
@@ -169,15 +170,16 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                 }
-                Button(onClick = { showScanner = true }, enabled = !joining,
+                Button(onClick = { showScanner = true }, enabled = !joining, shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
                     Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(stringResource(R.string.mobile_pair), fontWeight = FontWeight.SemiBold)
                 }
             }
+            HorizontalDivider()
             Column(
-                Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SettingsEntry(Icons.Outlined.Key, R.string.use_key, showKey) { showKey = !showKey }
@@ -191,7 +193,7 @@ fun OnboardingScreen(
                     }
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                         value = config.passphrase,
                         onValueChange = {
                             importMessage = null
@@ -278,7 +280,7 @@ fun OnboardingScreen(
                 SettingsEntry(Icons.Outlined.Tune, R.string.mobile_network, showNetwork) { showNetwork = !showNetwork }
                 if (showNetwork) {
                     OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                         value = config.inviteCode,
                         visualTransformation = PasswordVisualTransformation(),
                         onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
@@ -288,7 +290,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                         value = config.rendezvousUrl,
                         onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
                         label = { Text(stringResource(R.string.mobile_discovery)) },
@@ -297,7 +299,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                         value = config.relayUrl,
                         onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
                         label = { Text(stringResource(R.string.mobile_relay)) },
@@ -306,7 +308,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                         value = config.trustToken,
                         onValueChange = { onConfigChange(config.copy(trustToken = it)) },
                         label = { Text(stringResource(R.string.mobile_sidecar)) },
@@ -519,7 +521,7 @@ private fun QrScannerDialog(
                 }
 
                 OutlinedTextField(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(8.dp),
                     value = pasteText,
                     onValueChange = { pasteText = it },
                     label = { Text("粘贴配对或中继链接") },

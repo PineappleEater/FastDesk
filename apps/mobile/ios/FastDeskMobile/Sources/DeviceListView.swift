@@ -3,6 +3,10 @@ import SwiftUI
 struct DeviceListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+
     let config: WorkspaceConfig
     let knownPeers: [PeerDevice]
     let namespaceId: String
@@ -25,7 +29,8 @@ struct DeviceListView: View {
 
     @State private var peers: [PeerDevice] = []
     @State private var previews: [String: UIImage] = [:]
-    @State private var previewingIds: Set<String> = []
+    @State private var previewRequests: [String: UUID] = [:]
+    @State private var previewEpoch = 0
     @State private var isRefreshing: Bool = false
     @State private var discoveryTask: Task<Void, Never>?
     @State private var discoveryConfig: WorkspaceConfig?
@@ -75,6 +80,11 @@ struct DeviceListView: View {
         peers.filter { !$0.online }
     }
 
+    private var sideBySide: Bool {
+        peers.count == 1 && onlinePeers.count == 1 && !dynamicTypeSize.isAccessibilitySize &&
+            (horizontalSize == .regular || verticalSize == .compact)
+    }
+
     private var deviceColumns: [GridItem] {
         let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 480 : 332
         return [GridItem(.adaptive(minimum: minimum), spacing: 12, alignment: .top)]
@@ -97,7 +107,7 @@ struct DeviceListView: View {
                             Button { self.infoBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
-                        .remoteSurface(RoundedRectangle(cornerRadius: 12))
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
                     }
 
                     if let errorBanner {
@@ -111,13 +121,18 @@ struct DeviceListView: View {
                             Button { self.errorBanner = nil } label: { dismissBannerLabel }
                         }
                         .padding(12)
-                        .remoteSurface(RoundedRectangle(cornerRadius: 12))
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
                     }
 
                     if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
                         emptyStateCard
                     }
-                    if !onlinePeers.isEmpty {
+                    if sideBySide, let peer = onlinePeers.first {
+                        HStack(alignment: .top, spacing: 24) {
+                            onlineDeviceCard(for: peer).frame(maxWidth: .infinity)
+                            HomePreferences().frame(maxWidth: .infinity)
+                        }
+                    } else if !onlinePeers.isEmpty {
                         LazyVGrid(columns: deviceColumns, spacing: 12) {
                             ForEach(onlinePeers) { peer in
                                 onlineDeviceCard(for: peer)
@@ -146,43 +161,43 @@ struct DeviceListView: View {
                             }
                         }
                     }
+                    if !sideBySide { HomePreferences().padding(.top, 6) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(maxWidth: 1440)
                 .frame(maxWidth: .infinity)
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle(mobileActionLabel("我的设备", "My Devices"))
-            .refreshable {
-                await refreshPeers()
-            }
+            .navigationTitle("FastDesk")
+            .navigationBarTitleDisplayMode(.inline)
+            .refreshable { await refreshPeers() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { HomeMark(size: 34) }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showQRShare = true
-                    } label: {
-                        Image(systemName: "qrcode")
-                    }
-                    .accessibilityLabel(Text(mobileActionLabel("分享二维码", "Share QR Code")))
-                    Button {
-                        cycleTheme()
-                    } label: {
-                        Image(systemName: themePreference.iconName)
-                    }
-                    .accessibilityLabel(Text(mobileActionLabel("切换外观", "Switch Appearance")))
-                    Button {
-                        onEditWorkspace()
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel(Text(mobileActionLabel("工作区设置", "Workspace Settings")))
+                    UpdateAction()
+                    Menu {
+                        Button { showQRShare = true } label: {
+                            Label(mobileActionLabel("分享二维码", "Share QR Code"), systemImage: "qrcode")
+                        }
+                        Button { cycleTheme() } label: {
+                            Label(mobileActionLabel("切换外观", "Switch Appearance"), systemImage: themePreference.iconName)
+                        }
+                        Button { onEditWorkspace() } label: {
+                            Label(mobileActionLabel("工作区设置", "Workspace Settings"), systemImage: "gearshape")
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel(mobileActionLabel("更多", "More"))
                 }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active { previewEpoch += 1 }
+                else { clearPreviews() }
             }
             .task(id: config) {
                 await refreshPeers()
             }
             .onChange(of: workspaceScope) { nextScope in
+                clearPreviews()
                 activeWorkspaceScope = nextScope
                 cancelWakeWork(clearMessages: true)
                 infoBanner = nil
@@ -228,6 +243,7 @@ struct DeviceListView: View {
             }
             .onDisappear {
                 isVisible = false
+                clearPreviews()
                 discoveryTask?.cancel()
                 discoveryTask = nil
                 discoveryID = nil
@@ -254,12 +270,9 @@ struct DeviceListView: View {
     private var workspaceStatusHeader: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(mobileActionLabel("在线 \(onlinePeers.count) 台", "\(onlinePeers.count) online"))
-                    .font(.subheadline.weight(.semibold))
-                Text(mobileActionLabel("工作区", "Workspace") + " · \(namespaceId.prefix(8))…\(namespaceId.suffix(6))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                Text(mobileActionLabel("我的设备", "My Devices")).font(.title2.weight(.semibold))
+                Text(mobileActionLabel("\(onlinePeers.count) 台在线", "\(onlinePeers.count) online"))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
             Button {
@@ -275,6 +288,8 @@ struct DeviceListView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .remoteSurface(Circle(), interactive: true)
             .accessibilityLabel(Text(mobileActionLabel("扫描设备", "Scan for Devices")))
             .disabled(isRefreshing)
         }
@@ -307,35 +322,32 @@ struct DeviceListView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, peers.isEmpty ? 36 : 16)
-        .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - Online Device Card
 
     private func onlineDeviceCard(for peer: PeerDevice) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(peer.hostname)
-                    .font(.headline)
-                    .lineLimit(2)
-                Text([peer.os, peer.codec_summary].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: peer.osSymbolName).font(.title3).foregroundStyle(.blue)
+                    .frame(width: 28, height: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(peer.hostname).font(.headline).lineLimit(2)
+                    Text(peer.os).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 3) {
+                    deviceStatus(for: peer)
+                }.font(.caption).foregroundStyle(.secondary)
             }
 
             DesktopPreview(
                 image: previews[peer.id], icon: peer.osSymbolName, hostname: peer.hostname,
                 connecting: connectingId == peer.id, busy: connectingId != nil,
-                refreshing: previewingIds.contains(peer.id),
+                refreshing: previewRequests[peer.id] != nil,
                 connect: { Task { await connect(to: peer) } },
                 refresh: { Task { await refreshPreview(for: peer) } }
             )
-
-            HStack(spacing: 8) {
-                deviceStatus(for: peer)
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
 
             if peer.media_ready == false {
                 Text(mobileActionLabel(
@@ -352,8 +364,12 @@ struct DeviceListView: View {
                 HStack(spacing: 4) { deviceUtilities(for: peer, expanded: false) }
             }
         }
-        .padding(14)
-        .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 4).padding(.vertical, 6)
+        .task(id: previewEpoch) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            await refreshPreview(for: peer, manual: false)
+        }
     }
 
     @ViewBuilder
@@ -364,24 +380,23 @@ struct DeviceListView: View {
                 ? mobileActionLabel("已配对", "Paired")
                 : mobileActionLabel("在线", "Online"))
         }
-        Spacer(minLength: 4)
         Text(peer.linkBadgeText).monospacedDigit().multilineTextAlignment(.trailing)
     }
 
     @ViewBuilder
     private func deviceUtilities(for peer: PeerDevice, expanded: Bool) -> some View {
         Button {
-            Task { await openUtility(peer: peer, target: .terminal) }
+            Task { await openUtility(peer: peer, target: .files) }
         } label: {
-            deviceUtilityLabel(mobileActionLabel("终端", "Terminal"), icon: "terminal", expanded: expanded)
+            deviceUtilityLabel(mobileActionLabel("文件", "Files"), icon: "folder", expanded: expanded)
         }
         .buttonStyle(.plain)
         .disabled(connectingId != nil)
 
         Button {
-            Task { await openUtility(peer: peer, target: .files) }
+            Task { await openUtility(peer: peer, target: .terminal) }
         } label: {
-            deviceUtilityLabel(mobileActionLabel("文件", "Files"), icon: "folder", expanded: expanded)
+            deviceUtilityLabel(mobileActionLabel("终端", "Terminal"), icon: "terminal", expanded: expanded)
         }
         .buttonStyle(.plain)
         .disabled(connectingId != nil)
@@ -450,6 +465,7 @@ struct DeviceListView: View {
         .font(.caption.weight(.medium))
         .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+        .padding(.vertical, 6)
         .contentShape(Rectangle())
     }
 
@@ -509,7 +525,6 @@ struct DeviceListView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - Unlock Password Prompt Sheet
@@ -703,6 +718,10 @@ struct DeviceListView: View {
 
         let mergedList = orderedKeys.compactMap { byKey[$0] }
         peers = mergedList
+        let visible = Set(onlinePeers.map(\.id))
+        previews = previews.filter { visible.contains($0.key) }
+        previewRequests.removeAll()
+        previewEpoch += 1
 
         let discoveredOnline = mergedList.filter { $0.online && advertisedOnline.contains($0.id) }
         if !discoveredOnline.isEmpty {
@@ -1028,45 +1047,41 @@ struct DeviceListView: View {
         }
     }
 
-    private func refreshPreview(for peer: PeerDevice) async {
-        guard !previewingIds.contains(peer.id) else { return }
-        previewingIds.insert(peer.id)
-        defer { previewingIds.remove(peer.id) }
+    private func clearPreviews() {
+        previews.removeAll()
+        previewRequests.removeAll()
+    }
+
+    @MainActor
+    private func refreshPreview(for peer: PeerDevice, manual: Bool = true) async {
+        guard isVisible, scenePhase == .active, connectingId == nil,
+              activeWorkspaceScope == workspaceScope, previewRequests[peer.id] == nil else { return }
+        let request = UUID()
+        previewRequests[peer.id] = request
+        defer {
+            if previewRequests[peer.id] == request { previewRequests[peer.id] = nil }
+        }
+        func current() -> Bool {
+            !Task.isCancelled && isVisible && scenePhase == .active && previewRequests[peer.id] == request
+                && activeWorkspaceScope == workspaceScope && connectingId == nil
+        }
         do {
-            let reused = (utilityPeer?.id == peer.id) ? utilityTunnel : nil
-            let tun: TunnelConnectionInfo
-            let shouldClose: Bool
-            if let existing = reused {
-                tun = existing
-                shouldClose = false
-            } else {
-                tun = try await RustCoreBridge.connectPeer(
-                    passphrase: config.passphrase,
-                    peer: peer,
-                    inviteCode: config.inviteCode,
-                    workspaceRelayURL: config.relayURL
-                )
-                shouldClose = true
-            }
-            defer {
-                if shouldClose {
-                    RustCoreBridge.disconnectPeer(sessionId: tun.session_id)
-                }
-            }
+            // A preview never takes ownership of an open file or terminal session.
+            let tun = try await RustCoreBridge.connectPeer(
+                passphrase: config.passphrase, peer: peer, inviteCode: config.inviteCode,
+                workspaceRelayURL: config.relayURL)
+            defer { RustCoreBridge.disconnectPeer(sessionId: tun.session_id) }
+            guard current() else { return }
             let preview = try await RustCoreBridge.fetchPreview(
-                baseURL: tun.sidecarBaseURL,
-                trustToken: config.trustToken,
-                refresh: true,
-                maxWidth: 640
-            )
-            if let b64 = preview.data_base64,
-               let data = Data(base64Encoded: b64),
-               let img = UIImage(data: data)
-            {
-                previews[peer.id] = img
-            }
+                baseURL: tun.sidecarBaseURL, trustToken: config.trustToken, refresh: manual, maxWidth: 960)
+            guard current() else { return }
+            guard preview.ok, let b64 = preview.data_base64, let data = Data(base64Encoded: b64),
+                  let img = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
+            previews[peer.id] = img
         } catch {
-            errorBanner = "刷新桌面预览失败: \(error.localizedDescription)"
+            if manual && current() {
+                errorBanner = mobileActionLabel("无法刷新截图，请稍后重试。", "Couldn’t refresh the preview. Try again later.")
+            }
         }
     }
 }
@@ -1082,17 +1097,29 @@ private struct DesktopPreview: View {
     let connect: () -> Void
     let refresh: () -> Void
     @State private var hovering = false
+    @State private var enlarged = false
+
+    private var ratio: CGFloat {
+        guard let image, image.size.height > 0 else { return 16.0 / 10 }
+        return min(2.4, max(0.65, image.size.width / image.size.height))
+    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: connect) {
                 Color(uiColor: .tertiarySystemFill)
-                    .aspectRatio(16.0 / 9, contentMode: .fit)
+                    .aspectRatio(ratio, contentMode: .fit)
                     .overlay {
                         if let image {
                             Image(uiImage: image).resizable().scaledToFill()
                         } else {
-                            Image(systemName: icon).font(.largeTitle).foregroundStyle(.secondary)
+                            VStack(spacing: 12) {
+                                Image(systemName: icon).font(.largeTitle)
+                                Text(refreshing
+                                     ? mobileActionLabel("正在加载截图…", "Loading preview…")
+                                     : mobileActionLabel("暂无截图，轻点连接", "Tap to connect without a preview"))
+                                    .font(.caption)
+                            }.foregroundStyle(.secondary)
                         }
                     }
                     .clipped()
@@ -1105,12 +1132,23 @@ private struct DesktopPreview: View {
                 ? mobileActionLabel("正在连接 \(hostname)", "Connecting to \(hostname)")
                 : mobileActionLabel("连接 \(hostname)", "Connect to \(hostname)")))
 
+            if image != nil {
+                Button { enlarged = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 44, height: 44)
+                        .remoteSurface(Circle(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mobileActionLabel("查看截图", "View screenshot"))
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             Button(action: refresh) {
                 Group {
                     if refreshing {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "camera.viewfinder").font(.body.weight(.medium))
+                        Image(systemName: "arrow.clockwise").font(.body.weight(.medium))
                     }
                 }
                 .frame(width: 44, height: 44)
@@ -1121,6 +1159,20 @@ private struct DesktopPreview: View {
             .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
             .disabled(busy || refreshing)
             .padding(8)
+        }
+        .sheet(isPresented: $enlarged) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Button { enlarged = false } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                        .remoteSurface(Circle(), interactive: true)
+                }.buttonStyle(.plain).padding(12)
+                    .accessibilityLabel(mobileActionLabel("关闭", "Close"))
+            }.preferredColorScheme(.dark)
         }
     }
 }
@@ -1143,7 +1195,7 @@ private struct PreviewButtonStyle: ButtonStyle {
                     Color.black.opacity(0.12)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
     }
 }

@@ -312,8 +312,10 @@ fun StreamScreen(
 
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
+        val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
+            ?: StreamPreset.BALANCED
         mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.values()
-            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH))
+            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH).withPreset(preset))
     }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
@@ -352,6 +354,7 @@ fun StreamScreen(
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var usingCompatibleVideo by remember { mutableStateOf(false) }
+    var compatibleFps by remember { mutableIntStateOf(60) }
     var pictureReady by remember { mutableStateOf(false) }
     var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
@@ -672,6 +675,12 @@ fun StreamScreen(
         streamStatus = null
         val useVirtualDisplay = options.displayMode == DisplayModeOption.SUPER_SCREEN ||
             options.displayMode == DisplayModeOption.VIRTUAL_EXTENDED
+        val requested = options
+        val plan = withContext(Dispatchers.Default) { deviceVideoPlan(requested) }
+        val video = if (plan.startInCompatibility) {
+            requested.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = plan.compatibleFps)
+        } else requested
+        compatibleFps = plan.compatibleFps
         val moonlightFallback = StreamStartRequestDto(
             host_ip = "127.0.0.1",
             media_http_port = tunnel.local_media_http_port,
@@ -681,11 +690,11 @@ fun StreamScreen(
             trust_token = config.trustToken,
             device_name = Build.MODEL.ifBlank { "FastDesk Android" },
             storage_dir = context.filesDir.absolutePath,
-            width = options.width,
-            height = options.height,
-            fps = options.fps,
-            bitrate_kbps = options.bitrateKbps(),
-            chroma444 = options.chroma444,
+            width = video.width,
+            height = video.height,
+            fps = video.fps,
+            bitrate_kbps = video.bitrateKbps(),
+            chroma444 = video.chroma444,
             virtual_display = useVirtualDisplay,
             wire_format = 1
         )
@@ -704,13 +713,13 @@ fun StreamScreen(
             invite_code = config.inviteCode.trim().ifEmpty { null },
             client_name = Build.MODEL.ifBlank { "FastDesk Android" },
             client_os = "android",
-            width = options.width,
-            height = options.height,
-            fps = options.fps,
-            bitrate_kbps = options.bitrateKbps(),
-            codec = options.videoCodec(),
-            chroma444 = options.chroma444,
-            ten_bit = options.chroma444,
+            width = video.width,
+            height = video.height,
+            fps = video.fps,
+            bitrate_kbps = video.bitrateKbps(),
+            codec = video.videoCodec(),
+            chroma444 = video.chroma444,
+            ten_bit = video.chroma444,
             color_full_range = true,
             display_mode = options.displayMode.wireValue,
             virtual_display = useVirtualDisplay,
@@ -727,10 +736,10 @@ fun StreamScreen(
         // or silently switch protocols after an established Core session drops.
         var established = false
         var failures = 0
-        usingCompatibleVideo = false
+        usingCompatibleVideo = plan.startInCompatibility
         var compatibility = false
         while (isActive) {
-            val request = if (compatibility) coreReq.compatibleVideo() else if (established) coreReq.copy(
+            val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps) else if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
             val launchResult = nativeSession.start(
@@ -793,7 +802,7 @@ fun StreamScreen(
                             android.os.SystemClock.elapsedRealtime(), st.connected, videoDecoder.attached,
                             st.frames_received > 0, videoDecoder.presented, videoDecoder.failed,
                             !compatibility && st.isCoreEngine() &&
-                                (coreReq.width > 1280 || coreReq.codec != "h264" || coreReq.fps > 60)
+                                (coreReq.width > 1280 || coreReq.codec != "h264" || coreReq.fps > plan.compatibleFps)
                         )
                         if (action == VideoReadiness.Action.KEYFRAME) NativeCore.streamRequestIdr()
                         if (action == VideoReadiness.Action.COMPATIBLE ||
@@ -815,7 +824,7 @@ fun StreamScreen(
                         }
                         pictureReady = action == VideoReadiness.Action.READY
                         if (pictureReady) {
-                            if (!inputDispatcher.enabled && compatibility) toastMsg = context.getString(R.string.video_compatible)
+                            if (!inputDispatcher.enabled && usingCompatibleVideo) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()
                             reconnectAttempt = 0
@@ -1958,7 +1967,7 @@ fun StreamScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // The pad itself passes all pointers through to the shared translator.
                         Box(Modifier.weight(1f).fillMaxHeight()
-                            .glass(RoundedCornerShape(26.dp), overVideo = true))
+                            .glass(RoundedCornerShape(12.dp), overVideo = true))
                         Box(Modifier.width(48.dp).fillMaxHeight()
                             .glass(CircleShape, overVideo = true)
                             .pointerInput(touchHandle) {
@@ -2644,7 +2653,7 @@ fun StreamScreen(
     }
 
     if (showControlCenter) {
-        val shown = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH) else options
+        val shown = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = compatibleFps) else options
         ControlCenterSheet(
             hostName = peer.hostname,
             hostOs = peer.os,

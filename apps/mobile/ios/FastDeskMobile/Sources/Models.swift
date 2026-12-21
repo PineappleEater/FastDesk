@@ -114,6 +114,7 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
 }
 
 enum StreamPreset: String, CaseIterable, Identifiable {
+    case balanced = "balanced"
     case trueColorOffice = "true_color_office"
     case smoothLowBandwidth = "smooth_low_bandwidth"
     case lowLatencyGaming = "low_latency_gaming"
@@ -122,24 +123,34 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .trueColorOffice: return "办公"
-        case .smoothLowBandwidth: return "省流量"
-        case .lowLatencyGaming: return "高帧率"
+        case .balanced: return mobileActionLabel("标准", "Standard")
+        case .trueColorOffice: return mobileActionLabel("精细文字", "Fine text")
+        case .smoothLowBandwidth: return mobileActionLabel("省流量", "Save data")
+        case .lowLatencyGaming: return mobileActionLabel("高帧率", "High frame rate")
         }
     }
 
     var subtitle: String {
         switch self {
+        case .balanced: return "HEVC 4:2:0 · 20 Mbps · 60 Hz"
         case .trueColorOffice: return "HEVC 10-bit 4:4:4 · 60 Mbps"
-        case .smoothLowBandwidth: return "HEVC 4:2:0 · 18 Mbps · 60 Hz"
-        case .lowLatencyGaming: return "120 Hz · 极低抖动缓冲"
+        case .smoothLowBandwidth: return "HEVC 4:2:0 · 8 Mbps · 60 Hz"
+        case .lowLatencyGaming: return "HEVC 4:2:0 · 120 Hz"
         }
     }
 
     var defaultFps: Int {
         switch self {
-        case .smoothLowBandwidth: return 60
-        case .trueColorOffice, .lowLatencyGaming: return 120
+        case .balanced, .trueColorOffice, .smoothLowBandwidth: return 60
+        case .lowLatencyGaming: return 120
+        }
+    }
+
+    var resolution: (width: Int, height: Int) {
+        switch self {
+        case .trueColorOffice: return (2560, 1600)
+        case .smoothLowBandwidth: return (1280, 720)
+        case .balanced, .lowLatencyGaming: return (1920, 1080)
         }
     }
 
@@ -149,9 +160,10 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var bitrateKbps: UInt32 {
         switch self {
+        case .balanced: return 20000
         case .trueColorOffice: return 60000
         case .lowLatencyGaming: return 45000
-        case .smoothLowBandwidth: return 18000
+        case .smoothLowBandwidth: return 8000
         }
     }
 }
@@ -394,6 +406,18 @@ struct StreamSessionOptions: Equatable {
     var showTopHUD: Bool = false
 
     var bitrateKbps: UInt32 { preset.bitrateKbps }
+
+    static func homeDefaults() -> Self {
+        let saved = UserDefaults.standard.string(forKey: "remote.quality") ?? ""
+        let preset = StreamPreset(rawValue: saved) ?? .balanced
+        var options = Self()
+        options.preset = preset
+        options.fps = preset.defaultFps
+        options.chroma444 = preset.defaultChroma444
+        options.resolutionWidth = preset.resolution.width
+        options.resolutionHeight = preset.resolution.height
+        return options
+    }
 }
 
 struct StreamStartRequestModel: Codable {

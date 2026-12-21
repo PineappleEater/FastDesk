@@ -19,7 +19,7 @@
     <string name="mobile_show_code">显示配对二维码</string>
     <string name="mobile_devices">我的设备</string>
     <string name="mobile_workspace">工作区 · %1$s…%2$s</string>
-    <string name="mobile_online_count">在线 %1$d 台</string>
+    <string name="mobile_online_count">%1$d 台在线</string>
     <string name="mobile_share">分享二维码</string>
     <string name="mobile_appearance">切换外观</string>
     <string name="mobile_scan">扫描设备</string>
@@ -53,7 +53,7 @@
     <string name="mobile_shortcuts_pointer">指针</string>
     <string name="mobile_shortcuts_touch">触控</string>
     <string name="mobile_shortcuts_pointer_mode">指针模式</string>
-    <string name="mobile_shortcuts_touch_mode">触控模式</string>
+    <string name="mobile_shortcuts_touch_mode">直接触控</string>
     <string name="mobile_shortcuts_more">更多</string>
     <string name="mobile_shortcuts_drag_enable">开启拖拽锁定</string>
     <string name="mobile_shortcuts_drag_disable">关闭拖拽锁定</string>
@@ -91,4 +91,29 @@
     <string name="profile_low">省流量</string>
     <string name="profile_fast">高帧率</string>
     <string name="use_key">使用工作区密钥</string>
+    <string name="check_update">检查更新</string>
+    <string name="update_failed">暂时无法检查更新，可打开发布页查看。</string>
+    <string name="update_current">FastDesk %1$s 已是最新版本。</string>
+    <string name="update_ready">最新版本 %2$s，当前版本 %1$s。</string>
+    <string name="open_releases">查看发布页</string>
+    <string name="input_layout">操作方式</string>
+    <string name="stream_quality">画质预设</string>
+    <string name="quick_settings">常用设置</string>
+    <string name="no_preview">暂无截图，点按仍可连接</string>
+    <string name="refresh_image">刷新截图</string>
+    <string name="see_image">查看截图</string>
+    <string name="loading_preview">正在加载截图…</string>
+    <string name="failed_image">暂时无法获取截图，仍可直接连接。</string>
+    <string name="update_size">下载大小约 %1$d MB，完成后将打开系统安装页。</string>
+    <string name="update_progress">正在下载 · %1$d%%</string>
+    <string name="update_verifying">正在校验安装包…</string>
+    <string name="update_downloaded">下载完成，安装包已校验。</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_install">继续安装</string>
+    <string name="update_failed_download">下载未完成，请检查网络和可用空间后重试。</string>
+    <string name="update_installer_failed">无法打开系统安装页面。</string>
+    <string name="update_permission">请在系统设置中允许 FastDesk 安装应用，然后返回继续。</string>
+    <string name="update_invalid">安装包校验失败，已取消安装。</string>
+    <string name="update_preview">预览版与正式版分开安装。可在发布页查看正式版。</string>
+    <string name="update_incompatible">安装包与当前版本的签名或版本号不匹配。已停止安装，现有配对不受影响。</string>
 </resources>

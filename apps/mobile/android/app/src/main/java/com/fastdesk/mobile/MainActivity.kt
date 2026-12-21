@@ -6,14 +6,18 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -26,30 +30,30 @@ private val FastDeskLightColors = lightColorScheme(
     secondary = Color(0xFF28558C),
     primaryContainer = Color(0xFFD9E9FF), onPrimaryContainer = Color(0xFF164A8F),
     secondaryContainer = Color(0xFFDDEAFD), onSecondaryContainer = Color(0xFF163D77),
-    surfaceContainerHigh = Color(0xFFF6FAFF), outline = Color(0xFF7588A3),
+    surfaceContainerHigh = Color(0xFFFFFFFF), outline = Color(0xFF7588A3),
     outlineVariant = Color(0x33294A76),
-    background = Color(0xFFEFF5FC),
-    surface = Color(0xFFF6F9FF),
-    surfaceVariant = Color(0xFFE4EDF8),
-    onBackground = Color(0xFF101E33),
-    onSurface = Color(0xFF101E33),
-    onSurfaceVariant = Color(0xFF485D76)
+    background = Color(0xFFFAFAFC),
+    surface = Color(0xFFFAFAFC),
+    surfaceVariant = Color(0xFFE8E9EE),
+    onBackground = Color(0xFF191A1F),
+    onSurface = Color(0xFF191A1F),
+    onSurfaceVariant = Color(0xFF626570)
 )
 
 private val FastDeskDarkColors = darkColorScheme(
-    primary = Color(0xFF96C6FF),
+    primary = Color(0xFF83B5FF),
     secondary = Color(0xFFBAD8FF),
     primaryContainer = Color(0xFF183D71), onPrimaryContainer = Color(0xFFDFECFF),
     secondaryContainer = Color(0xFF254266), onSecondaryContainer = Color(0xFFE5F0FE),
-    surfaceContainerHigh = Color(0xFF1E3049), outline = Color(0xFF869AB8),
+    surfaceContainerHigh = Color(0xFF25262B), outline = Color(0xFF869AB8),
     outlineVariant = Color(0x33B6C9E6),
-    onPrimary = Color(0xFF0B305E),
-    background = Color(0xFF0B1322),
-    surface = Color(0xFF152136),
-    surfaceVariant = Color(0xFF21334A),
-    onBackground = Color(0xFFF1F6FF),
-    onSurface = Color(0xFFF1F6FF),
-    onSurfaceVariant = Color(0xFFB2C3D9)
+    onPrimary = Color(0xFF092442),
+    background = Color(0xFF17181B),
+    surface = Color(0xFF17181B),
+    surfaceVariant = Color(0xFF292A2F),
+    onBackground = Color(0xFFF1F2F4),
+    onSurface = Color(0xFFF1F2F4),
+    onSurfaceVariant = Color(0xFFAFB0B8)
 )
 
 // Android 15 draws the app under the system bars. Earlier versions still
@@ -241,12 +245,12 @@ class MainActivity : ComponentActivity() {
                 applySystemBars(darkTheme || remoteCanvas, if (remoteCanvas) Color.Black else colors.surface)
             }
             MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
-                small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                medium = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-                large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(30.dp)
+                small = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                medium = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                large = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
             )) {
-                if (!remoteCanvas) DeskBackdrop()
+                if (!remoteCanvas) Box(Modifier.fillMaxSize().background(colors.background))
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
                         config = config,
