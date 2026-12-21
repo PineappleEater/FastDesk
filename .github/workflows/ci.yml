@@ -10,6 +10,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-device-sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify directory and persistence
+        run: cargo test -p fastdesk-workspace-sync -p fastdesk-relay-server
+      - name: Build Linux relay
+        run: cargo build --release -p fastdesk-relay-server --bin fastdesk-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-device-sync
+          path: target/release/fastdesk-server
+          retention-days: 3
+
   desktop-frontend:
     runs-on: ubuntu-latest
     steps:

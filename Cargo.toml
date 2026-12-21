@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/proto",
+    "crates/workspace-sync",
     "crates/core-proto",
     "crates/p2p",
     "crates/relay-server",
