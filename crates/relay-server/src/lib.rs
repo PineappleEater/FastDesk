@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod device_groups;
 mod metered_transport;
 mod usage;
 use metered_transport::MeteredRelay;
@@ -42,6 +43,8 @@ pub struct RelayServerSettings {
     /// Enable authenticated relay payload metering and UTC-month checkpoints.
     /// Omit to retain the stock relay and in-memory rendezvous estimates.
     pub usage_ledger_path: Option<std::path::PathBuf>,
+    /// Durable v2 membership and encrypted-profile ledger. None disables v2 sync.
+    pub device_group_ledger_path: Option<std::path::PathBuf>,
     /// Max concurrent metered relay connections per invite code
     #[serde(default = "default_max_conns_per_invite")]
     pub max_conns_per_invite: usize,
@@ -74,6 +77,7 @@ impl Default for RelayServerSettings {
             relay_client_max_mbps: 25,
             monthly_quota_gb: 50,
             usage_ledger_path: None,
+            device_group_ledger_path: None,
             max_conns_per_invite: DEFAULT_MAX_CONNS_PER_INVITE,
             max_peers_per_room: 32,
             max_rooms: 4096,
@@ -109,6 +113,7 @@ pub struct ServerState {
     /// Zero-knowledge room store: namespace_id (hex) -> (device_id -> encrypted blob)
     /// Server NEVER sees hostnames, IPs, OS, or screenshots.
     pub rooms: Arc<DashMap<String, DashMap<String, PeerCipherRecord>>>,
+    device_groups: Option<Arc<device_groups::Store>>,
     pub quota_bytes: Arc<DashMap<String, AtomicU64>>,
     usage: Option<Arc<usage::Usage>>,
     pub total_relay_connections: Arc<AtomicU64>,
@@ -127,6 +132,7 @@ impl ServerState {
             settings,
             invites: Arc::new(invites),
             rooms: Arc::new(DashMap::new()),
+            device_groups: None,
             quota_bytes: Arc::new(DashMap::new()),
             usage: None,
             total_relay_connections: Arc::new(AtomicU64::new(0)),
@@ -422,6 +428,7 @@ pub fn build_rendezvous_router(state: ServerState) -> Router {
         .route("/v1/quota", get(get_quota))
         .route("/v1/rooms/{namespace_id}/announce", post(announce_peer))
         .route("/v1/rooms/{namespace_id}/peers", get(list_peers))
+        .merge(device_groups::router())
         .with_state(state)
 }
 
@@ -525,6 +532,9 @@ pub async fn start_fastdesk_server(
     };
 
     let mut state = ServerState::new(settings.clone());
+    if let Some(path) = settings.device_group_ledger_path.as_deref() {
+        state.device_groups = Some(Arc::new(device_groups::Store::open(path)?));
+    }
 
     // Validate configuration and ledger path before binding or creating any `.lock` file.
     if let Some(path) = settings.usage_ledger_path.as_deref() {

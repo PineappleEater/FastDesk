@@ -29,6 +29,9 @@ monthly_quota_gb = 50
 # Opt in to real relay ingress metering with a private, writable directory
 # and nonempty, high-entropy invite_codes. See crates/relay-server/README.md.
 # usage_ledger_path = "/var/lib/fastdesk/relay-usage.json"
+# Optional v2 device-group directory. Membership and encrypted profiles survive
+# restarts. This API remains disabled when this path is omitted.
+# device_group_ledger_path = "/var/lib/fastdesk/device-groups.json"
 # Max concurrent metered relay connections per invite code (default: 64)
 # max_conns_per_invite = 64
 max_peers_per_room = 32
