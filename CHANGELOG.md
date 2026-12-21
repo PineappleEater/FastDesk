@@ -14,6 +14,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- Direct connections in automatic bitrate mode wait for sustained video traffic before increasing the rate. A latency spike pauses the increase, and persistent congestion reduces the rate.
 - Mac controllers can opt into temporary Windows clipboard paste for longer voice and agent input under Controls → Input & Keys.
 - On Mac, voice and local agents pace text entry to Windows hosts to avoid repeated characters in applications such as Notepad. MCP drags now move in stages with the button held, and a missed frame only retries the screenshot.
 
