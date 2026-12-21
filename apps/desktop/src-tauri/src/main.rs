@@ -12595,6 +12595,8 @@ fn main() {
             tray_autostart: Mutex::new(None),
         })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            mac_voice::prepare();
             // 1. Native system tray icon (Windows bottom-right notification area / macOS menu bar)
             let autostart_now = is_autostart_enabled();
             let status_txt = if initial_host_enabled {

@@ -2820,6 +2820,35 @@ select {
   }
 }
 
+.cc-menu.cc-voice-picker {
+  width: min(292px, calc(100vw - 24px));
+}
+
+.cc-voice-picker button {
+  display: flex;
+  align-items: flex-start;
+  padding: 10px;
+  gap: 10px;
+  text-align: left;
+  color: var(--text-1);
+  border-radius: var(--button-radius);
+  cursor: pointer;
+}
+
+.cc-voice-picker button:hover,
+.cc-voice-picker button:focus-visible { background: var(--liquid-pill-bg); }
+.cc-voice-picker svg { flex: none; margin-top: 1px; }
+.cc-voice-picker button:first-child svg { color: var(--accent); }
+.cc-voice-picker strong { font-size: var(--fs-md); font-weight: var(--fw-strong); }
+.cc-voice-picker small {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: normal;
+}
+
 .cc-section-label {
   padding: 4px 8px 2px;
   font-size: var(--fs-xs);

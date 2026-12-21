@@ -7,6 +7,8 @@ import {
   MicOff,
   Pin,
   AudioLines,
+  Cloud,
+  Laptop,
   ShieldCheck,
   Eye,
   Monitor,
@@ -108,6 +110,7 @@ function hidesPhysicalDisplays(mode: DisplayMode): boolean {
 type VoiceState = {
   visible: boolean;
   controls?: boolean;
+  cloud?: boolean;
   message: string;
   prompt: "" | "type" | "send";
   full: boolean;
@@ -153,6 +156,7 @@ function SignalBarsIcon({ relay = false }: { relay?: boolean }) {
 export default function OrbView() {
   const { isEn, tr, loc } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [voicePicker, setVoicePicker] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
   const [submenuTop, setSubmenuTop] = useState(0);
   const [submenuSide, setSubmenuSide] = useState<"left" | "right">("left");
@@ -380,7 +384,7 @@ export default function OrbView() {
 
   // A click can dismiss a tip and open a menu in the same render. Give the
   // native child window one size per commit, with the menu taking priority.
-  const overlayHeight = menuOpen ? 620 : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
+  const overlayHeight = menuOpen ? (voicePicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
   useLayoutEffect(() => {
     void invoke("set_orb_expanded", {
       expanded: overlayHeight > 38, width: 0, height: overlayHeight,
@@ -948,6 +952,11 @@ export default function OrbView() {
   // Allow Escape to close Control Center and Ctrl+Cmd+1..9 / Ctrl+Alt+1..9 to switch monitor Tabs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (listening.current && e.key === "Escape") {
+        e.preventDefault();
+        voiceControl("stop");
+        return;
+      }
       if (menuOpen && e.key === "Escape") {
         e.preventDefault();
         setControlCenter(false);
@@ -1038,7 +1047,8 @@ export default function OrbView() {
     };
   }, [menuOpen, isFsInstant, tel?.is_fullscreen]);
 
-  function setControlCenter(open: boolean, initialSubmenu: SubmenuKey = null) {
+  function setControlCenter(open: boolean, initialSubmenu: SubmenuKey = null, chooseVoice = false) {
+    setVoicePicker(open && chooseVoice);
     cancelHoverIntent();
     menuOpenRef.current = open;
     setMenuOpen(open);
@@ -1058,6 +1068,7 @@ export default function OrbView() {
         setSubmenuSide("left");
       }
       setSubmenuTop(0);
+      if (chooseVoice) return;
       if (!tel?.host_os || tel.host_os === "windows") {
         refreshRemoteDpi();
       }
@@ -1784,6 +1795,16 @@ export default function OrbView() {
   const canSpeak = isMacClient && Boolean(tel?.active) && isCoreEngine &&
     !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
 
+  useEffect(() => {
+    if (voicePicker && (!canSpeak || switchingDisplayId)) setControlCenter(false);
+  }, [voicePicker, canSpeak, switchingDisplayId]);
+
+  function startVoice(cloud: boolean) {
+    if (!canSpeak || switchingDisplayId) return;
+    setControlCenter(false);
+    voiceControl((cloud ? "cloud-" : "") + (isEn ? "en-US" : "zh-CN"));
+  }
+
   function voiceControl(operation: string) {
     hideTopbarTip(true);
     if (operation === "stop") setVoice(null);
@@ -1959,7 +1980,9 @@ export default function OrbView() {
         <div className="topbar-drag-fill" onMouseDown={onDragStart}>
           {voice ? (
             <div className="topbar-voice" onMouseDown={(e) => e.stopPropagation()}>
-              <AudioLines size={16} />
+              {voice.cloud
+                ? <Cloud size={16} aria-label={tr("云端原声", "Cloud voice")} />
+                : <AudioLines size={16} />}
               <span role="status" title={voice.message}>
                 {voice.prompt === "type" ? tr("确认输入 ", "Insert ") : ""}{voice.message}
               </span>
@@ -1976,7 +1999,7 @@ export default function OrbView() {
                 </>
               ) : (
                 <>
-                {voice.full && (
+                {voice.full && !voice.cloud && (
                   <button type="button" className={voice.direct ? "topbar-icon-btn active" : "topbar-icon-btn"}
                     aria-pressed={voice.direct} aria-label={tr("直接发送", "Send directly")}
                     title={voice.direct ? tr("直接发送已开启", "Send directly is on") : tr("发送前需确认", "Confirm before sending")}
@@ -1986,7 +2009,9 @@ export default function OrbView() {
                 )}
                 <button type="button" className={voice.full ? "topbar-icon-btn active" : "topbar-icon-btn"}
                   aria-pressed={voice.full} aria-label={tr("完全访问", "Full Access")}
-                  title={tr("完全访问 · 直接输入", "Full Access · Insert directly")}
+                  title={voice.cloud
+                    ? tr("完全访问 · 按回车前不再确认", "Full Access · Skip Return confirmation")
+                    : tr("完全访问 · 直接输入", "Full Access · Insert directly")}
                   onClick={() => voiceControl("access")}>
                   <ShieldCheck size={16} />
                 </button>
@@ -2166,12 +2191,14 @@ export default function OrbView() {
 
           {canSpeak && (
             <button type="button" data-testid="topbar-voice-btn"
-              className={voice ? "topbar-icon-btn active" : "topbar-icon-btn"}
+              className={voice || voicePicker ? "topbar-icon-btn active" : "topbar-icon-btn"}
+              aria-expanded={voicePicker}
+              aria-haspopup="dialog"
               aria-label={voice ? tr("退出语音", "Stop listening") : tr("语音控制", "Voice control")}
               title={voice ? tr("退出语音", "Stop listening") : tr("语音控制", "Voice control")}
               onClick={() => {
-                if (!voice) setControlCenter(false);
-                voiceControl(voice ? "stop" : isEn ? "en-US" : "zh-CN");
+                if (voice) voiceControl("stop");
+                else setControlCenter(!voicePicker, null, true);
               }}>
               {voice ? <MicOff size={15} /> : <Mic size={15} />}
             </button>
@@ -2268,12 +2295,12 @@ export default function OrbView() {
           <button
             data-testid="topbar-cc-btn"
             aria-label={tr("控制中心", "Controls")}
-            aria-expanded={menuOpen}
-            className={`topbar-cc-btn ${menuOpen ? "open" : ""}`}
+            aria-expanded={menuOpen && !voicePicker}
+            className={`topbar-cc-btn ${menuOpen && !voicePicker ? "open" : ""}`}
             onMouseEnter={() => hideTopbarTip(true)}
             onClick={() => {
               hideTopbarTip(true);
-              setControlCenter(!menuOpen);
+              setControlCenter(!menuOpen || voicePicker);
             }}
           >
             <SlidersHorizontal size={15} />
@@ -3500,7 +3527,26 @@ export default function OrbView() {
               </div>
             )}
 
-            {/* Main Frosted Glass Control Center Menu */}
+            {voicePicker ? (
+              <div className="cc-menu cc-voice-picker" role="dialog" aria-label={tr("语音控制", "Voice control")} ref={menuRef}>
+                <button type="button" data-testid="voice-cloud" onClick={() => startVoice(true)}>
+                  <Cloud size={17} />
+                  <span>
+                    <strong>{tr("开启云端原声", "Start cloud voice")}</strong>
+                    <small>{tr("麦克风声音和说话时的远端画面会发给 OpenAI，按用量计费。",
+                      "Send microphone audio and remote screenshots when speaking to OpenAI. API charges apply.")}</small>
+                  </span>
+                </button>
+                <div className="cc-divider" />
+                <button type="button" data-testid="voice-on-device" onClick={() => startVoice(false)}>
+                  <Laptop size={17} />
+                  <span>
+                    <strong>{tr("本机语音", "On-device voice")}</strong>
+                    <small>{tr("在 Mac 上识别指令和画面文字", "Recognize commands and labels on this Mac.")}</small>
+                  </span>
+                </button>
+              </div>
+            ) : (
             <div className="cc-menu" ref={menuRef} onMouseLeave={cancelHoverIntent}>
               <button
                 className={`cc-item cc-branch ${submenu === "network" ? "active" : ""}`}
@@ -3676,6 +3722,7 @@ export default function OrbView() {
                 </span>
               </button>
             </div>
+            )}
           </div>
         </div>
       )}
