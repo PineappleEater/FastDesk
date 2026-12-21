@@ -31,6 +31,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile the macOS display probe without changing the display layout
         run: bash probes/probe2-mac-displays/run.sh --build-only
+      - name: Check Mac fullscreen transitions and static-frame filter redraws
+        run: bash probes/probe3-mac-fullscreen/run.sh
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
