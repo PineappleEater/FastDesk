@@ -330,11 +330,10 @@ extern "system" {
     ) -> i32;
 }
 
-fn is_windows_system_dark() -> bool {
+pub(super) fn personalization_value(val_name: PCWSTR) -> Option<u32> {
     const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
     const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
     let sub_key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let val_name = w!("AppsUseLightTheme");
     let mut val: u32 = 1;
     let mut cb: u32 = std::mem::size_of::<u32>() as u32;
     let rc = unsafe {
@@ -348,7 +347,11 @@ fn is_windows_system_dark() -> bool {
             &mut cb,
         )
     };
-    rc == 0 && val == 0
+    (rc == 0).then_some(val)
+}
+
+fn is_windows_system_dark() -> bool {
+    personalization_value(w!("AppsUseLightTheme")) == Some(0)
 }
 
 pub fn apply_dwm_appearance(hwnd_ptr: *mut c_void, theme_mode: i32) {
@@ -706,6 +709,7 @@ struct WindowLayoutState {
     orb_bar_visible: bool,
     orb_debounce_pending: bool,
     orb_hide_delay_pending: bool,
+    menu_clicks: crate::glass::MenuClicks,
     last_emitted_orb_state: Option<(bool, bool)>,
 }
 
@@ -860,6 +864,7 @@ impl NativeWinHost {
                     orb_bar_visible: true,
                     orb_debounce_pending: false,
                     orb_hide_delay_pending: false,
+                    menu_clicks: Default::default(),
                     last_emitted_orb_state: None,
                 }),
                 remapped_vks: Mutex::new(HashSet::new()),
@@ -1530,7 +1535,7 @@ unsafe fn sync_mouse_pos(hwnd: HWND, ctx: &WindowCtx, x: i32, y: i32) {
             (
                 g.video_w.max(1) as i16,
                 g.video_h.max(1) as i16,
-                g.read_only,
+                g.read_only || g.menu_open(),
                 g.scale_mode,
                 g.is_fullscreen,
                 g.core_mode_active.load(Ordering::Relaxed),
@@ -2015,14 +2020,41 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
         | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let xbtn = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            let (down, btn) = match msg {
+                WM_LBUTTONDOWN => (true, 0x01),
+                WM_LBUTTONUP => (false, 0x01),
+                WM_RBUTTONDOWN => (true, 0x03),
+                WM_RBUTTONUP => (false, 0x03),
+                WM_MBUTTONDOWN => (true, 0x02),
+                WM_MBUTTONUP => (false, 0x02),
+                WM_XBUTTONDOWN => (true, if xbtn == 1 { 0x04 } else { 0x05 }),
+                _ => (false, if xbtn == 1 { 0x04 } else { 0x05 }),
+            };
+            // SetWindowRgn leaves the gaps around the panels to the stream
+            // HWND. An outside click dismisses the local menu only. Consume
+            // its matching release even if the WebView has already closed.
+            let dismiss = ctx.shared.lock().ok().and_then(|g| {
+                if down && g.menu_open() {
+                    g.dismiss_menu.clone()
+                } else {
+                    None
+                }
+            });
+            let ignored = ctx.layout.lock().is_ok_and(|mut l| {
+                l.menu_clicks.consume(btn, down, dismiss.is_some())
+            });
+            if let Some(close) = dismiss {
+                close();
+                return LRESULT(1);
+            }
+            if ignored {
+                return LRESULT(1);
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             sync_mouse_pos(hwnd, ctx, x, y);
-            let is_down = matches!(
-                msg,
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-            );
-            if is_down {
+            if down {
                 let _ = SetForegroundWindow(hwnd);
                 let _ = SetCapture(hwnd);
                 // Re-raise orb above stream window without activating orb
@@ -2033,17 +2065,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             let ro = ctx.shared.lock().map(|g| g.read_only).unwrap_or(false);
             if !ro && is_session_input_ready(ctx) {
-                let xbtn = ((wparam.0 >> 16) & 0xFFFF) as u16;
-                let (down, btn) = match msg {
-                    WM_LBUTTONDOWN => (true, 0x01),
-                    WM_LBUTTONUP => (false, 0x01),
-                    WM_RBUTTONDOWN => (true, 0x03),
-                    WM_RBUTTONUP => (false, 0x03),
-                    WM_MBUTTONDOWN => (true, 0x02),
-                    WM_MBUTTONUP => (false, 0x02),
-                    WM_XBUTTONDOWN => (true, if xbtn == 1 { 0x04 } else { 0x05 }),
-                    _ => (false, if xbtn == 1 { 0x04 } else { 0x05 }),
-                };
                 send_mouse_btn(down, btn);
             }
             if matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP) {
@@ -2054,7 +2075,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-            let ro = ctx.shared.lock().map(|g| g.read_only).unwrap_or(false);
+            let ro = ctx.shared.lock().map(|g| g.read_only || g.menu_open()).unwrap_or(false);
             if !ro && is_session_input_ready(ctx) {
                 send_scroll_v(delta);
             }
@@ -2062,7 +2083,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEHWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-            let ro = ctx.shared.lock().map(|g| g.read_only).unwrap_or(false);
+            let ro = ctx.shared.lock().map(|g| g.read_only || g.menu_open()).unwrap_or(false);
             if !ro && is_session_input_ready(ctx) {
                 send_scroll_h(delta);
             }

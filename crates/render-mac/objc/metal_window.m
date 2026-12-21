@@ -2750,6 +2750,7 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     NSRect targetOrbFrame = [self computeOrbFrame];
     if (!NSEqualRects(orb.frame, targetOrbFrame)) {
         [orb setFrame:targetOrbFrame display:YES animate:NO];
+        [_orbSurfaces clipToOrbWindow:orb];
     }
 
     BOOL showBar = !_morphingFrame && (!_isFullScreen || _fsPinTopBar || _menuExpanded || _fsTopBarVisible || _topbarHovered);

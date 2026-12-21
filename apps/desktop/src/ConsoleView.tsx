@@ -2586,7 +2586,7 @@ export default function ConsoleView({
     />
   );
   const glass = useGlassSettings();
-  const consoleRef = useConsoleGlass(localOs === "macos");
+  const consoleRef = useConsoleGlass(localOs, glass.material);
   const localBuild = appVer?.local_revision && (
     <span className="fd-settings-sub">
       {tr("本地构建", "Local build")} <span className="fd-mono">{appVer.local_revision.slice(0, 10)}</span>
@@ -5139,8 +5139,13 @@ export default function ConsoleView({
                         </div>
                       </div>
 
-                      {localOs === "macos" && (
-                        <GlassSettings values={glass.values} change={glass.change} />
+                      {(localOs === "macos" || localOs === "windows") && (
+                        <GlassSettings
+                          values={glass.values}
+                          change={glass.change}
+                          material={localOs === "windows" ? glass.material : undefined}
+                          setMaterial={glass.setMaterial}
+                        />
                       )}
 
                       <div className="fd-settings-group">

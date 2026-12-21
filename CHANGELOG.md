@@ -6,10 +6,13 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- Opening Display from a toolbar tooltip could leave empty glass panels over the session. Control Center now keeps the main panel steady while moving between submenus and responds sooner to hovering.
 - On Mac, switching a remote desktop into or out of full screen could freeze the picture and leave filter changes invisible. Filters now also redraw on a static desktop after a temporary display interruption.
 - Full-screen desktop controls appear on entry, respond across the top edge and stay visible while the pointer returns. A toolbar pin keeps them in place. Mac remembers the setting.
 
 ### Added
+
+- On Windows 11 22H2 and later, choose Acrylic or Mica in Appearance and adjust the main window and sidebar transparency separately. The session toolbar and menus use native Acrylic where supported.
 - Voice control preview for iPhone, iPad and Mac. Name a visible control, specify a position or ask to open FastDesk controls. Local recognition can follow up to three named steps and ask which matching label you meant. Tap the microphone to move, click, scroll or dictate. Full Access can insert text immediately. Return is a separate command with its own confirmation setting. Optional Auto Focus on iPhone and iPad follows pointer input and typing, then zooms out after two idle seconds.
 
 ## [0.3.16] - 2026-12-21

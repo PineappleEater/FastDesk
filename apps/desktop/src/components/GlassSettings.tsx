@@ -5,7 +5,9 @@ import { useI18n } from "../i18n";
 const KEY = "fastdesk_console_transparency_v1";
 const defaults = { window: 42, sidebar: 42 };
 type Values = typeof defaults;
-const solidQuery = "(prefers-contrast: more), (prefers-reduced-transparency: reduce)";
+export const solidQuery = "(forced-colors: active), (prefers-contrast: more), (prefers-reduced-transparency: reduce)";
+export type GlassMaterial = "mica" | "acrylic";
+const MATERIAL_KEY = "fastdesk_windows_material_v1";
 
 function load(): Values {
   const percent = (value: unknown) =>
@@ -21,6 +23,17 @@ function load(): Values {
 
 export function useGlassSettings() {
   const [values, setValues] = useState(load);
+  const [material, updateMaterial] = useState<GlassMaterial>(() => {
+    try {
+      return localStorage.getItem(MATERIAL_KEY) === "mica" ? "mica" : "acrylic";
+    } catch {
+      return "acrylic";
+    }
+  });
+  function setMaterial(value: GlassMaterial) {
+    updateMaterial(value);
+    try { localStorage.setItem(MATERIAL_KEY, value); } catch { /* session only */ }
+  }
   function change(next: Values) {
     setValues(next);
     try {
@@ -33,10 +46,12 @@ export function useGlassSettings() {
     "--window-tint": `${100 - values.window}%`,
     "--sidebar-tint": `${100 - values.sidebar}%`,
   } as CSSProperties;
-  return { style, values, change };
+  return { style, values, change, material, setMaterial };
 }
 
-export default function GlassSettings({ values, change }: {
+export default function GlassSettings({ values, change, material, setMaterial }: {
+  material?: GlassMaterial;
+  setMaterial: (value: GlassMaterial) => void;
   values: Values;
   change: (next: Values) => void;
 }) {
@@ -59,6 +74,19 @@ export default function GlassSettings({ values, change }: {
         )}
       </div>
       <div className="fd-settings-card">
+        {material && (
+          <div className="fd-settings-item">
+            <span>{tr("窗口材质", "Window material")}</span>
+            <div className="fd-material-options" role="group" aria-label={tr("窗口材质", "Window material")}>
+              {(["acrylic", "mica"] as const).map((value) => (
+                <button key={value} type="button" aria-pressed={material === value}
+                  disabled={solid} onClick={() => setMaterial(value)}>
+                  {value === "acrylic" ? tr("亚克力", "Acrylic") : tr("云母", "Mica")}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {(["window", "sidebar"] as const).map((key) => {
           const label = key === "window" ? tr("主窗口", "Main Window") : tr("侧边栏", "Sidebar");
           return (

@@ -8080,6 +8080,13 @@ async fn open_stream_window(
                                             handle.update_core_rtt(r);
                                         }
                                         let feeder = handle.core_feeder();
+                                        #[cfg(target_os = "windows")]
+                                        {
+                                            let app_menu = app.clone();
+                                            handle.set_dismiss_menu_hook(Arc::new(move || {
+                                                let _ = app_menu.emit_to("orb", "fastdesk-dismiss-menu", ());
+                                            }));
+                                        }
                                         let app_orb = app.clone();
                                         handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
                                             let _ = app_orb.emit_to(
@@ -9332,6 +9339,13 @@ async fn open_stream_window(
             handle.set_display_mode(config.display_mode);
             handle.set_stream_engine("apollo");
             handle.set_appearance(theme_mode);
+            #[cfg(target_os = "windows")]
+            {
+                let app_menu = app.clone();
+                handle.set_dismiss_menu_hook(Arc::new(move || {
+                    let _ = app_menu.emit_to("orb", "fastdesk-dismiss-menu", ());
+                }));
+            }
             let app_orb = app.clone();
             handle.set_orb_state_hook(Arc::new(move |is_fs, visible| {
                 let _ = app_orb.emit_to(
@@ -10630,6 +10644,33 @@ async fn close_aux_display_window(
 async fn close_stream_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     teardown_active_session(&app, &state).await;
     Ok(())
+}
+
+#[tauri::command]
+fn set_windows_glass(
+    window: tauri::WebviewWindow,
+    rects: Vec<[f64; 5]>,
+    width: f64,
+    dark: bool,
+    material: String,
+) -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        // Sync Tauri commands run on the WebView UI thread. Do not touch
+        // the stream mutex or apply a backdrop to the video swap chain.
+        let orb = match window.label() {
+            "main" if rects.is_empty() => false,
+            "orb" if rects.len() == 5 => true,
+            _ => return 0,
+        };
+        let Ok(hwnd) = window.hwnd() else { return 0 };
+        fastdesk_render_win::sync_window_glass(hwnd.0, orb, &rects, width, dark, &material)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, rects, width, dark, material);
+        0
+    }
 }
 
 #[tauri::command]
@@ -12510,6 +12551,18 @@ fn main() {
 
     let initial_ws = load_workspace_config();
     let initial_host_enabled = initial_ws.host_mode_enabled;
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = {
+        // WebView2 must start transparent for the compositor to be visible
+        // behind HTML. Keep an opaque CSS surface until the DWM call succeeds.
+        let mut context = context;
+        if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            main.transparent = true;
+            main.background_color = None;
+        }
+        context
+    };
     tauri::Builder::default()
         .manage(AppState {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -12767,6 +12820,7 @@ fn main() {
             close_stream_window,
             set_orb_expanded,
             set_orb_glass,
+            set_windows_glass,
             set_console_glass,
             toggle_fullscreen,
             set_topbar_dragging,
@@ -12805,7 +12859,7 @@ fn main() {
             check_app_update,
             install_app_update,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building FastDesk")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
