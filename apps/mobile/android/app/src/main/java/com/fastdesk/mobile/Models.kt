@@ -146,7 +146,7 @@ data class PeerDevice(
     val link_mode: String = "direct",
     val rtt_ms: Int? = null
 ) {
-    fun isWindows(): Boolean = os.contains("win", ignoreCase = true)
+    fun isWindows(): Boolean = isWindowsDesktop(os)
 
     fun isMacOs(): Boolean = os.contains("mac", ignoreCase = true) || os.contains("darwin", ignoreCase = true)
 
@@ -700,3 +700,6 @@ object SecurePasswordStore {
             .apply()
     }
 }
+
+internal fun isWindowsDesktop(os: String): Boolean =
+    os.contains("win", ignoreCase = true) && !os.contains("darwin", ignoreCase = true)

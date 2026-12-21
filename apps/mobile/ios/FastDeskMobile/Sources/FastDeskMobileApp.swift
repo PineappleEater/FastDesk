@@ -22,6 +22,7 @@ struct FastDeskMobileApp: App {
     @State private var config = WorkspaceConfig.default
     @State private var knownPeers: [PeerDevice] = []
     @State private var activeNamespaceId: String?
+    @State private var workspaceDraft: WorkspaceConfig?
     @State private var activeSession: ActiveSession?
     @State private var credentialError: String?
 
@@ -45,15 +46,13 @@ struct FastDeskMobileApp: App {
                             activeSession = nil
                         }
                     )
-                } else if let nsId = activeNamespaceId {
+                } else if let nsId = activeNamespaceId, workspaceDraft == nil {
                     DeviceListView(
                         config: config,
                         knownPeers: knownPeers,
                         namespaceId: nsId,
                         themePreference: themePreference,
-                        onEditWorkspace: {
-                            activeNamespaceId = nil
-                        },
+                        onEditWorkspace: { workspaceDraft = config },
                         onMergeKnownPeers: { discovered in
                             mergeKnownPeers(discovered)
                         },
@@ -63,13 +62,23 @@ struct FastDeskMobileApp: App {
                     )
                 } else {
                     WorkspaceOnboardingView(
-                        config: $config,
+                        config: Binding(get: { workspaceDraft ?? config }, set: { updated in
+                            if workspaceDraft != nil { workspaceDraft = updated } else { config = updated }
+                        }),
                         themePreference: themePreference,
+                        onCancel: workspaceDraft == nil ? nil : { workspaceDraft = nil },
                         onAddKnownPeer: { peer in
                             mergeKnownPeer(peer)
                         },
                         onJoinWorkspace: { nsId in
-                            if persistConfig() { activeNamespaceId = nsId }
+                            let previous = config
+                            if let workspaceDraft { config = workspaceDraft }
+                            if persistConfig() {
+                                workspaceDraft = nil
+                                activeNamespaceId = nsId
+                            } else {
+                                config = previous
+                            }
                         }
                     )
                 }
@@ -100,6 +109,7 @@ struct FastDeskMobileApp: App {
                     let old = config
                     config = next
                     if !persistConfig() { config = old; throw RustBridgeError.message("Unable to save credentials") }
+                    workspaceDraft = nil
                     if old.groupID != next.groupID { knownPeers = []; persistKnownPeers() }
                     Task { @MainActor in
                         if let ns = try? await RustCoreBridge.deriveNamespaceIdAsync(passphrase: next.passphrase),
@@ -247,6 +257,7 @@ struct FastDeskMobileApp: App {
         guard let kind = FastDeskURIKind.classify(raw) else { return }
         if kind == .relay {
             guard let relay = try? RustCoreBridge.parseRelayURI(raw) else { return }
+            workspaceDraft = nil
             if !relay.relay_url.isEmpty { config.relayURL = relay.relay_url }
             if !relay.rendezvous_url.isEmpty { config.rendezvousURL = relay.rendezvous_url }
             if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
@@ -254,6 +265,7 @@ struct FastDeskMobileApp: App {
             return
         }
         guard let parsed = try? RustCoreBridge.parseQrURI(raw) else { return }
+        workspaceDraft = nil
         config.passphrase = parsed.passphrase
         if !parsed.rendezvous_url.isEmpty { config.rendezvousURL = parsed.rendezvous_url }
         if !parsed.relay_url.isEmpty { config.relayURL = parsed.relay_url }

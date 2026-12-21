@@ -80,7 +80,7 @@ internal fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
         }
         Column(Modifier.fillMaxWidth().clip(shape)
             .background((if (dark) Color(0xFF1E1F23) else Color(0xFFFAFAFC)).copy(alpha = if (blurred) .83f else 1f))) {
-            Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp)
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480) 5.dp else 10.dp)
                 .size(36.dp, 4.dp).background(MaterialTheme.colorScheme.onSurface.copy(.22f), CircleShape))
             content()
         }

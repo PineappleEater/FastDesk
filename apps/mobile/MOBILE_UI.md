@@ -2,24 +2,27 @@
 
 ## Device selection
 
-Use the available window width, including iPad split windows. The device grid
+Use the available content size, including iPad split windows. The multi-device grid
 uses 16 pt/dp side margins, a 12 pt/dp column gap and a minimum column width
 of 332 pt/dp. Below that width one card takes the available space. The minimum
 rises to 480 at accessibility text sizes (1.5× font scale on Android). A 390
 point phone shows one column, an 834 point window shows two and a 1194 point
 window shows three at the default size.
 
-When a single device has room for a second column, place Quick Settings
-beside it. Group the hostname, OS, presence and route above the screenshot.
+With one online device, use a second column for the tools and Quick Settings
+when the available width is at least 720 pt/dp and 1.2 times the available height.
+Use one column for portrait or accessibility text. Limit its width to 720 pt/dp. Group the hostname, OS, presence and route above the screenshot.
 Keep these labels and settings on the page background. Reserve glass for
 navigation and controls over images or video.
 
 Fetch online previews through the paired host's authenticated sidecar at
 960 pixels wide. The device screen keeps images in memory while active.
 A manual refresh bypasses the host cache. The expand control shows the
-complete screenshot. Tap the preview or its placeholder to connect. Place
-Files, Terminal, Clipboard and Windows Unlock below it, with icon and text.
-Large text stacks the actions. Offline devices omit the preview and keep
+complete screenshot. Pinch, pan or double-tap in this viewer without sending
+input to the desktop. Tap the preview or its placeholder in the device list to
+connect. Place Files, Terminal, Clipboard and Windows Unlock below the preview
+or next to it in a wide window. Large text wraps the actions into two columns
+where space permits. Offline devices omit the preview and keep
 Wake when available. A preview failure must leave the connection available.
 
 Choose the initial input mode and video preset in Quick Settings. Both
@@ -29,8 +32,18 @@ See [Android upgrades](ANDROID_RELEASE.md) for the installer flow.
 The unsigned iOS archive needs signing before installation.
 
 Use one key term for the workspace key. Pairing starts with scanning or
-pasting a link. Keep custom network fields in Advanced Network Settings.
+pasting a connection code. Pasting must never request camera access. Keep
+custom network fields in Advanced Network Settings. Keep workspace edits and
+imported devices pending until the user joins, and support cancelling edits.
 Do not display the raw pairing link alongside its QR code.
+
+Check the layout breakpoints and host-specific actions with the Android unit
+tests. From the iOS directory, run the equivalent Swift checks on macOS.
+
+```sh
+swiftc -parse-as-library FastDeskMobile/Sources/MobileLayout.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
+"$TMPDIR/fastdesk-layout-tests"
+```
 
 ## Touch layouts
 

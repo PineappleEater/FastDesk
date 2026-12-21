@@ -4,11 +4,17 @@ struct WorkspaceOnboardingView: View {
     @EnvironmentObject private var devices: MyDevices
     @Binding var config: WorkspaceConfig
     @Binding var themePreference: ThemePreference
+    let onCancel: (() -> Void)?
     let onAddKnownPeer: (PeerDevice) -> Void
     let onJoinWorkspace: (String) -> Void
 
+    @State private var pendingPeer: (passphrase: String, peer: PeerDevice)?
     @State private var revealPassphrase: Bool = false
-    @State private var showScanner: Bool = false
+    private enum PairMethod: Int, Identifiable {
+        case scan, paste
+        var id: Int { rawValue }
+    }
+    @State private var pairMethod: PairMethod?
     @State private var showQRGenerator: Bool = false
     @State private var errorMessage: String?
     @State private var importMessage: String?
@@ -27,16 +33,23 @@ struct WorkspaceOnboardingView: View {
                         Text(mobileActionLabel("在电脑的 FastDesk 中打开「添加设备」",
                                               "On your computer, open Add Device in FastDesk."))
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button { showScanner = true } label: {
-                            Label(mobileActionLabel("扫码或粘贴连接码", "Scan or Paste Link"), systemImage: "qrcode.viewfinder")
+                        Button { pairMethod = .scan } label: {
+                            Label(mobileActionLabel("扫码配对", "Scan QR code"), systemImage: "qrcode.viewfinder")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .mobileButton(prominent: true).disabled(isJoining)
-                        Button(mobileActionLabel("我的设备", "My devices")) { devices.presented = true }
+                        Button { pairMethod = .paste } label: {
+                            Label(mobileActionLabel("粘贴连接码", "Paste connection code"), systemImage: "doc.on.clipboard")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }.disabled(isJoining)
                     }
                     .padding(.horizontal, 20).padding(.vertical, 28)
                     Divider()
                     VStack(spacing: 12) {
+                        if let importMessage {
+                            Text(importMessage).font(.footnote).foregroundStyle(.secondary)
+                            if !config.passphrase.isEmpty { joinButton }
+                        }
                         DisclosureGroup(isExpanded: $showKey) {
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack {
@@ -81,10 +94,7 @@ struct WorkspaceOnboardingView: View {
                                         Label(mobileActionLabel("显示配对二维码", "Show Pairing QR Code"), systemImage: "qrcode")
                                     }
                                 }
-                                Button { joinNow() } label: {
-                                    Text(mobileActionLabel("进入工作区", "Join Workspace"))
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                }.mobileButton(prominent: true).disabled(config.passphrase.isEmpty || isJoining)
+                                if importMessage == nil || config.passphrase.isEmpty { joinButton }
                             }.textFieldStyle(.roundedBorder)
                         } label: {
                             Label(mobileActionLabel("使用工作区密钥", "Use a workspace key"), systemImage: "key")
@@ -111,17 +121,25 @@ struct WorkspaceOnboardingView: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                        if let importMessage { Text(importMessage).font(.footnote).foregroundStyle(.secondary) }
                         if let errorMessage { Text(errorMessage).font(.footnote).foregroundStyle(.red) }
                     }
                     .textFieldStyle(.roundedBorder).padding(.horizontal, 6)
                 }.padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
-            .navigationTitle("FastDesk")
+            .navigationTitle(onCancel == nil ? "FastDesk" : mobileActionLabel("工作区设置", "Workspace Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { if !config.passphrase.isEmpty { showKey = true } }
             .onChange(of: config.passphrase) { value in if !value.isEmpty { showKey = true } }
             .toolbar {
+                if let onCancel {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(mobileActionLabel("取消", "Cancel"), action: onCancel).disabled(isJoining)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { devices.presented = true } label: { Image(systemName: "desktopcomputer.and.macbook") }
+                        .accessibilityLabel(mobileActionLabel("设备同步与临时控制", "Device sync and guest access"))
+                }
                 ToolbarItem(placement: .topBarTrailing) { UpdateAction() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -138,8 +156,8 @@ struct WorkspaceOnboardingView: View {
                     .accessibilityLabel(Text(mobileActionLabel("外观", "Appearance")))
                 }
             }
-            .sheet(isPresented: $showScanner) {
-                QRScannerSheet { uri in
+            .sheet(item: $pairMethod) { method in
+                QRScannerSheet(manualEntry: method == .paste) { uri in
                     importScannedURI(uri)
                 }
             }
@@ -197,11 +215,10 @@ struct WorkspaceOnboardingView: View {
                 if !parsed.invite_code.isEmpty {
                     config.inviteCode = parsed.invite_code
                 }
-                if let directPeer = PeerDevice.fromQrPayload(parsed) {
-                    onAddKnownPeer(directPeer)
-                }
+                pendingPeer = PeerDevice.fromQrPayload(parsed).map { (parsed.passphrase, $0) }
                 errorMessage = nil
-                importMessage = "已导入桌面配对配置。点击「进入工作区」继续。"
+                showKey = true
+                importMessage = mobileActionLabel("连接码已就绪", "Connection code imported")
                 return nil
             }
         } catch {
@@ -209,6 +226,15 @@ struct WorkspaceOnboardingView: View {
                 ? "无法导入中继配置，请让桌面端重新生成链接。"
                 : "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
         }
+    }
+
+    private var joinButton: some View {
+        Button { joinNow() } label: {
+            Group {
+                if isJoining { ProgressView() }
+                else { Text(mobileActionLabel("进入工作区", "Join Workspace")) }
+            }.frame(maxWidth: .infinity, minHeight: 44)
+        }.mobileButton(prominent: true).disabled(config.passphrase.isEmpty || isJoining)
     }
 
     private func joinNow() {
@@ -219,6 +245,8 @@ struct WorkspaceOnboardingView: View {
             defer { isJoining = false }
             do {
                 let ns = try await RustCoreBridge.deriveNamespaceIdAsync(passphrase: pass)
+                guard !Task.isCancelled, pass == config.passphrase else { return }
+                if let pendingPeer, pendingPeer.passphrase == pass { onAddKnownPeer(pendingPeer.peer) }
                 errorMessage = nil
                 onJoinWorkspace(ns)
             } catch {

@@ -28,11 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -73,12 +75,15 @@ fun OnboardingScreen(
     onAddKnownPeer: (PeerDevice) -> Unit,
     themePreference: ThemePreference,
     onThemeCycle: () -> Unit,
+    onCancel: (() -> Unit)? = null,
     onJoinWorkspace: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val compact = LocalConfiguration.current.screenHeightDp < 480
     var revealPass by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
+    var pasteOnly by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
@@ -86,6 +91,35 @@ fun OnboardingScreen(
     var showKey by rememberSaveable { mutableStateOf(config.passphrase.isNotBlank()) }
     var showNetwork by rememberSaveable { mutableStateOf(false) }
     var joining by remember { mutableStateOf(false) }
+
+    val latestConfig by rememberUpdatedState(config)
+    var pendingPeer by remember { mutableStateOf<Pair<String, PeerDevice>?>(null) }
+    androidx.activity.compose.BackHandler(enabled = onCancel != null) {
+        if (!joining) onCancel?.invoke()
+    }
+
+    fun join() {
+        if (joining) return
+        joining = true
+        val pass = config.passphrase
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                NativeCore.deriveWorkspaceJson(pass)
+            }
+            val parsed = runCatching {
+                NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
+            }.getOrNull()
+            joining = false
+            if (pass != latestConfig.passphrase) return@launch
+            if (parsed?.ok == true && parsed.namespace_id != null) {
+                errorMsg = null
+                pendingPeer?.takeIf { it.first == pass }?.second?.let(onAddKnownPeer)
+                onJoinWorkspace(parsed.namespace_id)
+            } else {
+                errorMsg = parsed?.error ?: "派生工作区密钥失败"
+            }
+        }
+    }
 
     LaunchedEffect(config.passphrase) {
         val pass = config.passphrase.trim()
@@ -113,10 +147,19 @@ fun OnboardingScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                title = { Text("FastDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    if (onCancel != null) {
+                        IconButton(onClick = onCancel, enabled = !joining) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(android.R.string.cancel))
+                        }
+                    }
+                },
+                title = { Text(if (onCancel == null) "FastDesk" else stringResource(R.string.mobile_settings),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                 actions = {
-                    androidx.compose.material3.TextButton(onClick = { personal.visible = true }) {
-                        Text(if (java.util.Locale.getDefault().language == "zh") "我的设备" else "My devices")
+                    LensButton(onClick = { personal.visible = true }) {
+                        Icon(Icons.Outlined.Devices, stringResource(R.string.manage_personal_devices))
                     }
                     UpdateAction()
                     LensButton(onClick = onThemeCycle) {
@@ -174,11 +217,17 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                 }
-                Button(onClick = { showScanner = true }, enabled = !joining, shape = RoundedCornerShape(10.dp),
+                Button(onClick = { pasteOnly = false; showScanner = true }, enabled = !joining, shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
                     Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(stringResource(R.string.mobile_pair), fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(onClick = { pasteOnly = true; showScanner = true }, enabled = !joining,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.ContentPaste, null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.paste_code))
                 }
             }
             HorizontalDivider()
@@ -196,6 +245,7 @@ fun OnboardingScreen(
                         )
                     }
 
+                    if (importMessage != null) JoinWorkspaceButton(config.passphrase, joining, ::join)
                     OutlinedTextField(
                         shape = RoundedCornerShape(8.dp),
                         value = config.passphrase,
@@ -250,35 +300,7 @@ fun OnboardingScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-
-                    Button(
-                        onClick = {
-                            if (joining) return@Button
-                            joining = true
-                            val pass = config.passphrase
-                            scope.launch {
-                                val raw = withContext(Dispatchers.IO) {
-                                    NativeCore.deriveWorkspaceJson(pass)
-                                }
-                                val parsed = runCatching {
-                                    NativeCore.json.decodeFromString(DeriveWorkspaceResp.serializer(), raw)
-                                }.getOrNull()
-                                joining = false
-                                if (parsed?.ok == true && parsed.namespace_id != null) {
-                                    errorMsg = null
-                                    onJoinWorkspace(parsed.namespace_id)
-                                } else {
-                                    errorMsg = parsed?.error ?: "派生工作区密钥失败"
-                                }
-                            }
-                        },
-                        enabled = config.passphrase.isNotBlank() && !joining,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
-                    }
+                    if (importMessage == null) JoinWorkspaceButton(config.passphrase, joining, ::join)
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp))
                 SettingsEntry(Icons.Outlined.Tune, R.string.mobile_network, showNetwork) { showNetwork = !showNetwork }
@@ -328,6 +350,7 @@ fun OnboardingScreen(
 
     if (showScanner) {
         QrScannerDialog(
+            pasteOnly = pasteOnly,
             onDismiss = { showScanner = false },
             onDetectedUri = { uri ->
                 val trimmed = uri.trim()
@@ -360,7 +383,7 @@ fun OnboardingScreen(
                             NativeCore.json.decodeFromString(ParseQrResp.serializer(), raw)
                         }.getOrNull()
                         if (parsed?.ok != true || parsed.passphrase.isNullOrBlank()) {
-                            "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
+                            context.getString(R.string.pair_invalid)
                         } else {
                             onConfigChange(
                                 config.copy(
@@ -370,14 +393,14 @@ fun OnboardingScreen(
                                     inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
                                 )
                             )
-                            PeerDevice.fromQrResp(parsed)?.let(onAddKnownPeer)
+                            pendingPeer = PeerDevice.fromQrResp(parsed)?.let { parsed.passphrase to it }
                             errorMsg = null
                             showKey = true
-                            importMessage = "已读取配对信息，点击「进入工作区」继续。"
+                            importMessage = context.getString(R.string.pair_ready)
                             null
                         }
                     }
-                    null -> "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的配对链接。"
+                    null -> context.getString(R.string.pair_invalid)
                 }
             }
         )
@@ -389,7 +412,17 @@ fun OnboardingScreen(
 }
 
 @Composable
+private fun JoinWorkspaceButton(key: String, joining: Boolean, join: () -> Unit) {
+    Button(onClick = join, enabled = key.isNotBlank() && !joining, shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        if (joining) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+        else Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 internal fun QrScannerDialog(
+    pasteOnly: Boolean = false,
     onDismiss: () -> Unit,
     onDetectedUri: (String) -> String?
 ) {
@@ -459,20 +492,20 @@ internal fun QrScannerDialog(
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPerm) {
+        if (!pasteOnly && !hasCameraPerm) {
             launcher.launch(Manifest.permission.CAMERA)
         }
     }
 
     AlertDialog(
         onDismissRequest = ::dismissDialog,
-        title = { Text("扫描 FastDesk 二维码") },
+        title = { Text(stringResource(if (pasteOnly) R.string.paste_code else R.string.mobile_pair)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (hasCameraPerm) {
+                if (!pasteOnly && hasCameraPerm) {
                     if (cameraError != null) {
                         Text(
                             cameraError.orEmpty(),
@@ -497,9 +530,9 @@ internal fun QrScannerDialog(
                             }
                         )
                     }
-                } else {
+                } else if (!pasteOnly) {
                     Text(
-                        "请在系统设置中允许使用相机，或直接粘贴配对链接。",
+                        stringResource(R.string.camera_permission),
                         style = MaterialTheme.typography.bodySmall
                     )
                     TextButton(onClick = {
@@ -511,9 +544,9 @@ internal fun QrScannerDialog(
                         runCatching {
                             context.startActivity(settings)
                         }.onFailure {
-                            settingsError = "无法打开应用设置，请手动前往系统设置开启相机权限，或直接粘贴配对链接。"
+                            settingsError = "无法打开应用设置，请手动前往系统设置开启相机权限，或粘贴连接码。"
                         }
-                    }) { Text("打开应用设置") }
+                    }) { Text(stringResource(R.string.open_app_settings)) }
                     settingsError?.let { msg ->
                         Text(
                             msg,
@@ -524,13 +557,15 @@ internal fun QrScannerDialog(
                     }
                 }
 
+                val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                LaunchedEffect(pasteOnly) { if (pasteOnly) focus.requestFocus() }
                 OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(8.dp),
                     value = pasteText,
-                    onValueChange = { pasteText = it },
-                    label = { Text("粘贴配对或中继链接") },
+                    onValueChange = { pasteText = it; importError = null },
+                    label = { Text(stringResource(R.string.code_label)) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
                 )
                 if (importError != null) {
                     Text(
@@ -539,7 +574,7 @@ internal fun QrScannerDialog(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
-                    if (hasCameraPerm && cameraError == null && isScanPaused) {
+                    if (!pasteOnly && hasCameraPerm && cameraError == null && isScanPaused) {
                         TextButton(onClick = {
                             importError = null
                             setScanPaused(false)
@@ -553,11 +588,11 @@ internal fun QrScannerDialog(
                 onClick = { importLink(pasteText.trim()) },
                 enabled = pasteText.isNotBlank()
             ) {
-                Text("导入链接")
+                Text(stringResource(R.string.import_code))
             }
         },
         dismissButton = {
-            TextButton(onClick = ::dismissDialog) { Text("取消") }
+            TextButton(onClick = ::dismissDialog) { Text(stringResource(android.R.string.cancel)) }
         }
     )
 }
@@ -651,7 +686,7 @@ private fun QrCameraPreview(
             }, mainExecutor)
             previewView
         },
-        modifier = Modifier.fillMaxWidth().height(220.dp)
+        modifier = Modifier.fillMaxWidth().height(if (LocalConfiguration.current.screenHeightDp < 480) 140.dp else 220.dp)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
     )
 }

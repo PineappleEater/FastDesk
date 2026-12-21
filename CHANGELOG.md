@@ -14,9 +14,13 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- Mobile pairing offers separate scan and paste actions. Workspace edits can be cancelled. The desktop preview fits split windows, supports local zoom and pan, and keeps the controls alongside it in landscape. Choose Session to disconnect from the control center.
+
 - Android uses the FastDesk launcher icon. Android, iPhone and iPad share a simpler device list, pairing screen and control center. Glass is reserved for navigation and floating controls.
 
 ### Fixed
+
+- Mobile connection failures release busy controls. Windows-only operations stay hidden on macOS hosts, including hosts identified as Darwin. Android waits for a positive unlock response before saving an entered password.
 
 - Mobile clients check decoder capabilities before connecting. Android defaults to H.264 at 1080p60, drains the decoder even when the desktop is static and waits for a displayed picture before enabling input. If video arrives but the first picture cannot be displayed, FastDesk can retry once at 720p.
 

@@ -1153,7 +1153,6 @@ fun StreamScreen(
         sendKeyTap(vk, shift)
     }
 
-    val engineBadge = streamStatus?.engineBadgeLabel().orEmpty()
     val isCoreEngine = streamStatus?.isCoreEngine() ?: true
     val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
     val liveRtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
@@ -2660,7 +2659,6 @@ fun StreamScreen(
             hostOs = peer.os,
             peerEndpointId = peer.endpoint_id.ifBlank { peer.device_id },
             linkBadge = liveLinkBadge,
-            engineBadge = engineBadge,
             isCoreEngine = isCoreEngine,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
@@ -2720,45 +2718,54 @@ fun StreamScreen(
 
     if (showQuickUnlock) {
         val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
+        var quickUnlockError by remember { mutableStateOf<String?>(null) }
         UnlockDesktopDialog(
+            error = quickUnlockError,
             hostName = peer.hostname,
             peerKey = peerKey,
             unlocking = quickUnlocking,
             onDismiss = { if (!quickUnlocking) showQuickUnlock = false },
             onUnlock = { password, rememberLocally ->
+                if (quickUnlocking) return@UnlockDesktopDialog
+                quickUnlocking = true
+                quickUnlockError = null
                 scope.launch {
-                    quickUnlocking = true
-                    if (rememberLocally) {
-                        SecurePasswordStore.savePassword(context, peerKey, password)
-                    }
-                    val res = withContext(Dispatchers.IO) {
-                        val coreAttempt = if (isCoreEngine) {
-                            runCatching {
-                                NativeCore.json.decodeFromString(
-                                    UnlockDesktopResp.serializer(),
-                                    NativeCore.coreUnlockDesktop(password)
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
+                    try {
+                        val res = withContext(Dispatchers.IO) {
+                            val coreAttempt = if (isCoreEngine) {
+                                runCatching {
+                                    NativeCore.json.decodeFromString(
+                                        UnlockDesktopResp.serializer(),
+                                        NativeCore.coreUnlockDesktop(password)
+                                    )
+                                }.getOrNull()
+                            } else {
+                                null
+                            }
+                            if (coreAttempt?.ok == true) {
+                                coreAttempt
+                            } else {
+                                runCatching {
+                                    NativeCore.json.decodeFromString(
+                                        UnlockDesktopResp.serializer(),
+                                        NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password)
+                                    )
+                                }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁请求失败") }
+                            }
                         }
-                        if (coreAttempt?.ok == true) {
-                            coreAttempt
+                        if (res.ok) {
+                            if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
+                            showQuickUnlock = false
+                            toastMsg = res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"
                         } else {
-                            runCatching {
-                                NativeCore.json.decodeFromString(
-                                    UnlockDesktopResp.serializer(),
-                                    NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password)
-                                )
-                            }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁请求失败") }
+                            quickUnlockError = res.error ?: res.message ?: "解锁失败"
                         }
-                    }
-                    quickUnlocking = false
-                    showQuickUnlock = false
-                    toastMsg = if (res.ok) {
-                        res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"
-                    } else {
-                        res.error ?: res.message ?: "解锁失败"
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        quickUnlockError = context.getString(R.string.unlock_failed)
+                    } finally {
+                        quickUnlocking = false
                     }
                 }
             }
