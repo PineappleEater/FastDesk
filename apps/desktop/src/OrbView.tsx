@@ -153,7 +153,6 @@ function SignalBarsIcon({ relay = false }: { relay?: boolean }) {
 export default function OrbView() {
   const { isEn, tr, loc } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuClosing, setMenuClosing] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
   const [submenuTop, setSubmenuTop] = useState(0);
   const [submenuSide, setSubmenuSide] = useState<"left" | "right">("left");
@@ -232,7 +231,7 @@ export default function OrbView() {
     }
   });
   const [screenPx, setScreenPx] = useState<[number, number]>([2560, 1600]);
-  const [isMacClient, setIsMacClient] = useState(true);
+  const [isMacClient, setIsMacClient] = useState(() => !/Windows/i.test(navigator.userAgent));
 
   // Live multi-route state & better-route upgrade prompt
   const [sessionRoutes, setSessionRoutes] = useState<RouteCandidate[]>([]);
@@ -267,10 +266,8 @@ export default function OrbView() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const dpiFetched = useRef(false);
   const menuOpenRef = useRef(false);
-  const menuCloseTimerRef = useRef<number | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const tipHideTimerRef = useRef<number | null>(null);
-  const menuSeqRef = useRef(0);
   const betterOfferRef = useRef<BetterRouteEvent | null>(null);
   const dismissedOffers = useRef<Set<string>>(new Set());
   const showHudRef = useRef(showHud);
@@ -281,7 +278,6 @@ export default function OrbView() {
   const lastOrbStateEventTsRef = useRef(0);
   const pendingMutationsRef = useRef<Record<string, number>>({});
 
-  menuOpenRef.current = menuOpen;
   betterOfferRef.current = betterRouteOffer;
   showHudRef.current = showHud;
   hudOpacityRef.current = hudOpacity;
@@ -382,41 +378,14 @@ export default function OrbView() {
     }, 60);
   }
 
-  useEffect(() => {
-    if (menuOpen) {
-      if (hoveredTip) setHoveredTip(null);
-      return;
-    }
-    syncOverlayBounds(false, Boolean(betterOfferRef.current), Boolean(hoveredTip));
-  }, [hoveredTip, menuOpen, betterRouteOffer]);
-
-  async function syncOverlayBounds(isMenuOpen: boolean, hasOffer: boolean, hasTip = false) {
-    if (isMenuOpen) {
-      await invoke("set_orb_expanded", {
-        expanded: true,
-        width: 0,
-        height: 620,
-      }).catch(() => {});
-    } else if (hasOffer) {
-      await invoke("set_orb_expanded", {
-        expanded: true,
-        width: 0,
-        height: 136,
-      }).catch(() => {});
-    } else if (hasTip) {
-      await invoke("set_orb_expanded", {
-        expanded: true,
-        width: 0,
-        height: 84,
-      }).catch(() => {});
-    } else {
-      await invoke("set_orb_expanded", {
-        expanded: false,
-        width: 0,
-        height: 38,
-      }).catch(() => {});
-    }
-  }
+  // A click can dismiss a tip and open a menu in the same render. Give the
+  // native child window one size per commit, with the menu taking priority.
+  const overlayHeight = menuOpen ? 620 : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
+  useLayoutEffect(() => {
+    void invoke("set_orb_expanded", {
+      expanded: overlayHeight > 38, width: 0, height: overlayHeight,
+    }).catch(() => {});
+  }, [overlayHeight]);
 
   async function refreshSessionRoutes(forceProbe = false) {
     if (probingRoutes && forceProbe) return;
@@ -453,9 +422,6 @@ export default function OrbView() {
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
     syncFsTopbarHover();
-    if (!menuOpenRef.current) {
-      void syncOverlayBounds(false, false).catch(() => {});
-    }
     flashNotice(tr(`正在切换到 ${loc(label || kind)}…`, `Switching to ${loc(label || kind)}…`));
     try {
       const res = await invoke<{
@@ -518,14 +484,13 @@ export default function OrbView() {
     }
   }
 
-  async function dismissBetterRouteOffer() {
+  function dismissBetterRouteOffer() {
     if (betterRouteOffer) {
       dismissedOffers.current.add(betterRouteOffer.route_kind);
     }
     betterOfferRef.current = null;
     setBetterRouteOffer(null);
     syncFsTopbarHover();
-    await syncOverlayBounds(menuOpenRef.current, false);
   }
 
   function resolveOrbHostName(rawName?: string | null): string {
@@ -730,20 +695,9 @@ export default function OrbView() {
             dpiFetched.current = false;
             dismissedOffers.current.clear();
             pendingMutationsRef.current = {};
-            menuSeqRef.current += 1;
-            if (menuCloseTimerRef.current) {
-              window.clearTimeout(menuCloseTimerRef.current);
-              menuCloseTimerRef.current = null;
-            }
-            if (hoverTimerRef.current) {
-              window.clearTimeout(hoverTimerRef.current);
-              hoverTimerRef.current = null;
-            }
-            menuOpenRef.current = false;
+            setControlCenter(false);
+            hideTopbarTip(true);
             betterOfferRef.current = null;
-            setMenuOpen(false);
-            setMenuClosing(false);
-            setSubmenu(null);
             setProCodecOpen(false);
             setPreferredCodec("auto");
             setChromaProfile("auto");
@@ -779,7 +733,6 @@ export default function OrbView() {
               message: "",
             });
             syncFsTopbarHover();
-            syncOverlayBounds(false, false);
           }
         }
       } catch {
@@ -792,9 +745,6 @@ export default function OrbView() {
       const offer = ev.payload;
       if (!offer || dismissedOffers.current.has(offer.route_kind)) return;
       setBetterRouteOffer(offer);
-      if (!menuOpenRef.current) {
-        syncOverlayBounds(false, true);
-      }
     })
       .then((fn) => {
         unlistenBetter = fn;
@@ -814,9 +764,6 @@ export default function OrbView() {
       );
       if (info.bitrate_kbps && info.bitrate_kbps > 0) {
         setBitrateKbps(info.bitrate_kbps);
-      }
-      if (!menuOpenRef.current) {
-        syncOverlayBounds(false, false);
       }
       if (info.auto_triggered) {
         const rttTxt = info.rtt_ms != null ? ` (${info.rtt_ms} ms)` : "";
@@ -842,6 +789,10 @@ export default function OrbView() {
         unlistenAuto = fn;
       })
       .catch(() => {});
+
+    const dismissMenu = listen("fastdesk-dismiss-menu", () => {
+      if (menuOpenRef.current) setControlCenter(false);
+    });
 
     let unlistenOrbState: (() => void) | null = null;
     listen<{ is_fullscreen: boolean; visible: boolean }>(
@@ -925,10 +876,6 @@ export default function OrbView() {
 
     return () => {
       clearInterval(t);
-      if (menuCloseTimerRef.current) {
-        window.clearTimeout(menuCloseTimerRef.current);
-        menuCloseTimerRef.current = null;
-      }
       if (hoverTimerRef.current) {
         window.clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = null;
@@ -936,6 +883,7 @@ export default function OrbView() {
       if (unlistenBetter) unlistenBetter();
       if (unlistenSwitched) unlistenSwitched();
       if (unlistenAuto) unlistenAuto();
+      void dismissMenu.then((off) => off()).catch(() => {});
       if (unlistenOrbState) unlistenOrbState();
       if (unlistenUnlockStatus) unlistenUnlockStatus();
       if (unlistenAliases) unlistenAliases();
@@ -947,24 +895,7 @@ export default function OrbView() {
   // Keep Orb menu state synchronized when native window enters/exits fullscreen
   useEffect(() => {
     if (!tel?.active) return;
-    if (menuOpenRef.current) {
-      menuSeqRef.current += 1;
-      if (menuCloseTimerRef.current) {
-        window.clearTimeout(menuCloseTimerRef.current);
-        menuCloseTimerRef.current = null;
-      }
-      if (hoverTimerRef.current) {
-        window.clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
-      menuOpenRef.current = false;
-      setMenuOpen(false);
-      setMenuClosing(false);
-      setSubmenu(null);
-      if (betterOfferRef.current) {
-        syncOverlayBounds(false, true);
-      }
-    }
+    if (menuOpenRef.current) setControlCenter(false);
   }, [isFsInstant, tel?.is_fullscreen]);
 
   useEffect(() => {
@@ -1107,17 +1038,11 @@ export default function OrbView() {
     };
   }, [menuOpen, isFsInstant, tel?.is_fullscreen]);
 
-  async function setControlCenter(
-    open: boolean,
-    initialSubmenu: SubmenuKey = null,
-    immediate = false
-  ) {
-    const seq = ++menuSeqRef.current;
+  function setControlCenter(open: boolean, initialSubmenu: SubmenuKey = null) {
     cancelHoverIntent();
-    if (menuCloseTimerRef.current) {
-      window.clearTimeout(menuCloseTimerRef.current);
-      menuCloseTimerRef.current = null;
-    }
+    menuOpenRef.current = open;
+    setMenuOpen(open);
+    setSubmenu(open ? initialSubmenu : null);
     if (open) {
       hideTopbarTip(true);
       const fsNow = isFsInstant ?? Boolean(tel?.is_fullscreen);
@@ -1132,39 +1057,11 @@ export default function OrbView() {
         setFsMenuRight(null);
         setSubmenuSide("left");
       }
-      setMenuClosing(false);
       setSubmenuTop(0);
       if (!tel?.host_os || tel.host_os === "windows") {
         refreshRemoteDpi();
       }
       refreshSessionRoutes(false);
-      await syncOverlayBounds(true, false);
-      if (seq !== menuSeqRef.current) return;
-      requestAnimationFrame(() => {
-        if (seq !== menuSeqRef.current) return;
-        menuOpenRef.current = true;
-        setMenuOpen(true);
-        setSubmenu(initialSubmenu);
-      });
-    } else {
-      if (immediate || !menuOpenRef.current) {
-        menuOpenRef.current = false;
-        setMenuClosing(false);
-        setMenuOpen(false);
-        setSubmenu(null);
-        await syncOverlayBounds(false, Boolean(betterOfferRef.current));
-        return;
-      }
-      menuOpenRef.current = false;
-      setMenuClosing(true);
-      menuCloseTimerRef.current = window.setTimeout(() => {
-        menuCloseTimerRef.current = null;
-        if (seq !== menuSeqRef.current) return;
-        setMenuOpen(false);
-        setMenuClosing(false);
-        setSubmenu(null);
-        syncOverlayBounds(false, Boolean(betterOfferRef.current));
-      }, 140);
     }
   }
 
@@ -1191,6 +1088,7 @@ export default function OrbView() {
   ) {
     cancelHoverIntent();
     if (key === submenu) return;
+    // Let the pointer cross intermediate rows on the way to the open panel.
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
       if (!menuOpenRef.current) return;
@@ -1200,7 +1098,7 @@ export default function OrbView() {
       } else {
         setSubmenu(null);
       }
-    }, 130);
+    }, submenu ? 48 : 24);
   }
 
   function toggleShowHud() {
@@ -1719,15 +1617,7 @@ export default function OrbView() {
   }
 
   async function disconnect() {
-    menuSeqRef.current += 1;
-    if (menuCloseTimerRef.current) {
-      window.clearTimeout(menuCloseTimerRef.current);
-      menuCloseTimerRef.current = null;
-    }
-    menuOpenRef.current = false;
-    setMenuOpen(false);
-    setMenuClosing(false);
-    setSubmenu(null);
+    setControlCenter(false);
     await invoke("close_stream_window");
   }
 
@@ -1885,7 +1775,7 @@ export default function OrbView() {
     return `${codecPart} ${depthPart}`;
   })();
 
-  const overlayRef = useOrbGlass(isMacClient && Boolean(tel?.active), isFs);
+  const overlayRef = useOrbGlass(Boolean(tel?.active), isFs, isMacClient);
 
   const openVoiceControls = useRef<() => void>(() => {});
   openVoiceControls.current = () => {
@@ -2523,13 +2413,11 @@ export default function OrbView() {
       {/* Control Center Dropdown Popover */}
       {menuOpen && (
         <div
-          className={`cc-backdrop ${menuClosing ? "closing" : ""}`}
+          className="cc-backdrop"
           onClick={() => setControlCenter(false)}
         >
           <div
-            className={`cc-menu-wrap ${isFs ? "fs-wrap" : ""} ${
-              menuClosing ? "closing" : ""
-            }`}
+            className={`cc-menu-wrap ${isFs ? "fs-wrap" : ""}`}
             style={
               isFs && fsMenuRight != null ? { right: `${fsMenuRight}px` } : undefined
             }
@@ -2538,9 +2426,7 @@ export default function OrbView() {
             {/* Smart Right-First / Left-Fallback Cascading Submenu */}
             {submenu === "network" && (
               <div
-                className={`cc-submenu cc-submenu-wide cc-network side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu cc-submenu-wide cc-network side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="network"
@@ -2579,10 +2465,10 @@ export default function OrbView() {
                           !r.available ? "disabled" : ""
                         }`}
                         disabled={!r.available || isCurrent || Boolean(switchingRoute)}
-                        onClick={async () => {
+                        onClick={() => {
                           betterOfferRef.current = null;
                           setBetterRouteOffer(null);
-                          await setControlCenter(false);
+                          setControlCenter(false);
                           handleSwitchRoute(r.kind, r.label, r.relay_url ?? null, r.id);
                         }}
                       >
@@ -2667,9 +2553,7 @@ export default function OrbView() {
 
             {submenu === "screen" && (
               <div
-                className={`cc-submenu cc-submenu-wide side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu cc-submenu-wide side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="screen"
@@ -2985,9 +2869,7 @@ export default function OrbView() {
 
             {submenu === "quality" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="quality"
@@ -3197,9 +3079,7 @@ export default function OrbView() {
 
             {submenu === "filter" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="filter"
@@ -3265,9 +3145,7 @@ export default function OrbView() {
 
             {submenu === "window" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="window"
@@ -3352,9 +3230,7 @@ export default function OrbView() {
 
             {submenu === "audio" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="audio"
@@ -3390,9 +3266,7 @@ export default function OrbView() {
 
             {submenu === "security" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="security"
@@ -3458,9 +3332,7 @@ export default function OrbView() {
 
             {submenu === "peripheral" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="peripheral"
@@ -3519,9 +3391,7 @@ export default function OrbView() {
 
             {submenu === "tools" && (
               <div
-                className={`cc-submenu side-${submenuSide} ${
-                  menuClosing ? "closing" : ""
-                }`}
+                className={`cc-submenu side-${submenuSide}`}
                 style={{ ["--sub-top" as string]: `${submenuTop}px` }}
                 onMouseEnter={cancelHoverIntent}
                 key="tools"
@@ -3631,9 +3501,9 @@ export default function OrbView() {
             )}
 
             {/* Main Frosted Glass Control Center Menu */}
-            <div className={`cc-menu ${menuClosing ? "closing" : ""}`} ref={menuRef}>
+            <div className="cc-menu" ref={menuRef} onMouseLeave={cancelHoverIntent}>
               <button
-                className={`cc-item ${submenu === "network" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "network" ? "active" : ""}`}
                 onMouseEnter={(e) =>
                   scheduleSubmenuAt("network", e.currentTarget, () => {
                     refreshSessionRoutes(false);
@@ -3657,7 +3527,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "screen" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "screen" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("screen", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("screen", e.currentTarget)}
               >
@@ -3680,7 +3550,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "quality" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "quality" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("quality", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("quality", e.currentTarget)}
               >
@@ -3692,7 +3562,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "filter" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "filter" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("filter", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("filter", e.currentTarget)}
               >
@@ -3709,7 +3579,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "window" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "window" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("window", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("window", e.currentTarget)}
               >
@@ -3723,7 +3593,7 @@ export default function OrbView() {
               <div className="cc-divider" />
 
               <button
-                className={`cc-item ${submenu === "audio" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "audio" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("audio", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("audio", e.currentTarget)}
               >
@@ -3735,7 +3605,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "security" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "security" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("security", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("security", e.currentTarget)}
               >
@@ -3747,7 +3617,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "peripheral" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "peripheral" ? "active" : ""}`}
                 onMouseEnter={(e) =>
                   scheduleSubmenuAt("peripheral", e.currentTarget)
                 }
@@ -3761,7 +3631,7 @@ export default function OrbView() {
               </button>
 
               <button
-                className={`cc-item ${submenu === "tools" ? "active" : ""}`}
+                className={`cc-item cc-branch ${submenu === "tools" ? "active" : ""}`}
                 onMouseEnter={(e) => scheduleSubmenuAt("tools", e.currentTarget)}
                 onClick={(e) => openSubmenuAt("tools", e.currentTarget)}
               >
@@ -3778,7 +3648,7 @@ export default function OrbView() {
                 className="cc-item"
                 onMouseEnter={() => scheduleSubmenuAt(null, null)}
                 onClick={async () => {
-                  await setControlCenter(false, null, true);
+                  setControlCenter(false);
                   await invoke("toggle_fullscreen");
                 }}
               >

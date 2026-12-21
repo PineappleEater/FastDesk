@@ -14,6 +14,7 @@ typedef struct {
 // The transparent child window contains the controls. Draw their backdrops
 // over the actual video, in the parent window's coordinate space.
 @interface FDOrbSurfaces : NSView
+- (void)clipToOrbWindow:(NSWindow *)orb;
 - (uint32_t)updateRects:(const FDOrbRect *)rects
           viewportWidth:(CGFloat)viewportWidth
               orbWindow:(NSWindow *)orb;

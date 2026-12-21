@@ -111,6 +111,7 @@ pub struct WinSharedState {
     pub hover_topbar: bool,
     pub closed: bool,
     pub on_closed_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub dismiss_menu: Option<Arc<dyn Fn() + Send + Sync>>,
     pub orb_state_hook: Option<Arc<dyn Fn(bool, bool) + Send + Sync>>,
     pub display_shortcuts: fastdesk_input_map::display::DisplayShortcuts,
     pub hide_local_cursor: bool,
@@ -121,6 +122,13 @@ pub struct WinSharedState {
 }
 
 impl WinSharedState {
+    // Only Control Center takes over pointer input. Tooltips (84) and
+    // route offers (136) leave the remote desktop interactive.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn menu_open(&self) -> bool {
+        self.orb_expanded && self.orb_height > 136
+    }
+
     pub fn to_telemetry(&self) -> StreamTelemetry {
         let scale_mode = match self.scale_mode {
             1 => "actual",

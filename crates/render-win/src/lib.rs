@@ -1,6 +1,10 @@
 #[cfg(target_os = "windows")]
 use fastdesk_moonlight_sys as _;
 
+#[cfg(any(target_os = "windows", test))]
+mod glass;
+#[cfg(target_os = "windows")]
+pub use glass::sync_window_glass;
 pub mod keymap;
 #[cfg(target_os = "windows")]
 mod mf_d3d11;
@@ -143,6 +147,7 @@ impl WinStreamHandle {
             closed: false,
             on_closed_hook: None,
             orb_state_hook: None,
+            dismiss_menu: None,
             display_shortcuts: Default::default(),
             hide_local_cursor: true,
             core_full_range: true,
@@ -410,6 +415,12 @@ impl WinStreamHandle {
     pub fn set_display_shortcut_hook(&self, hook: Arc<dyn Fn(usize) -> bool + Send + Sync>) {
         if let Ok(mut state) = self.state.lock() {
             state.display_shortcuts.install(hook);
+        }
+    }
+
+    pub fn set_dismiss_menu_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut g) = self.state.lock() {
+            g.dismiss_menu = Some(hook);
         }
     }
 

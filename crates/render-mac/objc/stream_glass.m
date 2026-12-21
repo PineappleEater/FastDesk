@@ -103,14 +103,28 @@ static BOOL fd_glass_available(void) {
 
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 
+// A stale layout from before the child window contracted must never leave
+// an empty plate on top of the video. Allow for rounding to backing pixels.
+- (NSRect)orbViewport:(NSWindow *)orb {
+    return [self convertRect:[self.window convertRectFromScreen:orb.frame] fromView:nil];
+}
+
+- (void)clipToOrbWindow:(NSWindow *)orb {
+    NSRect viewport = NSInsetRect([self orbViewport:orb], -0.5, -0.5);
+    for (NSUInteger i = 0; i < FDOrbSurfaceCount; i++) {
+        FDStreamBackdrop *plate = _plates[i];
+        if (plate && !NSContainsRect(viewport, plate.frame)) plate.hidden = YES;
+    }
+}
+
 - (uint32_t)updateRects:(const FDOrbRect *)rects
           viewportWidth:(CGFloat)viewportWidth
               orbWindow:(NSWindow *)orb {
     if (!fd_glass_available()) return 0;
     // CSS pixels are not backing pixels. Convert once from the child's
     // top-left origin to AppKit points, including the notch and title inset.
-    NSRect target = [self.window convertRectFromScreen:orb.frame];
-    target = [self convertRect:target fromView:nil];
+    NSRect target = [self orbViewport:orb];
+    NSRect viewport = NSInsetRect(target, -0.5, -0.5);
     CGFloat scale = target.size.width / viewportWidth;
     uint32_t mask = 0;
     for (NSUInteger i = 0; i < FDOrbSurfaceCount; i++) {
@@ -120,7 +134,8 @@ static BOOL fd_glass_available(void) {
                                 r.width * scale, r.height * scale);
         // A menu may extend beyond a short stream window. Leave the web
         // background intact for that entire menu instead of clipping it.
-        if (r.width <= 0 || r.height <= 0 || !NSContainsRect(self.bounds, box)) {
+        if (r.width <= 0 || r.height <= 0 || !NSContainsRect(viewport, box) ||
+            !NSContainsRect(self.bounds, box)) {
             _plates[i].hidden = YES;
             continue;
         }

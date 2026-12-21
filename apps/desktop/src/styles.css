@@ -2653,11 +2653,6 @@ select {
   to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
-@keyframes menuPopOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to   { opacity: 0; transform: translate3d(0, -5px, 0) scale(0.97); }
-}
-
 @keyframes submenuSlideFromRight {
   from { opacity: 0; transform: translate3d(5px, 0, 0); }
   to   { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -2666,11 +2661,6 @@ select {
 @keyframes submenuSlideFromLeft {
   from { opacity: 0; transform: translate3d(-5px, 0, 0); }
   to   { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes submenuSlideOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to   { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.985); }
 }
 
 .cc-menu-wrap {
@@ -2682,10 +2672,6 @@ select {
 .cc-menu-wrap.fs-wrap {
   top: 8px;
   right: max(12px, calc(50% - 374px));
-}
-
-.cc-menu-wrap.closing {
-  pointer-events: none;
 }
 
 :root[data-theme="dark"] .cc-menu,
@@ -2710,10 +2696,6 @@ select {
   gap: 1px;
   transform-origin: top right;
   animation: menuPop 140ms var(--ease-spring);
-}
-
-.cc-menu.closing {
-  animation: menuPopOut 135ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
 }
 
 .cc-submenu {
@@ -2743,10 +2725,6 @@ select {
   right: auto;
   transform-origin: left top;
   animation: submenuSlideFromLeft 190ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.cc-submenu.closing {
-  animation: submenuSlideOut 130ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
 }
 
 /* Keep the device and route visible before secondary details. */
@@ -2997,7 +2975,12 @@ select {
   white-space: nowrap;
 }
 
-.cc-item:hover,
+/* Align the highlight with the visible submenu, even on fast pointer moves. */
+.cc-item.cc-branch {
+  transition: none;
+}
+
+.cc-item:not(.cc-branch):hover,
 .cc-item.active {
   background: var(--liquid-pill-bg);
 }
@@ -5275,28 +5258,23 @@ select {
   .fd-home-filter-section > .lg-tabs-track { flex-basis: 100%; }
 }
 
-/* AppKit positions the material below the transparent orb window. Keep the
-   actual controls in WebKit and avoid scaling them away from their plate. */
-.stream-overlay-root[data-mac-orb] :is(.fs-capsule, .cc-menu, .cc-submenu, .route-upgrade-banner) {
+/* Keep the controls aligned with their native AppKit or DWM surfaces. */
+.stream-overlay-root:is([data-mac-orb], [data-windows-orb]) :is(.fs-capsule, .cc-menu, .cc-submenu, .route-upgrade-banner) {
   animation: none;
   transition: none;
 }
 
 /* Keep square corners when explicitly selected. Otherwise give the floating
-   Mac controls enough room for the native edge refraction. */
-.stream-overlay-root[data-mac-orb] .fs-capsule {
+   controls enough room for the native rounded edges. */
+.stream-overlay-root:is([data-mac-orb], [data-windows-orb]) .fs-capsule {
   border-radius: min(19px, calc(3 * var(--radius-card)));
 }
 
-.stream-overlay-root[data-mac-orb] :is(.cc-menu, .cc-submenu) {
+.stream-overlay-root:is([data-mac-orb], [data-windows-orb]) :is(.cc-menu, .cc-submenu) {
   border-radius: min(18px, calc(2 * var(--radius-modal)));
 }
 
-.stream-overlay-root[data-mac-orb] :is(.cc-menu, .cc-submenu).closing {
-  opacity: 0;
-}
-
-.stream-overlay-root[data-mac-orb] [data-native-glass] {
+.stream-overlay-root:is([data-mac-orb], [data-windows-orb]) [data-native-glass] {
   --text-2: color-mix(in srgb, var(--text-1) 84%, var(--bg-main));
   --text-3: var(--text-2);
   background: color-mix(in srgb, var(--bg-main) 34%, transparent);
@@ -5306,13 +5284,13 @@ select {
   box-shadow: none;
 }
 
-:root[data-theme="dark"] .stream-overlay-root[data-mac-orb] [data-native-glass] {
+:root[data-theme="dark"] .stream-overlay-root:is([data-mac-orb], [data-windows-orb]) [data-native-glass] {
   --text-2: var(--text-1);
   --text-3: color-mix(in srgb, var(--text-1) 90%, var(--bg-main));
   background: color-mix(in srgb, var(--bg-main) 46%, transparent);
 }
 
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+@media (forced-colors: active), (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root[data-theme] .stream-overlay-root :is(.fs-capsule, .cc-menu, .cc-submenu, .route-upgrade-banner, .topbar-hover-tip) {
     background: var(--bg-surface) !important;
     backdrop-filter: none;
@@ -5322,7 +5300,7 @@ select {
 }
 
 /* Let the native material show between the controls in the remote toolbar. */
-.stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass])
+.stream-overlay-root:is([data-mac-orb], [data-windows-orb]) :is(.stream-topbar, [data-native-glass])
   :is(.topbar-mon-picker, .cc-disp-pop-btn,
       .cc-res-tile, .cc-inline-refresh, .cc-smooth-chip, .cc-bitrate-pill) {
   --liquid-pill-bg: color-mix(in srgb, var(--text-1) 6%, transparent);
@@ -5445,7 +5423,7 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
   background-clip: padding-box;
 }
 
-@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+@media (forced-colors: active), (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-popover, .fd-terminal-popover) {
     background: var(--bg-surface);
     backdrop-filter: none;
@@ -5459,12 +5437,44 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 }
 
 @media (prefers-contrast: more) {
-  .stream-overlay-root[data-mac-orb] :is(.stream-topbar, [data-native-glass]) button:not(:disabled),
+  .stream-overlay-root:is([data-mac-orb], [data-windows-orb]) :is(.stream-topbar, [data-native-glass]) button:not(:disabled),
   .fd-shell :is(.fd-circle-btn, .fd-quick-item, .fd-all-card, .fd-btn-sm, .fd-settings-card, .fd-input, .fd-select, .fd-route-pill) {
     border-color: var(--text-2);
   }
 }
 
+/* DWM supplies one continuous background. Use the same tint across the
+   title bar and the content, with a local fill for each individual control. */
+:root[data-os="windows"] .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-pill, .fd-header-actions .fd-circle-btn:not(.danger)) {
+  background-color: var(--control-fill);
+  border-color: transparent;
+}
+:root[data-os="windows"] .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-pill, .fd-header-actions .fd-circle-btn:not(.danger)):hover {
+  background-color: var(--control-hover);
+}
+:root[data-os="windows"] .fd-shell:has(.fd-sidebar[data-native-glass]) :is(.fd-route-pill.open, .fd-header-actions .fd-circle-btn.active) {
+  background-color: var(--control-pressed);
+}
+.fd-material-options {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--control-fill);
+  border-radius: var(--button-radius);
+}
+.fd-material-options button {
+  padding: 6px 12px;
+  border-radius: max(0px, calc(var(--button-radius) - 2px));
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+}
+.fd-material-options button:hover { background: var(--control-hover); }
+.fd-material-options button[aria-pressed="true"] {
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-weight: var(--fw-strong);
+}
 .fd-shell:not(:has(.fd-sidebar[data-native-glass])) .fd-glass-settings {
   display: none;
 }

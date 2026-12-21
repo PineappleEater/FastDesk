@@ -130,6 +130,20 @@ it fits. Preserve the web background if a menu extends past the window.
 Older systems keep standard window materials and the web overlay.
 Use solid surfaces with Reduce Transparency or Increase Contrast.
 
+On Windows 11 22H2 and later, use DWM Acrylic for the main window by
+default and offer Mica in Appearance. The sidebar and content share a single
+backdrop with the same independent tint controls as on Mac. Use Acrylic
+on the overlay HWND only within the rounded outlines of visible controls.
+Leave the video window untouched. An outside click and its matching release
+dismiss Control Center locally. Keep solid surfaces when composition or
+transparency is unavailable, in high contrast, or if DWM rejects the effect.
+
+Size the overlay from the visible controls in priority order. A menu takes
+precedence over a route offer, then a tooltip, then the idle toolbar.
+Hover the display button before opening it and check that both panels fit.
+Sweep across the rows and into the side panel. Keep the main material in
+place and cancel pending switches when the pointer leaves the list.
+
 Check both themes over dark and bright video. Resize a short window with a
 submenu open. Toggle fullscreen and auto-hide, disconnect and reopen. Verify
 that no old surfaces remain and the canvas still receives clicks.
