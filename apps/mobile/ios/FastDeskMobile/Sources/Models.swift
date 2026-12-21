@@ -247,10 +247,7 @@ struct PeerDevice: Codable, Identifiable, Equatable {
 
     var isMediaReady: Bool { media_ready ?? true }
 
-    var isWindows: Bool {
-        let lower = os.lowercased()
-        return lower.contains("win")
-    }
+    var isWindows: Bool { isWindowsDesktop(os) }
 
     var isMacOS: Bool {
         let lower = os.lowercased()
@@ -302,7 +299,7 @@ struct PeerDevice: Codable, Identifiable, Equatable {
 
     var osSymbolName: String {
         let lower = os.lowercased()
-        if lower.contains("win") { return "desktopcomputer" }
+        if isWindows { return "desktopcomputer" }
         if lower.contains("mac") || lower.contains("darwin") { return "laptopcomputer" }
         if lower.contains("linux") { return "server.rack" }
         return "display"

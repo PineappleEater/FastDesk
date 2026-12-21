@@ -6,7 +6,7 @@
     <string name="mobile_qr_note">Scan with another device to join. The code and link contain your workspace key. Share only with people you trust.</string>
     <string name="mobile_copy_link">Copy link</string>
     <string name="mobile_add">Add Device</string>
-    <string name="mobile_pair">Scan or paste link</string>
+    <string name="mobile_pair">Scan QR code</string>
     <string name="mobile_pair_tip">On your computer, open Add Device in FastDesk.</string>
     <string name="mobile_key">Workspace key</string>
     <string name="mobile_generate">Generate new key</string>
@@ -116,4 +116,17 @@
     <string name="update_invalid">Verification failed. Installation cancelled.</string>
     <string name="update_preview">The preview and stable apps install separately. See the release page for the stable version.</string>
     <string name="update_incompatible">The package has an incompatible signature or version. Installation stopped. Your pairings are unchanged.</string>
+    <string name="paste_code">Paste connection code</string>
+    <string name="code_label">Connection code or relay link</string>
+    <string name="import_code">Import</string>
+    <string name="wake_sent">Wake request sent</string>
+    <string name="pair_ready">Connection code imported</string>
+    <string name="pair_invalid">Invalid connection code. Check it and try again.</string>
+    <string name="camera_permission">Allow camera access to scan, or paste a connection code.</string>
+    <string name="open_app_settings">Open settings</string>
+    <string name="open_failed">Connection failed. Try again.</string>
+    <string name="unlock_failed">Unable to unlock. Try again.</string>
+    <string name="control_done">Done</string>
+    <string name="device_searching">Looking for devices…</string>
+    <string name="manage_personal_devices">Device sync and guest access</string>
 </resources>

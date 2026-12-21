@@ -62,7 +62,7 @@ internal fun StreamTopBar(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TopActionButton(TopAction(Icons.Outlined.Close, R.string.mobile_shortcuts_disconnect, onDisconnect))
+                TopActionButton(TopAction(Icons.Outlined.PowerSettingsNew, R.string.mobile_shortcuts_disconnect, onDisconnect))
                 Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
                         hostname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,

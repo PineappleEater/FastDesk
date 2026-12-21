@@ -188,7 +188,7 @@ fun TerminalScreen(
     val latestColsRows by rememberUpdatedState(computedColsRows)
 
     fun resolvedShellChoices(): List<Pair<String, String>> {
-        val isWin = hostOs.contains("win", ignoreCase = true) || peer.isWindows()
+        val isWin = isWindowsDesktop(hostOs) || peer.isWindows()
         val raw = availableShells.ifEmpty {
             if (isWin) listOf("powershell", "wsl2", "cmd") else listOf("zsh", "bash")
         }

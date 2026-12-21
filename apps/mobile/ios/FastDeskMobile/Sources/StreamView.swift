@@ -2210,7 +2210,7 @@ struct StreamView: View {
 
     private func hudControls(expanded: Bool) -> some View {
         HStack(spacing: 2) {
-            hudButton("xmark", mobileActionLabel("断开连接", "Disconnect"), action: requestDisconnect)
+            hudButton("power", mobileActionLabel("断开连接", "Disconnect"), action: requestDisconnect)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(peer.hostname)

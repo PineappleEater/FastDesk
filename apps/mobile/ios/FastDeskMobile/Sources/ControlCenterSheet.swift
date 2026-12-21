@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ControlCenterSheet: View {
     let hostName: String
@@ -51,12 +52,7 @@ struct ControlCenterSheet: View {
     }
 
     private var isWindowsHost: Bool {
-        hostOS.lowercased().contains("win")
-    }
-
-    private var isMacHost: Bool {
-        let lower = hostOS.lowercased()
-        return lower.contains("mac") || lower.contains("darwin")
+        isWindowsDesktop(hostOS)
     }
 
     private let resolutions: [(label: String, w: Int, h: Int)] = [
@@ -68,6 +64,8 @@ struct ControlCenterSheet: View {
     ]
 
     @State private var section = 0
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -78,8 +76,14 @@ struct ControlCenterSheet: View {
                     Text(mobileActionLabel("输入", "Input")).tag(2)
                     Text(mobileActionLabel("会话", "Session")).tag(3)
                 }.pickerStyle(.segmented).padding(.horizontal)
+                if let statusNotice {
+                    Text(statusNotice)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .accessibilityAddTraits(.isStaticText)
+                }
                 List {
-                    headerSection
                     switch section {
                     case 0: qualitySection
                     case 1:
@@ -97,16 +101,33 @@ struct ControlCenterSheet: View {
                             }
                         }
                         peripheralsAndInteractionSection
-                    default: systemPowerSection
+                    default:
+                        audioSection
+                        systemPowerSection
+                        disconnectSection
                     }
-                    statusNoticeSection
                 }
             }
-            .navigationTitle("控制中心")
+            .navigationTitle(mobileActionLabel("控制中心", "Control Center"))
+            .onChange(of: section) { _ in statusNotice = nil }
+            .onChange(of: statusNotice) { text in
+                if let text, UIAccessibility.isVoiceOverRunning {
+                    UIAccessibility.post(notification: .announcement, argument: text)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(hostName).font(.headline).lineLimit(1)
+                        if verticalSize != .compact && !typeSize.isAccessibilitySize {
+                            Text([hostOS, linkBadge].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.accessibilityElement(children: .combine)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(mobileActionLabel("完成", "Done")) { dismiss() }
                 }
             }
             .task {
@@ -142,33 +163,20 @@ struct ControlCenterSheet: View {
                 unlockPromptSheet
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     // MARK: - Sections
 
-    private var headerSection: some View {
+    private var disconnectSection: some View {
         Section {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(hostName)
-                        .font(.headline)
-                        .lineLimit(2)
-                    Text("\(hostOS) · \(isCoreEngine ? "Core" : "Apollo") · \(linkBadge)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Button(role: .destructive) {
-                    dismiss()
-                    onDisconnect()
-                } label: {
-                    Label(mobileActionLabel("断开", "Disconnect"), systemImage: "power")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
+            Button(role: .destructive) {
+                onDisconnect()
+                dismiss()
+            } label: {
+                Label(mobileActionLabel("断开连接", "Disconnect"), systemImage: "power")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
     }
@@ -207,8 +215,9 @@ struct ControlCenterSheet: View {
                         refreshCoreDisplays()
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.caption2)
+                            .font(.body).frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel(mobileActionLabel("刷新显示器", "Refresh displays"))
                 }
             }
         }
@@ -391,30 +400,6 @@ struct ControlCenterSheet: View {
                 }
             ))
 
-            Toggle("静音本机播放", isOn: $options.localAudioMuted)
-
-            Toggle("静音被控主机扬声器", isOn: Binding(
-                get: { options.hostAudioMuted },
-                set: { val in
-                    let prev = options.hostAudioMuted
-                    options.hostAudioMuted = val
-                    Task {
-                        do {
-                            try await RustCoreBridge.sendSystemAction(
-                                baseURL: sidecarBaseURL,
-                                trustToken: trustToken,
-                                action: "mute_host",
-                                enabled: val
-                            )
-                            statusNotice = val ? "已静音被控主机扬声器" : "已恢复被控主机扬声器"
-                        } catch {
-                            options.hostAudioMuted = prev
-                            statusNotice = "主机静音切换失败: \(error.localizedDescription)"
-                        }
-                    }
-                }
-            ))
-
             if isWindowsHost {
                 Picker("Windows DPI 缩放", selection: Binding(
                     get: { options.dpiPercent },
@@ -461,12 +446,44 @@ struct ControlCenterSheet: View {
         Section("键盘和鼠标") {
             Toggle("Caps Lock 映射为 Esc", isOn: $options.capsLockAsEsc)
 
-            if !isMacHost {
+            if isWindowsHost {
                 Toggle("Windows 主机 Cmd→Ctrl", isOn: $options.swapCmdCtrlOnWindows)
             }
 
             Toggle("显示顶部状态栏", isOn: $options.showTopHUD)
         }
+    }
+
+    private var audioSection: some View {
+        Section(mobileActionLabel("声音", "Audio")) {
+            Toggle(mobileActionLabel("本机静音", "Mute on this device"), isOn: $options.localAudioMuted)
+
+            Toggle(mobileActionLabel("远端静音", "Mute host speakers"), isOn: Binding(
+                get: { options.hostAudioMuted },
+                set: { val in
+                    let prev = options.hostAudioMuted
+                    options.hostAudioMuted = val
+                    Task {
+                        do {
+                            try await RustCoreBridge.sendSystemAction(
+                                baseURL: sidecarBaseURL,
+                                trustToken: trustToken,
+                                action: "mute_host",
+                                enabled: val
+                            )
+                            statusNotice = val ? "已静音被控主机扬声器" : "已恢复被控主机扬声器"
+                        } catch {
+                            options.hostAudioMuted = prev
+                            statusNotice = "主机静音切换失败: \(error.localizedDescription)"
+                        }
+                    }
+                }
+            ))
+        }
+    }
+
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
     }
 
     private var systemPowerSection: some View {
@@ -508,41 +525,43 @@ struct ControlCenterSheet: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    onSendShortcut("ctrl_alt_del")
-                    dismiss()
-                } label: {
-                    Label("Ctrl+Alt+Del", systemImage: "keyboard")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .mobileButton()
-
-                Button {
-                    Task {
-                        do {
-                            try await RustCoreBridge.sendSystemAction(
-                                baseURL: sidecarBaseURL,
-                                trustToken: trustToken,
-                                action: "taskmgr",
-                                enabled: nil
-                            )
-                            statusNotice = "已唤起远端任务管理器"
-                        } catch {
-                            statusNotice = "任务管理器指令失败: \(error.localizedDescription)"
-                        }
+            if isWindowsHost {
+                actionLayout {
+                    Button {
+                        onSendShortcut("ctrl_alt_del")
+                        dismiss()
+                    } label: {
+                        Label("Ctrl+Alt+Del", systemImage: "keyboard")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                } label: {
-                    Label("任务管理器", systemImage: "cpu")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .mobileButton()
-            }
-            .padding(.vertical, 2)
+                    .mobileButton()
 
-            HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            do {
+                                try await RustCoreBridge.sendSystemAction(
+                                    baseURL: sidecarBaseURL,
+                                    trustToken: trustToken,
+                                    action: "taskmgr",
+                                    enabled: nil
+                                )
+                                statusNotice = "已唤起远端任务管理器"
+                            } catch {
+                                statusNotice = "任务管理器指令失败: \(error.localizedDescription)"
+                            }
+                        }
+                    } label: {
+                        Label("任务管理器", systemImage: "cpu")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .mobileButton()
+                }
+                .padding(.vertical, 2)
+            }
+
+            actionLayout {
                 Button {
                     Task {
                         do {
@@ -560,7 +579,7 @@ struct ControlCenterSheet: View {
                 } label: {
                     Label("锁屏", systemImage: "lock.fill")
                         .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .mobileButton()
 
@@ -569,7 +588,7 @@ struct ControlCenterSheet: View {
                 } label: {
                     Label("睡眠", systemImage: "moon.zzz.fill")
                         .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .mobileButton()
                 .tint(.indigo)
@@ -579,23 +598,12 @@ struct ControlCenterSheet: View {
                 } label: {
                     Label("重启", systemImage: "arrow.clockwise.circle.fill")
                         .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .mobileButton()
                 .tint(.red)
             }
             .padding(.vertical, 2)
-        }
-    }
-
-    @ViewBuilder
-    private var statusNoticeSection: some View {
-        if let statusNotice {
-            Section {
-                Text(statusNotice)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
         }
     }
 

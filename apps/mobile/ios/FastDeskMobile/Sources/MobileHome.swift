@@ -55,12 +55,15 @@ struct UpdateAction: View {
 }
 
 struct HomePreferences: View {
+    var compact = false
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: compact ? 4 : 12) {
             Divider().padding(.bottom, 2)
-            Text(mobileActionLabel("常用设置", "Quick settings")).font(.headline).padding(.leading, 4)
+            if !compact {
+                Text(mobileActionLabel("常用设置", "Quick settings")).font(.headline).padding(.leading, 4)
+            }
             VStack(spacing: 0) {
                 Menu {
                     Picker(mobileActionLabel("操作方式", "Input mode"), selection: $touch) {

@@ -6,7 +6,7 @@
     <string name="mobile_qr_note">用另一台设备扫码即可加入工作区。二维码和连接码包含工作区密钥，请仅分享给信任的人。</string>
     <string name="mobile_copy_link">复制连接码</string>
     <string name="mobile_add">添加设备</string>
-    <string name="mobile_pair">扫码或粘贴连接码</string>
+    <string name="mobile_pair">扫码配对</string>
     <string name="mobile_pair_tip">在电脑的 FastDesk 中打开「添加设备」</string>
     <string name="mobile_key">工作区密钥</string>
     <string name="mobile_generate">生成新密钥</string>
@@ -116,4 +116,17 @@
     <string name="update_invalid">安装包校验失败，已取消安装。</string>
     <string name="update_preview">预览版与正式版分开安装。可在发布页查看正式版。</string>
     <string name="update_incompatible">安装包与当前版本的签名或版本号不匹配。已停止安装，现有配对不受影响。</string>
+    <string name="paste_code">粘贴连接码</string>
+    <string name="code_label">连接码或中继链接</string>
+    <string name="import_code">导入</string>
+    <string name="wake_sent">已发送唤醒请求</string>
+    <string name="pair_ready">连接码已就绪</string>
+    <string name="pair_invalid">无法识别连接码，请检查后重试。</string>
+    <string name="camera_permission">允许使用相机以扫码，或粘贴连接码。</string>
+    <string name="open_app_settings">打开应用设置</string>
+    <string name="open_failed">连接失败，请重试。</string>
+    <string name="unlock_failed">解锁失败，请重试。</string>
+    <string name="control_done">完成</string>
+    <string name="device_searching">正在查找设备…</string>
+    <string name="manage_personal_devices">设备同步与临时控制</string>
 </resources>

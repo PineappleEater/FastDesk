@@ -13,18 +13,26 @@ struct QRScannerSheet: View {
     @State private var importError: String?
     @State private var showManualEntry: Bool = false
     @State private var scanAttempt = 0
+    @FocusState private var codeFocused: Bool
+
+    init(manualEntry: Bool = false, onScannedURI: @escaping (String) -> String?) {
+        self.onScannedURI = onScannedURI
+        _showManualEntry = State(initialValue: manualEntry)
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if showManualEntry {
                     Form {
-                        Section("桌面生成的配对或中继链接") {
+                        Section(mobileActionLabel("连接码或中继链接", "Connection code or relay link")) {
                             TextField("fastdesk://…", text: $pasteInput)
+                                .focused($codeFocused)
+                                .onAppear { codeFocused = true }
                                 .keyboardType(.URL)
                                 .autocorrectionDisabled()
                                 .textInputAutocapitalization(.never)
-                            Button("导入链接") {
+                            Button(mobileActionLabel("导入", "Import")) {
                                 _ = importLink(pasteInput)
                             }
                             .disabled(pasteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -33,7 +41,7 @@ struct QRScannerSheet: View {
                                     .foregroundColor(.red)
                             }
                         }
-                        Button("返回扫码") {
+                        Button(mobileActionLabel("扫码配对", "Scan QR code")) {
                             importError = nil
                             showManualEntry = false
                         }
@@ -42,7 +50,7 @@ struct QRScannerSheet: View {
                     Form {
                         Section {
                             Text(cameraError)
-                            Button("粘贴配对链接", action: enterLinkManually)
+                            Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
                             Button("打开应用设置") {
                                 if let url = URL(string: UIApplication.openSettingsURLString) {
                                     openURL(url)
@@ -58,11 +66,11 @@ struct QRScannerSheet: View {
                     cameraScanner
                 }
             }
-            .navigationTitle(showManualEntry ? "粘贴配对链接" : "扫描工作区二维码")
+            .navigationTitle(showManualEntry ? mobileActionLabel("粘贴连接码", "Paste connection code") : mobileActionLabel("扫码配对", "Scan QR code"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(mobileActionLabel("取消", "Cancel")) { dismiss() }
                 }
             }
         }
@@ -103,7 +111,7 @@ struct QRScannerSheet: View {
                         Label(torchOn ? "关闭照明" : "打开照明", systemImage: "flashlight.on.fill")
                     }
                 }
-                Button("粘贴配对链接", action: enterLinkManually)
+                Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
             }
             .frame(maxWidth: .infinity)
             .padding(12)
@@ -171,13 +179,13 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                     if granted {
                         self.configureSession()
                     } else {
-                        self.onError?("未获得相机权限，请在系统设置中开启或手动粘贴 URI。")
+                        self.onError?("未获得相机权限，请在系统设置中开启或粘贴连接码。")
                     }
                 }
             }
         default:
             DispatchQueue.main.async { [weak self] in
-                self?.onError?("请在系统设置中允许使用相机，或粘贴配对链接。")
+                self?.onError?("请在系统设置中允许使用相机，或粘贴连接码。")
             }
         }
     }
@@ -187,7 +195,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
             guard let self else { return }
             guard let device = AVCaptureDevice.default(for: .video) else {
                 DispatchQueue.main.async {
-                    self.onError?("当前设备无可用摄像头（如模拟器），请点击下方粘贴链接。")
+                    self.onError?("相机不可用，请粘贴连接码。")
                 }
                 return
             }
@@ -198,7 +206,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                 guard self.session.canAddInput(input), self.session.canAddOutput(output) else {
                     self.session.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onError?("相机不可用。请重试或粘贴配对链接。")
+                        self.onError?("相机不可用。请重试或粘贴连接码。")
                     }
                     return
                 }
@@ -207,7 +215,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                 guard output.availableMetadataObjectTypes.contains(.qr) else {
                     self.session.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onError?("相机无法读取二维码。请粘贴配对链接。")
+                        self.onError?("相机无法读取二维码。请粘贴连接码。")
                     }
                     return
                 }
@@ -220,6 +228,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                     layer.frame = self.view.bounds
                     self.view.layer.addSublayer(layer)
                     self.previewLayer = layer
+                    self.view.setNeedsLayout()
                 }
                 self.session.startRunning()
             } catch {
@@ -234,6 +243,22 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        guard let connection = previewLayer?.connection,
+              let orientation = view.window?.windowScene?.interfaceOrientation else { return }
+        let angle: CGFloat
+        switch orientation {
+        case .portrait: angle = 90
+        case .portraitUpsideDown: angle = 270
+        case .landscapeLeft: angle = 180
+        case .landscapeRight: angle = 0
+        default: return
+        }
+        if #available(iOS 17, *) {
+            if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        } else if connection.isVideoOrientationSupported,
+                  let direction = AVCaptureVideoOrientation(rawValue: orientation.rawValue) {
+            connection.videoOrientation = direction
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {

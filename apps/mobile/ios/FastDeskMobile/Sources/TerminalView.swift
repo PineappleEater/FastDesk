@@ -771,7 +771,7 @@ private final class TerminalController: ObservableObject {
 
     var shellMenuOptions: [String] {
         if !availableShells.isEmpty { return availableShells }
-        if hostOS.lowercased().contains("win") {
+        if isWindowsDesktop(hostOS) {
             return ["powershell", "wsl2", "cmd"]
         }
         return ["zsh", "bash"]

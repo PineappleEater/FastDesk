@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
                 }.getOrDefault(emptyList())
                 mutableStateOf(decoded)
             }
+            var workspaceDraft by remember { mutableStateOf<WorkspaceConfig?>(null) }
             var namespaceId by remember { mutableStateOf<String?>(null) }
             var activePeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
@@ -181,6 +182,7 @@ class MainActivity : ComponentActivity() {
             }
             personal.install = { next, ns ->
                 saveConfig(prefs,next)
+                workspaceDraft = null
                 if (next.groupId != config.groupId) {
                     knownPeers = emptyList()
                     prefs.edit().remove("known_peers_json").apply()
@@ -236,6 +238,7 @@ class MainActivity : ComponentActivity() {
                             rendezvousUrl = parsed.rendezvous_url?.ifBlank { null } ?: config.rendezvousUrl,
                             inviteCode = parsed.access_token?.ifBlank { null } ?: config.inviteCode
                         )
+                        workspaceDraft = null
                         config = next
                         saveConfig(prefs, next)
                     }
@@ -253,6 +256,7 @@ class MainActivity : ComponentActivity() {
                         relayUrl = parsed.relay_url?.ifBlank { null } ?: config.relayUrl,
                         inviteCode = parsed.invite_code?.ifBlank { null } ?: config.inviteCode
                     )
+                    workspaceDraft = null
                     config = next
                     saveConfig(prefs, next)
                     PeerDevice.fromQrResp(parsed)?.let { mergeKnownPeer(it) }
@@ -325,7 +329,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
-                } else if (namespaceId != null) {
+                } else if (namespaceId != null && workspaceDraft == null) {
                     DeviceListScreen(
                         personal = personal,
                         config = config,
@@ -333,7 +337,7 @@ class MainActivity : ComponentActivity() {
                         namespaceId = namespaceId!!,
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
-                        onEditWorkspace = { if (config.groupId.isBlank()) namespaceId = null else personal.visible = true },
+                        onEditWorkspace = { if (config.groupId.isBlank()) workspaceDraft = config else personal.visible = true },
                         onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
                         onConnectPeer = { peer, tunnel ->
                             activePeer = peer
@@ -347,12 +351,15 @@ class MainActivity : ComponentActivity() {
                 } else {
                     OnboardingScreen(
                         personal = personal,
-                        config = config,
-                        onConfigChange = { config = it },
+                        config = workspaceDraft ?: config,
+                        onConfigChange = { if (workspaceDraft != null) workspaceDraft = it else config = it },
+                        onCancel = if (workspaceDraft != null) ({ workspaceDraft = null }) else null,
                         onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
                         themePreference = themePref,
                         onThemeCycle = { cycleTheme() },
                         onJoinWorkspace = { ns ->
+                            workspaceDraft?.let { config = it }
+                            workspaceDraft = null
                             saveConfig(prefs, config)
                             namespaceId = ns
                         }
