@@ -11,6 +11,8 @@ use axum::{
 };
 
 mod self_update;
+#[cfg(target_os = "macos")]
+mod assistant;
 mod exec;
 mod terminal;
 use base64::Engine;
@@ -214,6 +216,8 @@ struct SharedState {
     transfer_sem: tokio::sync::Semaphore,
     terminals: terminal::TerminalManager,
     commands: exec::Jobs,
+    #[cfg(target_os = "macos")]
+    assistant: assistant::Assistant,
     self_update: Arc<self_update::SelfUpdateManager>,
     #[cfg(target_os = "macos")]
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
@@ -3620,6 +3624,46 @@ async fn stop_command(
         .and_then(command_reply)
 }
 
+#[cfg(target_os = "macos")]
+async fn assistant_status(State(st): State<Arc<SharedState>>, headers: HeaderMap) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    Ok(Json(json!({ "available": assistant::available().await })))
+}
+
+#[cfg(target_os = "macos")]
+async fn assistant_say(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(say): Json<assistant::Say>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    // A phone that loses its connection must not leave a half-started task behind.
+    tokio::spawn(async move { st.assistant.say(say).await })
+        .await
+        .map_err(task_failed)?
+        .map(|after| Json(json!({ "after": after })))
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))
+}
+
+#[cfg(target_os = "macos")]
+async fn assistant_events(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(since): Query<assistant::Since>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    Ok(Json(st.assistant.events(since).await))
+}
+
+#[cfg(target_os = "macos")]
+async fn assistant_stop(State(st): State<Arc<SharedState>>, headers: HeaderMap) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    tokio::spawn(async move { st.assistant.stop().await })
+        .await
+        .map_err(task_failed)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn list_terminal_sessions(
     State(st): State<Arc<SharedState>>,
     headers: HeaderMap,
@@ -3814,7 +3858,7 @@ async fn echo_connection_close(req: Request, next: Next) -> Response {
 }
 
 fn build_router(state: Arc<SharedState>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/v1/health", get(health))
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
@@ -3849,7 +3893,14 @@ fn build_router(state: Arc<SharedState>) -> Router {
             post(upload_file).layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)),
         )
         .route("/v1/files/download", get(download_file))
-        .layer(middleware::from_fn(echo_connection_close))
+        .layer(middleware::from_fn(echo_connection_close));
+    #[cfg(target_os = "macos")]
+    let router = router
+        .route("/v1/assistant", get(assistant_status))
+        .route("/v1/assistant/say", post(assistant_say))
+        .route("/v1/assistant/events", get(assistant_events))
+        .route("/v1/assistant/stop", post(assistant_stop));
+    router
         .with_state(state)
 }
 
@@ -4056,6 +4107,8 @@ async fn async_main() {
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
         commands: exec::Jobs::default(),
+        #[cfg(target_os = "macos")]
+        assistant: assistant::Assistant::default(),
         terminals: terminal::TerminalManager::new(),
         self_update: Arc::new(self_update::SelfUpdateManager::new()),
         #[cfg(target_os = "macos")]
@@ -4562,6 +4615,8 @@ mod tests {
             preview_cache: tokio::sync::Mutex::new(None),
             transfer_sem: tokio::sync::Semaphore::new(2),
             commands: exec::Jobs::default(),
+        #[cfg(target_os = "macos")]
+        assistant: assistant::Assistant::default(),
             terminals: terminal::TerminalManager::new(),
             self_update: Arc::new(self_update::SelfUpdateManager::new()),
             #[cfg(target_os = "macos")]
