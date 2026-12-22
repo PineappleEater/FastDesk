@@ -10,6 +10,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   RefreshCw,
+  History,
   SlidersHorizontal,
   Settings,
   Sun,
@@ -71,7 +72,7 @@ import type {
   RouteKind,
   RouteLatencyUpdate,
 } from "./types";
-import ConnectionRoutes, { ConnectionClock } from "./components/ConnectionRoutes";
+import ConnectionRoutes, { addStage, ConnectionHistory } from "./components/ConnectionRoutes";
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
@@ -984,8 +985,11 @@ export default function ConsoleView({
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
 
-  // Frosted connection topology & progress dock state
-  const [connectProbe, setConnectProbe] = useState<ConnectStageEvent | null>(null);
+  // Last session only. The record is kept in memory for fast connections.
+  const [connectionEvents, setConnectionEvents] = useState<ConnectStageEvent[]>([]);
+  const connectProbe = connectionEvents.at(-1);
+  const connectStarted = useRef(0);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const [probeVisible, setProbeVisible] = useState(false);
   const probeHideTimer = useRef<number | null>(null);
 
@@ -1530,7 +1534,7 @@ export default function ConsoleView({
         window.clearTimeout(probeHideTimer.current);
         probeHideTimer.current = null;
       }
-      setConnectProbe(p);
+      setConnectionEvents(prev => addStage(prev, p));
       setProbeVisible(true);
       if (p.status === "done") {
         probeHideTimer.current = window.setTimeout(() => {
@@ -1636,6 +1640,13 @@ export default function ConsoleView({
     let unlistenSessionEnded: (() => void) | null = null;
     listen("fastdesk-session-ended", () => {
       triggerSessionEndRefresh();
+      setConnectionEvents(prev => {
+        const last = prev.at(-1);
+        if (last?.status !== "running" || last.milestone !== "display") return prev;
+        return addStage(prev, { ...last, milestone: "failed", status: "error",
+          elapsed_ms: Math.round(performance.now() - connectStarted.current),
+          protocol_line: tr("收到首帧前连接已结束", "Session ended before the first frame") });
+      });
     })
       .then((fn) => {
         unlistenSessionEnded = fn;
@@ -1991,6 +2002,9 @@ export default function ConsoleView({
   const currentDevice =
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
 
+  const showingConnection = (connecting || probeVisible) && !!connectProbe &&
+    (!connectProbe.host_name || connectProbe.host_name === currentDevice?.name);
+
   function getPeerAliasKey(dev: PeerDevice): string {
     return (dev.endpoint_id || dev.id || dev.name).trim().toLowerCase();
   }
@@ -2230,7 +2244,12 @@ export default function ConsoleView({
     receivedErrorStageRef.current = false;
     setConnecting(true);
     setProbeVisible(true);
-    setConnectProbe({
+    connectStarted.current = performance.now();
+    if (connectProbe && connectProbe.session_seq > 0) {
+      lastConnectSeqRef.current = Math.max(lastConnectSeqRef.current, connectProbe.session_seq + 1);
+    }
+    setConnectionEvents([{
+      milestone: "probe",
       session_seq: 0,
       stage: 1,
       status: "running",
@@ -2247,7 +2266,7 @@ export default function ConsoleView({
         { idx: 3, label: tr("设置画面", "Display"), state: "pending", ms: null, meta: "" },
         { idx: 4, label: tr("启动解码", "Decode"), state: "pending", ms: null, meta: "" },
       ],
-    });
+    }]);
     setTerminalPopover(false);
     const [rw, rh] = parseSelectedDims();
     const usePreset: QualityPreset =
@@ -2300,7 +2319,6 @@ export default function ConsoleView({
             percent: dpiOption,
           }).catch(() => {});
         }
-        showToast(tr(`已连接 ${getDeviceDisplayName(dev)}`, `Connected to ${getDeviceDisplayName(dev)}`));
       }
     } catch (e) {
       const err = String(e);
@@ -2343,24 +2361,12 @@ export default function ConsoleView({
         }
       } else {
         if (!receivedErrorStageRef.current) {
-          setConnectProbe((prev) => ({
-            session_seq: prev?.session_seq ?? 0,
-            stage: prev?.stage ?? 1,
-            status: "error",
-            percent: prev?.percent ?? 20,
-            elapsed_ms: prev?.elapsed_ms ?? 0,
-            host_name: dev.name,
-            local_name: wsConfig.device_name || tr("本机", "Local"),
-            link_mode: prev?.link_mode ?? "probing",
-            rtt_ms: dev.rtt_ms,
-            protocol_line: err,
-            steps: prev?.steps ?? [
-              { idx: 1, label: tr("查找线路", "Route"), state: "error", ms: null, meta: tr("失败", "Failed") },
-              { idx: 2, label: tr("验证设备", "Verify"), state: "pending", ms: null, meta: "" },
-              { idx: 3, label: tr("设置画面", "Display"), state: "pending", ms: null, meta: "" },
-              { idx: 4, label: tr("启动解码", "Decode"), state: "pending", ms: null, meta: "" },
-            ],
-          }));
+          const elapsed = Math.round(performance.now() - connectStarted.current);
+          setConnectionEvents(events => {
+            const prev = events.at(-1);
+            return prev ? addStage(events, { ...prev, milestone: "failed", status: "error",
+              elapsed_ms: elapsed, protocol_line: err }) : events;
+          });
           setProbeVisible(true);
         }
         if (/离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(err)) {
@@ -3808,7 +3814,7 @@ export default function ConsoleView({
                   <section className="fd-hero-card">
                     <div
                       className={`fd-hero-banner ${
-                        connecting || probeVisible ? "probing" : ""
+                        showingConnection ? "probing" : ""
                       } ${!currentDevice.online ? "offline" : ""} ${
                         !currentDevice.online && (currentDevice.mac_addrs?.length ?? 0) > 0
                           ? "wol-ready"
@@ -3823,7 +3829,7 @@ export default function ConsoleView({
                           : currentDevice.mac_addrs?.length
                             ? tr(`唤醒 ${getDeviceDisplayName(currentDevice)}`, `Wake ${getDeviceDisplayName(currentDevice)}`)
                             : tr("设备已离线", "Device Offline")}
-                        disabled={savingRoute || connecting || probeVisible || (!currentDevice.online && !currentDevice.mac_addrs?.length)}
+                        disabled={savingRoute || connecting || showingConnection || (!currentDevice.online && !currentDevice.mac_addrs?.length)}
                         onClick={async () => {
                           if (currentDevice.online) {
                             launchDesktop(currentDevice);
@@ -3860,12 +3866,19 @@ export default function ConsoleView({
 
                       <div
                         className={`fd-hero-topmeta ${
-                          connecting || probeVisible ? "hidden-meta" : ""
+                          showingConnection ? "hidden-meta" : ""
                         }`}
                       >
+                        {!showingConnection && connectProbe?.host_name === currentDevice.name && (
+                          <button className="fd-preview-refresh fd-trace-recall" type="button"
+                            title={tr("连接记录", "Connection log")} aria-label={tr("连接记录", "Connection log")}
+                            onClick={() => historyDialog.current?.showModal()}>
+                            <History size={15} />
+                          </button>
+                        )}
                         <button
                           className="fd-preview-refresh"
-                          disabled={connecting || probeVisible || (currentDevice.online ? previewLoading : refreshingNodes)}
+                          disabled={connecting || showingConnection || (currentDevice.online ? previewLoading : refreshingNodes)}
                           title={
                             currentDevice.online
                               ? tr("立即刷新远端预览图", "Refresh remote desktop preview")
@@ -3891,7 +3904,7 @@ export default function ConsoleView({
                         </button>
                       </div>
 
-                      {!connecting && !probeVisible && (!currentDevice.online || !currentDevice.host_ready) && (
+                      {!showingConnection && (!currentDevice.online || !currentDevice.host_ready) && (
                         <div className="fd-preview-status">
                           {!currentDevice.online && <WifiOff size={15} strokeWidth={1.85} />}
                           {currentDevice.online
@@ -3905,181 +3918,108 @@ export default function ConsoleView({
                       {/* Keep the overlay mounted so fast dials can paint on the first event. */}
                       <div
                         className={`fd-canvas-c ${
-                          (connecting || probeVisible) &&
-                          connectProbe &&
-                          (!connectProbe.host_name || connectProbe.host_name === currentDevice.name)
-                            ? "open"
-                            : ""
+                          showingConnection ? "open" : ""
                         }`}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="fd-c-header">
-                          <div className="fd-c-title-group">
-                            <span
-                              className={`fd-c-live-dot ${
-                                connectProbe?.status === "done"
-                                  ? "done"
-                                  : connectProbe?.status === "error"
-                                  ? "err"
-                                  : ""
-                              }`}
-                            />
-                            <span className="fd-c-title" role="status">
-                              {connectProbe?.status === "error" ? tr("连接失败", "Connection failed")
-                                : connectProbe?.status === "done" ? tr("已连接", "Connected")
-                                : loc(connectProbe?.steps.find((st) => st.state === "active")?.label ?? tr("正在连接", "Connecting"))}
-                            </span>
-                          </div>
-                          <span className="fd-c-route-summary">
-                            {currentDevice.preferred_route && currentDevice.preferred_route !== "auto"
-                              ? tr("指定线路", "Pinned route") : tr("自动选择", "Automatic")}
-                            {connectProbe && (connecting || probeVisible) && (
-                              <> · <ConnectionClock stage={connectProbe} /></>
-                            )}
-                          </span>
-                        </div>
-
-                        {connectProbe?.status === "error" ? (() => {
-                          const errLine =
-                            connectProbe.protocol_line || tr("连接远端桌面失败", "Failed to connect remote desktop");
-                          const isCertMismatch = errLine.includes("CERT_PIN_MISMATCH");
-                          const isPeerUnreachable =
-                            !currentDevice.online ||
-                            /离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(
-                              errLine
-                            );
-                          return (
-                            <div className="fd-c-error-box">
-                              <p className="fd-c-error-text">
-                                {errLine.replace(/^CERT_PIN_MISMATCH:\s*/, "")}
-                              </p>
-                              <div className="fd-c-error-actions">
-                                {isCertMismatch ? (
-                                  <button
-                                    className="fd-btn-sm primary"
-                                    onClick={async () => {
-                                      try {
-                                        await invoke("reset_peer_pinned_cert", {
-                                          ip: currentDevice.ip,
-                                          mediaPort: currentDevice.media_port,
-                                          extraIps: (currentDevice.routes || [])
-                                            .map((r) => r.target)
-                                            .filter(Boolean),
-                                        });
-                                        setProbeVisible(false);
-                                        showToast(tr("已清除旧证书指纹，正在重新连接配对...", "Cleared pinned cert, reconnecting..."));
-                                        await launchDesktop(currentDevice);
-                                      } catch (e) {
-                                        showToast(tr(`重置证书失败: ${String(e)}`, `Reset cert failed: ${String(e)}`));
-                                      }
-                                    }}
-                                  >
-                                    {tr("重置信任并重新配对", "Reset Trust & Re-Pair")}
-                                  </button>
-                                ) : (
-                                  <button
-                                    className="fd-btn-sm primary"
-                                    onClick={() => launchDesktop(currentDevice)}
-                                  >
-                                    {tr("重试连接", "Retry")}
-                                  </button>
-                                )}
-                                {!isCertMismatch && !isPeerUnreachable && (
-                                  <button
-                                    className="fd-btn-sm"
-                                    onClick={() => {
-                                      setProbeVisible(false);
-                                      setDrawer("files");
-                                      loadRemoteDir("::desktop");
-                                    }}
-                                  >
-                                    <FolderUp size={12.5} />
-                                    <span>{tr("使用文件传输", "File Transfer")}</span>
-                                  </button>
-                                )}
-                                {!isCertMismatch && (
-                                  <button
-                                    className="fd-btn-sm"
-                                    onClick={() => {
-                                      setProbeVisible(false);
-                                      openSettings("network");
-                                    }}
-                                  >
-                                    <span>{tr("检查网络设置", "Network Settings")}</span>
-                                  </button>
-                                )}
-                                <button
-                                  className="fd-btn-sm"
-                                  onClick={() => setProbeVisible(false)}
-                                >
-                                  {tr("关闭", "Close")}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })() : (
-                          connectProbe && (connecting || probeVisible) && (
-                            <ConnectionRoutes peer={currentDevice} stage={connectProbe} />
-                          )
+                        {showingConnection && (
+                          <ConnectionRoutes peer={currentDevice} events={connectionEvents}
+                            onHistory={() => historyDialog.current?.showModal()}>
+                            {connectProbe?.status === "error" ? (() => {
+                              const errLine =
+                                connectProbe.protocol_line || tr("连接远端桌面失败", "Failed to connect remote desktop");
+                              const isCertMismatch = errLine.includes("CERT_PIN_MISMATCH");
+                              const isPeerUnreachable =
+                                !currentDevice.online ||
+                                /离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(
+                                  errLine
+                                );
+                              return (
+                                <div className="fd-c-error-box">
+                                  <p className="fd-c-error-text">
+                                    {errLine.replace(/^CERT_PIN_MISMATCH:\s*/, "")}
+                                  </p>
+                                  <div className="fd-c-error-actions">
+                                    {isCertMismatch ? (
+                                      <button
+                                        className="fd-btn-sm primary"
+                                        onClick={async () => {
+                                          try {
+                                            await invoke("reset_peer_pinned_cert", {
+                                              ip: currentDevice.ip,
+                                              mediaPort: currentDevice.media_port,
+                                              extraIps: (currentDevice.routes || [])
+                                                .map((r) => r.target)
+                                                .filter(Boolean),
+                                            });
+                                            setProbeVisible(false);
+                                            showToast(tr("已清除旧证书指纹，正在重新连接配对...", "Cleared pinned cert, reconnecting..."));
+                                            await launchDesktop(currentDevice);
+                                          } catch (e) {
+                                            showToast(tr(`重置证书失败: ${String(e)}`, `Reset cert failed: ${String(e)}`));
+                                          }
+                                        }}
+                                      >
+                                        {tr("重置信任并重新配对", "Reset Trust & Re-Pair")}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        className="fd-btn-sm primary"
+                                        onClick={() => launchDesktop(currentDevice)}
+                                      >
+                                        {tr("重试连接", "Retry")}
+                                      </button>
+                                    )}
+                                    {!isCertMismatch && !isPeerUnreachable && (
+                                      <button
+                                        className="fd-btn-sm"
+                                        onClick={() => {
+                                          setProbeVisible(false);
+                                          setDrawer("files");
+                                          loadRemoteDir("::desktop");
+                                        }}
+                                      >
+                                        <FolderUp size={12.5} />
+                                        <span>{tr("使用文件传输", "File Transfer")}</span>
+                                      </button>
+                                    )}
+                                    {!isCertMismatch && (
+                                      <button
+                                        className="fd-btn-sm"
+                                        onClick={() => {
+                                          setProbeVisible(false);
+                                          openSettings("network");
+                                        }}
+                                      >
+                                        <span>{tr("检查网络设置", "Network Settings")}</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      className="fd-btn-sm"
+                                      onClick={() => setProbeVisible(false)}
+                                    >
+                                      {tr("关闭", "Close")}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })() : null}
+                          </ConnectionRoutes>
                         )}
-
-                        {/* Completed steps carry their measured duration. */}
-                        <div className="fd-c-step-well">
-                          {(
-                            connectProbe?.steps || [
-                              { idx: 1, label: tr("查找线路", "Route"), state: "active", ms: null, meta: "" },
-                              { idx: 2, label: tr("验证设备", "Verify"), state: "pending", ms: null, meta: "" },
-                              { idx: 3, label: tr("设置画面", "Display"), state: "pending", ms: null, meta: "" },
-                              { idx: 4, label: tr("启动解码", "Decode"), state: "pending", ms: null, meta: "" },
-                            ]
-                          ).map((st) => (
-                            <div
-                              key={st.idx}
-                              className={`fd-c-step-pill ${st.state}`}
-                            >
-                              <div className="fd-c-step-left">
-                                {st.state === "done" ? (
-                                  <span className="fd-c-check">✓</span>
-                                ) : (
-                                  <span className="fd-c-step-dot" />
-                                )}
-                                <span className="fd-c-step-name">{loc(st.label)}</span>
-                              </div>
-                              <span className="fd-c-step-ms fd-num">
-                                {st.ms != null
-                                  ? st.ms === 0 ? "<1 ms" : `${st.ms} ms`
-                                  : st.state === "active" ? "…" : ""}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
                       </div>
+                      <ConnectionHistory dialog={historyDialog} events={connectionEvents} />
                     </div>
 
-                    {/* Morphing Bottom 44px Strip: Crossfades between 4 Tools and Progress Dock */}
                     <div
-                      className={`fd-action-strip ${
-                        connecting || probeVisible ? "dock-active" : ""
-                      }`}
+                      className="fd-action-strip"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div
-                        className={`fd-dock-progress-line ${
-                          connectProbe?.status === "error" ? "err" : ""
-                        }`}
-                        style={{
-                          width: `${
-                            connecting || probeVisible ? connectProbe?.percent ?? 12 : 0
-                          }%`,
-                        }}
-                      />
-
                       <div className="fd-action-tools-layer">
                         <button
                           className={`fd-action-btn ${
                             drawer === "files" ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             currentDevice.online
                               ? tr("浏览与互传远端文件", "Browse & transfer remote files")
@@ -4099,7 +4039,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             terminalPopover ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             !currentDevice.online
                               ? tr("设备离线，上线后可用", "Available when device is online")
@@ -4123,6 +4063,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             drawer === "clipboard" ? "active" : ""
                           }`}
+                          disabled={showingConnection}
                           onClick={() => {
                             setTerminalPopover(false);
                             setDrawer("clipboard");
@@ -4137,7 +4078,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             drawer === "ports" ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             currentDevice.online
                               ? tr("映射远端服务端口至本机", "Forward remote service ports locally")
@@ -4152,16 +4093,6 @@ export default function ConsoleView({
                           <Network size={14.5} strokeWidth={1.7} />
                           <span>{tr("端口转发", "Ports")}</span>
                         </button>
-                      </div>
-
-                      <div className="fd-dock-status-layer">
-                        <span className="fd-dock-msg">
-                          {connectProbe?.protocol_line ? loc(connectProbe.protocol_line) : tr("正在连接…", "Connecting…")}
-                        </span>
-                        <span className="fd-dock-metrics fd-num">
-                          {fpsOption} Hz · {chromaSubsampling === "444" ? "4:4:4" : "4:2:0"} ·{" "}
-                          <strong>{connectProbe?.percent ?? 0}%</strong>
-                        </span>
                       </div>
 
                       {terminalPopover && !(connecting || probeVisible) && (

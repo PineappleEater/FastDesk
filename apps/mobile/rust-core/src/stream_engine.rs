@@ -158,6 +158,8 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connection_events: Vec<ConnectionEvent>,
     pub running: bool,
     pub connected: bool,
     pub stage: String,
@@ -266,7 +268,55 @@ impl Default for VideoParserState {
     }
 }
 
+// Native views sample status asynchronously. Keep the sparse startup edges
+// together so that a complete handshake between two polls is still visible.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionEvent {
+    ms: u64,
+    kind: String,
+    detail: String,
+}
+
+struct ConnectionTrace {
+    start: Instant,
+    events: Vec<ConnectionEvent>,
+}
+
+impl ConnectionTrace {
+    fn new(kind: &str) -> Self {
+        let mut trace = Self {
+            start: Instant::now(),
+            events: Vec::new(),
+        };
+        trace.mark(kind, "");
+        trace
+    }
+
+    fn mark(&mut self, kind: &str, detail: &str) {
+        if self.events.len() >= 16 || self.events.last().is_some_and(|event| event.kind == kind) {
+            return;
+        }
+        self.events.push(ConnectionEvent {
+            ms: self.start.elapsed().as_millis() as u64,
+            kind: kind.into(),
+            detail: detail.into(),
+        });
+    }
+}
+
+pub(crate) fn mark_core_handshake(generation: u64, kind: &str) {
+    let eng = engine();
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if eng.session_gen.load(Ordering::SeqCst) == generation
+        && eng.active_backend.load(Ordering::SeqCst) == BACKEND_CORE
+        && st.stage == "connecting"
+    {
+        st.trace.mark(kind, "");
+    }
+}
+
 struct StatusState {
+    trace: ConnectionTrace,
     stage: String,
     status_text: String,
     last_error: Option<String>,
@@ -299,6 +349,7 @@ impl StatusState {
 impl Default for StatusState {
     fn default() -> Self {
         Self {
+            trace: ConnectionTrace::new("idle"),
             stage: "idle".into(),
             status_text: "待连接".into(),
             last_error: None,
@@ -361,6 +412,12 @@ impl StreamEngine {
 
     fn set_stage(&self, stage: &str, text: &str, err: Option<String>) {
         let mut st = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        match stage {
+            "launching" => st.trace.mark("legacy_verified", ""),
+            "connecting" => st.trace.mark("legacy_decode", "RTSP"),
+            "streaming" => st.trace.mark("wait_video", ""),
+            _ => {}
+        }
         st.stage = stage.to_string();
         st.status_text = text.to_string();
         if let Some(e) = err {
@@ -814,6 +871,9 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
 
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        if st.frames_received == 0 {
+            st.trace.mark("video", if is_idr { "IDR" } else { "" });
+        }
         st.frames_received += 1;
         if is_idr {
             st.idr_frames += 1;
@@ -993,6 +1053,12 @@ pub fn stream_status() -> StreamStatusSnapshot {
         core.primary()
     };
     StreamStatusSnapshot {
+        // Avoid serializing the history on every steady-state telemetry poll.
+        connection_events: if st.frames_received > 0 && st.trace.start.elapsed() > Duration::from_secs(30) {
+            Vec::new()
+        } else {
+            st.trace.events.clone()
+        },
         running,
         connected,
         stage: st.stage.clone(),
@@ -1141,6 +1207,7 @@ pub(crate) fn begin_core_session(
     }
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.trace = ConnectionTrace::new("dial");
         st.stage = "connecting".into();
         st.status_text = "正在建立 FastDesk Core 原生连接...".into();
         st.last_error = None;
@@ -1213,6 +1280,10 @@ pub(crate) fn set_core_connected(
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.stage = "streaming".into();
         st.status_text = "FastDesk Core 已连接，等待关键帧...".into();
+        let codec = codec_label.split_whitespace().next().unwrap_or(codec_label);
+        st.trace.mark("quality", &format!("{codec} · {fps} Hz"));
+        st.trace.mark("display", &format!("{width} × {height}"));
+        st.trace.mark("wait_video", "");
         st.video = Some(VideoHealth::new(Instant::now()));
         st.last_error = None;
         st.codec = codec_label.to_string();
@@ -1397,6 +1468,9 @@ pub(crate) fn push_core_annexb_frame(
         if let Some(video) = st.video.as_mut() {
             video.frame(Instant::now());
         }
+        if st.frames_received == 0 {
+            st.trace.mark("video", if is_idr { "IDR" } else { "" });
+        }
         st.frames_received += 1;
         if is_idr {
             st.idr_frames += 1;
@@ -1434,6 +1508,7 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
     eng.reset_queue(my_gen, false);
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.trace.mark("fallback", "");
         st.engine = "moonlight".into();
         st.stage = "pairing".into();
         st.status_text = "远端不支持 Core，正在回退兼容串流...".into();
@@ -1462,6 +1537,7 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
     {
         let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
         st.stage = "pairing".into();
+        st.trace = ConnectionTrace::new("pairing");
         st.status_text = "正在校验宿主机配对...".into();
         st.last_error = None;
         st.width = req.width;
@@ -1865,5 +1941,29 @@ mod tests {
         assert_eq!(eng.poll_frame_for_session(new_gen, 0), Some(cfg));
         assert_eq!(eng.poll_frame_for_session(new_gen, 0), Some(idr));
         assert_eq!(eng.poll_frame_for_session(new_gen, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod connection_trace_tests {
+    use super::*;
+
+    #[test]
+    fn fast_handshake_survives_one_poll_and_retry_resets_it() {
+        let mut trace = ConnectionTrace::new("dial");
+        for kind in ["quic", "client_hello", "server_hello", "wait_video", "wait_video", "video"] {
+            trace.mark(kind, "");
+        }
+        assert_eq!(trace.events.len(), 6);
+        assert!(trace.events.windows(2).all(|pair| pair[0].ms <= pair[1].ms));
+        assert_eq!(trace.events[2].kind, "client_hello");
+        assert_eq!(trace.events[3].kind, "server_hello");
+        trace = ConnectionTrace::new("pairing");
+        assert_eq!(trace.events.len(), 1);
+        for _ in 0..50 {
+            trace.mark("fallback", "");
+            trace.mark("legacy_decode", "RTSP");
+        }
+        assert_eq!(trace.events.len(), 16);
     }
 }

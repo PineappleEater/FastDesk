@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
             var workspaceDraft by remember { mutableStateOf<WorkspaceConfig?>(null) }
             var namespaceId by remember { mutableStateOf<String?>(null) }
             var activePeer by remember { mutableStateOf<PeerDevice?>(null) }
+            var activeTrace by remember { mutableStateOf<ConnectionTrace?>(null) }
             var activeTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
             var activeTerminalPeer by remember { mutableStateOf<PeerDevice?>(null) }
             var activeTerminalTunnel by remember { mutableStateOf<TunnelConnectResp?>(null) }
@@ -177,6 +178,7 @@ class MainActivity : ComponentActivity() {
                 if (activePeer == null && activeTerminalPeer == null) {
                     temporaryConfig = guest
                     activePeer = peer
+                    activeTrace = ConnectionTrace(peer.hostname)
                     activeTunnel = TunnelConnectResp(true,peer_endpoint_id = peer.endpoint_id,link_mode = "guest")
                 }
             }
@@ -303,11 +305,13 @@ class MainActivity : ComponentActivity() {
                         config = temporaryConfig ?: config,
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
+                        trace = checkNotNull(activeTrace),
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             temporaryConfig = null
                             activePeer = null
                             activeTunnel = null
+                            activeTrace = null
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -339,7 +343,8 @@ class MainActivity : ComponentActivity() {
                         onThemeCycle = { cycleTheme() },
                         onEditWorkspace = { if (config.groupId.isBlank()) workspaceDraft = config else personal.visible = true },
                         onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
-                        onConnectPeer = { peer, tunnel ->
+                        onConnectPeer = { peer, tunnel, trace ->
+                            activeTrace = trace
                             activePeer = peer
                             activeTunnel = tunnel
                         },

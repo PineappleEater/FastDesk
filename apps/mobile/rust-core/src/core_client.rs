@@ -1532,7 +1532,9 @@ pub struct CoreClientSession {
 }
 
 impl CoreClientSession {
+    #[allow(clippy::too_many_arguments)]
     pub async fn attach(
+        generation: u64,
         conn: Connection,
         client_ep_bytes: [u8; 32],
         auth_key: [u8; 32],
@@ -1566,6 +1568,7 @@ impl CoreClientSession {
             unlock_password,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
+        stream_engine::mark_core_handshake(generation, "client_hello");
 
         let hello_timeout = if has_unlock {
             Duration::from_secs(14)
@@ -1584,6 +1587,7 @@ impl CoreClientSession {
                 server_hello.reject_reason
             });
         }
+        stream_engine::mark_core_handshake(generation, "server_hello");
 
         let input_send = conn
             .open_uni()
@@ -2323,7 +2327,9 @@ async fn establish_core_session(
         .clone()
         .filter(|s| !s.is_empty());
 
+    stream_engine::mark_core_handshake(my_gen, "quic");
     let (session, streams) = match CoreClientSession::attach(
+        my_gen,
         conn.clone(),
         *endpoint.id().as_bytes(),
         *keys.auth_key(),
@@ -3204,6 +3210,7 @@ mod clipboard_tests {
         let addr = build_endpoint_addr(&host_id.to_string(), &host_addrs, None).unwrap();
         let conn = client_ep.connect(addr, CORE_ALPN).await.unwrap();
         let (session, streams) = CoreClientSession::attach(
+            0,
             conn,
             *client_ep.id().as_bytes(),
             auth_key,

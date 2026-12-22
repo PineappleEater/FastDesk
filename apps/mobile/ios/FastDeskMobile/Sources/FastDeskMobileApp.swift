@@ -4,6 +4,7 @@ private struct ActiveSession: Identifiable {
     let id = UUID()
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
+    let trace: ConnectionTrace
     var guestConfig: WorkspaceConfig? = nil
 }
 
@@ -40,6 +41,7 @@ struct FastDeskMobileApp: App {
                     StreamView(
                         peer: session.peer,
                         tunnel: session.tunnel,
+                        trace: session.trace,
                         config: session.guestConfig ?? config,
                         onDisconnect: {
                             RustCoreBridge.disconnectPeer(sessionId: session.tunnel.session_id)
@@ -56,8 +58,8 @@ struct FastDeskMobileApp: App {
                         onMergeKnownPeers: { discovered in
                             mergeKnownPeers(discovered)
                         },
-                        onConnectPeer: { peer, tunnel in
-                            activeSession = ActiveSession(peer: peer, tunnel: tunnel)
+                        onConnectPeer: { peer, tunnel, trace in
+                            activeSession = ActiveSession(peer: peer, tunnel: tunnel, trace: trace)
                         }
                     )
                 } else {
@@ -103,7 +105,7 @@ struct FastDeskMobileApp: App {
                     let tunnel = TunnelConnectionInfo(session_id: 0, peer_endpoint_id: peer.endpoint_id, link_mode: "guest",
                         rtt_ms: 0, local_sidecar_port: 0, local_media_http_port: 0, local_media_https_port: 0,
                         local_rtsp_port: 0, local_video_udp_port: 0, local_control_udp_port: 0, local_audio_udp_port: 0)
-                    activeSession = ActiveSession(peer:peer, tunnel:tunnel, guestConfig:guest)
+                    activeSession = ActiveSession(peer: peer, tunnel: tunnel, trace: ConnectionTrace(peer.hostname), guestConfig: guest)
                 }
                 devices.install = { next in
                     let old = config

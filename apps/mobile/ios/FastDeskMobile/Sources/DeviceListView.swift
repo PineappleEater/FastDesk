@@ -13,7 +13,8 @@ struct DeviceListView: View {
     @Binding var themePreference: ThemePreference
     let onEditWorkspace: () -> Void
     let onMergeKnownPeers: ([PeerDevice]) -> Void
-    let onConnectPeer: (PeerDevice, TunnelConnectionInfo) -> Void
+    let onConnectPeer: (PeerDevice, TunnelConnectionInfo, ConnectionTrace) -> Void
+    @State private var pendingConnection: ConnectionTrace?
 
     private struct WorkspaceScope: Equatable {
         let namespaceId: String
@@ -219,7 +220,7 @@ struct DeviceListView: View {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { previewEpoch += 1 }
-                else { clearPreviews() }
+                else { pendingConnection?.backdrop = nil; clearPreviews() }
             }
             .task(id: config) {
                 await refreshPeers()
@@ -279,6 +280,11 @@ struct DeviceListView: View {
                     utilityTunnel = nil
                     utilityPeer = nil
                 }
+            }
+        }
+        .overlay {
+            if let pendingConnection {
+                ConnectionTimeline(trace: pendingConnection)
             }
         }
     }
@@ -749,7 +755,9 @@ struct DeviceListView: View {
     private func connect(to peer: PeerDevice) async {
         guard connectingId == nil, unlockingId == nil, peer.online else { return }
         connectingId = peer.id
-        defer { connectingId = nil }
+        let trace = ConnectionTrace(peer.hostname, backdrop: previews[peer.id])
+        pendingConnection = trace
+        defer { connectingId = nil; pendingConnection = nil }
         do {
             let tunnel = try await RustCoreBridge.connectPeer(
                 passphrase: config.passphrase,
@@ -757,6 +765,7 @@ struct DeviceListView: View {
                 inviteCode: config.inviteCode,
                 workspaceRelayURL: config.relayURL
             )
+            trace.selected(tunnel)
             if let health = try? await RustCoreBridge.fetchHealth(
                 baseURL: tunnel.sidecarBaseURL,
                 trustToken: config.trustToken
@@ -774,7 +783,7 @@ struct DeviceListView: View {
                 RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
                 return
             }
-            onConnectPeer(peer, tunnel)
+            onConnectPeer(peer, tunnel, trace)
         } catch {
             errorBanner = "连接 \(peer.hostname) 失败: \(error.localizedDescription)"
         }

@@ -303,6 +303,7 @@ fun StreamScreen(
     config: WorkspaceConfig,
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
+    trace: ConnectionTrace,
     onDisconnect: () -> Unit
 ) = key(tunnel.session_id) {
     val context = LocalContext.current
@@ -514,6 +515,7 @@ fun StreamScreen(
                 Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
+                    trace.backdrop = null
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
                     releaseKeyboard()
@@ -742,6 +744,7 @@ fun StreamScreen(
             val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps) else if (established) coreReq.copy(
                 unlock_password = null, fallback_moonlight = null
             ) else coreReq
+            trace.beginStream()
             val launchResult = nativeSession.start(
                 prepare = {
                     videoDecoder.resetSession()
@@ -762,6 +765,7 @@ fun StreamScreen(
                 // A rejected request has no new session generation to poll.
                 nativeSession.stop()
                 reconnectAttempt = 0
+                trace.failed()
                 streamStatus = StreamStatusResp(
                     stage = "error",
                     status_text = launchResult?.error ?: "无法启动视频流，请检查连接配置后重试"
@@ -786,11 +790,13 @@ fun StreamScreen(
                         NativeCore.json.decodeFromString(StreamStatusResp.serializer(), raw)
                     }.getOrNull()
                     if (st != null) {
+                        trace.observe(st)
                         streamStatus = st
                         // A short-lived stream can receive its first frame and stop
                         // between two polls. Rust keeps that frame count until restart.
                         if (st.isCoreEngine() && st.frames_received > 0L) established = true
                         if (st.stage == "error" || st.stage == "stopped") {
+                            trace.failed()
                             clearRemoteInput(flushBeforeStop = true)
                             retry = established && st.isCoreEngine() && failures < 3
                             if (retry) failures++
@@ -816,6 +822,7 @@ fun StreamScreen(
                                 VideoReadiness.Action.NO_VIDEO -> R.string.video_no_data
                                 else -> R.string.video_no_picture
                             }
+                            trace.failed()
                             streamStatus = StreamStatusResp(
                                 stage = if (retryVideo) "starting" else "error",
                                 status_text = context.getString(message)
@@ -824,6 +831,7 @@ fun StreamScreen(
                         }
                         pictureReady = action == VideoReadiness.Action.READY
                         if (pictureReady) {
+                            if (trace.backdrop != null) trace.backdrop = null
                             if (!inputDispatcher.enabled && usingCompatibleVideo) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()
@@ -1996,7 +2004,9 @@ fun StreamScreen(
             }
         }
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
-        if (failed || reconnectAttempt > 0 || !pictureReady) {
+        if (!failed && reconnectAttempt == 0 && !pictureReady) {
+            ConnectionTimeline(trace, if (liveLinkMode == "guest") "" else liveLinkBadge)
+        } else if (failed || reconnectAttempt > 0) {
             Surface(
                 color = Color.Transparent,
                 contentColor = Color.White,
@@ -2039,24 +2049,7 @@ fun StreamScreen(
                             TextButton(onClick = { showFiles = true }) { Text("文件", color = Color.White) }
                             TextButton(onClick = { showClipboard = true }) { Text("剪贴板", color = Color.White) }
                         }
-                    } else {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Text(
-                            if (streamStatus?.connected == true) stringResource(R.string.video_wait_picture)
-                            else streamStatus?.status_text?.takeIf { it.isNotBlank() } ?: stringResource(R.string.video_start),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            "${peer.hostname} · $liveLinkBadge",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 11.sp
-                        )
+
                     }
                 }
             }
@@ -2655,6 +2648,7 @@ fun StreamScreen(
     if (showControlCenter) {
         val shown = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = compatibleFps) else options
         ControlCenterSheet(
+            trace = trace,
             hostName = peer.hostname,
             hostOs = peer.os,
             peerEndpointId = peer.endpoint_id.ifBlank { peer.device_id },

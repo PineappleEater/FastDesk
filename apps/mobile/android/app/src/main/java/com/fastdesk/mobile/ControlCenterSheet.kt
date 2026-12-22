@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ControlCenterSheet(
+    trace: ConnectionTrace,
     hostName: String,
     hostOs: String,
     peerEndpointId: String,
@@ -750,6 +751,8 @@ fun ControlCenterSheet(
                                     Text("重启", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
+                            HorizontalDivider()
+                            ConnectionHistory(trace)
                             HorizontalDivider()
                             TextButton(onClick = { onDismiss(); onDisconnect() },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

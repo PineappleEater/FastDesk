@@ -1486,6 +1486,7 @@ private final class StreamInputSession {
 struct StreamView: View {
     let peer: PeerDevice
     let tunnel: TunnelConnectionInfo
+    let trace: ConnectionTrace
     let config: WorkspaceConfig
     let onDisconnect: () -> Void
 
@@ -1660,8 +1661,11 @@ struct StreamView: View {
                 }
             }
 
-            if !streamHasVideo || reconnectAttempt != nil || streamEnded {
+            if reconnectAttempt != nil || streamEnded {
                 streamLoadingOverlay
+            } else if !streamHasVideo {
+                ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
+                    .allowsHitTesting(false)
             }
 
             // Optional Top HUD, Lock Screen Unlock Banner, Reset-Zoom Pill & Toasts
@@ -1788,6 +1792,7 @@ struct StreamView: View {
         }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
+            if phase != .active { trace.backdrop = nil }
             if phase == .background { voice.fullAccess = false }
             if phase == .background || (phase == .inactive && voice.phase != .permission) { cancelVoice() }
             if phase == .active {
@@ -1824,6 +1829,7 @@ struct StreamView: View {
             }
         }) {
             ControlCenterSheet(
+                trace: trace,
                 hostName: peer.hostname,
                 hostOS: peer.os,
                 peerEndpointId: peer.endpoint_id,
@@ -2335,15 +2341,7 @@ struct StreamView: View {
                     .tint(.primary)
                     .controlSize(.small)
                 }
-            } else {
-                ProgressView()
-                    .tint(.primary)
-                Text(streamStatus?.status_text ?? "正在建立 FastDesk Core 视频流...")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text("\(peer.hostname) · \(liveLinkBadgeText)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
             }
         }
         .padding(.horizontal, 24)
@@ -2638,8 +2636,12 @@ struct StreamView: View {
 
         while canContinue() {
             let status = launchFailed ? nil : RustCoreBridge.streamStatus()
-            if let status { streamStatus = status }
+            if let status {
+                trace.observe(status)
+                streamStatus = status
+            }
             let terminal = launchFailed || status?.stage == "error" || status?.stage == "stopped"
+            if terminal { trace.failed() }
             if terminal && tunnel.link_mode == "guest" { break }
             let hasFrames = (status?.frames_received ?? 0) > 0
             let isCore = status?.isCoreEngine == true
@@ -2650,6 +2652,7 @@ struct StreamView: View {
             // This also detects a connection that delivered frames between two polls.
             if isCore && hasFrames { sawCoreVideo = true }
             if healthy {
+                if trace.backdrop != nil { trace.backdrop = nil }
                 if !inputSession.acceptsInput {
                     releaseInputState()
                     inputSession.acceptsInput = true
@@ -2688,7 +2691,7 @@ struct StreamView: View {
                 launchFailed = !startLiveStream(automatic: true)
             } else {
                 do {
-                    try await Task.sleep(nanoseconds: 500_000_000)
+                    try await Task.sleep(nanoseconds: healthy ? 500_000_000 : 120_000_000)
                 } catch {
                     return
                 }
@@ -2697,6 +2700,7 @@ struct StreamView: View {
     }
 
     private func startLiveStream(automatic: Bool) -> Bool {
+        trace.beginStream()
         let supportsHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         if !supportsHEVC { options.chroma444 = false }
         let fallbackMoonlight = automatic || tunnel.link_mode == "guest" ? nil : StreamStartRequestModel(

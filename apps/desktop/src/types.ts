@@ -409,6 +409,7 @@ export interface ConnectStepItem {
 }
 
 export interface ConnectStageEvent {
+  milestone: string;
   session_seq: number;
   stage: number;
   status: "running" | "done" | "error";
