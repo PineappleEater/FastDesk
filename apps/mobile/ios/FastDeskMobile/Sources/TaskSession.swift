@@ -81,7 +81,7 @@ final class TaskSession: NSObject, ObservableObject {
     // MARK: Mac
 
     private func connect(_ config: WorkspaceConfig, _ peers: [PeerDevice]) async -> Bool {
-        let macs = peers.filter { $0.online && ($0.os.lowercased().contains("mac") || $0.os.lowercased().contains("darwin")) }
+        let macs = peers.filter { $0.online && $0.isMacOS }
         guard !macs.isEmpty else {
             fail(label("没有在线的 Mac。需要一台开着 FastDesk 和 Codex 的 Mac。",
                        "No Mac is online. This needs a Mac with FastDesk and Codex."))
