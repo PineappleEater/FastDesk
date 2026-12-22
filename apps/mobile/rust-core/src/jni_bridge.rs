@@ -720,6 +720,18 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchApplyPinchPanJso
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetScrollSpeed(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    wheel_per_pixel: jfloat,
+) {
+    if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.scroll_sensitivity = wheel_per_pixel * t.trackpad_units_per_point;
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSlidePictureJson(
     mut env: JNIEnv,
     _cls: JClass,

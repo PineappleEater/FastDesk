@@ -8,6 +8,7 @@ All notable changes to FastDesk are documented in this file.
 
 - On phones and tablets, the picture works like a tablet: tap to click there, slide one finger to scroll. The pad works like a laptop's: slide to move the pointer, tap to click, tap with two fingers to right-click. On both, tap and then hold to drag. All three touch layouts follow the same rules.
 - Left and right mouse keys below the pad in portrait, and a left key at the left edge in landscape, replace Hold left. Hold one with your thumb while another finger moves.
+- The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× on the home screen or under Input in the control center. It applies to the strip, two fingers and slides on the picture.
 - The portrait pad is more compact and leaves more room around the picture to pinch with both hands.
 - The floating shortcut and the control panel rest at the nearest edge after you drag them. The shortcut goes around the other buttons instead of pushing them away.
 - A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.

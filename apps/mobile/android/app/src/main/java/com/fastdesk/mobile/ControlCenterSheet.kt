@@ -48,6 +48,7 @@ internal fun ControlCenterSheet(
     fitWindow: Boolean,
     onFitWindow: (Boolean) -> Unit,
     fittedSize: DesktopSize?,
+    onScrollSpeed: (Float) -> Unit,
     switchDisplay: suspend (RemoteDisplayInfo) -> Boolean,
     sidecarBaseUrl: String,
     trustToken: String,
@@ -486,6 +487,7 @@ internal fun ControlCenterSheet(
                                             Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
+                                ScrollSpeedRow(Modifier.padding(horizontal = 12.dp), onScrollSpeed)
                                 var help by remember { mutableStateOf(false) }
                                 TextButton(onClick = { help = !help }) {
                                     Text(stringResource(R.string.mobile_shortcuts_gesture_guide))
