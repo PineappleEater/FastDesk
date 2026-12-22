@@ -130,12 +130,21 @@ fn describe(report: &Value) -> Value {
     text(lines)
 }
 
+/// The host accepts exactly this form. The shared generator never goes below 32 digits.
+fn is_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn new_id() -> String {
+    generate_hex_secret(16)[..16].to_owned()
+}
+
 async fn run(app: &AppHandle, r: input::Run) -> Result<Value, String> {
     let state = app.state::<AppState>();
     let id = target(&state, r.device.as_deref()).await?;
     let (ip, port) = sidecar(&state, &id).await?;
     check(&state, &id)?;
-    let command = generate_hex_secret(8);
+    let command = new_id();
     running().push((id.clone(), command.clone()));
     let body = json!({"id":command,"command":r.command,"cwd":r.cwd,
         "wait_secs":r.wait_seconds.unwrap_or(30).min(50)});
@@ -187,7 +196,7 @@ async fn follow(
 }
 
 async fn check_command(app: &AppHandle, c: input::Check) -> Result<Value, String> {
-    if c.command_id.len() != 16 || !c.command_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_id(&c.command_id) {
         return Err("Pass the command_id returned by run_command.".into());
     }
     let state = app.state::<AppState>();
@@ -340,6 +349,11 @@ mod tests {
         ] {
             assert!(!sendable(Path::new(no), home), "{no}");
         }
+    }
+    #[test]
+    fn command_ids_have_the_form_the_host_accepts() {
+        assert!(is_id(&new_id()) && new_id() != new_id());
+        assert!(!is_id("../0123456789abc") && !is_id(""));
     }
     #[test]
     fn reports_say_what_happened() {
