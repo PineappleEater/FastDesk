@@ -89,12 +89,22 @@ struct HomePreferences: View {
 
     private func preference(_ symbol: String, _ label: String, _ value: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(.blue).frame(width: 24)
-            Text(label).foregroundStyle(.primary)
-            Spacer()
-            Text(value).foregroundStyle(.secondary)
-            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+            Image(systemName: symbol).foregroundStyle(Color.accentColor).frame(width: 24)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(label).foregroundStyle(Color.primary).fixedSize()
+                    Spacer(minLength: 4)
+                    Text(value).foregroundStyle(Color.secondary).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).foregroundStyle(Color.primary)
+                    Text(value).foregroundStyle(Color.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Color.secondary)
         }
-        .font(.subheadline).frame(minHeight: 54).contentShape(Rectangle())
+        .font(.body)
+        .frame(minHeight: compact ? 46 : 54)
+        .contentShape(Rectangle())
     }
 }

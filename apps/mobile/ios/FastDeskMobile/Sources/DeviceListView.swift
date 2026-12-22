@@ -466,6 +466,7 @@ struct DeviceListView: View {
                 VStack(spacing: 5) {
                     Image(systemName: icon).font(.body).frame(height: 22)
                     Text(title).multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.9)
                 }
             }
         }

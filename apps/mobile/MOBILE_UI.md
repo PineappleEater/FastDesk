@@ -52,20 +52,22 @@ choice persists on this controller. The pressed button never persists.
 
 | Layout | Point and click | Drag |
 | --- | --- | --- |
-| Direct touch | Tap a visible target | Slide from the target |
-| Bottom trackpad | Slide to move, tap once to click. Swipe the right strip to scroll. | Tap then slide on the second touch |
-| Full-screen trackpad | Slide anywhere, including the letterbox area. Tap twice for one click. | Hold the second tap and slide |
+| Direct touch | Tap to click, slide to point | Hold before sliding |
+| Bottom trackpad | Slide to move, tap once to click | Hold the second tap, then move |
+| Full-screen trackpad | Slide anywhere, tap twice for one click | Hold the second tap, then move |
 
-Both trackpads respond to finger speed. Move slowly for precise placement
-or swipe quickly to cross the desktop. Dragging reduces acceleration.
-Lifting a finger stops motion immediately. Direct touch and external
-pointers keep their own coordinate mapping.
+The bottom trackpad uses a fixed ratio, adjusted for zoom and display density.
+The full-screen trackpad accelerates longer strokes. Lifting a finger stops
+pointer motion immediately. Both trackpads allow a finger change during a drag.
+Put the second finger down before lifting the first or briefly lift at an edge.
+For long selections, use **Hold left** and **Release**.
 
-Both trackpads support **Hold left**. Move to the beginning of a selection,
-tap Hold left, then make as many strokes as necessary. Two-finger scrolling
-keeps the button down. Tap **Release** to finish. Two-finger taps normally
-right-click. Both layouts keep the desktop aspect ratio. The full-screen pad
-keeps the desktop fitted when two fingers move.
+Pinch on the video to zoom. Two fingers on a magnified image pan the
+viewport. Two fingers on the bottom pad and its scroll strip continue to
+scroll the remote document. Touch again to stop scroll momentum. A quick
+two-finger tap right-clicks. Fit the complete desktop without stretching it.
+Allocate spare height to the pad. Fill increases the video area and allows
+panning across content outside the viewport.
 
 For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot
@@ -73,11 +75,11 @@ leak from a menu into the desktop and that the next session starts released.
 
 ## Controls over video
 
-- On iOS and iPadOS 26 or later, use SwiftUI Liquid Glass for the shortcut
+- On iOS and iPadOS 26 or later, use native Liquid Glass for the shortcut
   button, shortcut palette, optional top bar, lock and zoom actions, and the
   preview refresh control. Use regular glass over the changing desktop for
-  legibility. Single controls have interactive glass. The palette and launcher
-  share one GlassEffectContainer. Native toolbars and sheets handle their own
+  legibility. The iOS launcher tracks the pressed finger directly in UIKit. Keep
+  its gesture independent of the menu animation. Toolbars and sheets handle their own
   materials. Use system glass on floating buttons, the keyboard row
   and terminal controls. Keep preview images, QR codes, text and video sharp.
 - On earlier versions, use regular material. Increased Contrast or Reduce
@@ -102,13 +104,21 @@ leak from a menu into the desktop and that the next session starts released.
   expanded shortcuts even with the top bar hidden. Do not change video or
   input coordinates to make room for floating controls.
 - Preserve 44 pt targets on iOS and 48 dp on Android. The launcher follows
-  the drag and settles on an edge. Default idle dimming starts after three
+  the drag and stays at the release position. Drag the control panel by its
+  title, preserving list scrolling below. Default idle dimming starts after three
   seconds. Keep the iOS docked keyboard inset and Android keyboard dismissal
   behavior.
 
 See [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials),
 [SwiftUI custom controls](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
 and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/layouts/adaptive).
+
+For a drag regression test, move the shortcut from the right edge across the
+middle of the screen. Check intermediate positions during the stroke and
+verify no tap fires on release. Open it at each corner, tap outside and confirm
+the desktop receives no input. Rotate while the panel is open and check that
+its title and Close button remain reachable. Compare the four corners of a
+16:9 and a 16:10 desktop in Fit, Fill and after returning to Fit.
 
 ## Rules for UI changes
 

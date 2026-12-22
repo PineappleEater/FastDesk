@@ -1508,7 +1508,6 @@ struct StreamView: View {
     @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
     @State private var currentZoom: CGFloat = 1.0
-    @State private var resetZoomToken: Int = 0
     @State private var systemKeyboardActive: Bool = false
     @State private var dockedKeyboardInset: CGFloat = 0
     @State private var focusTriggerToken: Int = 0
@@ -1522,9 +1521,7 @@ struct StreamView: View {
     @State private var heldMouseStickyMask: UInt8 = 0
 
     // Shortcut position and presentation
-    @State private var orbXRatio: CGFloat = 1
-    @State private var orbYRatio: CGFloat = 0.62
-    @State private var orbDragOffset: CGSize = .zero
+    @State private var shortcutPosition: CGPoint?
     @State private var isDraggingOrb: Bool = false
     @State private var isFloatingMenuOpen: Bool = false
     @State private var isOrbIdleDimmed: Bool = false
@@ -1560,6 +1557,11 @@ struct StreamView: View {
     private var anyModalSheetPresented: Bool {
         showVoiceOptions || showControlCenter || showTerminal || showFiles || showClipboard ||
             showGestureGuide || showDisconnectConfirmation
+    }
+
+    private var videoSize: CGSize {
+        CGSize(width: streamStatus?.width.flatMap { $0 > 0 ? Int($0) : nil } ?? options.resolutionWidth,
+               height: streamStatus?.height.flatMap { $0 > 0 ? Int($0) : nil } ?? options.resolutionHeight)
     }
 
     private var streamHasVideo: Bool {
@@ -1599,7 +1601,7 @@ struct StreamView: View {
         }
     }
 
-    var body: some View {
+    private var streamLayers: some View {
         ZStack {
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
             RemoteNativeKeyboardBridge(
@@ -1627,12 +1629,8 @@ struct StreamView: View {
 
             MetalVideoCanvas(
                 touchMode: options.touchMode,
-                streamSize: CGSize(
-                    width: Int(streamStatus?.width ?? 0) > 0 ? Int(streamStatus?.width ?? 0) : options.resolutionWidth,
-                    height: Int(streamStatus?.height ?? 0) > 0 ? Int(streamStatus?.height ?? 0) : options.resolutionHeight
-                ),
+                streamSize: videoSize,
                 dragLock: options.dragLock,
-                resetZoomToken: resetZoomToken,
                 focusScale: voice.focusEnabled ? voice.focusScale : nil,
                 onInputEvents: { events in
                     handleCanvasInputEvents(events)
@@ -1683,7 +1681,7 @@ struct StreamView: View {
                 if options.showTopHUD {
                     topOverlayBar
                         .transition(accessibilityReduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                } else if currentZoom > 1.02 {
+                } else if currentZoom > 1.02 && options.touchMode != .trackpadRelative {
                     HStack {
                         Spacer()
                         Button {
@@ -1744,8 +1742,8 @@ struct StreamView: View {
                 }
             }
 
-            if streamHasVideo && options.touchMode != .directTouch && !voice.visible && !isFloatingMenuOpen {
-                TrackpadControls(mode: options.touchMode, holding: options.dragLock, zoomed: currentZoom > 1.02,
+            if streamHasVideo && options.touchMode != .directTouch && !voice.visible {
+                TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
                     toggleFit: {
                         if currentZoom > 1.02 { resetViewport() }
                         else { inputSession.canvas?.fillVideoArea() }
@@ -1759,21 +1757,34 @@ struct StreamView: View {
                 } scroll: { delta in
                     handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
                 }
+                .allowsHitTesting(!isFloatingMenuOpen)
+                .accessibilityHidden(isFloatingMenuOpen)
             }
 
             // Draggable shortcuts above the input surface
-            ShortcutSurfaces { floatingOrbOverlay }
+            floatingOrbOverlay
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(!showControlCenter)
         .accessibilityHidden(showControlCenter)
         .overlay { controlCenterOverlay }
-        .padding(.bottom, dockedKeyboardInset)
-        .background {
-            DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
-                .allowsHitTesting(false)
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            // Size video, controls and input to the current window. A regular
+            // iPad size class can stay unchanged across a 90-degree rotation.
+            let inset = systemKeyboardActive ? dockedKeyboardInset : 0
+            streamLayers
+                .frame(width: bounds.size.width, height: max(1, bounds.size.height - inset))
         }
-        .background(Color.black.ignoresSafeArea())
+        .background {
+            if systemKeyboardActive {
+                DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
+                    .allowsHitTesting(false)
+            }
+        }
+        .background(Color(uiColor: .systemGray6).ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
         .statusBarHidden(!options.showTopHUD)
         .onAppear {
@@ -1834,7 +1845,7 @@ struct StreamView: View {
             savedTouchMode = mode.rawValue
             cancelVoice()
             releaseInputState()
-            resetZoomToken += 1
+            inputSession.canvas?.resetZoom()
         }
         .sheet(isPresented: $showVoiceOptions, onDismiss: beginPendingVoice) {
             VoiceOptionsSheet(session: voice) { start in
@@ -1921,11 +1932,14 @@ struct StreamView: View {
             let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
             let maxX = geo.size.width - minX
 
-            let baseX = minX + (maxX - minX) * orbXRatio
-            let orbEdgeRight = orbXRatio >= 0.5
-            let baseY = min(max(safeTop + (safeBottom - safeTop) * orbYRatio, safeTop), safeBottom)
-            let liveX = min(max(baseX + orbDragOffset.width, minX), maxX)
-            let liveY = min(max(baseY + orbDragOffset.height, safeTop), safeBottom)
+            let onPad = options.touchMode.padHeight(in: geo.size) > 0
+            // Keep the initial shortcut on the control row, clear of the
+            // scroll strip. After a drag the user's position always wins.
+            let initialX = onPad ? max(minX, maxX - 60) : maxX
+            let initialY = onPad ? max(safeTop, safeBottom - 6) : safeTop + (safeBottom - safeTop) * 0.62
+            let liveX = shortcutPosition.map { minX + (maxX - minX) * $0.x } ?? initialX
+            let liveY = shortcutPosition.map { safeTop + (safeBottom - safeTop) * $0.y } ?? initialY
+            let orbEdgeRight = liveX >= geo.size.width / 2
             let maxMenuWidth = max(1, rightSafe - leftSafe - orbSize - 10)
             let barWidth = min(maxMenuWidth, 360)
             let menuEdgeX = liveX + (orbEdgeRight ? -1 : 1) * (orbSize * 0.5 + 8)
@@ -1947,82 +1961,53 @@ struct StreamView: View {
                     )
                 }
 
-                floatingOrbButton
-                    .position(x: liveX, y: liveY)
-                    .gesture(
-                        DragGesture(coordinateSpace: .global)
-                            .onChanged { value in
-                                if !isDraggingOrb {
-                                    cancelVoice()
-                                    isDraggingOrb = true
-                                    wakeOrb()
-                                    if isFloatingMenuOpen {
-                                        withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                            isFloatingMenuOpen = false
-                                        }
-                                    }
-                                }
-                                orbDragOffset = value.translation
-                            }
-                            .onEnded { value in
-                                let finalX = baseX + value.translation.width
-                                let finalY = min(max(baseY + value.translation.height, safeTop), safeBottom)
-                                let nextX = min(max((finalX - minX) / max(maxX - minX, 1), 0), 1)
-                                let span = max(safeBottom - safeTop, 1)
-                                let nextRatio = min(max((finalY - safeTop) / span, 0), 1)
-                                orbXRatio = nextX
-                                orbYRatio = nextRatio
-                                orbDragOffset = .zero
-                                isDraggingOrb = false
-                                scheduleOrbIdleDim()
-                            }
-                    )
+                StreamShortcut(
+                    home: CGPoint(x: liveX, y: liveY),
+                    travel: CGRect(x: minX, y: safeTop, width: maxX - minX, height: safeBottom - safeTop),
+                    size: orbSize, open: isFloatingMenuOpen, dimmed: shouldDimOrb,
+                    color: UIColor(liveLinkBadgeColor),
+                    label: isFloatingMenuOpen ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
+                                              : mobileActionLabel("打开快捷菜单", "Open Shortcuts"),
+                    value: liveLinkBadgeText,
+                    onTouch: {
+                        cancelVoice()
+                        inputSession.canvas?.stopScrolling()
+                        wakeOrb()
+                    },
+                    onDrag: {
+                        isDraggingOrb = true
+                        if isFloatingMenuOpen { isFloatingMenuOpen = false }
+                    },
+                    onDrop: { center in
+                        shortcutPosition = CGPoint(
+                            x: min(max((center.x - minX) / max(maxX - minX, 1), 0), 1),
+                            y: min(max((center.y - safeTop) / max(safeBottom - safeTop, 1), 0), 1)
+                        )
+                        isDraggingOrb = false
+                        scheduleOrbIdleDim()
+                    },
+                    onTap: toggleShortcuts
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private var floatingOrbButton: some View {
-        Button {
-            cancelVoice()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            wakeOrb()
-            withAnimation(
-                accessibilityReduceMotion
-                    ? .easeInOut(duration: 0.15)
-                    : .spring(response: 0.30, dampingFraction: 0.82)
-            ) {
-                isFloatingMenuOpen.toggle()
-            }
-            if !isFloatingMenuOpen {
-                scheduleOrbIdleDim()
-            }
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: isFloatingMenuOpen ? "xmark" : "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: orbSize, height: orbSize)
-                    .remoteSurface(Circle(), interactive: true)
-
-                // Live link-status indicator dot (green LAN / blue P2P / amber Relay)
-                Circle()
-                    .fill(liveLinkBadgeColor)
-                    .frame(width: 9, height: 9)
-                    .overlay(
-                        Circle()
-                            .stroke(Color(uiColor: .systemBackground), lineWidth: 1.5)
-                    )
-                    .offset(x: -1, y: 1)
-            }
-            .contentShape(Rectangle())
+    private func toggleShortcuts() {
+        cancelVoice()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        wakeOrb()
+        withAnimation(
+            accessibilityReduceMotion
+                ? .easeInOut(duration: 0.15)
+                : .spring(response: 0.30, dampingFraction: 0.82)
+        ) {
+            isFloatingMenuOpen.toggle()
         }
-        .buttonStyle(.plain)
-        .opacity(shouldDimOrb ? 0.76 : 1.0)
-        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.3), value: isOrbIdleDimmed)
-        .accessibilityLabel(Text(isFloatingMenuOpen
-            ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
-            : mobileActionLabel("打开快捷菜单", "Open Shortcuts")))
-        .accessibilityValue(Text(liveLinkBadgeText))
+        if !isFloatingMenuOpen {
+            scheduleOrbIdleDim()
+        }
     }
 
     private var floatingQuickBar: some View {
@@ -2099,6 +2084,15 @@ struct StreamView: View {
                                 : mobileActionLabel("开启防窥屏", "Turn On Privacy Screen"),
                             systemImage: "eye.slash"
                         )
+                    }
+                }
+                if currentZoom > 1.02 {
+                    Button(action: resetViewport) {
+                        Label(mobileActionLabel("显示完整桌面", "Fit desktop"), systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                } else {
+                    Button { inputSession.canvas?.fillVideoArea() } label: {
+                        Label(mobileActionLabel("填满画面", "Fill video area"), systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
                 Toggle(isOn: $options.showTopHUD) {
@@ -2316,8 +2310,7 @@ struct StreamView: View {
 
     private func resetViewport() {
         cancelVoice()
-        resetZoomToken += 1
-        flash(mobileActionLabel("已重置画面缩放", "Zoom reset"))
+        inputSession.canvas?.resetZoom()
     }
 
     private var hudTelemetryText: String {
@@ -2447,7 +2440,7 @@ struct StreamView: View {
             inputSession.send(count == 2 ? click + click : click)
         case .controls: showControlCenter = true
         case .keyboard: toggleNativeKeyboard()
-        case .reset: resetZoomToken += 1
+        case .reset: inputSession.canvas?.resetZoom()
         case .zoom(let scale, let point): inputSession.canvas?.voiceZoom(scale, around: point)
         case .insert(let text):
             inputSession.sendUnicodeText(text, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken) {

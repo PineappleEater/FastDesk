@@ -359,12 +359,12 @@ final class VideoCanvasUIView: UIView {
             streamSize: CGSize(width: 2560, height: 1600)
         )
         super.init(frame: frame)
-        backgroundColor = .black
+        backgroundColor = .systemGray6
         isMultipleTouchEnabled = true
         clipsToBounds = true
 
         displayLayer.videoGravity = .resizeAspect
-        displayLayer.backgroundColor = UIColor.black.cgColor
+        displayLayer.backgroundColor = UIColor.clear.cgColor
         videoBounds.masksToBounds = true
         layer.addSublayer(videoBounds)
         videoBounds.addSublayer(displayLayer)
@@ -487,7 +487,7 @@ final class VideoCanvasUIView: UIView {
         // Keep the input view full-height. Only the video is inset so a drag
         // can cross the edge of the pad without losing the pressed button.
         CGSize(width: max(bounds.width, 1),
-               height: max(bounds.height - touchMode.padHeight(in: bounds.size), 1))
+               height: max(bounds.height - touchMode.padHeight(in: bounds.size, video: streamSize, zoom: currentZoom), 1))
     }
 
     private func layoutDisplayLayer() {
@@ -495,7 +495,7 @@ final class VideoCanvasUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         videoBounds.frame = CGRect(origin: .zero, size: eff)
-        displayLayer.bounds = CGRect(origin: .zero, size: eff)
+        displayLayer.bounds = CGRect(origin: .zero, size: fittedVideoSize(in: eff))
         displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
         applyViewportTransform()
         CATransaction.commit()
@@ -828,7 +828,8 @@ final class VideoCanvasUIView: UIView {
 
     func fillVideoArea() {
         stopScrolling()
-        let area = effectiveCanvasSize
+        let area = CGSize(width: max(bounds.width, 1),
+                          height: max(1, bounds.height - touchMode.padHeight(in: bounds.size)))
         let fit = fittedVideoSize(in: area)
         let fill = max(area.width / fit.width, area.height / fit.height)
         if let event = translator.pinch(scale: fill / currentZoom, dx: -currentPan.x, dy: -currentPan.y) {
@@ -982,7 +983,10 @@ final class VideoCanvasUIView: UIView {
                 CATransaction.setDisableActions(true)
                 applyViewportTransform()
                 CATransaction.commit()
-                if changed { onZoomChanged?(currentZoom) }
+                if changed {
+                    updateViewportIfNeeded()
+                    onZoomChanged?(currentZoom)
+                }
             } else {
                 forwarded.append(ev)
             }
@@ -1082,7 +1086,6 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var touchMode: TouchControlMode
     var streamSize: CGSize
     var dragLock: Bool
-    var resetZoomToken: Int
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
@@ -1091,7 +1094,6 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
 
     final class Coordinator {
-        var lastResetToken: Int = 0
         var lastDragLock: Bool = false
     }
 
@@ -1123,10 +1125,6 @@ struct MetalVideoCanvas: UIViewRepresentable {
         if context.coordinator.lastDragLock != dragLock {
             context.coordinator.lastDragLock = dragLock
             uiView.setDragLock(dragLock)
-        }
-        if context.coordinator.lastResetToken != resetZoomToken {
-            context.coordinator.lastResetToken = resetZoomToken
-            uiView.resetZoom()
         }
     }
 }
