@@ -46,6 +46,12 @@ export function normalizeRelayUrl(raw?: string | null): string {
 }
 
 const BACKEND_EXACT_EN: Record<string, string> = {
+  "远端地址只能是主机名或 IP": "The remote address must be a host name or an IP",
+  "地址只能是主机名或 IP": "The address must be a host name or an IP",
+  "用户名含有不支持的字符": "The user name has unsupported characters",
+  "端口必须在 1 到 65535 之间": "Ports must be between 1 and 65535",
+  "每台设备最多保存 64 条规则": "Up to 64 rules can be saved per device",
+  "规则已不存在": "The rule no longer exists",
   "局域网直连": "LAN Direct",
   "P2P 直连": "P2P Direct",
   "P2P 直连 · 局域网": "P2P Direct · LAN",

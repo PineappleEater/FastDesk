@@ -5415,3 +5415,45 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-join-device code { font-size: var(--fs-xl); font-weight: var(--fw-strong); }
 .fd-join-actions { display: flex; align-items: center; gap: 8px; }
 .fd-join-actions span { flex: 1; }
+
+/* Port forwarding */
+.fd-drawer.ports-drawer { width: 720px; }
+.fd-pf { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 16px; }
+.fd-pf p, .fd-pf h4 { margin: 0; font-size: var(--fs-sm); line-height: 1.55; color: var(--text-2); font-weight: var(--fw-regular); }
+.fd-pf .fd-pf-error { color: var(--danger-strong); overflow-wrap: anywhere; }
+.fd-pf-devices { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fd-pf-device { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border: none; border-radius: var(--radius-control); background: transparent; color: var(--text-1); font-size: var(--fs-md); text-align: left; cursor: pointer; }
+.fd-pf-device:hover { background: var(--bg-hover); }
+.fd-pf-device.active { background: var(--bg-active); font-weight: var(--fw-strong); }
+.fd-pf-device .fd-num { font-size: var(--fs-xs); color: var(--text-2); font-weight: var(--fw-regular); }
+.fd-pf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-pf-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.fd-pf-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fd-pf-bar > span:empty { flex: 1; }
+.fd-pf-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 14px; border-radius: var(--radius-card); background: var(--bg-subtle); }
+.fd-pf-form label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--fs-sm); color: var(--text-2); }
+.fd-pf-form .fd-select { width: 100%; }
+.fd-pf-form .wide, .fd-pf-form p, .fd-pf-submit { grid-column: 1 / -1; }
+.fd-pf-form .fd-pf-check { flex-direction: row; align-items: center; gap: 8px; color: var(--text-1); }
+.fd-pf-submit { display: flex; justify-content: flex-end; gap: 8px; }
+.fd-pf-group { display: flex; flex-direction: column; gap: 6px; }
+.fd-pf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fd-pf-chips .fd-mono { color: var(--text-2); }
+.fd-pf-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.fd-pf-rules:empty { display: none; }
+.fd-pf-rules li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 6px 12px; padding: 10px 0; }
+.fd-pf-rules .fd-pf-error { grid-column: 2 / -1; }
+.fd-pf-rules li + li { border-top: 1px solid var(--border); }
+.fd-pf-rule { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.fd-pf-rule > div:first-child { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.fd-pf-rule strong { font-size: var(--fs-md); font-weight: var(--fw-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-pf-state { flex: none; font-size: var(--fs-xs); color: var(--text-2); }
+.fd-pf-state.on { color: var(--green); }
+.fd-pf-state.retrying { color: var(--amber); }
+.fd-pf-route { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.fd-pf-actions { display: flex; gap: 4px; flex: none; }
+@media (max-width: 900px) {
+  .fd-pf { grid-template-columns: minmax(0, 1fr); }
+  .fd-pf-devices { flex-direction: row; overflow-x: auto; }
+  .fd-pf-device { flex: none; max-width: 180px; }
+}

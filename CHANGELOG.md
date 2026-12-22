@@ -7,6 +7,7 @@ All notable changes to FastDesk are documented in this file.
 ### Added
 
 - When a new device asks to join My devices, the other devices ask you right away. Desktops show the device name and code in the middle of the window, and send a system notification when FastDesk is in the background. Phones and tablets show the same question over the open screen. Closing it with Later leaves the request in My devices.
+- Port forwarding keeps a list of named rules for each device. Rules reconnect after a drop and can turn on when FastDesk starts. Pick a common service or find the ones running on the other device, and reach other machines on its network. Set the SSH address, user and port per device. When a rule fails, FastDesk says why.
 - Open the FastDesk website from the sidebar, the tray menu or the mobile menu. Add device links to the client downloads.
 
 ### Changed
