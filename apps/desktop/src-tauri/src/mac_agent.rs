@@ -507,6 +507,16 @@ pub(super) fn attempt_ended() {
     ATTEMPT_ENDED.store(true, Ordering::Release);
 }
 
+async fn first_picture(app: &AppHandle, core: &Arc<ActiveCoreSession>) -> bool {
+    let Some(view) = view(core) else { return false };
+    let session = Session {
+        app: app.clone(),
+        core: Arc::clone(core),
+        view,
+    };
+    session.capture().await.is_some()
+}
+
 async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'static str> {
     let state = app.state::<AppState>();
     // Right after launch the device list is still filling up.
@@ -549,7 +559,8 @@ async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'stat
                 core.agent.opened.store(true, Ordering::Release);
                 unlocked_by = Some(Instant::now() + Duration::from_secs(20));
             }
-            if ready(&core) {
+            // The first picture arrives shortly after the session is ready.
+            if ready(&core) && first_picture(app, &core).await {
                 return Ok(name);
             }
         } else if ATTEMPT_ENDED.load(Ordering::Acquire) {
