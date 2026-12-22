@@ -870,6 +870,32 @@ pub extern "C" fn fastdesk_mobile_touch_process(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_configure_ios(
+    ptr: *mut FdTouchTranslator,
+    hold_ms: u64,
+    slop: f32,
+    edge: f32,
+    wheel_per_point: f32,
+    is_second_tap: bool,
+    display_scale: f32,
+    input_height: f32,
+) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        // UIKit supplies tap count, so the time window here is only used
+        // for a finger handoff and limiting the duration of a single tap.
+        t.0.set_gesture_metrics(hold_ms, slop, edge, hold_ms, slop, wheel_per_point);
+        t.0.set_system_second_tap(is_second_tap);
+        t.0.set_display_scale(display_scale);
+        t.0.input_height = input_height;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_pending_release(ptr: *const FdTouchTranslator) -> bool {
+    unsafe { ptr.as_ref() }.is_some_and(|t| t.0.needs_release_tick())
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_tick_long_press(
     ptr: *mut FdTouchTranslator,
     now_ms: u64,

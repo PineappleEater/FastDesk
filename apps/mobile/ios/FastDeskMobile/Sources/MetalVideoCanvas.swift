@@ -11,6 +11,28 @@ final class HardwareSampleVideoDecoder {
     private var _formatDescription: CMVideoFormatDescription?
     private var lastConfigSignature: Int = 0
     private var resetGeneration: UInt64 = 0
+    private var recovering = false
+
+    // Obtain the renderer on the UI thread once. iOS 17+ supports submitting
+    // samples directly on the ordered video callback instead of the UI queue.
+    private let renderSample: ((CMSampleBuffer) -> Bool)?
+
+    init(layer: AVSampleBufferDisplayLayer) {
+        if #available(iOS 17.0, *) {
+            let renderer = layer.sampleBufferRenderer
+            renderSample = { sample in
+                if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                    renderer.flush()
+                    return false
+                }
+                guard renderer.isReadyForMoreMediaData else { return false }
+                renderer.enqueue(sample)
+                return true
+            }
+        } else {
+            renderSample = nil
+        }
+    }
 
     var formatDescription: CMVideoFormatDescription? {
         stateLock.lock()
@@ -23,6 +45,7 @@ final class HardwareSampleVideoDecoder {
         _formatDescription = nil
         lastConfigSignature = 0
         resetGeneration &+= 1
+        recovering = false
         stateLock.unlock()
     }
 
@@ -91,42 +114,27 @@ final class HardwareSampleVideoDecoder {
 
     /// Wraps an AVCC/HVCC length-prefixed access unit into a zero-delay `CMSampleBuffer`
     /// and enqueues it onto `AVSampleBufferDisplayLayer`.
-    func enqueueAccessUnit(_ avccPayload: Data, to displayLayer: AVSampleBufferDisplayLayer) {
+    func enqueueAccessUnit(_ bytes: UnsafePointer<UInt8>, length: Int, to displayLayer: AVSampleBufferDisplayLayer) {
         stateLock.lock()
         let fmt = _formatDescription
         let expectedGen = resetGeneration
         stateLock.unlock()
-        guard let fmt, !avccPayload.isEmpty else { return }
+        guard let fmt, length > 0 else { return }
 
+        // The callback owns the source until we return. Copy straight into
+        // Core Media's retained buffer, with no intermediate Data allocation.
         var blockBuffer: CMBlockBuffer?
-        let status = avccPayload.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            var bb: CMBlockBuffer?
-            let st1 = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: nil,
-                blockLength: avccPayload.count,
-                blockAllocator: kCFAllocatorDefault,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: avccPayload.count,
-                flags: 0,
-                blockBufferOut: &bb
-            )
-            guard st1 == kCMBlockBufferNoErr, let bb else { return st1 }
-            let st2 = CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: bb,
-                offsetIntoDestination: 0,
-                dataLength: avccPayload.count
-            )
-            blockBuffer = bb
-            return st2
-        }
-        guard status == kCMBlockBufferNoErr, let blockBuffer else { return }
+        let status = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: length,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+            offsetToData: 0, dataLength: length, flags: 0, blockBufferOut: &blockBuffer
+        )
+        guard status == kCMBlockBufferNoErr, let blockBuffer,
+              CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: blockBuffer,
+                  offsetIntoDestination: 0, dataLength: length) == kCMBlockBufferNoErr else { return }
 
         var sampleBuffer: CMSampleBuffer?
-        var sampleSize = avccPayload.count
+        var sampleSize = length
         var timing = CMSampleTimingInfo(
             duration: CMTime.invalid,
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
@@ -154,6 +162,28 @@ final class HardwareSampleVideoDecoder {
             )
         }
 
+        if let renderSample {
+            // Serialize submission with reset. A packet prepared by the old
+            // session must never follow the flush for a new desktop.
+            stateLock.lock()
+            guard resetGeneration == expectedGen else {
+                stateLock.unlock()
+                return
+            }
+            let submitted = renderSample(sampleBuffer)
+            let needsKeyframe = !submitted && !recovering
+            recovering = !submitted
+            stateLock.unlock()
+            // Never call the backend recursively from a frame callback.
+            if needsKeyframe {
+                DispatchQueue.main.async { [weak self] in
+                    if self?.isResetGenerationCurrent(expectedGen) == true {
+                        RustCoreBridge.requestIdrFrame()
+                    }
+                }
+            }
+            return
+        }
         DispatchQueue.main.async { [weak self, weak displayLayer] in
             guard let self, let displayLayer, self.isResetGenerationCurrent(expectedGen) else {
                 return
@@ -179,9 +209,8 @@ final class HardwareSampleVideoDecoder {
         guard length > 0 else { return }
         let isConfig = (flags & UInt8(FD_FRAME_FLAG_CONFIG)) != 0
         let isHEVC = (flags & UInt8(FD_FRAME_FLAG_HEVC)) != 0
-        let payload = Data(bytes: dataPtr, count: length)
-
         if isConfig {
+            let payload = Data(bytes: dataPtr, count: length)
             guard payload.count >= 4 else { return }
             var offset = 0
             let count = Int(Self.readUInt32BE(payload, at: offset))
@@ -200,7 +229,7 @@ final class HardwareSampleVideoDecoder {
                 _ = updateFormatDescription(parameterSets: paramSets, isHEVC: isHEVC)
             }
         } else {
-            enqueueAccessUnit(payload, to: displayLayer)
+            enqueueAccessUnit(dataPtr, length: length, to: displayLayer)
         }
     }
 
@@ -254,8 +283,9 @@ private extension Array where Element == Data {
 }
 
 final class VideoCanvasUIView: UIView {
+    private let videoBounds = CALayer()
     let displayLayer = AVSampleBufferDisplayLayer()
-    let decoder = HardwareSampleVideoDecoder()
+    let decoder: HardwareSampleVideoDecoder
 
     var touchMode: TouchControlMode = .directTouch {
         didSet {
@@ -291,6 +321,12 @@ final class VideoCanvasUIView: UIView {
     private weak var indirectScrollRecognizer: UIPanGestureRecognizer?
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
+    private let touchDefaults = UILongPressGestureRecognizer()
+    private let momentum = ScrollMomentum()
+    private var touchScrolled = false
+    private var blockCoast = false
+    private var stoppingTouch: ObjectIdentifier?
+    private var explicitHold = false
     private var currentZoom: CGFloat = 1.0
     private var focus = VoiceFocus()
     private var focusTimer: Timer?
@@ -316,6 +352,7 @@ final class VideoCanvasUIView: UIView {
     private var indirectScrollAccumH: CGFloat = 0
 
     override init(frame: CGRect) {
+        self.decoder = HardwareSampleVideoDecoder(layer: displayLayer)
         self.translator = TouchTranslatorWrapper(
             mode: .directTouch,
             viewSize: CGSize(width: max(frame.width, 1), height: max(frame.height, 1)),
@@ -328,7 +365,9 @@ final class VideoCanvasUIView: UIView {
 
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
-        layer.addSublayer(displayLayer)
+        videoBounds.masksToBounds = true
+        layer.addSublayer(videoBounds)
+        videoBounds.addSublayer(displayLayer)
 
         setupPeripheralAndGestureRecognizers()
 
@@ -348,6 +387,20 @@ final class VideoCanvasUIView: UIView {
         scrollPan.cancelsTouchesInView = false
         indirectScrollRecognizer = scrollPan
         addGestureRecognizer(scrollPan)
+
+        // Observe system velocity without stealing touches from the shared
+        // translator, which decides between pinch, scroll and finger handoff.
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(finishScroll(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        twoFingerPan.cancelsTouchesInView = false
+        twoFingerPan.delaysTouchesBegan = false
+        twoFingerPan.delaysTouchesEnded = false
+        addGestureRecognizer(twoFingerPan)
+        momentum.emit = { [weak self] v, h in
+            self?.onInputEvents?([.highResScroll(deltaV: v, deltaH: h)])
+        }
 
         // 3-finger quick tap anywhere on canvas toggles the native system keyboard
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
@@ -393,6 +446,8 @@ final class VideoCanvasUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            momentum.stop()
+            if translator.needsReleaseTick { releaseInput() }
             dismissSwallowedTouches.removeAll()
             ignoredTouches.removeAll()
             activeTouchRefs.removeAll()
@@ -439,6 +494,7 @@ final class VideoCanvasUIView: UIView {
         let eff = effectiveCanvasSize
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        videoBounds.frame = CGRect(origin: .zero, size: eff)
         displayLayer.bounds = CGRect(origin: .zero, size: eff)
         displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
         applyViewportTransform()
@@ -500,7 +556,27 @@ final class VideoCanvasUIView: UIView {
         onInputEvents?([.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH)])
     }
 
+    func stopScrolling() {
+        momentum.stop()
+        touchScrolled = false
+        blockCoast = true
+    }
+
+    func coastStrip(_ distance: CGFloat) {
+        guard !explicitHold else { return }
+        momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance),
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+    }
+
+    @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended, touchScrolled, !blockCoast, !explicitHold else { return }
+        touchScrolled = false
+        momentum.start(WheelProjection(velocity: pan.velocity(in: self),
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+    }
+
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        momentum.stop()
         pruneSwallowedTouches()
         // The menu closes on the first callback, but the same pan can keep producing deltas.
         if recognizer.state == .began {
@@ -537,7 +613,7 @@ final class VideoCanvasUIView: UIView {
         recognizer.setTranslation(.zero, in: self)
         guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
 
-        let sensitivity: CGFloat = 2.6
+        let sensitivity = ScrollMomentum.wheelPerPoint
         indirectScrollAccumV += delta.y * sensitivity
         indirectScrollAccumH += delta.x * sensitivity
         let sv = Int(indirectScrollAccumV.rounded(.towardZero))
@@ -574,14 +650,14 @@ final class VideoCanvasUIView: UIView {
         guard longPressTimer == nil else { return }
         longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.touchIds.isEmpty {
+            if self.touchIds.isEmpty && !self.translator.needsReleaseTick {
                 self.stopLongPressTimer()
                 return
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
             if !evs.isEmpty {
-                if self.containsRightClickPress(evs) {
+                if evs.contains(where: { if case .mouseButton(pressed: true, button: _) = $0 { return true }; return false }) {
                     self.rightClickHaptic.impactOccurred()
                 }
                 self.dispatchEvents(evs)
@@ -600,6 +676,9 @@ final class VideoCanvasUIView: UIView {
     }
 
     func releaseInput() {
+        stopScrolling()
+        stoppingTouch = nil
+        explicitHold = false
         heldButtons.removeAll()
         endFocus()
         pruneSwallowedTouches()
@@ -639,6 +718,8 @@ final class VideoCanvasUIView: UIView {
     }
 
     func setDragLock(_ enabled: Bool) {
+        stopScrolling()
+        explicitHold = enabled
         let evs = translator.setDragLock(enabled)
         dispatchEvents(evs)
     }
@@ -745,7 +826,18 @@ final class VideoCanvasUIView: UIView {
         }
     }
 
+    func fillVideoArea() {
+        stopScrolling()
+        let area = effectiveCanvasSize
+        let fit = fittedVideoSize(in: area)
+        let fill = max(area.width / fit.width, area.height / fit.height)
+        if let event = translator.pinch(scale: fill / currentZoom, dx: -currentPan.x, dy: -currentPan.y) {
+            dispatchEvents([event])
+        }
+    }
+
     func resetZoom() {
+        stopScrolling()
         if let ev = translator.resetZoom() {
             dispatchEvents([ev])
         }
@@ -825,8 +917,29 @@ final class VideoCanvasUIView: UIView {
                 activeTouchRefs.removeValue(forKey: key)
             }
         }
+        if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let first = touches.first {
+            if touchIds.count == 1 {
+                blockCoast = false
+                touchScrolled = false
+                translator.configureGesture(hold: touchDefaults.minimumPressDuration,
+                    slop: touchDefaults.allowableMovement,
+                    edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
+                              safeAreaInsets.right, safeAreaInsets.bottom),
+                    wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2),
+                    displayScale: traitCollection.displayScale, inputHeight: bounds.height)
+            } else if touchIds.count > 2 {
+                blockCoast = true
+            }
+        }
         let events = translator.process(points: pts, nowMs: nowMs)
-        if touchIds.isEmpty {
+        for event in events {
+            switch event {
+            case .highResScroll: touchScrolled = true
+            case .viewportChanged: blockCoast = true
+            default: break
+            }
+        }
+        if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
         } else {
@@ -862,13 +975,14 @@ final class VideoCanvasUIView: UIView {
         for ev in events {
             if case .viewportChanged(let zoom, let panX, let panY) = ev {
                 if !changingFocus { relinquishFocus() }
+                let changed = currentZoom != CGFloat(zoom)
                 currentZoom = CGFloat(zoom)
                 currentPan = CGPoint(x: CGFloat(panX), y: CGFloat(panY))
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 applyViewportTransform()
                 CATransaction.commit()
-                onZoomChanged?(currentZoom)
+                if changed { onZoomChanged?(currentZoom) }
             } else {
                 forwarded.append(ev)
             }
@@ -879,6 +993,14 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stoppingTouch = nil
+        if momentum.active {
+            momentum.stop()
+            if touches.count == 1, let touch = touches.first, touch.type == .direct {
+                stoppingTouch = ObjectIdentifier(touch)
+            }
+        }
+        if !touchIds.isEmpty { stoppingTouch = nil }
         pruneSwallowedTouches(event: event)
         for t in touches {
             ignoredTouches.removeValue(forKey: ObjectIdentifier(t))
@@ -930,10 +1052,15 @@ final class VideoCanvasUIView: UIView {
             active = touches
         }
         guard !active.isEmpty else { return }
-        routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
+        // A touch that only brakes the coast must not click a remote control.
+        let brake = active.contains { ObjectIdentifier($0) == stoppingTouch }
+        if brake { stoppingTouch = nil }
+        routeTouches(active, phase: UInt8(brake ? FD_TOUCH_PHASE_CANCELLED : FD_TOUCH_PHASE_ENDED), event: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stoppingTouch = nil
+        stopScrolling()
         let active: Set<UITouch>
         if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
             active = touches.filter { touch in

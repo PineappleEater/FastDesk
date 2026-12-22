@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,6 +31,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -173,11 +175,13 @@ class MoonlightInputDispatcher {
 
     fun sendEvents(events: List<MoonlightInputEventDto>) {
         if (events.isEmpty() || !enabled) return
-        val payload = NativeCore.json.encodeToString(
-            ListSerializer(MoonlightInputEventDto.serializer()),
-            events
-        )
-        enqueue { NativeCore.streamSendInputJson(payload) }
+        val batch = events.toList()
+        enqueue {
+            val payload = NativeCore.json.encodeToString(
+                ListSerializer(MoonlightInputEventDto.serializer()), batch
+            )
+            NativeCore.streamSendInputJson(payload)
+        }
     }
 
     /**
@@ -297,7 +301,7 @@ class MoonlightInputDispatcher {
 private val nativeStreamSessions =
     NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun StreamScreen(
     config: WorkspaceConfig,
@@ -343,6 +347,7 @@ fun StreamScreen(
     var reconnectAttempt by remember { mutableIntStateOf(0) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
+    val panelPosition = remember { mutableStateOf(Offset(.5f, .5f)) }
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
     var showTerminal by remember { mutableStateOf(false) }
@@ -360,9 +365,9 @@ fun StreamScreen(
     var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
-    // Edge-snapping Floating Ball state
+    // The shortcut stays where the user leaves it, including after rotation.
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
-    var ballSnappedRight by remember { mutableStateOf(true) }
+    var ballXFraction by remember { mutableFloatStateOf(1f) }
     var ballYFraction by remember { mutableFloatStateOf(0.56f) }
     var isDraggingBall by remember { mutableStateOf(false) }
     var dragBallX by remember { mutableFloatStateOf(0f) }
@@ -410,6 +415,14 @@ fun StreamScreen(
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
     }
+    val momentum = remember(inputDispatcher) {
+        ScrollMomentum(context) { v, h ->
+            if (inputDispatcher.enabled) inputDispatcher.sendEvents(listOf(
+                MoonlightInputEventDto(kind = "high_res_scroll", delta_v = v, delta_h = h)
+            ))
+        }
+    }
+    DisposableEffect(momentum) { onDispose { momentum.stop() } }
     val touchHandle = remember {
         NativeCore.touchCreate(
             options.touchMode.code,
@@ -417,7 +430,13 @@ fun StreamScreen(
             1920f,
             options.width,
             options.height,
-            density.density
+            density.density,
+            android.view.ViewConfiguration.getLongPressTimeout(),
+            momentum.metrics.scaledTouchSlop,
+            momentum.metrics.scaledEdgeSlop,
+            android.view.ViewConfiguration.getDoubleTapTimeout(),
+            momentum.metrics.scaledDoubleTapSlop,
+            momentum.wheelPerPixel
         )
     }
 
@@ -487,6 +506,7 @@ fun StreamScreen(
     }
 
     fun setDragLock(held: Boolean) {
+        momentum.stop()
         if (held && !inputDispatcher.enabled) return
         val raw = NativeCore.touchSetDragLockJson(touchHandle, held)
         val events = runCatching {
@@ -497,6 +517,7 @@ fun StreamScreen(
     }
 
     fun releaseTouches() {
+        momentum.stop()
         if (options.dragLock) setDragLock(false)
         resetTouchOverlayState?.invoke()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
@@ -633,6 +654,7 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            momentum.stop()
             pictureReady = false
             streamGeneration = 0L
             showClipboard = false
@@ -785,13 +807,26 @@ fun StreamScreen(
             var retry = false
             try {
                 while (isActive) {
-                    val raw = withContext(Dispatchers.IO) { NativeCore.streamStatusJson() }
-                    val st = runCatching {
-                        NativeCore.json.decodeFromString(StreamStatusResp.serializer(), raw)
-                    }.getOrNull()
+                    val st = withContext(Dispatchers.IO) {
+                        val raw = NativeCore.streamStatusJson()
+                        runCatching {
+                            NativeCore.json.decodeFromString(StreamStatusResp.serializer(), raw)
+                        }.getOrNull()
+                    }
                     if (st != null) {
                         trace.observe(st)
-                        streamStatus = st
+                        // Keep the complete sample for readiness and reconnect decisions.
+                        // Publish counts only as a first-frame flag and stats only to visible UI.
+                        val hud = options.showTopHud && !showControlCenter
+                        val route = hud || showQuickMenu || showTerminal || st.frames_received == 0L
+                        streamStatus = st.copy(
+                            connection_events = emptyList(),
+                            frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
+                            live_fps = if (hud) st.live_fps else 0f,
+                            bitrate_mbps = if (hud) st.bitrate_mbps else 0f,
+                            rtt_ms = if (route) st.rtt_ms else 0,
+                            status_text = if (st.connected && st.stage !in listOf("error", "stopped")) "" else st.status_text
+                        )
                         // A short-lived stream can receive its first frame and stop
                         // between two polls. Rust keeps that frame count until restart.
                         if (st.isCoreEngine() && st.frames_received > 0L) established = true
@@ -889,7 +924,8 @@ fun StreamScreen(
             surfaceSize.first.coerceAtLeast(1f),
             surfaceSize.second.coerceAtLeast(1f),
             effectiveStreamW,
-            effectiveStreamH
+            effectiveStreamH,
+            surfaceSize.second
         )
         // Mirror TouchInputTranslator::clamp_viewport after rotation or an IME resize.
         val (w, h) = surfaceSize
@@ -900,7 +936,7 @@ fun StreamScreen(
         panY = panY.coerceIn(-limitY, limitY)
     }
 
-    // Long-press ticker for 480ms right-click recognition with haptic confirmation
+    // Ticks also expire the button hold between edge strokes. Only presses vibrate.
     LaunchedEffect(touchHandle) {
         while (true) {
             delay(85)
@@ -910,7 +946,9 @@ fun StreamScreen(
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
                 if (evs.isNotEmpty()) {
-                    touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (evs.any { it.kind == "mouse_button" && it.action == 7 }) {
+                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    }
                     inputDispatcher.sendEvents(evs)
                 }
             }
@@ -1243,6 +1281,7 @@ fun StreamScreen(
             else -> (h * .30f).coerceAtMost(120.dp)
         }
     }
+    val padInsetPx by rememberUpdatedState(with(density) { padHeight.toPx() })
     val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
     val viewport = Modifier.fillMaxSize()
         .then(if (keyboardVisible) {
@@ -1508,7 +1547,8 @@ fun StreamScreen(
                                 surfaceSize.first,
                                 surfaceSize.second,
                                 latestStreamSize.first,
-                                latestStreamSize.second
+                                latestStreamSize.second,
+                                surfaceSize.second
                             )
                             val surface = Surface(surfaceTexture)
                             activeSurface = surface
@@ -1526,7 +1566,8 @@ fun StreamScreen(
                                 surfaceSize.first,
                                 surfaceSize.second,
                                 latestStreamSize.first,
-                                latestStreamSize.second
+                                latestStreamSize.second,
+                                surfaceSize.second
                             )
                         }
 
@@ -1541,7 +1582,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport.videoSource(lens).padding(bottom = padHeight)
+            modifier = viewport.videoSource(lens).padding(bottom = padHeight).clipToBounds()
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -1613,7 +1654,7 @@ fun StreamScreen(
 
                     fun buildMouseAbsEvent(v: android.view.View, x: Float, y: Float): MoonlightInputEventDto {
                         val vw = v.width.toFloat().coerceAtLeast(1f)
-                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        val vh = (v.height - padInsetPx).coerceAtLeast(1f)
                         val (sw, sh) = latestStreamSize
                         val (sx, sy) = viewToStreamCoords(
                             viewX = x,
@@ -1739,6 +1780,7 @@ fun StreamScreen(
                             return@setOnTouchListener false
                         }
                         val touchAction = event.actionMasked
+                        if (touchAction == MotionEvent.ACTION_DOWN) momentum.beginTouch()
                         if (touchAction == MotionEvent.ACTION_DOWN) {
                             if (latestShowQuickMenu) {
                                 swallowingQuickMenuDismiss = true
@@ -1755,7 +1797,7 @@ fun StreamScreen(
                             return@setOnTouchListener true
                         }
                         val vw = v.width.toFloat().coerceAtLeast(1f)
-                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        val vh = (v.height - padInsetPx).coerceAtLeast(1f)
                         if (surfaceSize.first != vw || surfaceSize.second != vh) {
                             surfaceSize = vw to vh
                         }
@@ -1817,7 +1859,8 @@ fun StreamScreen(
                             vw,
                             vh,
                             latestStreamSize.first,
-                            latestStreamSize.second
+                            latestStreamSize.second,
+                            v.height.toFloat()
                         )
 
                         val actionMasked = event.actionMasked
@@ -1918,6 +1961,7 @@ fun StreamScreen(
                         val pts = mutableListOf<TouchPointDto>()
                         for (i in 0 until event.pointerCount) {
                             val phase = when {
+                                momentum.brakeOnly(event) -> "Cancelled"
                                 actionMasked == MotionEvent.ACTION_DOWN ||
                                     (actionMasked == MotionEvent.ACTION_POINTER_DOWN && i == actionIndex) -> "Began"
                                 actionMasked == MotionEvent.ACTION_UP ||
@@ -1946,6 +1990,7 @@ fun StreamScreen(
                         val decoded = runCatching {
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
+                        momentum.observe(event, decoded, options.dragLock)
                         val forwarded = mutableListOf<MoonlightInputEventDto>()
                         for (ev in decoded) {
                             if (ev.kind == "viewport_changed") {
@@ -1978,18 +2023,36 @@ fun StreamScreen(
                             .glass(RoundedCornerShape(12.dp), overVideo = true))
                         Box(Modifier.width(48.dp).fillMaxHeight()
                             .glass(CircleShape, overVideo = true)
-                            .pointerInput(touchHandle) {
-                                detectDragGestures { change, offset ->
-                                    change.consume()
-                                    val delta = (offset.y * 2.4f).roundToInt().coerceIn(-32767, 32767)
-                                    if (delta != 0) inputDispatcher.sendEvents(listOf(
-                                        MoonlightInputEventDto(kind = "high_res_scroll", delta_v = delta.toShort())
-                                    ))
-                                }
-                            }, contentAlignment = Alignment.Center) {
+                            .pointerInteropFilter { event -> momentum.strip(event, options.dragLock) }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
                                 tint = Color.White)
                         }
+                    }
+                    FilledTonalIconButton(
+                        modifier = Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp),
+                        onClick = {
+                            momentum.stop()
+                            if (zoom > 1.02f) {
+                                resetViewportZoom()
+                            } else {
+                                val (w, h) = surfaceSize
+                                val x = w / effectiveStreamW
+                                val y = h / effectiveStreamH
+                                val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
+                                val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
+                                val change = runCatching {
+                                    NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+                                }.getOrNull()
+                                if (change != null) {
+                                    zoom = change.zoom
+                                    panX = change.pan_x
+                                    panY = change.pan_y
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(if (zoom > 1.02f) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn,
+                            stringResource(if (zoom > 1.02f) R.string.mobile_reset_zoom else R.string.mobile_fill_video))
                     }
                 }
                 FilledTonalButton(
@@ -2371,10 +2434,9 @@ fun StreamScreen(
             val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
             val minY = with(density) { 12.dp.toPx() }
             val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
-            val snappedX = if (ballSnappedRight) maxX else minX
+            val snappedX = minX + (maxX - minX) * ballXFraction
             val snappedY = (minY + (maxY - minY) * ballYFraction).coerceIn(minY, maxY)
 
-            val latestRootW by rememberUpdatedState(rootSizePx.width.toFloat())
             val latestSnappedX by rememberUpdatedState(snappedX)
             val latestSnappedY by rememberUpdatedState(snappedY)
             val latestMinX by rememberUpdatedState(minX)
@@ -2442,7 +2504,7 @@ fun StreamScreen(
                     labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
                     ballTop = ballY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
-                    ballOnRight = ballSnappedRight,
+                    ballLeft = ballX.roundToInt(),
                     route = liveLinkBadge
                 ) {
                     QuickBarActionItem(
@@ -2576,8 +2638,8 @@ fun StreamScreen(
                                 dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
                             },
                             onDragEnd = {
-                                val centerX = dragBallX + ballSizePx * 0.5f
-                                ballSnappedRight = centerX >= (latestRootW * 0.5f)
+                                val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
+                                ballXFraction = ((dragBallX - latestMinX) / spanX).coerceIn(0f, 1f)
                                 val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
                                 ballYFraction = ((dragBallY - latestMinY) / spanY).coerceIn(0f, 1f)
                                 isDraggingBall = false
@@ -2652,7 +2714,8 @@ fun StreamScreen(
             hostName = peer.hostname,
             hostOs = peer.os,
             peerEndpointId = peer.endpoint_id.ifBlank { peer.device_id },
-            linkBadge = liveLinkBadge,
+            linkBadge = mobileRouteLabel(liveLinkMode, null),
+            panelPosition = panelPosition,
             isCoreEngine = isCoreEngine,
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,

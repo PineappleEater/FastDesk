@@ -51,7 +51,7 @@ internal fun StreamQuickBar(
     labelWidths: List<Int>,
     ballTop: Int,
     ballSize: Int,
-    ballOnRight: Boolean,
+    ballLeft: Int,
     route: String,
     lens: VideoLens? = null,
     content: @Composable () -> Unit
@@ -92,7 +92,9 @@ internal fun StreamQuickBar(
         val sideWidth = (fullWidth - ballSize - gap).coerceAtLeast(0)
         val preferredWidth = labelWidths.sum() + 2 * barInset.roundToPx() +
             (labelWidths.size - 1).coerceAtLeast(0) * itemGap.roundToPx()
-        val fitsBeside = preferredWidth <= sideWidth
+        val left = ballLeft - gap - margin
+        val right = width - margin - gap - ballLeft - ballSize
+        val fitsBeside = preferredWidth <= maxOf(left, right)
         val availableWidth = if (fitsBeside) sideWidth else fullWidth
         val barWidth = preferredWidth.coerceAtMost(availableWidth)
         val bar = children.single().measure(
@@ -110,10 +112,9 @@ internal fun StreamQuickBar(
             else -> below
         }.coerceIn(yMargin, height - bar.height - yMargin)
         val x = when {
-            fitsBeside && ballOnRight -> width - margin - ballSize - gap - bar.width
-            fitsBeside -> margin + ballSize + gap
-            ballOnRight -> width - margin - bar.width
-            else -> margin
+            fitsBeside && left >= right -> ballLeft - gap - bar.width
+            fitsBeside -> ballLeft + ballSize + gap
+            else -> ballLeft + (ballSize - bar.width) / 2
         }.coerceIn(0, (width - bar.width).coerceAtLeast(0))
         layout(width, height) { bar.place(x, y) }
     }

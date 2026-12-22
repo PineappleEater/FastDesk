@@ -1026,6 +1026,18 @@ final class TouchTranslatorWrapper {
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
+    func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat, secondTap: Bool,
+                          displayScale: CGFloat, inputHeight: CGFloat) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel),
+                                           secondTap, Float(displayScale), Float(inputHeight))
+    }
+
+    var needsReleaseTick: Bool {
+        guard let handle else { return false }
+        return fastdesk_mobile_touch_pending_release(handle)
+    }
+
     func tickLongPress(nowMs: UInt64) -> [DecodedInputEvent] {
         guard let handle else { return [] }
         var out = Array(repeating: FdInputEvent(), count: 8)

@@ -1,10 +1,6 @@
 import SwiftUI
 
-struct ConnectionEvent: Codable, Equatable {
-    let ms: UInt64
-    let kind: String
-    let detail: String
-
+extension ConnectionEvent {
     var label: (String, String, String) {
         let tr: (String, String) -> String = { mobileActionLabel($0, $1) }
         switch kind {

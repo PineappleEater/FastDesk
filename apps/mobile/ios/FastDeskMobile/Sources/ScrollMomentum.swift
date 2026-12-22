@@ -1,0 +1,82 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// The remote desktop has no local content offset. Project the release velocity
+/// like UIScrollView, then send the change in that distance each display frame.
+/// https://developer.apple.com/videos/play/wwdc2018/803/
+struct WheelProjection {
+    private(set) var remaining: CGPoint
+    let rate: CGFloat
+
+    init(velocity: CGPoint, rate: CGFloat) {
+        self.rate = rate
+        let factor = rate / (1000 * (1 - rate))
+        remaining = CGPoint(x: velocity.x * factor, y: velocity.y * factor)
+    }
+
+    init(distance: CGPoint, rate: CGFloat) {
+        self.rate = rate
+        remaining = distance
+    }
+
+    mutating func advance(seconds: TimeInterval) -> CGPoint {
+        let before = remaining
+        let fraction = CGFloat(pow(Double(rate), max(0, seconds) * 1000))
+        remaining.x *= fraction
+        remaining.y *= fraction
+        return CGPoint(x: before.x - remaining.x, y: before.y - remaining.y)
+    }
+}
+
+#if canImport(UIKit)
+@MainActor
+final class ScrollMomentum: NSObject {
+    // Same wheel conversion as an iPad trackpad. Never apply inertia to
+    // hardware wheel events: UIKit has already done that for indirect input.
+    static let wheelPerPoint: CGFloat = 2.6
+    var emit: ((Int16, Int16) -> Void)?
+    private var link: CADisplayLink?
+    private var lastTime: CFTimeInterval = 0
+    private var pending: WheelProjection?
+    private var fraction = CGPoint.zero
+
+    var active: Bool { link != nil }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        pending = nil
+        fraction = .zero
+    }
+
+    func start(_ projection: WheelProjection) {
+        stop()
+        guard !UIAccessibility.isReduceMotionEnabled,
+              projection.remaining.x.isFinite, projection.remaining.y.isFinite else { return }
+        pending = projection
+        lastTime = CACurrentMediaTime()
+        let next = CADisplayLink(target: self, selector: #selector(step(_:)))
+        link = next
+        next.add(to: .main, forMode: .common)
+    }
+
+    @objc private func step(_ frame: CADisplayLink) {
+        guard var projection = pending else { stop(); return }
+        let delta = projection.advance(seconds: frame.targetTimestamp - lastTime)
+        lastTime = frame.targetTimestamp
+        pending = projection
+        fraction.x += delta.x * Self.wheelPerPoint
+        fraction.y += delta.y * Self.wheelPerPoint
+        let h = Int16(clamping: Int(fraction.x.rounded(.towardZero)))
+        let v = Int16(clamping: Int(fraction.y.rounded(.towardZero)))
+        fraction.x -= CGFloat(h)
+        fraction.y -= CGFloat(v)
+        if v != 0 || h != 0 { emit?(v, h) }
+        if max(abs(projection.remaining.x), abs(projection.remaining.y)) * Self.wheelPerPoint < 1 {
+            stop()
+        }
+    }
+}
+#endif

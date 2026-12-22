@@ -534,46 +534,6 @@ struct CoreDisplaysSnapshotModel: Codable, Equatable {
     var error: String?
 }
 
-struct StreamStatusModel: Codable, Equatable {
-    var connection_events: [ConnectionEvent]?
-    var ok: Bool
-    var running: Bool?
-    var connected: Bool?
-    var stage: String?
-    var status_text: String?
-    var last_error: String?
-    var codec: String?
-    var is_hevc: Bool?
-    var width: UInt32?
-    var height: UInt32?
-    var target_fps: UInt32?
-    var live_fps: Float?
-    var bitrate_mbps: Float?
-    var rtt_ms: UInt32?
-    var frames_received: UInt64?
-    var idr_frames: UInt64?
-    var engine: String?
-    var link_mode: String?
-    var display_mode: String?
-    var active_display_id: String?
-    var desktop_state: String?
-    var video_health: String?
-    var core_fallback_recommended: Bool?
-    var error: String?
-
-    var isCoreEngine: Bool {
-        (engine ?? "").lowercased() == "core"
-    }
-
-    var engineBadgeLabel: String {
-        switch (engine ?? "").lowercased() {
-        case "core": return "Core"
-        case "moonlight": return "Apollo"
-        default: return ""
-        }
-    }
-}
-
 struct TerminalSessionInfo: Codable, Identifiable, Equatable {
     var id: String
     var title: String?
