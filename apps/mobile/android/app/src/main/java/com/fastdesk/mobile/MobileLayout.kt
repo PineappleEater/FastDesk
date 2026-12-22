@@ -20,10 +20,11 @@ internal data class MobileLayout(
     }
 }
 
-/** All distances are dp. Compare the fitted desktop at 1x, never the
- * current zoom, so a pinch cannot move the trackpad between edges. */
+/** Coordinates relative to the shared input view. The leading button rail
+ * sits outside that view. Read orientation before applying the IME inset. */
 internal class TrackpadLayout(
-    width: Float, height: Float, videoWidth: Int, videoHeight: Int, zoom: Float, enabled: Boolean
+    width: Float, height: Float, videoWidth: Int, videoHeight: Int, zoom: Float,
+    enabled: Boolean, landscape: Boolean
 ) {
     val right: Float
     val bottom: Float
@@ -34,30 +35,30 @@ internal class TrackpadLayout(
     init {
         val w = width.coerceAtLeast(1f)
         val h = height.coerceAtLeast(1f)
-        val minimumHeight = if (h > w) minOf(360f, h * 0.39f) else minOf(120f, h * 0.30f)
-        // Three 48dp targets plus scroll strip, spacing and outer insets.
-        val minimumWidth = 252f
         val aspect = videoWidth.toFloat() / videoHeight.coerceAtLeast(1)
-        val below = minOf(w, (h - minimumHeight) * aspect)
-        val beside = minOf(w - minimumWidth, h * aspect)
+        val minHeight = if (landscape) 124f else 230f
         when {
-            !enabled || h < 230f || w <= 1f || aspect <= 0f -> {
+            !enabled || h < minHeight || w <= 1f || aspect <= 0f -> {
                 right = 0f
                 bottom = 0f
                 maxVideoWidth = w
                 maxVideoHeight = h
             }
-            w > h && beside > below -> {
-                right = maxOf(minimumWidth, w - beside * zoom.coerceAtLeast(1f))
+            landscape -> {
+                // Preserve the previous 252dp combined budget, including
+                // the 64dp rail. The narrow strip stays a separate target.
+                val minimum = minOf(188f, w * 0.4f)
+                right = maxOf(minimum, w - h * aspect * zoom.coerceAtLeast(1f))
                 bottom = 0f
-                maxVideoWidth = w - minimumWidth
+                maxVideoWidth = w - minimum
                 maxVideoHeight = h
             }
             else -> {
+                val minimum = minOf(360f, h * 0.39f)
                 right = 0f
-                bottom = maxOf(minimumHeight, h - w * zoom.coerceAtLeast(1f) / aspect)
+                bottom = maxOf(minimum, h - w * zoom.coerceAtLeast(1f) / aspect)
                 maxVideoWidth = w
-                maxVideoHeight = h - minimumHeight
+                maxVideoHeight = h - minimum
             }
         }
     }

@@ -70,12 +70,13 @@ two-finger tap right-clicks. Fit the complete desktop without stretching it.
 Allocate spare height to the pad. Fill increases the video area and allows
 panning across content outside the viewport.
 
-In portrait the separate pad stays below the desktop. In landscape compare
-the fitted video scale with space reserved for the bottom pad against the
-scale with a right-hand pad. Only switch sides for a strict gain. Use the
-unzoomed aspect ratio for this comparison so a pinch cannot move the pad.
-Keep all control targets outside the scroll strip. With a compact side pad,
-use the shortcut palette for the keyboard.
+In portrait, tap Rotate in the bottom row to switch to landscape. In
+landscape, rotate, zoom, keyboard and mouse hold are on the left. The
+separate pad and its scroll strip are on the right with the shortcut above
+the strip. Direct touch and full-screen trackpad keep their input surface.
+Use the actual window orientation before applying keyboard insets. Check
+both the on-screen button and physical rotation while connected, including
+a return to portrait without toggling the remote mouse button.
 
 For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot

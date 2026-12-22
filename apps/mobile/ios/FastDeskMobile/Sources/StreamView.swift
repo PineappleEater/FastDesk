@@ -1508,6 +1508,8 @@ struct StreamView: View {
     @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
     @State private var currentZoom: CGFloat = 1.0
+    @State private var localQuarterTurn = false
+    @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
     @State private var dockedKeyboardInset: CGFloat = 0
     @State private var focusTriggerToken: Int = 0
@@ -1601,8 +1603,9 @@ struct StreamView: View {
         }
     }
 
-    private var streamLayers: some View {
-        ZStack {
+    private func streamLayers(landscape: Bool) -> some View {
+        let leading = landscape && options.touchMode == .trackpadRelative ? TrackpadLayout.rail : 0
+        return ZStack {
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
             RemoteNativeKeyboardBridge(
                 isSystemKeyboardActive: $systemKeyboardActive,
@@ -1628,6 +1631,7 @@ struct StreamView: View {
             .opacity(0.01)
 
             MetalVideoCanvas(
+                landscape: landscape,
                 touchMode: options.touchMode,
                 streamSize: videoSize,
                 dragLock: options.dragLock,
@@ -1668,6 +1672,7 @@ struct StreamView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .padding(.leading, leading)
 
             if reconnectAttempt != nil || streamEnded {
                 streamLoadingOverlay
@@ -1681,7 +1686,7 @@ struct StreamView: View {
                 if options.showTopHUD {
                     topOverlayBar
                         .transition(accessibilityReduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                } else if currentZoom > 1.02 && options.touchMode != .trackpadRelative {
+                } else if currentZoom > 1.02 && !landscape && options.touchMode != .trackpadRelative {
                     HStack {
                         Spacer()
                         Button {
@@ -1742,8 +1747,10 @@ struct StreamView: View {
                 }
             }
 
-            if streamHasVideo && options.touchMode != .directTouch && !voice.visible {
+            if streamHasVideo && !voice.visible {
                 TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
+                    landscape: landscape, topBar: options.showTopHUD,
+                    toggleOrientation: { rotateStream(landscape: landscape) },
                     toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
                         if currentZoom > 1.02 { resetViewport() }
@@ -1763,7 +1770,7 @@ struct StreamView: View {
             }
 
             // Draggable shortcuts above the input surface
-            floatingOrbOverlay
+            floatingOrbOverlay(landscape: landscape)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(!showControlCenter)
@@ -1776,8 +1783,18 @@ struct StreamView: View {
             // Size video, controls and input to the current window. A regular
             // iPad size class can stay unchanged across a 90-degree rotation.
             let inset = systemKeyboardActive ? dockedKeyboardInset : 0
-            streamLayers
-                .frame(width: bounds.size.width, height: max(1, bounds.size.height - inset))
+            let physicalWide = bounds.size.width > bounds.size.height
+            let size = CGSize(width: bounds.size.width, height: max(1, bounds.size.height - inset))
+            streamLayers(landscape: physicalWide != localQuarterTurn)
+                .frame(width: localQuarterTurn ? size.height : size.width,
+                       height: localQuarterTurn ? size.width : size.height)
+                .rotationEffect(localQuarterTurn ? .degrees(90) : .zero)
+                .position(x: size.width * 0.5, y: size.height * 0.5)
+                .onChange(of: physicalWide) { _ in
+                    rotationRequest &+= 1
+                    localQuarterTurn = false
+                    releaseInputState()
+                }
         }
         .background {
             if systemKeyboardActive {
@@ -1924,7 +1941,30 @@ struct StreamView: View {
                    value: showControlCenter)
     }
 
-    private var floatingOrbOverlay: some View {
+    private func rotateStream(landscape: Bool) {
+        cancelVoice()
+        collapseFloatingMenuIfOpen()
+        releaseInputState()
+        systemKeyboardActive = false
+        rotationRequest &+= 1
+        let request = rotationRequest
+        if localQuarterTurn {
+            localQuarterTurn = false
+            return
+        }
+        guard let scene = inputSession.canvas?.window?.windowScene else { return }
+        let mask: UIInterfaceOrientationMask = landscape ? .portrait : .landscape
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
+            // A windowed iPad can deny geometry changes. Rotate just this
+            // session, including its input surface, within the same window.
+            Task { @MainActor in
+                guard rotationRequest == request, streamHasVideo, !isLeaving else { return }
+                localQuarterTurn = true
+            }
+        }
+    }
+
+    private func floatingOrbOverlay(landscape: Bool) -> some View {
         GeometryReader { geo in
             let safeTop = min(28, geo.size.height * 0.5)
             let safeBottom = geo.size.height - safeTop
@@ -1933,12 +1973,12 @@ struct StreamView: View {
             let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
             let maxX = geo.size.width - minX
 
-            let onPad = TrackpadLayout(in: geo.size, video: videoSize, zoom: currentZoom,
-                                       enabled: options.touchMode == .trackpadRelative).visible
-            // Keep the initial shortcut on the control row, clear of the
-            // scroll strip. After a drag the user's position always wins.
-            let initialX = onPad ? max(minX, maxX - 60) : maxX
-            let initialY = onPad ? max(safeTop, safeBottom - 6) : safeTop + (safeBottom - safeTop) * 0.62
+            let separate = options.touchMode == .trackpadRelative
+            let onPad = separate && (landscape ? geo.size.height >= 116 : geo.size.height >= 230)
+            let initialX = onPad && !landscape ? max(minX, maxX - 60) : maxX
+            let initialY = landscape
+                ? (onPad ? min(safeBottom, options.showTopHUD ? 92 : 32) : geo.size.height * 0.5)
+                : (onPad ? max(safeTop, safeBottom - 6) : safeTop + (safeBottom - safeTop) * 0.62)
             let liveX = shortcutPosition.map { minX + (maxX - minX) * $0.x } ?? initialX
             let liveY = shortcutPosition.map { safeTop + (safeBottom - safeTop) * $0.y } ?? initialY
             let orbEdgeRight = liveX >= geo.size.width / 2
@@ -2128,8 +2168,8 @@ struct StreamView: View {
         NavigationStack {
             List {
                 Section(TouchControlMode.trackpadRelative.title) {
-                    Text(mobileActionLabel("轻点触控板单击，双指滚页。在画面上捏合缩放，双指平移。横屏时，如果桌面能显示得更大，触控板会移到右侧。",
-                                           "Tap the pad to click and scroll with two fingers. Pinch the video to zoom, then pan with two fingers. The pad moves right in landscape when that makes the desktop larger."))
+                    Text(mobileActionLabel("轻点触控板单击，双指滚页。在画面上捏合缩放，双指平移。点旋转按钮切换横竖屏。横屏时左侧是操作按钮，右侧是触控板和滚动条。",
+                                           "Tap the pad to click and scroll with two fingers. Pinch the video to zoom, then pan with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right."))
                 }
                 Section(TouchControlMode.fullTrackpad.title) {
                     Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下按住再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
