@@ -661,6 +661,14 @@ enum RustCoreBridge {
         }.value
     }
 
+    static func resizeVirtualDisplay(generation: UInt64, size: DesktopSize) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            let raw = consumeString(fastdesk_mobile_resize_virtual_display(
+                generation, UInt32(size.width), UInt32(size.height)))
+            return (try? decodeJSON(raw, as: GenericOkResp.self))?.ok == true
+        }.value
+    }
+
     static func switchDisplay(generation: UInt64, id: String) async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = id.withCString { consumeString(fastdesk_mobile_core_switch_display(generation, $0)) }

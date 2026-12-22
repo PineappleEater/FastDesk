@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MobileLayoutTest {
+    @Test fun virtualDesktopMatchesTheVideoAreaBeforeKeyboardInsets() {
+        assertEquals(DesktopSize(984, 1920), DesktopSize.matching(440f, 860f, false, 1920))
+        assertEquals(DesktopSize(1608, 1920), DesktopSize.matching(440f, 860f, true, 1920))
+        assertEquals(DesktopSize(1920, 1360), DesktopSize.matching(844f, 420f, true, 1920))
+        assertNull(DesktopSize.matching(0f, 0f, false, 1920))
+    }
+
+    @Test fun keyboardPreservesReadingSizeAndKeepsAnchorInView() {
+        val before = TypingViewport(1f, 0f, 0f)
+        val focus = before.focused(592f, 174f, 1920, 1080, 592f / 1920, .6f, .4f)
+        val scale = focus.zoom * 174 / 1080
+        assertEquals(888f, scale * 1920, 0.01f)
+        assertEquals(0f, focus.x + 0.1f * 1920 * scale, 0.01f)
+        assertEquals(0f, focus.y - 0.1f * 1080 * scale, 0.01f)
+        val pad = TrackpadLayout(780f, 174f, 1920, 1080, 1f, true, true, typing = true)
+        assertEquals(188f, pad.right, 0f)
+    }
+
     @Test fun onlySplitWhenOneDesktopFitsBesideSettings() {
         assertFalse(MobileLayout(320, 540, true, false).split)
         assertFalse(MobileLayout(834, 1090, true, false).split)

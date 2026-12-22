@@ -407,6 +407,9 @@ char *fastdesk_mobile_core_set_display(
     int32_t dpi_percent
 );
 
+/* Resize the current virtual display without changing privacy or selecting another monitor. */
+char *fastdesk_mobile_resize_virtual_display(uint64_t session_gen, uint32_t width, uint32_t height);
+
 /* Select an enabled monitor in this session. Blocks for host confirmation (up to 4s). */
 char *fastdesk_mobile_core_switch_display(uint64_t session_gen, const char *display_id);
 

@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ControlCenterSheet(
+internal fun ControlCenterSheet(
     trace: ConnectionTrace,
     hostName: String,
     hostOs: String,
@@ -45,6 +45,9 @@ fun ControlCenterSheet(
     panelPosition: MutableState<Offset>,
     isCoreEngine: Boolean,
     openDisplays: Boolean,
+    fitWindow: Boolean,
+    onFitWindow: (Boolean) -> Unit,
+    fittedSize: DesktopSize?,
     switchDisplay: suspend (RemoteDisplayInfo) -> Boolean,
     sidecarBaseUrl: String,
     trustToken: String,
@@ -144,6 +147,13 @@ fun ControlCenterSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     when (page) {
                         0 -> {
+                            if (coreActive && options.displayMode.isVirtualMode()) {
+                                FitWindowRow(fitWindow, onFitWindow)
+                                if (fitWindow && fittedSize != null) {
+                                    Text("${fittedSize.width} × ${fittedSize.height}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                             val across = if (short && !largeText) 2 else 1
                             Column(Modifier.fillMaxWidth()) {
                                 StreamPreset.entries.chunked(across).forEach { row ->
@@ -243,9 +253,9 @@ fun ControlCenterSheet(
                                                         val raw = withContext(Dispatchers.IO) {
                                                             NativeCore.coreSetDisplay(
                                                                 mode.wireValue,
-                                                                options.activeDisplayId,
-                                                                options.width,
-                                                                options.height,
+                                                                if (mode.isVirtualMode()) "" else options.activeDisplayId,
+                                                                if (fitWindow && mode.isVirtualMode()) fittedSize?.width ?: options.width else options.width,
+                                                                if (fitWindow && mode.isVirtualMode()) fittedSize?.height ?: options.height else options.height,
                                                                 options.fps,
                                                                 options.dpiPercent
                                                             )

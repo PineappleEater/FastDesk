@@ -65,6 +65,7 @@ struct TrackpadControls: View {
     let zoom: CGFloat
     private var zoomed: Bool { zoom > 1.02 }
     let landscape: Bool
+    let typing: Bool
     let topBar: Bool
     let toggleOrientation: () -> Void
     let toggleKeyboard: () -> Void
@@ -81,7 +82,7 @@ struct TrackpadControls: View {
             let rail = landscape && mode == .trackpadRelative ? TrackpadLayout.rail : 0
             let inputSize = CGSize(width: max(1, proxy.size.width - rail), height: proxy.size.height)
             let pad = TrackpadLayout(in: inputSize, video: videoSize, zoom: zoom,
-                                     enabled: mode == .trackpadRelative, landscape: landscape)
+                                     enabled: mode == .trackpadRelative, landscape: landscape, typing: typing)
             ZStack(alignment: .bottomLeading) {
                 if pad.visible {
                     padSurface(height: pad.onRight ? proxy.size.height : pad.bottom)

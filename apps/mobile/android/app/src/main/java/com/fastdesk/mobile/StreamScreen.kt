@@ -174,8 +174,27 @@ class MoonlightInputDispatcher {
         enqueueForGeneration(generation, block)
     }
 
+    // The host protocol does not send a caret. Follow the same events we
+    // send to it, using normalized desktop coordinates across orientation changes.
+    var pictureWidth = 1
+    var pictureHeight = 1
+    var pointerX = 0.5f
+    var pointerY = 0.5f
+
     fun sendEvents(events: List<MoonlightInputEventDto>) {
         if (events.isEmpty() || !enabled) return
+        for (event in events) {
+            when (event.kind) {
+                "mouse_move_abs" -> if (event.ref_w > 0 && event.ref_h > 0) {
+                    pointerX = (event.x.toFloat() / event.ref_w).coerceIn(0f, 1f)
+                    pointerY = (event.y.toFloat() / event.ref_h).coerceIn(0f, 1f)
+                }
+                "mouse_move_rel" -> {
+                    pointerX = (pointerX + event.dx.toFloat() / pictureWidth).coerceIn(0f, 1f)
+                    pointerY = (pointerY + event.dy.toFloat() / pictureHeight).coerceIn(0f, 1f)
+                }
+            }
+        }
         val batch = events.toList()
         enqueue {
             val payload = NativeCore.json.encodeToString(
@@ -316,6 +335,7 @@ fun StreamScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
+    var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", false)) }
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
@@ -647,6 +667,12 @@ fun StreamScreen(
 
     var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
 
+    val fittedSize = DesktopSize.matching(rootSizePx.width / density.density, rootSizePx.height / density.density,
+        options.touchMode == TouchControlMode.TRACKPAD_RELATIVE, maxOf(options.width, options.height))
+    val autoFit = fitWindow && options.displayMode.isVirtualMode()
+    val launchFit by rememberUpdatedState(if (autoFit) fittedSize else null)
+    var requestedFit by remember { mutableStateOf<DesktopSize?>(null) }
+
     // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
     LaunchedEffect(
         options.width,
@@ -703,7 +729,9 @@ fun StreamScreen(
         streamStatus = null
         val useVirtualDisplay = options.displayMode == DisplayModeOption.SUPER_SCREEN ||
             options.displayMode == DisplayModeOption.VIRTUAL_EXTENDED
-        val requested = options
+        val size = launchFit
+        requestedFit = size
+        val requested = if (size != null) options.copy(width = size.width, height = size.height) else options
         val plan = withContext(Dispatchers.Default) { deviceVideoPlan(requested) }
         val video = if (plan.startInCompatibility) {
             requested.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = plan.compatibleFps)
@@ -753,7 +781,7 @@ fun StreamScreen(
             virtual_display = useVirtualDisplay,
             privacy_screen = options.privacyScreen,
             dpi_percent = options.dpiPercent,
-            target_display_id = options.activeDisplayId.ifBlank { null },
+            target_display_id = if (size != null) null else options.activeDisplayId.ifBlank { null },
             vfr_enabled = true,
             fec_group_size = 4,
             unlock_password = savedUnlockPw?.ifEmpty { null },
@@ -915,6 +943,10 @@ fun StreamScreen(
 
     val effectiveStreamW = streamStatus?.width?.takeIf { it > 0 } ?: if (usingCompatibleVideo) 1280 else options.width
     val effectiveStreamH = streamStatus?.height?.takeIf { it > 0 } ?: if (usingCompatibleVideo) 720 else options.height
+    SideEffect {
+        inputDispatcher.pictureWidth = effectiveStreamW
+        inputDispatcher.pictureHeight = effectiveStreamH
+    }
     val latestStreamSize by rememberUpdatedState(effectiveStreamW to effectiveStreamH)
     val latestZoom by rememberUpdatedState(zoom)
     val latestPanX by rememberUpdatedState(panX)
@@ -1301,8 +1333,69 @@ fun StreamScreen(
     val inputWidth = rootSizePx.width - with(density) { railWidth.roundToPx() } -
         if (sideDock) with(density) { dockWidth.roundToPx() } else 0
     val inputHeight = availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0
+    val typing = keyboardVisible && safeIme > 0
     val pad = TrackpadLayout(inputWidth / density.density, inputHeight / density.density,
-        effectiveStreamW, effectiveStreamH, zoom, separate, landscape)
+        effectiveStreamW, effectiveStreamH, zoom, separate, landscape, typing)
+
+    var savedView by remember(streamGeneration) { mutableStateOf<TypingViewport?>(null) }
+    LaunchedEffect(typing, inputWidth, inputHeight, effectiveStreamW, effectiveStreamH, streamGeneration) {
+        val saved = savedView
+        if ((!typing && saved == null) || inputHeight <= 1 || inputWidth <= 1) return@LaunchedEffect
+        val before = saved ?: TypingViewport(zoom, panX, panY)
+        val target = if (typing) {
+            savedView = before
+            val oldWidth = rootSizePx.width / density.density - railWidth.value
+            val oldHeight = rootSizePx.height / density.density
+            val oldPad = TrackpadLayout(oldWidth, oldHeight, effectiveStreamW, effectiveStreamH,
+                before.zoom, separate, landscape)
+            val originalFit = minOf((oldWidth - oldPad.right) / effectiveStreamW,
+                (oldHeight - oldPad.bottom) / effectiveStreamH)
+            before.focused(pad.maxVideoWidth, pad.maxVideoHeight, effectiveStreamW, effectiveStreamH,
+                originalFit, inputDispatcher.pointerX, inputDispatcher.pointerY)
+                .let { it.copy(x = it.x * density.density, y = it.y * density.density) }
+        } else {
+            savedView = null
+            before
+        }
+        val w = (inputWidth - pad.right * density.density).coerceAtLeast(1f)
+        val h = (inputHeight - pad.bottom * density.density).coerceAtLeast(1f)
+        NativeCore.touchSetViewport(touchHandle, w, h, effectiveStreamW, effectiveStreamH,
+            inputWidth.toFloat(), inputHeight.toFloat())
+        val raw = NativeCore.touchApplyPinchPanJson(touchHandle, target.zoom / zoom,
+            target.x - panX, target.y - panY)
+        val next = runCatching {
+            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+        }.getOrNull() ?: return@LaunchedEffect
+        zoom = next.zoom
+        panX = next.pan_x
+        panY = next.pan_y
+    }
+
+    val fitTarget = if (autoFit) fittedSize else null
+    LaunchedEffect(fitTarget, pictureReady, streamGeneration, streamStatus?.activeDisplayId,
+        options.displayMode, usingCompatibleVideo, isCoreEngine) {
+        if (!pictureReady || !isCoreEngine || usingCompatibleVideo || !options.displayMode.isVirtualMode()
+            || (fitTarget == null && requestedFit == null) || streamGeneration == 0L) return@LaunchedEffect
+        delay(350)
+        val target = fitTarget ?: DesktopSize(options.width, options.height)
+        val generation = streamGeneration
+        val snapshot = withContext(Dispatchers.IO) {
+            runCatching { NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays()) }.getOrNull()
+        } ?: return@LaunchedEffect
+        if (!snapshot.active || snapshot.displays.firstOrNull { it.id == snapshot.active_display_id }?.is_virtual == false)
+            return@LaunchedEffect
+        requestedFit = fitTarget
+        if (snapshot.width == target.width && snapshot.height == target.height) return@LaunchedEffect
+        val supported = withContext(Dispatchers.Default) {
+            !deviceVideoPlan(options.copy(width = target.width, height = target.height)).startInCompatibility
+        }
+        val ok = supported && withContext(Dispatchers.IO) {
+            val raw = NativeCore.resizeVirtualDisplay(generation, target.width, target.height)
+            runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw).ok }.getOrDefault(false)
+        }
+        if (generation != streamGeneration) return@LaunchedEffect
+        if (ok) resetViewportZoom() else toastMsg = context.getString(R.string.mobile_fit_unchanged)
+    }
     val padInsetPx by rememberUpdatedState(with(density) { pad.bottom.dp.roundToPx() })
     val rightInsetPx by rememberUpdatedState(with(density) { pad.right.dp.roundToPx() })
     val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
@@ -2776,6 +2869,12 @@ fun StreamScreen(
             panelPosition = panelPosition,
             isCoreEngine = isCoreEngine,
             openDisplays = openDisplays,
+            fitWindow = fitWindow,
+            fittedSize = fittedSize,
+            onFitWindow = {
+                fitWindow = it
+                prefs.edit().putBoolean("remote.fitWindow", it).apply()
+            },
             switchDisplay = { switchDisplay(it) },
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,

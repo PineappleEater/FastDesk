@@ -24,7 +24,7 @@ internal data class MobileLayout(
  * sits outside that view. Read orientation before applying the IME inset. */
 internal class TrackpadLayout(
     width: Float, height: Float, videoWidth: Int, videoHeight: Int, zoom: Float,
-    enabled: Boolean, landscape: Boolean
+    enabled: Boolean, landscape: Boolean, typing: Boolean = false
 ) {
     val right: Float
     val bottom: Float
@@ -48,7 +48,7 @@ internal class TrackpadLayout(
                 // Preserve the previous 252dp combined budget, including
                 // the 64dp rail. The narrow strip stays a separate target.
                 val minimum = minOf(188f, w * 0.4f)
-                right = maxOf(minimum, w - h * aspect * zoom.coerceAtLeast(1f))
+                right = if (typing) minimum else maxOf(minimum, w - h * aspect * zoom.coerceAtLeast(1f))
                 bottom = 0f
                 maxVideoWidth = w - minimum
                 maxVideoHeight = h
@@ -56,10 +56,40 @@ internal class TrackpadLayout(
             else -> {
                 val minimum = minOf(360f, h * 0.39f)
                 right = 0f
-                bottom = maxOf(minimum, h - w * zoom.coerceAtLeast(1f) / aspect)
+                bottom = if (typing) minimum else maxOf(minimum, h - w * zoom.coerceAtLeast(1f) / aspect)
                 maxVideoWidth = w
                 maxVideoHeight = h - minimum
             }
         }
+    }
+}
+
+internal data class DesktopSize(val width: Int, val height: Int) {
+    companion object {
+        // Use the maximum video area before keyboard, pinch and transient insets.
+        fun matching(w: Float, h: Float, separate: Boolean, limit: Int): DesktopSize? {
+            val wide = w > h
+            val inputWidth = w - if (wide && separate) 64f else 0f
+            if (inputWidth <= 1 || h <= 1) return null
+            val pad = TrackpadLayout(inputWidth, h, 1, 1, 1f, separate, wide)
+            val scale = limit / maxOf(pad.maxVideoWidth, pad.maxVideoHeight)
+            fun aligned(length: Float) = (length * scale / 8f + 0.5f).toInt() * 8
+            return DesktopSize(maxOf(640, aligned(pad.maxVideoWidth)), maxOf(480, aligned(pad.maxVideoHeight)))
+        }
+    }
+}
+
+internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) {
+    fun focused(w: Float, h: Float, videoW: Int, videoH: Int, originalFit: Float,
+                pointerX: Float, pointerY: Float): TypingViewport {
+        if (w <= 1 || h <= 1 || videoW <= 0 || videoH <= 0) return this
+        val fit = minOf(w / videoW, h / videoH)
+        val scale = (originalFit / fit * maxOf(1.5f, zoom)).coerceIn(1.5f, 5f)
+        fun pan(point: Float, span: Float, image: Float): Float {
+            val bound = ((image - span) / 2f).coerceAtLeast(0f)
+            return ((0.5f - point) * image).coerceIn(-bound, bound)
+        }
+        return TypingViewport(scale, pan(pointerX, w, videoW * fit * scale),
+            pan(pointerY, h, videoH * fit * scale))
     }
 }

@@ -6,6 +6,9 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- On phones and tablets, the keyboard zooms in around the last pointer position and restores the previous view on dismissal. Use Fit virtual display to window to match the available desktop area as you rotate.
+- Mobile input takes priority over bulk transfers. The mobile player avoids replaying obsolete frames after a decoder backlog.
+
 - Mobile clients fade from the device list to the connection timeline and into the desktop. The landscape toolbar groups the icons together. Open Displays from the floating shortcut to switch monitors in a Core session.
 - Drag on the second tap to select text in full-screen trackpad mode. When zoomed in, pan any edge of the desktop to the middle of the screen.
 

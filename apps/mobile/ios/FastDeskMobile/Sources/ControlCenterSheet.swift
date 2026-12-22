@@ -9,6 +9,8 @@ struct ControlCenterSheet: View {
     let linkBadge: String
     let isCoreEngine: Bool
     let openDisplays: Bool
+    let windowSize: CGSize
+    @Binding var fitWindow: Bool
     let switchDisplay: (RemoteDisplayInfo) async -> Bool
     @State private var switching = false
     let sidecarBaseURL: String
@@ -338,6 +340,15 @@ struct ControlCenterSheet: View {
         }
     }
 
+    private var requestedSize: DesktopSize {
+        if fitWindow && options.displayMode.usesVirtualDisplay,
+           let fit = DesktopSize.matching(window: windowSize, separate: options.touchMode == .trackpadRelative,
+                                          limit: max(options.resolutionWidth, options.resolutionHeight)) {
+            return fit
+        }
+        return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
+    }
+
     private var qualitySection: some View {
         Section("画质预设") {
             Picker("预设", selection: $options.preset) {
@@ -356,9 +367,9 @@ struct ControlCenterSheet: View {
                         try? await RustCoreBridge.coreSetBitrate(bitrateKbps: next.bitrateKbps)
                         try? await RustCoreBridge.coreSetDisplay(
                             displayMode: options.displayMode.rawValue,
-                            targetDisplayId: options.targetDisplayId,
-                            width: UInt32(options.resolutionWidth),
-                            height: UInt32(options.resolutionHeight),
+                            targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+                            width: UInt32(requestedSize.width),
+                            height: UInt32(requestedSize.height),
                             fps: UInt32(options.fps),
                             dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
                         )
@@ -373,19 +384,27 @@ struct ControlCenterSheet: View {
                 }
             }
 
-            Picker("目标分辨率", selection: Binding(
-                get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" },
-                set: { raw in
-                    let parts = raw.split(separator: "x").compactMap { Int($0) }
-                    if parts.count == 2 {
-                        options.resolutionWidth = parts[0]
-                        options.resolutionHeight = parts[1]
-                        applyResolutionOrFpsChange()
+            if isCoreEngine && options.displayMode.usesVirtualDisplay {
+                Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
+            }
+            if fitWindow && isCoreEngine && options.displayMode.usesVirtualDisplay {
+                LabeledContent(mobileActionLabel("目标分辨率", "Target resolution"),
+                               value: "\(requestedSize.width) × \(requestedSize.height)")
+            } else {
+                Picker("目标分辨率", selection: Binding(
+                    get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" },
+                    set: { raw in
+                        let parts = raw.split(separator: "x").compactMap { Int($0) }
+                        if parts.count == 2 {
+                            options.resolutionWidth = parts[0]
+                            options.resolutionHeight = parts[1]
+                            applyResolutionOrFpsChange()
+                        }
                     }
-                }
-            )) {
-                ForEach(resolutions, id: \.label) { item in
-                    Text(item.label).tag("\(item.w)x\(item.h)")
+                )) {
+                    ForEach(resolutions, id: \.label) { item in
+                        Text(item.label).tag("\(item.w)x\(item.h)")
+                    }
                 }
             }
 
@@ -467,9 +486,9 @@ struct ControlCenterSheet: View {
                                 if isCoreEngine {
                                     try await RustCoreBridge.coreSetDisplay(
                                         displayMode: options.displayMode.rawValue,
-                                        targetDisplayId: options.targetDisplayId,
-                                        width: UInt32(options.resolutionWidth),
-                                        height: UInt32(options.resolutionHeight),
+                                        targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+                                        width: UInt32(requestedSize.width),
+                                        height: UInt32(requestedSize.height),
                                         fps: UInt32(options.fps),
                                         dpiPercent: Int32(val)
                                     )
@@ -727,9 +746,9 @@ struct ControlCenterSheet: View {
             do {
                 try await RustCoreBridge.coreSetDisplay(
                     displayMode: mode.rawValue,
-                    targetDisplayId: options.targetDisplayId,
-                    width: UInt32(options.resolutionWidth),
-                    height: UInt32(options.resolutionHeight),
+                    targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+                    width: UInt32(requestedSize.width),
+                    height: UInt32(requestedSize.height),
                     fps: UInt32(options.fps),
                     dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
                 )
@@ -774,9 +793,9 @@ struct ControlCenterSheet: View {
                 do {
                     try await RustCoreBridge.coreSetDisplay(
                         displayMode: options.displayMode.rawValue,
-                        targetDisplayId: options.targetDisplayId,
-                        width: UInt32(options.resolutionWidth),
-                        height: UInt32(options.resolutionHeight),
+                        targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+                        width: UInt32(requestedSize.width),
+                        height: UInt32(requestedSize.height),
                         fps: UInt32(options.fps),
                         dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
                     )

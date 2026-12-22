@@ -951,6 +951,21 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_resizeVirtualDisplay(
+    mut env: JNIEnv,
+    _cls: JClass,
+    session_gen: jlong,
+    width: jint,
+    height: jint,
+) -> jstring {
+    let request = crate::core_client::resize_virtual_display(session_gen as u64, width as u32, height as u32);
+    match shared_runtime().block_on(request) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSwitchDisplay(
     mut env: JNIEnv,
     _cls: JClass,

@@ -149,17 +149,25 @@ internal class MediaCodecVideoDecoder(private val requestIdr: () -> Unit) {
     }
 
     private fun drain(decoder: MediaCodec) {
+        // Present only the latest of the already-decoded outputs. Never skip
+        // the compressed reference pictures needed to decode it.
+        var newest = -1
         while (true) {
             val index = decoder.dequeueOutputBuffer(info, 0L)
             when {
                 index >= 0 -> {
-                    val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
-                    decoder.releaseOutputBuffer(index, render)
-                    if (render) submittedOutput = true
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        if (newest >= 0) decoder.releaseOutputBuffer(newest, false)
+                        newest = index
+                    } else decoder.releaseOutputBuffer(index, false)
                 }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> continue
-                else -> return
+                else -> break
             }
+        }
+        if (newest >= 0) {
+            decoder.releaseOutputBuffer(newest, true)
+            submittedOutput = true
         }
     }
 

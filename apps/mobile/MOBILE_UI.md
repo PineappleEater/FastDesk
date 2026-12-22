@@ -46,6 +46,22 @@ swiftc -parse-as-library FastDeskMobile/Sources/MobileLayout.swift Tests/LayoutT
 "$TMPDIR/fastdesk-layout-tests"
 ```
 
+## Display size and typing
+
+**Fit virtual display to window** is an opt-in preference on the home screen
+and in Quality. It follows the usable window and reserves space for a separate
+pad. The preset supplies a long-edge limit. Dimensions are aligned to eight
+pixels, subject to host minimums. Portrait and landscape can use different
+resolutions. The host can reject a size or choose the nearest supported mode.
+A physical display, an active physical monitor in an extended desktop, and a
+compatibility stream do not get live resize commands.
+
+Opening the keyboard changes only the local crop. Keep the previous reading
+size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
+pan on dismissal. The focus point comes from absolute touches or accumulated
+relative movement starting at the centre. The protocol has no host caret or
+cursor telemetry, so a mouse used directly at the host can move independently.
+
 ## Touch layouts
 
 Choose a layout from the hand or pointer item in the shortcut palette. The

@@ -57,6 +57,7 @@ struct UpdateAction: View {
 struct HomePreferences: View {
     var compact = false
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
+    @AppStorage("remote.fitWindow") private var fitWindow = false
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -109,6 +110,9 @@ struct HomePreferences: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
+                .font(.subheadline)
+                .frame(minHeight: 44)
         }
         .padding(.horizontal, 4)
     }
@@ -118,7 +122,9 @@ struct HomePreferences: View {
             Text(mobileActionLabel("画质预设", "Video quality"))
                 .font(.subheadline.weight(.semibold))
             let resolution = currentPreset.resolution
-            Text(verbatim: "\(resolution.width) × \(resolution.height) · \(currentPreset.defaultFps) Hz")
+            Text(verbatim: fitWindow
+                 ? mobileActionLabel("自适应", "Adaptive") + " · \(currentPreset.defaultFps) Hz"
+                 : "\(resolution.width) × \(resolution.height) · \(currentPreset.defaultFps) Hz")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         }

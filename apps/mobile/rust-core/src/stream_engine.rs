@@ -465,6 +465,14 @@ impl StreamEngine {
         if q.closed || q.session_gen != expected_gen {
             return;
         }
+        // A new random-access picture supersedes old decoder work. Keep the
+        // newest configuration even if it was queued immediately before it.
+        if frame.flags & FRAME_FLAG_IDR != 0 && frame.flags & FRAME_FLAG_CONFIG == 0 {
+            let latest = q.frames.iter().rposition(|f| f.flags & FRAME_FLAG_CONFIG != 0)
+                .and_then(|at| q.frames.remove(at));
+            q.frames.clear();
+            q.frames.extend(latest);
+        }
         if q.frames.len() >= MAX_QUEUED_FRAMES {
             // Preserve config and IDR frames; drop oldest non-config P-frame under backpressure
             if let Some(pos) = q
@@ -717,7 +725,7 @@ fn process_decode_unit_inner(
     let codec_flag = if parser.is_hevc { FRAME_FLAG_HEVC } else { 0 };
     let mut config_frame = None;
 
-    if has_ps {
+    if has_ps && (incoming_has_ps || !parser.config_emitted) {
         let mut ps_refs: Vec<&[u8]> = Vec::new();
         if parser.is_hevc {
             ps_refs.extend(parser.vps.iter().map(|v| v.as_slice()));
@@ -1790,6 +1798,24 @@ mod tests {
         let (_, picture) =
             process_decode_unit_inner(&mut p, &slice, true, 2, WIRE_ANNEX_B).unwrap();
         assert!(picture.is_some());
+    }
+
+    #[test]
+    fn new_keyframe_replaces_obsolete_work_but_preserves_config_and_dependencies() {
+        let engine = StreamEngine::new();
+        let send = |flags, pts_us| engine.deliver_frame(0, EncodedVideoFrame {
+            flags, pts_us, width: 1280, height: 720, payload: vec![1],
+        });
+        send(FRAME_FLAG_CONFIG | FRAME_FLAG_IDR, 0);
+        send(FRAME_FLAG_IDR, 1);
+        send(0, 2);
+        send(0, 3);
+        assert_eq!(engine.queue_lock.lock().unwrap().frames.len(), 4);
+        send(FRAME_FLAG_CONFIG | FRAME_FLAG_IDR, 4);
+        send(FRAME_FLAG_IDR, 5);
+        send(0, 6);
+        let q = engine.queue_lock.lock().unwrap();
+        assert_eq!(q.frames.iter().map(|f| f.pts_us).collect::<Vec<_>>(), [4, 5, 6]);
     }
 
     #[test]

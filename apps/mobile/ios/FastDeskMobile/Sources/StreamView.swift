@@ -1507,6 +1507,9 @@ struct StreamView: View {
 
     @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
+    @AppStorage("remote.fitWindow") private var fitWindow = false
+    @State private var desktopWindow = CGSize.zero
+    @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
@@ -1606,7 +1609,7 @@ struct StreamView: View {
         }
     }
 
-    private func streamLayers(landscape: Bool) -> some View {
+    private func streamLayers(landscape: Bool, typingWindow: CGSize?) -> some View {
         let leading = landscape && options.touchMode == .trackpadRelative ? TrackpadLayout.rail : 0
         return ZStack {
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
@@ -1635,6 +1638,7 @@ struct StreamView: View {
 
             MetalVideoCanvas(
                 landscape: landscape,
+                typingWindow: typingWindow.map { CGSize(width: $0.width - leading, height: $0.height) },
                 touchMode: options.touchMode,
                 streamSize: videoSize,
                 dragLock: options.dragLock,
@@ -1748,7 +1752,7 @@ struct StreamView: View {
 
             if streamHasVideo && !voice.visible {
                 TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, topBar: options.showTopHUD,
+                    landscape: landscape, typing: typingWindow != nil, topBar: options.showTopHUD,
                     toggleOrientation: { rotateStream(landscape: landscape) },
                     toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
@@ -1803,7 +1807,10 @@ struct StreamView: View {
             let inset = systemKeyboardActive ? dockedKeyboardInset : 0
             let physicalWide = bounds.size.width > bounds.size.height
             let size = CGSize(width: bounds.size.width, height: max(1, bounds.size.height - inset))
-            streamLayers(landscape: physicalWide != localQuarterTurn)
+            let full = localQuarterTurn ? CGSize(width: bounds.size.height, height: bounds.size.width) : bounds.size
+            streamLayers(landscape: physicalWide != localQuarterTurn, typingWindow: inset > 0 ? full : nil)
+                .onAppear { desktopWindow = full }
+                .onChange(of: full) { desktopWindow = $0 }
                 .frame(width: localQuarterTurn ? size.height : size.width,
                        height: localQuarterTurn ? size.width : size.height)
                 .rotationEffect(localQuarterTurn ? .degrees(90) : .zero)
@@ -1827,6 +1834,7 @@ struct StreamView: View {
             options.touchMode = TouchControlMode(rawValue: savedTouchMode) ?? .directTouch
             scheduleOrbIdleDim()
         }
+        .task(id: resizeKey) { await syncDesktopSize() }
         .task(id: streamRetryToken) {
             await runStream(retryToken: streamRetryToken)
         }
@@ -1941,6 +1949,8 @@ struct StreamView: View {
                     linkBadge: mobileRouteLabel(mode: activeLinkMode),
                     isCoreEngine: streamStatus?.isCoreEngine ?? false,
                     openDisplays: openDisplays,
+                    windowSize: desktopWindow,
+                    fitWindow: $fitWindow,
                     switchDisplay: switchDisplay,
                     sidecarBaseURL: tunnel.sidecarBaseURL,
                     trustToken: config.trustToken,
@@ -2854,6 +2864,50 @@ struct StreamView: View {
         }
     }
 
+    private var adaptiveSize: DesktopSize? {
+        guard fitWindow, options.displayMode.usesVirtualDisplay else { return nil }
+        return DesktopSize.matching(window: desktopWindow,
+                                    separate: options.touchMode == .trackpadRelative,
+                                    limit: max(options.resolutionWidth, options.resolutionHeight))
+    }
+
+    private struct ResizeKey: Equatable {
+        let generation: UInt64
+        let size: DesktopSize?
+        let display: String?
+        let mode: DisplayModeOption
+    }
+
+    private var resizeKey: ResizeKey {
+        ResizeKey(generation: streamHasVideo && streamStatus?.isCoreEngine == true ? streamGeneration : 0,
+                  size: adaptiveSize, display: streamStatus?.active_display_id, mode: options.displayMode)
+    }
+
+    private func syncDesktopSize() async {
+        let key = resizeKey
+        guard key.generation != 0, key.mode.usesVirtualDisplay,
+              key.size != nil || requestedFit != nil else { return }
+        // Coalesce intermediate rotation and window-resize layouts. Keyboard
+        // insets, pinch zoom and the floating toolbar never participate.
+        do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+        guard key == resizeKey, !isLeaving, !switchingDisplay else { return }
+        let target = key.size ?? DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
+        guard let snapshot = RustCoreBridge.coreGetDisplays(), snapshot.active == true else { return }
+        if snapshot.displays?.first(where: { $0.id == snapshot.active_display_id })?.is_virtual == false { return }
+        if snapshot.width == UInt32(target.width), snapshot.height == UInt32(target.height) {
+            requestedFit = key.size
+            return
+        }
+        requestedFit = key.size
+        let confirmed = await RustCoreBridge.resizeVirtualDisplay(generation: key.generation, size: target)
+        guard !Task.isCancelled, key == resizeKey, !isLeaving else { return }
+        if confirmed {
+            resetViewport()
+        } else {
+            flash(mobileActionLabel("远端保留了原分辨率", "The host kept its current resolution"))
+        }
+    }
+
     private func startLiveStream(automatic: Bool) -> Bool {
         trace.beginStream()
         let supportsHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
@@ -2886,6 +2940,8 @@ struct StreamView: View {
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedUnlockPw = !automatic && tunnel.link_mode != "guest" && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
+        let fitting = adaptiveSize
+        requestedFit = fitting
         let coreReq = CoreStreamStartRequestModel(
             passphrase: config.passphrase,
             peer_endpoint_id: peer.endpoint_id,
@@ -2895,8 +2951,8 @@ struct StreamView: View {
             secret_key_hex: nil,
             client_name: UIDevice.current.name,
             client_os: "ios",
-            width: UInt32(options.resolutionWidth),
-            height: UInt32(options.resolutionHeight),
+            width: UInt32(fitting?.width ?? options.resolutionWidth),
+            height: UInt32(fitting?.height ?? options.resolutionHeight),
             fps: UInt32(options.fps),
             bitrate_kbps: options.bitrateKbps,
             codec: supportsHEVC ? "hevc" : "h264",
@@ -2907,7 +2963,7 @@ struct StreamView: View {
             virtual_display: options.displayMode.usesVirtualDisplay,
             privacy_screen: options.privacyScreen,
             dpi_percent: peer.isWindows ? options.dpiPercent : nil,
-            target_display_id: options.targetDisplayId,
+            target_display_id: fitting == nil ? options.targetDisplayId : nil,
             vfr_enabled: true,
             fec_group_size: 4,
             unlock_password: savedUnlockPw,
