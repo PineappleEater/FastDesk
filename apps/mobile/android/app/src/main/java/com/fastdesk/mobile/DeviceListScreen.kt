@@ -984,6 +984,9 @@ fun UnlockDesktopDialog(
     )
 }
 
+private enum class PeerTarget { DESKTOP, TERMINAL, FILES, CLIPBOARD }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeerCard(
     peer: PeerDevice,
