@@ -77,6 +77,7 @@ import ConnectionRoutes, { addStage, ConnectionHistory } from "./components/Conn
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { JoinRequestDialog } from "./JoinRequestDialog";
 import { PortForwardPanel, activeCount, type ForwardView } from "./PortForwardPanel";
 import LiquidTabs from "./components/LiquidTabs";
@@ -6915,11 +6916,7 @@ export default function ConsoleView({
                         )}
                       </div>
 
-                      {updateInfo.release_notes && (
-                        <div className="fd-release-notes">
-                          {updateInfo.release_notes}
-                        </div>
-                      )}
+                      <ReleaseNotes text={updateInfo.release_notes_by_lang?.[isEn ? "en" : "zh"] || updateInfo.release_notes} />
 
                       {updateInstalling && updateProgress ? (
                         <div className="fd-progress-wrap">
