@@ -394,7 +394,6 @@ struct StreamSessionOptions: Equatable {
     var hostAudioMuted: Bool = false
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
-    var dragLock: Bool = false
     var capsLockAsEsc: Bool = true
     var swapCmdCtrlOnWindows: Bool = true
     var showTopHUD: Bool = false

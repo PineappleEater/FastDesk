@@ -16,8 +16,11 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -102,9 +106,9 @@ import kotlin.math.roundToInt
 
 private const val BUTTON_ACTION_PRESS = 0x07
 private const val BUTTON_ACTION_RELEASE = 0x08
-private const val BUTTON_LEFT = 0x01
+internal const val BUTTON_LEFT = 0x01
 private const val BUTTON_MIDDLE = 0x02
-private const val BUTTON_RIGHT = 0x03
+internal const val BUTTON_RIGHT = 0x03
 
 private const val MOD_SHIFT = 0x01
 private const val MOD_CTRL = 0x02
@@ -536,20 +540,45 @@ fun StreamScreen(
         releaseHardwareKeys(stoppingStream)
     }
 
-    fun setDragLock(held: Boolean) {
+    // The mouse keys beside the pad stay down for as long as the finger does.
+    var keysDown by remember { mutableStateOf(emptySet<Int>()) }
+
+    fun mouseKey(button: Int, held: Boolean) {
         momentum.stop()
-        if (held && !inputDispatcher.enabled) return
+        if (held == (button in keysDown) || (held && !inputDispatcher.enabled)) return
+        keysDown = if (held) keysDown + button else keysDown - button
+        if (button != BUTTON_LEFT) {
+            val event = listOf(MoonlightInputEventDto(kind = "mouse_button",
+                action = if (held) BUTTON_ACTION_PRESS else BUTTON_ACTION_RELEASE, button = button))
+            if (held) inputDispatcher.sendEvents(event) else inputDispatcher.sendReleaseEvents(event)
+            return
+        }
         val raw = NativeCore.touchSetDragLockJson(touchHandle, held)
         val events = runCatching {
             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
         }.getOrDefault(emptyList())
         if (held) inputDispatcher.sendEvents(events) else inputDispatcher.sendReleaseEvents(events)
-        options = options.copy(dragLock = held)
+    }
+
+    fun applyTouch(events: List<MoonlightInputEventDto>) {
+        events.lastOrNull { it.kind == "viewport_changed" }?.let {
+            zoom = it.zoom
+            panX = it.pan_x
+            panY = it.pan_y
+        }
+        inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
+    }
+    SideEffect {
+        momentum.slide = { dx, dy ->
+            applyTouch(runCatching {
+                NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(NativeCore.touchSlidePictureJson(touchHandle, dx, dy))
+            }.getOrDefault(emptyList()))
+        }
     }
 
     fun releaseTouches() {
         momentum.stop()
-        if (options.dragLock) setDragLock(false)
+        keysDown.forEach { mouseKey(it, false) }
         resetTouchOverlayState?.invoke()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
         if (raw != "[]") {
@@ -698,7 +727,10 @@ fun StreamScreen(
             showClipboard = false
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
+            val rightDown = BUTTON_RIGHT in keysDown
+            keysDown = emptySet()
             val touchReleases = buildList {
+                if (rightDown) add(MoonlightInputEventDto(kind = "mouse_button", action = BUTTON_ACTION_RELEASE, button = BUTTON_RIGHT))
                 val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
                 if (dragRaw != "[]") {
                     runCatching {
@@ -722,7 +754,6 @@ fun StreamScreen(
                     inputDispatcher.flush(timeoutMs = 150L)
                 }
             }
-            options = options.copy(dragLock = false)
             systemKeyboardActive = false
             kbdFieldValue = TextFieldValue(" ", TextRange(1))
         }
@@ -980,19 +1011,16 @@ fun StreamScreen(
         panY = panY.coerceIn(-limitY, limitY)
     }
 
-    // Ticks also expire the button hold between edge strokes. Only presses vibrate.
+    // Ticks let go of the button after a tap and between edge strokes.
     LaunchedEffect(touchHandle) {
         while (true) {
-            delay(85)
+            delay(40)
             val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, android.os.SystemClock.uptimeMillis())
             if (jsonStr != "[]") {
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
                 if (evs.isNotEmpty()) {
-                    if (evs.any { it.kind == "mouse_button" && it.action == 7 }) {
-                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    }
                     inputDispatcher.sendEvents(evs)
                 }
             }
@@ -1414,6 +1442,13 @@ fun StreamScreen(
     }
     val padInsetPx by rememberUpdatedState(with(density) { pad.bottom.dp.roundToPx() })
     val rightInsetPx by rememberUpdatedState(with(density) { pad.right.dp.roundToPx() })
+    val rail = if (landscape) leftRailInset(with(density) { rootSizePx.height.toDp() }) else 0.dp
+    val controls = StreamControls((inputWidth / density.density) + railWidth.value, inputHeight / density.density, landscape,
+        keyboardVisible, options.touchMode, pad, options.showTopHud, rail.value)
+    // The mouse keys and buttons below the pad end its surface early.
+    val padEndPx by rememberUpdatedState(if (pad.bottom <= 0f) 0 else with(density) {
+        (StreamControls.LIFT + StreamControls.BUTTON + StreamControls.GAP + controls.keyHeight).dp.roundToPx()
+    })
     val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
     val viewport = Modifier.fillMaxSize()
         .then(if (keyboardVisible) {
@@ -1762,7 +1797,7 @@ fun StreamScreen(
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
         AndroidView(
             factory = { ctx ->
-                android.view.View(ctx).apply {
+                TouchSurface(ctx, android.view.View(ctx).apply {
                     touchOverlayView = this
                     var heldMouseButtons = 0
                     var swallowingQuickMenuDismiss = false
@@ -2028,7 +2063,7 @@ fun StreamScreen(
                             latestStreamSize.first,
                             latestStreamSize.second,
                             v.width.toFloat(),
-                            v.height.toFloat()
+                            (v.height - padEndPx).toFloat()
                         )
 
                         val actionMasked = event.actionMasked
@@ -2131,37 +2166,30 @@ fun StreamScreen(
                         val decoded = runCatching {
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
-                        momentum.observe(event, decoded, options.dragLock)
-                        val forwarded = mutableListOf<MoonlightInputEventDto>()
-                        for (ev in decoded) {
-                            if (ev.kind == "viewport_changed") {
-                                zoom = ev.zoom
-                                panX = ev.pan_x
-                                panY = ev.pan_y
-                            } else {
-                                forwarded.add(ev)
-                            }
-                        }
-                        if (forwarded.isNotEmpty()) {
-                            inputDispatcher.sendEvents(forwarded)
-                        }
+                        momentum.observe(event, decoded, BUTTON_LEFT in keysDown)
+                        applyTouch(decoded)
                         true
                     }
-                }
+                }).apply { onKey = { button, held -> mouseKey(button, held) } }
             },
-            modifier = inputViewport
+            update = { surface ->
+                val ready = pictureReady && streamGeneration != 0L
+                surface.place(with(density) { railWidth.roundToPx() }, listOf(controls.leftKey, controls.rightKey).map { area ->
+                    if (!ready) android.graphics.Rect() else with(density) {
+                        android.graphics.Rect(area.left.dp.roundToPx(), area.top.dp.roundToPx(),
+                            area.right.dp.roundToPx(), area.bottom.dp.roundToPx())
+                    }
+                })
+            },
+            modifier = viewport
         )
 
         if (pictureReady && streamGeneration != 0L && (streamStatus?.frames_received ?: 0L) > 0L) {
             StreamTouchControls(
-                viewport = viewport, pad = pad, mode = options.touchMode, wide = landscape,
-                topBar = options.showTopHud, zoomed = zoom > 1.02f, holding = options.dragLock,
+                viewport = viewport, pad = pad, controls = controls, rail = rail, keysDown = keysDown,
+                wide = landscape, topBar = options.showTopHud, zoomed = zoom > 1.02f,
                 rotate = rotate, keyboard = { latestToggleSystemKeyboard() },
-                hold = {
-                    setDragLock(!options.dragLock)
-                    touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                },
-                strip = { event -> momentum.strip(event, options.dragLock) },
+                strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) },
                 fit = {
                     momentum.stop()
                     if (zoom > 1.02f) {
@@ -2557,28 +2585,23 @@ fun StreamScreen(
         // Draggable edge shortcuts
         if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
             // Insets have already been consumed by the stream root.
-            val ballSizeDp = 48.dp
+            val ballSizeDp = StreamControls.BUTTON.dp
             val ballSizePx = with(density) { ballSizeDp.toPx() }
-            val edgeMarginDp = 10.dp
-            val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
-            val minX = edgeMarginPx
-            val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
-            val minY = with(density) { (if (landscape) 20.dp else 12.dp).toPx() }
-            val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
-            val onPad = pad.visible && !movedShortcut
-            val snappedX = if (onPad && !landscape) (maxX - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
-                else minX + (maxX - minX) * ballXFraction
-            val snappedY = when {
-                landscape && !movedShortcut -> maxY
-                onPad -> maxY
-                else -> minY + (maxY - minY) * ballYFraction
-            }
+            // Centers in dp to the top left corner in pixels.
+            fun corner(center: Offset) = (center - Offset(StreamControls.BUTTON / 2, StreamControls.BUTTON / 2)) * density.density
+            val travel = controls.travel
+            val wanted = if (movedShortcut) Offset(travel.left + travel.width * ballXFraction, travel.top + travel.height * ballYFraction)
+                else controls.slot ?: Offset(travel.right, if (landscape) travel.bottom else travel.top + travel.height * 0.56f)
+            val home = corner(controls.rest(wanted))
+            val snappedX = home.x
+            val snappedY = home.y
+            // It springs to its edge after a drag. A new layout places it at once.
+            val settled = remember(rootSizePx) { Animatable(home, Offset.VectorConverter) }
+            val latestSettled by rememberUpdatedState(settled)
 
-            if (pictureReady && !showQuickMenu && overview == null) {
-                val y = if (options.showTopHud && !landscape) with(density) { 68.dp.toPx() } else minY
-                val nearOrb = kotlin.math.abs(snappedY - y) < ballSizePx && maxX - snappedX < ballSizePx
-                val x = maxX - if (nearOrb) with(density) { 60.dp.toPx() } else 0f
-                Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
+            if (pictureReady && overview == null) {
+                val display = corner(controls.display)
+                Box(Modifier.absoluteOffset { IntOffset(display.x.roundToInt(), display.y.roundToInt()) }) {
                     DisplayShortcut(stringResource(R.string.mobile_screen), isCoreEngine, switchingDisplay,
                         canPreview = liveLinkMode != "guest",
                         onOverview = { releaseTouches(); overview = it },
@@ -2590,14 +2613,14 @@ fun StreamScreen(
                         onSettings = { openDisplays = true; showControlCenter = true })
                 }
             }
-            val latestSnappedX by rememberUpdatedState(snappedX)
-            val latestSnappedY by rememberUpdatedState(snappedY)
-            val latestMinX by rememberUpdatedState(minX)
-            val latestMaxX by rememberUpdatedState(maxX)
-            val latestMinY by rememberUpdatedState(minY)
-            val latestMaxY by rememberUpdatedState(maxY)
+            val latestMin by rememberUpdatedState(corner(travel.topLeft))
+            val latestMax by rememberUpdatedState(corner(travel.bottomRight))
 
             val animateMotion = android.animation.ValueAnimator.areAnimatorsEnabled()
+            LaunchedEffect(settled, home, isDraggingBall) {
+                if (isDraggingBall) return@LaunchedEffect
+                if (animateMotion) settled.animateTo(home, spring(0.78f, 380f)) else settled.snapTo(home)
+            }
             val ballAlpha by animateFloatAsState(
                 targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.76f else 0.96f,
                 animationSpec = if (animateMotion) tween(durationMillis = 320) else snap(),
@@ -2672,7 +2695,7 @@ fun StreamScreen(
                                         modeOpen = false
                                         showQuickMenu = false
                                         releaseTouches()
-                                        options = options.copy(touchMode = mode, dragLock = false)
+                                        options = options.copy(touchMode = mode)
                                         toastMsg = label
                                         ballInteractionNonce++
                                     }
@@ -2760,41 +2783,45 @@ fun StreamScreen(
                     // Read pointer coordinates in the placement phase. No spring,
                     // tween or screen recomposition between the hand and the button.
                     .absoluteOffset {
-                        val x = if (isDraggingBall) dragBallX else snappedX
-                        val y = if (isDraggingBall) dragBallY else snappedY
-                        IntOffset(x.coerceIn(minX, maxX).roundToInt(), y.coerceIn(minY, maxY).roundToInt())
+                        val p = if (isDraggingBall) Offset(dragBallX, dragBallY) else settled.value
+                        IntOffset(p.x.roundToInt(), p.y.roundToInt())
                     }
                     .size(ballSizeDp)
                     .alpha(ballAlpha)
                     .pointerInput(Unit) {
+                        val speed = VelocityTracker()
+                        fun drop() {
+                            // A flick goes to the edge it was thrown at.
+                            val v = speed.calculateVelocity()
+                            val span = latestMax - latestMin
+                            movedShortcut = true
+                            ballXFraction = ((dragBallX + v.x * 0.12f - latestMin.x) / span.x.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            ballYFraction = ((dragBallY + v.y * 0.12f - latestMin.y) / span.y.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            lastDragEndMs = System.currentTimeMillis()
+                            ballInteractionNonce++
+                            scope.launch {
+                                latestSettled.snapTo(Offset(dragBallX, dragBallY))
+                                isDraggingBall = false
+                            }
+                        }
                         detectDragGestures(
                             onDragStart = {
                                 showQuickMenu = false
+                                // Catch it where it is while it still moves to its edge.
+                                dragBallX = latestSettled.value.x
+                                dragBallY = latestSettled.value.y
                                 isDraggingBall = true
-                                dragBallX = latestSnappedX
-                                dragBallY = latestSnappedY
+                                speed.resetTracking()
                                 ballInteractionNonce++
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                dragBallX = (dragBallX + dragAmount.x).coerceIn(latestMinX, latestMaxX)
-                                dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
+                                dragBallX = (dragBallX + dragAmount.x).coerceIn(latestMin.x, latestMax.x)
+                                dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMin.y, latestMax.y)
+                                speed.addPosition(change.uptimeMillis, Offset(dragBallX, dragBallY))
                             },
-                            onDragEnd = {
-                                movedShortcut = true
-                                val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
-                                ballXFraction = ((dragBallX - latestMinX) / spanX).coerceIn(0f, 1f)
-                                val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
-                                ballYFraction = ((dragBallY - latestMinY) / spanY).coerceIn(0f, 1f)
-                                isDraggingBall = false
-                                lastDragEndMs = System.currentTimeMillis()
-                                ballInteractionNonce++
-                            },
-                            onDragCancel = {
-                                isDraggingBall = false
-                                lastDragEndMs = System.currentTimeMillis()
-                                ballInteractionNonce++
-                            }
+                            onDragEnd = { drop() },
+                            onDragCancel = { drop() }
                         )
                     }
             ) {

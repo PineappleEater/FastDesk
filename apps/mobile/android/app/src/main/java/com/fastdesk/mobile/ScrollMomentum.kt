@@ -25,6 +25,10 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     private var remainderX = 0f
     private var remainderY = 0f
     private var brake = false
+    private var sliding = false
+    private var coasting = false
+    /** Moves the picture and then the page after one finger slid over it. */
+    var slide: ((Float, Float) -> Unit)? = null
 
     fun stop() {
         scroller.forceFinished(true)
@@ -36,6 +40,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         scrolling = false
         blocked = false
         brake = false
+        sliding = false
+        coasting = false
     }
 
     fun beginTouch() {
@@ -51,8 +57,10 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     fun observe(event: MotionEvent, events: List<MoonlightInputEventDto>, holding: Boolean) {
         when (event.actionMasked) {
             MotionEvent.ACTION_CANCEL -> { stop(); return }
+            MotionEvent.ACTION_DOWN -> tracker = VelocityTracker.obtain()
             MotionEvent.ACTION_POINTER_DOWN -> {
                 brake = false
+                sliding = false
                 if (event.pointerCount == 2) {
                     tracker?.recycle()
                     tracker = VelocityTracker.obtain()
@@ -60,11 +68,20 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
                 } else blocked = true
             }
         }
-        if (holding || events.any { it.kind == "viewport_changed" }) blocked = true
-        if (events.any { it.kind == "high_res_scroll" }) scrolling = true
+        // One finger only produces these on the picture. A pad moves the pointer.
+        val one = event.pointerCount == 1
+        val moved = events.any { it.kind == "viewport_changed" }
+        val scrolled = events.any { it.kind == "high_res_scroll" }
+        if (holding || (moved && !one)) blocked = true
+        if (one && (moved || scrolled)) sliding = true
+        if (scrolled || sliding) scrolling = true
         tracker?.addMovement(event)
         if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.pointerCount == 2) {
             finish(event, strip = false)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            coasting = sliding
+            if (sliding) finish(event, strip = false) else { tracker?.recycle(); tracker = null }
         }
     }
 
@@ -130,6 +147,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     }
 
     private fun send(dx: Float, dy: Float) {
+        val slide = slide
+        if (coasting && slide != null) return slide(dx, dy)
         remainderX += dx * wheelPerPixel
         remainderY += dy * wheelPerPixel
         val x = remainderX.toInt().coerceIn(-32767, 32767)

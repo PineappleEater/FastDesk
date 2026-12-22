@@ -720,6 +720,24 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchApplyPinchPanJso
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSlidePictureJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    dx: jfloat,
+    dy: jfloat,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "[]".into());
+    };
+    let events = t.slide_picture(dx, dy);
+    ret_str(
+        &mut env,
+        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchResetZoomJson(
     mut env: JNIEnv,
     _cls: JClass,

@@ -478,7 +478,7 @@ internal fun ControlCenterSheet(
                                     }
                                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                         .selectable(options.touchMode == mode, role = Role.RadioButton) {
-                                            onOptionsChange(options.copy(touchMode = mode, dragLock = false))
+                                            onOptionsChange(options.copy(touchMode = mode))
                                         }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically) {
                                         Text(stringResource(label), Modifier.weight(1f))

@@ -9,7 +9,7 @@ enum LayoutTests {
         precondition(DesktopSize.matching(window: phone, separate: false, limit: 1920)
             == DesktopSize(width: 984, height: 1920))
         precondition(DesktopSize.matching(window: phone, separate: true, limit: 1920)
-            == DesktopSize(width: 1608, height: 1920))
+            == DesktopSize(width: 1560, height: 1920))
         precondition(DesktopSize.matching(window: landscape, separate: true, limit: 1920)
             == DesktopSize(width: 1920, height: 1360))
         precondition(DesktopSize.matching(window: CGSize(width: 0, height: 0), separate: true, limit: 1920) == nil)
@@ -52,7 +52,7 @@ enum LayoutTests {
         for (width, height, _, _, _) in cases + [(830, 420, true, false, 2), (1210,782,true,false,2)] {
             let wide = width > height
             let size = CGSize(width: CGFloat(width) - (wide ? TrackpadLayout.rail : 0), height: CGFloat(height))
-            let minimum = min(360, size.height * 0.39)
+            let minimum = min(340, size.height * 0.37)
             for video in [CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1600),
                           CGSize(width: 1080, height: 1920), CGSize(width: 3440, height: 1440)] {
                 let fitBelow = min(size.width / video.width, (size.height - minimum) / video.height)
@@ -62,6 +62,7 @@ enum LayoutTests {
                     let pad = TrackpadLayout(in: size, video: video, zoom: zoom, landscape: wide)
                     precondition(pad.onRight == wide && pad.visible)
                     precondition(pad.bottom <= previous.height && pad.right <= previous.width)
+                    precondition(wide || pad.bottom == minimum)
                     precondition((pad.bottom == 0) != (pad.right == 0))
                     let fit = min(pad.viewport.width / video.width, pad.viewport.height / video.height)
                     precondition(abs(fit - (wide ? fitBeside : fitBelow)) < 0.0001)
@@ -78,8 +79,38 @@ enum LayoutTests {
         precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: false).bottom > 0)
         precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: true).right > 0)
         print("Verified \(checks) trackpad placements")
+        checkShortcut()
         for os in ["darwin", "Darwin 25", "macOS", "Linux"] { precondition(!isWindowsDesktop(os)) }
         for os in ["Win32", "Windows 11"] { precondition(isWindowsDesktop(os)) }
         print("Verified \(cases.count) layouts and six host names")
+    }
+
+    /// Dropped anywhere, the shortcut rests at an edge and covers no other control.
+    static func checkShortcut() {
+        var drops = 0
+        for size in [CGSize(width: 375, height: 647), CGSize(width: 390, height: 763), CGSize(width: 834, height: 1150),
+                     CGSize(width: 844, height: 390), CGSize(width: 1194, height: 814)] {
+            for (pad, bar) in [(true, false), (true, true), (false, false), (false, true)] {
+                let wide = size.width > size.height
+                let controls = StreamControls(size: size, landscape: wide, typing: false, separatePad: pad, topBar: bar,
+                                              voiceBar: false, leading: wide ? 47 : 0, bottom: wide ? 21 : 34,
+                                              phone: size.width < 834 || size.height < 700,
+                                              video: CGSize(width: 1920, height: 1080), zoom: 1)
+                let dock = controls.dock(44)
+                for x in stride(from: 0, through: size.width, by: 30) {
+                    for y in stride(from: 0, through: size.height, by: 30) {
+                        let rest = dock.rest(near: CGPoint(x: x, y: y))
+                        let slot = dock.slots.contains(rest)
+                        precondition(slot || rest.x == dock.travel.minX || rest.x == dock.travel.maxX, "\(size) \(rest)")
+                        let button = CGRect(x: rest.x - 22, y: rest.y - 22, width: 44, height: 44)
+                        precondition(!dock.others.contains { $0.width > 0 && $0.height > 0 && $0.insetBy(dx: 0.01, dy: 0.01).intersects(button) },
+                                     "\(size) \(rest)")
+                        precondition(dock.rest(near: rest) == rest)
+                        drops += 1
+                    }
+                }
+            }
+        }
+        print("Verified \(drops) shortcut drops")
     }
 }
