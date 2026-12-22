@@ -374,6 +374,7 @@ export interface AppUpdateInfo {
   update_available: boolean;
   release_url: string;
   release_notes: string;
+  release_notes_by_lang?: Record<string, string>;
   published_at: string;
   asset_name: string;
   download_url: string;

@@ -1,6 +1,7 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,6 +17,8 @@ pub struct AppUpdateInfo {
     pub update_available: bool,
     pub release_url: String,
     pub release_notes: String,
+    /// The same notes by interface language ("en", "zh"). Empty for older releases.
+    pub release_notes_by_lang: HashMap<String, String>,
     pub published_at: String,
     pub asset_name: String,
     pub download_url: String,
@@ -42,6 +45,8 @@ pub struct LatestManifest {
     pub release_url: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub notes_by_lang: HashMap<String, String>,
     #[serde(default)]
     pub published_at: String,
     #[serde(default)]
@@ -375,6 +380,7 @@ pub fn parse_manifest_or_github_json(raw: &str, repo: &str) -> Result<LatestMani
         version: ver,
         release_url,
         notes: gh.body.unwrap_or_default().trim().to_string(),
+        notes_by_lang: HashMap::new(),
         published_at: gh.published_at.unwrap_or_default(),
         assets,
     })
@@ -432,6 +438,7 @@ pub async fn check_for_updates_with_version(current_ver: &str) -> Result<AppUpda
         update_available,
         release_url,
         release_notes: manifest.notes,
+        release_notes_by_lang: manifest.notes_by_lang,
         published_at: manifest.published_at,
         asset_name,
         download_url,
@@ -889,6 +896,24 @@ mod tests {
             select_platform_asset(&assets, "windows", "x86_64", false).unwrap();
         assert_eq!(win_exe.name, "FastDesk-Setup-x64.exe");
         assert_eq!(kind_we, "windows-setup");
+    }
+
+    #[test]
+    fn manifest_notes_follow_the_interface_language_when_present() {
+        let old = parse_manifest_or_github_json(
+            r#"{"version":"0.3.19","notes":"both","assets":[]}"#,
+            DEFAULT_GITHUB_REPO,
+        )
+        .unwrap();
+        assert_eq!(old.notes, "both");
+        assert!(old.notes_by_lang.is_empty());
+        let new = parse_manifest_or_github_json(
+            r#"{"version":"0.3.20","notes":"both","notes_by_lang":{"en":"English","zh":"中文"},"assets":[]}"#,
+            DEFAULT_GITHUB_REPO,
+        )
+        .unwrap();
+        assert_eq!(new.notes_by_lang["en"], "English");
+        assert_eq!(new.notes_by_lang["zh"], "中文");
     }
 
     #[test]

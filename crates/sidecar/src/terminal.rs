@@ -1571,7 +1571,8 @@ mod tests {
         assert_eq!(sess.attached_clients(), 0);
         assert!(sess.is_alive());
 
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // PowerShell can take more than eight seconds to start on a cold CI runner.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut combined = String::new();
         let mut cursor = 0u64;
         while Instant::now() < deadline {

@@ -77,6 +77,7 @@ import ConnectionRoutes, { addStage, ConnectionHistory } from "./components/Conn
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { JoinRequestDialog } from "./JoinRequestDialog";
 import { PortForwardPanel, activeCount, type ForwardView } from "./PortForwardPanel";
 import LiquidTabs from "./components/LiquidTabs";
@@ -6323,7 +6324,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.19"}
+                                FastDesk v{appVer?.version || "0.3.20"}
                               </span>
                               {localBuild}
                             </div>
@@ -6737,8 +6738,11 @@ export default function ConsoleView({
                     <button className="fd-btn-sm" onClick={() => setRecover("")}>{tr("取消", "Cancel")}</button>
                   </div>
                 </div>}
-                {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
-                  onClick={() => void renderWorkspaceQr()}>{tr("生成邀请", "New invitation")}</button>}
+                {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <div className="fd-qr-box">
+                  <button className="fd-btn-primary" onClick={() => void renderWorkspaceQr()}>
+                    <QrCode size={13} />{tr("生成邀请", "New invitation")}
+                  </button>
+                </div>}
                 {showQr && (
                   <div className="fd-qr-box">
                     {wsQrSvg ? <div className="fd-qr-svg" dangerouslySetInnerHTML={{ __html: wsQrSvg }} />
@@ -6852,7 +6856,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: "var(--fs-md)" }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.19"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.20"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6912,11 +6916,7 @@ export default function ConsoleView({
                         )}
                       </div>
 
-                      {updateInfo.release_notes && (
-                        <div className="fd-release-notes">
-                          {updateInfo.release_notes}
-                        </div>
-                      )}
+                      <ReleaseNotes text={updateInfo.release_notes_by_lang?.[isEn ? "en" : "zh"] || updateInfo.release_notes} />
 
                       {updateInstalling && updateProgress ? (
                         <div className="fd-progress-wrap">
@@ -6955,8 +6955,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} className="fd-ok-icon" />
                         <span style={{ fontWeight: "var(--fw-strong)" }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.19"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.19"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.20"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.20"})`
                           )}
                         </span>
                       </div>

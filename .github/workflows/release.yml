@@ -48,7 +48,7 @@ jobs:
           echo "FASTDESK_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY:-FastDesk Release Signing}" >> "$GITHUB_ENV"
       - name: Build & verify static macOS DMG
         env:
-          FASTDESK_VERSION: ${{ github.ref_name }}
+          FASTDESK_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           VER="${FASTDESK_VERSION#v}"
           FASTDESK_VERSION="$VER" bash installers/macos/build_dmg.sh
@@ -469,6 +469,15 @@ jobs:
           else:
               release_notes = f"FastDesk {tag}: in-app SHA-256 verified updates, macOS (.dmg) / Windows (.exe, .zip) / iOS (.ipa) / Android (.apk) builds."
 
+          # The release page is in English. The app shows the notes in its own language.
+          # Versions up to 0.3.19 show "notes" as it is, so it holds both.
+          notes_by_lang = {"en": release_notes}
+          zh_file = os.path.join("docs", "release-notes", "zh-CN", f"{tag}.md")
+          if os.path.isfile(zh_file):
+              with open(zh_file, "r", encoding="utf-8") as nf:
+                  notes_by_lang["zh"] = nf.read().strip()
+              release_notes = notes_by_lang["zh"] + "\n\n" + release_notes
+
           for fn in sorted(os.listdir(root)):
               if fn in ("latest.json", "SHA256SUMS.txt"):
                   continue
@@ -496,6 +505,7 @@ jobs:
               "version": ver,
               "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
               "notes": release_notes,
+              "notes_by_lang": notes_by_lang,
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "assets": assets,
           }
