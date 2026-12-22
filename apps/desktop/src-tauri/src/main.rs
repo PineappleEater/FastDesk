@@ -10,6 +10,7 @@ mod mac_paste;
 mod mac_voice;
 mod routing;
 mod device_group_ui;
+mod notice;
 mod sidecar_client;
 mod updater;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -12612,6 +12613,8 @@ fn spawn_single_instance_listener(app: AppHandle, listener: TcpListener, expecte
     });
 }
 
+const WEBSITE: &str = "https://fastdesk.pages.dev";
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -12782,6 +12785,7 @@ fn main() {
                 "后台运行中 · 仅主控模式"
             };
             let item_show = MenuItem::with_id(app, "tray_show", "打开 FastDesk 主界面", true, None::<&str>)?;
+            let item_site = MenuItem::with_id(app, "tray_site", "打开官网", true, None::<&str>)?;
             let item_status = MenuItem::with_id(app, "tray_status", status_txt, false, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let item_autostart = CheckMenuItem::with_id(
@@ -12801,6 +12805,7 @@ fn main() {
                     &item_status,
                     &sep1,
                     &item_autostart,
+                    &item_site,
                     &sep2,
                     &item_quit,
                 ],
@@ -12822,6 +12827,9 @@ fn main() {
                 .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "tray_show" => show_main_window(app),
+                    "tray_site" => {
+                        let _ = open_external_url(WEBSITE.into());
+                    }
                     "tray_autostart" => {
                         let app_c = app.clone();
                         tauri::async_runtime::spawn(async move {

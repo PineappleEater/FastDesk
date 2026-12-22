@@ -80,6 +80,15 @@ class PersonalDevices(private val prefs: SharedPreferences, private val scope: C
     var link by mutableStateOf("")
     var issue by mutableStateOf("")
     private var running: Job? = null
+    private var later by mutableStateOf(emptySet<String>())
+    /** A waiting device the user has not answered or put off. */
+    val asking: JSONObject? get() = if (visible || view.optBoolean("offline")) null else
+        view.rows("requests").firstOrNull { it.optString("request_id") !in later }
+    fun answer(row: JSONObject, action: String?, config: WorkspaceConfig) {
+        val id = row.getString("request_id")
+        later = later + id
+        if (action != null) send(action,config,edit = JSONObject().put("target",row.getString("identity")).put("request_id",id))
+    }
     var guestPeer by mutableStateOf<PeerDevice?>(null)
     private var guestConfig: WorkspaceConfig? = null
     var connectGuest: (PeerDevice, WorkspaceConfig) -> Unit = { _, _ -> }
@@ -174,19 +183,48 @@ class PersonalDevices(private val prefs: SharedPreferences, private val scope: C
                         install(cfg, ns)
                     }
                     prefs.edit().putString("directory." + id, result.getJSONObject("replica").toString()).apply()
-                    if (action == "refresh" && next.rows("requests").any { r ->
-                        view.rows("requests").none { it.optString("request_id") == r.optString("request_id") }
-                    }) visible = true
                     view = next
+                    if (!next.optBoolean("offline")) {
+                        val pending = next.rows("requests").map { it.getString("request_id") }
+                        // My devices lists the same requests, so they count as shown there.
+                        later = if (visible) pending.toSet() else later intersect pending.toSet()
+                    }
                     code = ""
                     link = result.optString("link")
                     if (action == "join" || action == "recover") visible = false
                     break
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = e.message.orEmpty(); code = "" }
+            catch (e: Exception) {
+                issue = e.message.orEmpty()
+                code = ""
+                // The answer came from the join request dialog, so show why it failed.
+                if (action == "approve" || action == "reject") visible = true
+            }
         }
     }
+}
+
+@Composable
+internal fun JoinRequestDialog(devices: PersonalDevices, cfg: WorkspaceConfig, row: JSONObject) {
+    AlertDialog(onDismissRequest = { devices.answer(row,null,cfg) },
+        title = { Text(words("新设备想加入“我的设备”","A new device wants to join My devices")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(row.getJSONObject("profile").getString("name"))
+                Text(row.getString("request_id").take(8), style = MaterialTheme.typography.headlineSmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text(words("请核对新设备上的代码是否相同。加入后，它可以控制你的电脑。如果不是你在添加，请拒绝。",
+                    "Check that the new device shows the same code. Once added, it can control your computers. Decline if you did not start this."))
+            }
+        },
+        confirmButton = { TextButton(onClick = { devices.answer(row,"approve",cfg) }) { Text(words("允许","Allow")) } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { devices.answer(row,null,cfg) }) { Text(words("稍后","Later")) }
+                TextButton(onClick = { devices.answer(row,"reject",cfg) }) { Text(words("拒绝","Decline")) }
+            }
+        })
 }
 
 @Composable

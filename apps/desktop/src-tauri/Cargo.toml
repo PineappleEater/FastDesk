@@ -40,3 +40,4 @@ fastdesk-host-mac = { path = "../../../crates/host-mac" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 fastdesk-render-win = { path = "../../../crates/render-win" }
+tauri-winrt-notification = "0.8"

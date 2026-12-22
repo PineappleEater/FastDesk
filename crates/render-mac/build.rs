@@ -6,6 +6,7 @@ fn main() {
         println!("cargo:rerun-if-changed=objc/stream_glass.m");
         println!("cargo:rerun-if-changed=objc/moonlight_engine.m");
         println!("cargo:rerun-if-changed=objc/aux_window.m");
+        println!("cargo:rerun-if-changed=objc/notice.m");
         println!("cargo:rerun-if-changed=objc/fastdesk_mac_internal.h");
 
         let mut build = cc::Build::new();
@@ -14,6 +15,7 @@ fn main() {
             .file("objc/stream_glass.m")
             .file("objc/moonlight_engine.m")
             .file("objc/aux_window.m")
+            .file("objc/notice.m")
             .include("objc")
             .flag("-fobjc-arc")
             .flag("-Wno-deprecated-declarations");
@@ -40,6 +42,7 @@ fn main() {
             "AVFoundation",
             "AudioToolbox",
             "CoreGraphics",
+            "UserNotifications",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }

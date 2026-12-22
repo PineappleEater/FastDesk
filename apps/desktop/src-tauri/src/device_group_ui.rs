@@ -269,6 +269,8 @@ pub async fn join_device_group(
 }
 pub async fn watch(app: AppHandle) {
     let mut last = String::new();
+    let mut announced = notice::Announced::default();
+    let mut prepared = false;
     loop {
         tokio::time::sleep(Duration::from_secs(6)).await;
         let st = app.state::<AppState>();
@@ -287,6 +289,10 @@ pub async fn watch(app: AppHandle) {
             continue;
         };
         let Ok(d) = rep.directory() else { continue };
+        if !prepared {
+            prepared = true;
+            notice::prepare(&app);
+        }
 
         if let Ok(mut v) = display(&rt, &cfg, &rep, true).await {
             let fingerprint = format!(
@@ -298,6 +304,16 @@ pub async fn watch(app: AppHandle) {
                 last = fingerprint;
                 v.offline = false;
                 let _ = app.emit_to("main", "fastdesk-device-group", &v);
+                if v.requests.is_empty() {
+                    notice::clear();
+                }
+            }
+            if let Some(id) = announced.next(v.requests.iter().map(|r| r.request_id.as_str())) {
+                if let Some(row) = v.requests.iter().find(|r| r.request_id == id) {
+                    let code: String = id.chars().take(8).collect();
+                    let english = cfg.language.starts_with("en");
+                    notice::join_request(&app, &row.profile.name, &code, english).await;
+                }
             }
         }
     }

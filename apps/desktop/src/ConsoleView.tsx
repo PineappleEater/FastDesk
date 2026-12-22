@@ -31,6 +31,7 @@ import {
   Download,
   CornerUpLeft,
   ExternalLink,
+  Globe,
   Pause,
   Play,
   Send,
@@ -76,6 +77,7 @@ import ConnectionRoutes, { addStage, ConnectionHistory } from "./components/Conn
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
+import { JoinRequestDialog } from "./JoinRequestDialog";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
 import {
@@ -1779,7 +1781,6 @@ export default function ConsoleView({
           setWsConfig(cfg);
         });
       }
-      if (payload.requests.length && !drawerRef.current) { setGuestMode(false); setDrawer("workspace"); }
       void refreshDevicesRef.current(true);
     });
     return () => { void unlisten.then(stop => stop()); joinGeneration.current++; };
@@ -2985,6 +2986,14 @@ export default function ConsoleView({
           </div>
         </div>
         <div className="fd-sidebar-footer">
+          <button
+            type="button"
+            className="fd-nav-row"
+            onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev" }).catch((e) => showToast(String(e)))}
+          >
+            <Globe size={16} strokeWidth={1.7} />
+            {tr("官网", "Website")}
+          </button>
           <button
             type="button"
             className={`fd-nav-row ${drawer === "settings" ? "active" : ""}`}
@@ -6758,6 +6767,12 @@ export default function ConsoleView({
                   <button className={guestMode ? "fd-btn-sm" : "fd-btn-primary"} onClick={() => setGuestMode(false)}>{tr("我的设备", "My devices")}</button>
                   <button className={guestMode ? "fd-btn-primary" : "fd-btn-sm"} onClick={() => setGuestMode(true)}>{tr("临时分享", "Temporary share")}</button>
                 </div>
+                <div className="fd-setting-row">
+                  <span className="fd-field-label">{tr("新设备需要先安装 FastDesk", "Install FastDesk on the new device first")}</span>
+                  <button className="fd-btn-sm" onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev/#downloads" }).catch(e => showToast(String(e)))}>
+                    <Download size={12} />{tr("下载客户端", "Download")}
+                  </button>
+                </div>
                 {guestMode && <div className="fd-host-card fd-group-panel">
                   <p>{tr("持码人可控制本机一次。5 分钟内连接，断开即失效，最长 1 小时。", "Grants one control session on this computer. Connect within 5 minutes. Ends on disconnect or after 1 hour.")}</p>
                   {guestQr && <div className="fd-qr-box"><div className="fd-qr-svg" dangerouslySetInnerHTML={{__html:guestQr}} /></div>}
@@ -6832,7 +6847,7 @@ export default function ConsoleView({
                           quickImportPairCode(wsImportText);
                         }
                       }}
-                      placeholder={tr("粘贴 fastdesk://... 连接码", "Paste fastdesk://... link")}
+                      aria-label={tr("粘贴邀请或临时链接", "Paste invitation or temporary link")}
                     />
                     <button
                       className="fd-btn-primary"
@@ -7276,6 +7291,7 @@ export default function ConsoleView({
           </div>
         )}
       </main>
+      <JoinRequestDialog tr={tr} data={directory} onUpdated={updateDirectory} />
     </div>
   );
 }

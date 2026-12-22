@@ -40,6 +40,9 @@ final class MyDevices: ObservableObject {
     }
     private var waiting: Task<Void, Never>?
     private var generation = UUID()
+    private var asked: Set<String> = []
+    private weak var alert: UIAlertController?
+    private var alertRequest = ""
 
     func visible(_ peers: [PeerDevice], _ config: WorkspaceConfig) -> [PeerDevice] {
         guard !config.groupID.isEmpty else { return peers }
@@ -53,6 +56,55 @@ final class MyDevices: ObservableObject {
             p.hostname = member.label
             return p
         }
+    }
+
+    /// Asks about a waiting device over whatever screen is open. My devices lists
+    /// the same requests, so it needs no alert while it is on screen.
+    private func askAboutRequests(_ cfg: WorkspaceConfig) {
+        let pending = data?.requests ?? []
+        asked.formIntersection(pending.map(\.request_id))
+        if let open = alert, open.presentingViewController != nil {
+            if asked.contains(alertRequest) { return }
+            // Answered on another device, or expired.
+            open.dismiss(animated: true)
+            alert = nil
+            return
+        }
+        alert = nil
+        if presented {
+            asked.formUnion(pending.map(\.request_id))
+            return
+        }
+        guard let row = pending.first(where: { !asked.contains($0.request_id) }),
+              let screen = Self.topScreen() else { return }
+        let next = UIAlertController(
+            title: mobileActionLabel("新设备想加入“我的设备”", "A new device wants to join My devices"),
+            message: row.label + "\n" + String(row.request_id.prefix(8)) + "\n\n" + mobileActionLabel(
+                "请核对新设备上的代码是否相同。加入后，它可以控制你的电脑。如果不是你在添加，请拒绝。",
+                "Check that the new device shows the same code. Once added, it can control your computers. Decline if you did not start this."),
+            preferredStyle: .alert)
+        let edit = ["target": row.identity, "request_id": row.request_id]
+        next.addAction(UIAlertAction(title: mobileActionLabel("允许", "Allow"), style: .default) { [weak self] _ in
+            self?.send("approve", cfg, edit: edit)
+        })
+        next.addAction(UIAlertAction(title: mobileActionLabel("拒绝", "Decline"), style: .destructive) { [weak self] _ in
+            self?.send("reject", cfg, edit: edit)
+        })
+        next.addAction(UIAlertAction(title: mobileActionLabel("稍后", "Later"), style: .cancel))
+        asked.insert(row.request_id)
+        alertRequest = row.request_id
+        alert = next
+        screen.present(next, animated: true)
+    }
+
+    /// Nil while a screen is moving or another alert is open. The next refresh tries again.
+    private static func topScreen() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        var top = scene?.windows.first(where: \.isKeyWindow)?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let top, !(top is UIAlertController), !top.isBeingDismissed, !top.isBeingPresented else { return nil }
+        return top
     }
 
     func stop() {
@@ -143,17 +195,20 @@ final class MyDevices: ObservableObject {
                         try install?(new)
                     }
                     defaults.set(try JSONSerialization.data(withJSONObject: rep), forKey: "directory." + next.group_id)
-                    if action == "refresh" && next.requests.contains(where: { row in
-                        !(data?.requests.contains { $0.request_id == row.request_id } ?? false)
-                    }) { presented = true }
                     data = next
+                    if !next.offline { askAboutRequests(cfg) }
                     link = obj["link"] as? String ?? ""
                     code = ""
                     if action == "join" || action == "recover" { presented = false }
                     return
                 }
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription; code = "" }
+                if !Task.isCancelled {
+                    self.error = error.localizedDescription
+                    code = ""
+                    // The answer came from the alert, so show why it failed.
+                    if action == "approve" || action == "reject" { presented = true }
+                }
             }
         }
     }

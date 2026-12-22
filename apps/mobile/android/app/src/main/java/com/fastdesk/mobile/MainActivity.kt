@@ -300,6 +300,9 @@ class MainActivity : ComponentActivity() {
             )) {
                 if (!remoteCanvas) Box(Modifier.fillMaxSize().background(colors.background))
                 if (!remoteCanvas && personal.visible) MyDevicesDialog(personal,config)
+                if (!remoteCanvas) personal.asking?.let { row ->
+                    key(row.getString("request_id")) { JoinRequestDialog(personal,config,row) }
+                }
                 if (activePeer != null && activeTunnel != null) {
                     StreamScreen(
                         config = temporaryConfig ?: config,

@@ -5404,3 +5404,14 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-group-fields .fd-input { min-width: 0; width: 50%; font-size: var(--fs-sm); }
 .fd-group-member-block, .fd-group-confirm { display: flex; flex-direction: column; gap: 10px; }
 .fd-group-panel .fd-group-error, .fd-group-remove { color: var(--danger-strong); }
+
+/* Join request */
+.fd-join-mask { position: fixed; z-index: 3000; }
+.fd-join > strong { font-size: var(--fs-lg); font-weight: var(--fw-strong); }
+.fd-join p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.55; }
+.fd-join .fd-join-error { color: var(--danger-strong); }
+.fd-join-device { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-md); }
+.fd-join-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-join-device code { font-size: var(--fs-xl); font-weight: var(--fw-strong); }
+.fd-join-actions { display: flex; align-items: center; gap: 8px; }
+.fd-join-actions span { flex: 1; }
