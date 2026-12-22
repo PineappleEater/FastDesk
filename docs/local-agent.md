@@ -20,7 +20,7 @@ Then ask the client, for example: “Using FastDesk, open Settings on my studio 
 - Click, scroll or type on the remote canvas at any time. AI stops at once, sends nothing while you are active and continues about ten seconds after your last input. It has to look at the screen again first. A simple pointer move does not interrupt it.
 - The toolbar shows when AI is working. Select it, or press Escape while the toolbar has focus, to pause AI until you resume it. Pausing also stops the commands AI started.
 - Commands and file copies do not use the mouse or keyboard, so they continue while you work and while the remote computer is locked.
-- AI cannot use the screen while the remote computer is locked, the window is view-only or in mini mode, or voice control is active. It never replaces your session with another computer. When you talk to Codex from your phone, it uses the screen, mouse and keyboard through the phone, so your picture stays.
+- AI cannot use the screen while the remote computer is locked, the window is view-only or in mini mode, or voice control is active. It never replaces your session with another computer.
 - Guest connections cannot be shared with AI.
 
 ## What this permits

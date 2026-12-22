@@ -1377,34 +1377,6 @@ private final class StreamInputSession {
     private let queue = DispatchQueue(label: "com.fastdesk.mobile.stream-input", qos: .userInteractive)
     private let textQueue = DispatchQueue(label: "com.fastdesk.mobile.stream-text-input", qos: .userInitiated)
     private let textOrder = TextOrderBox()
-    private var queuedScroll: DispatchWorkItem?
-    private var pendingDictations = 0
-    private var voiceGeneration: UInt64 = 0
-
-    func invalidateDictation() {
-        voiceGeneration &+= 1
-        pendingDictations = 0
-    }
-
-    var dictationBusy: Bool { pendingDictations > 0 }
-
-    func cancelScroll() {
-        queuedScroll?.cancel()
-        queuedScroll = nil
-    }
-
-    func scroll(_ delta: Int16) {
-        cancelScroll()
-        guard acceptsInput else { return }
-        // Keep at most one unsent tick. Manual input never waits behind a
-        // burst of stale scroll deltas when the transport is busy.
-        let work = DispatchWorkItem {
-            guard var event = RustCoreBridge.encodeCEvent(.highResScroll(deltaV: delta, deltaH: 0)) else { return }
-            _ = fastdesk_mobile_stream_send_input(&event, 1)
-        }
-        queuedScroll = work
-        queue.async(execute: work)
-    }
 
     func send(_ events: [DecodedInputEvent]) {
         guard acceptsInput else { return }
@@ -1449,38 +1421,21 @@ private final class StreamInputSession {
         }
     }
 
-    /// A click must not arrive before the text that was typed ahead of it.
-    func textSent() async {
-        await withCheckedContinuation { done in textQueue.async { done.resume() } }
-    }
-
-    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String,
-                         onFailure: (@MainActor @Sendable () -> Void)? = nil) {
+    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String) {
         guard acceptsInput, !text.isEmpty else { return }
         canvas?.focusActivity()
         let expectedGen = textOrder.beginText()
-        let generation = voiceGeneration
-        if onFailure != nil { pendingDictations += 1 }
         let order = textOrder
-        textQueue.async { [weak self] in
+        textQueue.async {
             defer { order.finish(expectedGen) }
             guard order.isCurrent(expectedGen) else { return }
-            let ok = baseURL.withCString { cBase in
+            baseURL.withCString { cBase in
                 trustToken.withCString { cTok in
                     text.withCString { cText in
-                        guard let ptr = fastdesk_mobile_sidecar_input_text(cBase, cTok, cText) else { return false }
-                        defer { fastdesk_mobile_free_string(ptr) }
-                        guard onFailure != nil else { return true }
-                        let response = try? JSONSerialization.jsonObject(with: Data(String(cString: ptr).utf8))
-                        return (response as? [String: Any])?["ok"] as? Bool == true
+                        if let ptr = fastdesk_mobile_sidecar_input_text(cBase, cTok, cText) {
+                            fastdesk_mobile_free_string(ptr)
+                        }
                     }
-                }
-            }
-            if let onFailure {
-                Task { @MainActor [weak self] in
-                    guard let self, self.voiceGeneration == generation else { return }
-                    self.pendingDictations -= 1
-                    if !ok { onFailure() }
                 }
             }
         }
@@ -1488,7 +1443,6 @@ private final class StreamInputSession {
 
     func suspend() {
         acceptsInput = false
-        cancelScroll()
         textOrder.reset()
         // Deliver any queued releases to the old backend before stopping it.
         queue.sync {}
@@ -1504,7 +1458,6 @@ struct StreamView: View {
     let trace: ConnectionTrace
     let config: WorkspaceConfig
     /// Where to look for a Mac that takes over larger requests. Empty for a guest.
-    let peers: [PeerDevice]
     let onDisconnect: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -1524,11 +1477,8 @@ struct StreamView: View {
     @State private var dockedKeyboardInset: CGFloat = 0
     @State private var focusTriggerToken: Int = 0
     @State private var inputSession = StreamInputSession()
-    @StateObject private var voice = VoiceSession()
-    @State private var showVoiceOptions = false
-    @StateObject private var task = StreamTask()
-    @State private var lastTouch = 0.0
-    private static let pictures = CIContext(options: [.cacheIntermediates: false])
+    @AppStorage(AutoFocus.enabledKey) private var focusEnabled = false
+    @AppStorage(AutoFocus.scaleKey) private var focusScale = 1.5
 
     @State private var stickyModifiers = StickyModifierStates()
     @State private var heldMouseStickyMask: UInt8 = 0
@@ -1573,7 +1523,7 @@ struct StreamView: View {
     }
 
     private var anyModalSheetPresented: Bool {
-        showVoiceOptions || showControlCenter || showTerminal || showFiles || showClipboard ||
+        showControlCenter || showTerminal || showFiles || showClipboard ||
             showGestureGuide || showDisconnectConfirmation || showingOverview || pickingDisplay
     }
 
@@ -1588,12 +1538,6 @@ struct StreamView: View {
 
     private var streamEnded: Bool {
         streamStartError != nil || streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
-    }
-
-    private var voiceAllowed: Bool {
-        ownsStream && streamHasVideo && !streamEnded && !isLeaving && reconnectAttempt == nil &&
-            streamStatus?.video_health != "stalled" &&
-            ["", "normal"].contains(streamStatus?.desktop_state ?? "")
     }
 
     private var activeLinkMode: String {
@@ -1639,7 +1583,6 @@ struct StreamView: View {
                     sendSoftKey(vk: vk, extended: extended)
                 },
                 onHardwareEvents: { events in
-                    if !events.isEmpty { cancelVoice() }
                     inputSession.send(events)
                 }
             )
@@ -1651,7 +1594,7 @@ struct StreamView: View {
                 typingWindow: typingWindow.map { CGSize(width: $0.width - leading, height: $0.height) },
                 touchMode: options.touchMode,
                 streamSize: videoSize,
-                focusScale: voice.focusEnabled ? voice.focusScale : nil,
+                focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
                     handleCanvasInputEvents(events)
                 },
@@ -1662,32 +1605,11 @@ struct StreamView: View {
                     toggleNativeKeyboard()
                 },
                 dismissOverlayMenuIfOpen: {
-                    voice.interrupt()
-                    return collapseFloatingMenuIfOpen()
+                    collapseFloatingMenuIfOpen()
                 },
                 onViewCreated: { inputSession.canvas = $0 }
             )
             .allowsHitTesting(streamHasVideo && !switchingDisplay)
-            .overlay {
-                GeometryReader { proxy in
-                    Color.clear.allowsHitTesting(false)
-                        .onChange(of: proxy.size) { _ in
-                            voice.interrupt()
-                        }
-                }
-                if voice.pointing {
-                    // Consume the pointing tap completely, including in trackpad mode.
-                    Color.clear.contentShape(Rectangle()).onTapGesture { point in
-                        if inputSession.canvas?.containsVideo(point) == true { voice.select(point) }
-                    }
-                } else if let point = voice.anchor {
-                    Circle().stroke(.white, lineWidth: 2)
-                        .background(Color.accentColor.opacity(0.4), in: Circle())
-                        .frame(width: 30, height: 30)
-                        .position(point)
-                        .allowsHitTesting(false)
-                }
-            }
             .padding(.leading, leading)
 
             // Optional Top HUD, Lock Screen Unlock Banner, Reset-Zoom Pill & Toasts
@@ -1756,14 +1678,12 @@ struct StreamView: View {
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
                     landscape: landscape, typing: typingWindow != nil, topBar: options.showTopHUD, edges: edges,
-                    voice: AnyView(voiceButton),
                     toggleOrientation: { rotateStream(landscape: landscape) },
                     toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
                         if currentZoom > 1.02 { resetViewport() }
                         else { inputSession.canvas?.fillVideoArea() }
                     }) { button, down in
-                    if down { voice.interrupt() }
                     inputSession.canvas?.mouseKey(button, down: down)
                 } stopScroll: {
                     inputSession.canvas?.stopScrolling()
@@ -1774,17 +1694,6 @@ struct StreamView: View {
                 }
                 .allowsHitTesting(!isFloatingMenuOpen)
                 .accessibilityHidden(isFloatingMenuOpen)
-            }
-
-            if voice.visible || task.visible {
-                GeometryReader { proxy in
-                    VoiceBar(session: voice, task: task, listen: openVoice)
-                        .padding(.leading, landscape ? TrackpadLayout.rail : 0)
-                        .padding(.bottom, StreamControls.voiceLift(
-                            in: proxy.size, landscape: landscape, typing: typingWindow != nil,
-                            separatePad: options.touchMode == .trackpadRelative, bottom: edges.bottom))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                }
             }
 
             // Leave the decoder and input views mounted throughout the handoff.
@@ -1883,20 +1792,13 @@ struct StreamView: View {
                 streamStartError = streamStartError ?? mobileActionLabel("视频流已停止", "The picture stopped")
             }
         }
-        .onReceive(voice.actions, perform: handleVoice)
-        .onChange(of: voiceAllowed) { allowed in
-            if !allowed { cancelVoice() }
-        }
-        .onChange(of: streamStatus?.active_display_id) { _ in voice.interrupt(); showingOverview = false }
+        .onChange(of: streamStatus?.active_display_id) { _ in showingOverview = false }
         .onChange(of: streamGeneration) { _ in showingOverview = false; pickingDisplay = false }
         .onChange(of: streamHasVideo) { ready in
             if !ready { showingOverview = false; pickingDisplay = false }
         }
-        .onChange(of: streamStatus?.width) { _ in voice.interrupt() }
-        .onChange(of: streamStatus?.height) { _ in voice.interrupt() }
         .onChange(of: anyModalSheetPresented) { presented in
             if presented {
-                cancelVoice()
                 releaseInputState()
                 systemKeyboardActive = false
                 collapseFloatingMenuIfOpen()
@@ -1907,7 +1809,6 @@ struct StreamView: View {
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
             if phase != .active { trace.backdrop = nil; showingOverview = false }
-            if phase == .background || (phase == .inactive && voice.phase != .permission) { cancelVoice() }
             if phase == .active {
                 focusTriggerToken &+= 1
             } else {
@@ -1916,7 +1817,7 @@ struct StreamView: View {
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
         .onChange(of: systemKeyboardActive) { active in
-            if active { cancelVoice() } else { releaseInputState() }
+            if !active { releaseInputState() }
         }
         .onChange(of: options.touchMode) { mode in
             if isFloatingMenuOpen {
@@ -1924,14 +1825,8 @@ struct StreamView: View {
                 flash(mode.title)
             }
             savedTouchMode = mode.rawValue
-            voice.interrupt()
             releaseInputState()
             inputSession.canvas?.resetZoom()
-        }
-        .onReceive(task.$running) { voice.working = $0 }
-        .onReceive(task.$answered) { voice.conversing = $0 }
-        .sheet(isPresented: $showVoiceOptions) {
-            VoiceOptionsSheet(session: voice).presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showTerminal) {
             TerminalView(
@@ -2007,7 +1902,6 @@ struct StreamView: View {
     }
 
     private func rotateStream(landscape: Bool) {
-        voice.interrupt()
         collapseFloatingMenuIfOpen()
         releaseInputState()
         systemKeyboardActive = false
@@ -2034,7 +1928,7 @@ struct StreamView: View {
             let leftSafe = min(10, geo.size.width * 0.5)
             let rightSafe = geo.size.width - leftSafe
             let controls = StreamControls(size: geo.size, landscape: landscape, typing: typing, separatePad: options.touchMode == .trackpadRelative,
-                                          topBar: options.showTopHUD, voiceBar: voice.visible || task.visible, leading: edges.leading,
+                                          topBar: options.showTopHUD, leading: edges.leading,
                                           bottom: edges.bottom, phone: UIDevice.current.userInterfaceIdiom == .phone,
                                           video: videoSize, zoom: currentZoom)
             let displayAt = controls.display(orbSize)
@@ -2054,7 +1948,6 @@ struct StreamView: View {
             ZStack(alignment: .topLeading) {
                 if streamHasVideo {
                     displayMenu.position(displayAt)
-                    if landscape { voiceButton.position(controls.voice(orbSize)) }
                 }
 
                 if isFloatingMenuOpen {
@@ -2082,7 +1975,6 @@ struct StreamView: View {
                                               : mobileActionLabel("打开快捷菜单", "Open Shortcuts"),
                     value: liveLinkBadgeText,
                     onTouch: {
-                        voice.interrupt()
                         inputSession.canvas?.stopScrolling()
                         wakeOrb()
                     },
@@ -2243,7 +2135,6 @@ struct StreamView: View {
         let generation = streamGeneration
         switchingDisplay = true
         defer { switchingDisplay = false }
-        voice.interrupt()
         releaseInputState()
         do {
             try await RustCoreBridge.switchDisplay(generation: generation, id: display.id)
@@ -2281,15 +2172,20 @@ struct StreamView: View {
                 Toggle(isOn: $options.showTopHUD) {
                     Label(mobileActionLabel("显示顶栏", "Show Top Bar"), systemImage: "rectangle.topthird.inset.filled")
                 }
+                Picker(selection: Binding(get: { focusEnabled ? focusScale : 0 },
+                                          set: { focusEnabled = $0 > 0; if $0 > 0 { focusScale = $0 } })) {
+                    Text(mobileActionLabel("关闭", "Off")).tag(0.0)
+                    ForEach(AutoFocus.scales, id: \.self) { Text(verbatim: $0.formatted() + "×").tag($0) }
+                } label: {
+                    Label(mobileActionLabel("操作时放大", "Zoom while working"), systemImage: "plus.magnifyingglass")
+                }
+                .pickerStyle(.menu)
             }
 
             Section {
                 Button { showTerminal = true } label: { Label(mobileActionLabel("终端", "Terminal"), systemImage: "terminal") }
                 Button { showFiles = true } label: { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }
                 Button { showClipboard = true } label: { Label(mobileActionLabel("剪贴板", "Clipboard"), systemImage: "doc.on.clipboard") }
-                Button { showVoiceOptions = true } label: {
-                    Label(mobileActionLabel("语音与聚焦", "Voice and focus"), systemImage: "mic")
-                }
                 Button { showControlCenter = true } label: { Label(mobileActionLabel("控制中心", "Control Center"), systemImage: "slider.horizontal.3") }
                 Button { showGestureGuide = true } label: { Label(mobileActionLabel("手势指南", "Gesture Guide"), systemImage: "hand.draw") }
             }
@@ -2469,7 +2365,6 @@ struct StreamView: View {
     }
 
     private func resetViewport() {
-        voice.interrupt()
         inputSession.canvas?.resetZoom()
     }
 
@@ -2535,150 +2430,7 @@ struct StreamView: View {
 
     // MARK: - Native Keyboard Input Routing & Sticky Modifier Handling
 
-    private var voiceButton: some View {
-        Button { voice.visible ? cancelVoice() : openVoice() } label: {
-            Image(systemName: voice.visible ? "mic.fill" : "mic")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(voice.visible ? Color.white : Color.primary)
-                .frame(width: 44, height: 44)
-                .background { if voice.visible { Circle().fill(Color.accentColor) } }
-                .contentShape(Circle())
-                .remoteSurface(Circle(), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .disabled(!voiceAllowed)
-        .accessibilityIdentifier("stream.voice")
-        .accessibilityLabel(voice.visible ? mobileActionLabel("关闭麦克风", "Stop listening") : mobileActionLabel("说话", "Speak"))
-    }
-
-    private func cancelVoice() {
-        if voice.visible { voice.stop() }
-        inputSession.invalidateDictation()
-        inputSession.cancelScroll()
-    }
-
-    private func openVoice() {
-        guard voiceAllowed, inputSession.acceptsInput, scenePhase == .active else { return }
-        cancelVoice()
-        collapseFloatingMenuIfOpen()
-        systemKeyboardActive = false
-        guard !anyModalSheetPresented else { return }
-        releaseInputState()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let locale = VoiceLanguage.current
-        voice.frameProvider = { frame() }
-        // A guest was given this desktop only. The owner's Mac is not theirs to use.
-        voice.canAsk = !peers.isEmpty
-        if voice.canAsk {
-            task.look = { await picture() }
-            task.glance = { await cells() }
-            task.act = { await carryOut($0, on: $1) }
-            task.prepare(config: config, peers: peers, device: peer, locale: locale)
-        }
-        voice.begin(VoiceStart(locale: locale))
-    }
-
-    private func frame() -> CVPixelBuffer? {
-        if #available(iOS 17.4, *) {
-            return inputSession.canvas?.displayLayer.sampleBufferRenderer.displayedPixelBuffer()
-        }
-        return nil
-    }
-
-    private func picture() async -> StreamTask.Picture? {
-        guard voiceAllowed, let buffer = frame() else { return nil }
-        struct Frame: @unchecked Sendable { let buffer: CVPixelBuffer }
-        let (frame, context) = (Frame(buffer: buffer), Self.pictures)
-        return await Task.detached(priority: .userInitiated) { StreamTask.picture(of: frame.buffer, context: context) }.value
-    }
-
-    private func cells() async -> [UInt8]? {
-        guard voiceAllowed, let buffer = frame() else { return nil }
-        struct Frame: @unchecked Sendable { let buffer: CVPixelBuffer }
-        let (frame, context) = (Frame(buffer: buffer), Self.pictures)
-        return await Task.detached(priority: .userInitiated) { StreamTask.cells(of: frame.buffer, context: context) }.value
-    }
-
-    /// Codex works through the same connection as the user's own hands, which always come first.
-    /// Returns how many steps were sent.
-    private func carryOut(_ steps: [TaskAct.Input], on picture: StreamTask.Picture) async -> Int {
-        func free() -> Bool {
-            voiceAllowed && inputSession.acceptsInput && scenePhase == .active && !anyModalSheetPresented &&
-                ProcessInfo.processInfo.systemUptime - lastTouch > 1.5
-        }
-        guard free() else { return 0 }
-        inputSession.canvas?.focusActivity()
-        var held: UInt8?
-        defer { if let held { inputSession.send([.mouseButton(pressed: false, button: held)]) } }
-        for (sent, step) in steps.enumerated() {
-            guard free(), !Task.isCancelled else { return sent }
-            switch step {
-            case .move(let x, let y):
-                inputSession.send([.mouseMoveAbs(x: Int16(x), y: Int16(y), refW: Int16(picture.width), refH: Int16(picture.height))])
-            case .button(let button, let down):
-                inputSession.send([.mouseButton(pressed: down, button: button)])
-                held = down ? button : nil
-            case .wheel(let delta):
-                inputSession.send([.highResScroll(deltaV: Int16(delta), deltaH: 0)])
-            case .key(let code, let extended, let modifiers):
-                inputSession.sendTextOrdered(HardwareKeyMapper.wrapKeyPress(vk: code, extended: extended, modifiers: modifiers))
-            case .text(let text):
-                sendUnicodeText(text)
-                await inputSession.textSent()
-            case .wait(let seconds):
-                let end = ProcessInfo.processInfo.systemUptime + seconds
-                while free(), !Task.isCancelled, ProcessInfo.processInfo.systemUptime < end {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
-                continue
-            }
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
-        return steps.count
-    }
-
-    private func handleVoice(_ action: VoiceSession.Action) {
-        if case .halt = action { inputSession.cancelScroll(); return }
-        guard voiceAllowed, inputSession.acceptsInput, !anyModalSheetPresented,
-              scenePhase == .active, !systemKeyboardActive else { cancelVoice(); return }
-        switch action {
-        case .halt: break
-        case .ask(let text): task.say(text)
-        case .stopTask: task.stop()
-        case .scroll(let delta):
-            inputSession.canvas?.focusActivity()
-            inputSession.scroll(delta)
-        case .enter:
-            guard !inputSession.dictationBusy else {
-                voice.insertionFailed()
-                return
-            }
-            sendSoftKey(vk: 0x0D, extended: false)
-        case .target(let x, let y, let clicks):
-            var events: [DecodedInputEvent] = [.mouseMoveAbs(x: x, y: y, refW: 10000, refH: 10000)]
-            for _ in 0..<clicks {
-                events += [.mouseButton(pressed: true, button: 1), .mouseButton(pressed: false, button: 1)]
-            }
-            inputSession.send(events)
-        case .move(let dx, let dy):
-            inputSession.send([.mouseMoveRel(dx: dx, dy: dy)])
-        case .click(let button, let count):
-            let click: [DecodedInputEvent] = [.mouseButton(pressed: true, button: button),
-                                               .mouseButton(pressed: false, button: button)]
-            inputSession.send(count == 2 ? click + click : click)
-        case .controls: showControlCenter = true
-        case .keyboard: toggleNativeKeyboard()
-        case .reset: inputSession.canvas?.resetZoom()
-        case .zoom(let scale, let point): inputSession.canvas?.voiceZoom(scale, around: point)
-        case .insert(let text):
-            inputSession.sendUnicodeText(text, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken) {
-                if voice.visible { voice.insertionFailed() }
-            }
-        }
-    }
-
     private func toggleNativeKeyboard() {
-        cancelVoice()
         guard streamHasVideo else { return }
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
             systemKeyboardActive.toggle()
@@ -2696,7 +2448,6 @@ struct StreamView: View {
     }
 
     private func handleCommittedNativeText(_ text: String) {
-        cancelVoice()
         guard inputSession.acceptsInput, !text.isEmpty else { return }
         let stickyMask = stickyModifiers.activeMask
         let hasNonASCII = text.unicodeScalars.contains { !$0.isASCII }
@@ -2756,11 +2507,6 @@ struct StreamView: View {
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
-        if !events.isEmpty {
-            // Hands and voice work together. Touching only ends what voice is doing right now.
-            voice.interrupt()
-            lastTouch = ProcessInfo.processInfo.systemUptime
-        }
         guard inputSession.acceptsInput else { return }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
@@ -2830,7 +2576,6 @@ struct StreamView: View {
     private func disconnect() {
         guard !isLeaving else { return }
         isLeaving = true
-        task.close()
         streamRequested = false
         streamRetryToken &+= 1
         stopLiveStream()
@@ -2839,8 +2584,6 @@ struct StreamView: View {
     }
 
     private func stopLiveStream() {
-        cancelVoice()
-        showVoiceOptions = false
         syncStreamAudio(active: false)
         releaseInputState()
         inputSession.suspend()
@@ -2906,7 +2649,6 @@ struct StreamView: View {
             let hasFrames = (status?.frames_received ?? 0) > 0
             let isCore = status?.isCoreEngine == true
             let healthy = !terminal && status?.connected == true && hasFrames
-            if !healthy || status?.video_health == "stalled" { cancelVoice() }
             syncStreamAudio(active: healthy)
             // Core resets its frame count at launch and retains it on disconnect.
             // This also detects a connection that delivered frames between two polls.

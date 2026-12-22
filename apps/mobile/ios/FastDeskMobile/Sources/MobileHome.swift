@@ -181,14 +181,13 @@ struct HomeSettings: View {
                     Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
                     ScrollSpeedRow()
                 }
-                Section(mobileActionLabel("设备与语音", "Devices and voice")) {
+                Section(mobileActionLabel("我的设备", "My devices")) {
                     Button { devices.presented = true } label: {
                         row(mobileActionLabel("我的设备与临时控制", "My devices and guest access"), "desktopcomputer.and.macbook")
                     }
                     if ownWorkspace {
                         Button(action: onEditWorkspace) { row(mobileActionLabel("工作区", "Workspace"), "key") }
                     }
-                    VoiceLanguagePicker()
                 }
                 Section(mobileActionLabel("通用", "General")) {
                     Picker(selection: $language) {

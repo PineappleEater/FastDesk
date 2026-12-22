@@ -1,31 +1,30 @@
 import AVFoundation
+import Speech
 
 // Engine start/stop run on StreamAudioPlayer's queue. Only the tap touches
 // the converter. No capture buffer is retained or written to disk.
 final class VoiceMicrophone: @unchecked Sendable {
+    typealias Request = SFSpeechAudioBufferRecognitionRequest
     private let engine = AVAudioEngine()
+    private let lock = NSLock()
+    private var request: Request?
     private let pcm: AsyncStream<Data>.Continuation?
-    private let sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private let notify: @Sendable (Bool) -> Void
     private var tapInstalled = false
     private var active = false
     private var observers: [NSObjectProtocol] = []
 
-    init(pcm: AsyncStream<Data>.Continuation? = nil, sink: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil,
-         notify: @escaping @Sendable (Bool) -> Void) {
+    init(pcm: AsyncStream<Data>.Continuation?, notify: @escaping @Sendable (Bool) -> Void) {
         self.pcm = pcm
-        self.sink = sink
         self.notify = notify
     }
 
-    static func permitted() async -> Bool {
-        await withCheckedContinuation { continuation in
-            #if os(iOS)
-            AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
-            #else
-            AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
-            #endif
-        }
+    func redirect(to next: Request?) {
+        lock.lock()
+        let old = request
+        request = next
+        lock.unlock()
+        old?.endAudio()
     }
 
     func start() {
@@ -33,12 +32,10 @@ final class VoiceMicrophone: @unchecked Sendable {
             #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             #if compiler(>=6.2)
-            let headset = AVAudioSession.CategoryOptions.allowBluetoothHFP
+            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
             #else
-            let headset = AVAudioSession.CategoryOptions.allowBluetooth
+            try session.setCategory(.record, mode: .measurement, options: [.allowBluetooth])
             #endif
-            // The default mode evens out the volume, so speech from arm's length stays clear.
-            try session.setCategory(.record, mode: .default, options: headset)
             try session.setActive(true)
             active = true
             #endif
@@ -88,7 +85,9 @@ final class VoiceMicrophone: @unchecked Sendable {
 
     private func receive(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter?) {
         guard let converter, let pcm else {
-            sink?(buffer)
+            lock.lock()
+            request?.append(buffer)
+            lock.unlock()
             return
         }
         let capacity = ceil(Double(buffer.frameLength) * 24_000 / buffer.format.sampleRate) + 128
@@ -117,6 +116,7 @@ final class VoiceMicrophone: @unchecked Sendable {
         observers.removeAll()
         if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
         engine.stop()
+        redirect(to: nil)
         pcm?.finish()
         #if os(iOS)
         if active { try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }

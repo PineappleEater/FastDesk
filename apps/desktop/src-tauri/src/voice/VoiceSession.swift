@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import Speech
 #if os(iOS)
 import UIKit
 #endif
@@ -17,8 +18,6 @@ final class VoiceSession: ObservableObject {
         case move(Int16, Int16), click(button: UInt8, count: Int)
         case zoom(CGFloat, CGPoint?)
         case insert(String)
-        /// Something this list cannot do. Codex on the Mac takes it from here.
-        case ask(String), stopTask
     }
 
     enum Phase: Equatable { case off, permission, connecting, listening, failed }
@@ -66,23 +65,12 @@ final class VoiceSession: ObservableObject {
     private var phrases = VoicePhrases()
     private var microphone: VoiceMicrophone?
     private var live: VoiceRealtime?
-    private var ears: VoiceEars?
-    /// True when somebody handles `ask`. Without it only the fixed phrases work.
-    var canAsk = false
-    /// A task runs on the Mac. Then every sentence belongs to it, and a stop word ends it.
-    var working = false { didSet { if working != oldValue { talk.clear(); if phase == .listening { listen() } } } }
-    /// Codex answered a moment ago, so a plain yes or no is meant for it.
-    var conversing = false
-    private var talk = TaskTalk()
-    private var level = VoiceLevel()
-    /// The recognizer reported every word up to the current pause.
-    private enum Pause { case none, asked, complete }
-    private var pause = Pause.none
-    private var pauseID: UInt64 = 0
-    private var said = ""
+    private var recognizer: SFSpeechRecognizer?
+    private var recognition: SFSpeechRecognitionTask?
     private var ticker: Task<Void, Never>?
     private var preparation: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var phraseID: UInt64 = 0
     private var turnStart = 0.0
     private var lastActivity = 0.0
     private var anchorDeadline = 0.0
@@ -92,22 +80,25 @@ final class VoiceSession: ObservableObject {
 
     func begin(_ mode: VoiceStart) {
         stop()
-        #if os(iOS)
-        // What the user dictates is on their screen at once and easy to undo. Return is not.
-        fullAccess = true
-        askBeforeReturn = UserDefaults.standard.object(forKey: "voice.askBeforeReturn") as? Bool ?? true
-        #endif
         language = mode.locale
         let token = generation
         phase = .permission
         cloud = mode.secret != nil
         message = label("准备麦克风…", "Preparing microphone…")
         preparation = Task { [weak self] in
-            let mic = await VoiceMicrophone.permitted()
+            let mic = await Self.microphonePermission()
             guard !Task.isCancelled, self?.generation == token else { return }
             guard mic else {
                 self?.fail(mobileActionLabel("请在系统设置中允许麦克风", "Allow microphone access in Settings"))
                 return
+            }
+            if mode.secret == nil {
+                let speech = await Self.speechPermission()
+                guard !Task.isCancelled, self?.generation == token else { return }
+                guard speech == .authorized else {
+                    self?.fail(mobileActionLabel("请在系统设置中允许语音识别", "Allow speech recognition in Settings"))
+                    return
+                }
             }
             #if os(iOS)
             // System permission sheets temporarily inactivate the scene.
@@ -124,23 +115,31 @@ final class VoiceSession: ObservableObject {
             if let key = mode.secret {
                 startLive(key, token: token)
             } else {
-                let opened = await VoiceEarsMaker.open(locale: Locale(identifier: mode.locale)) { [weak self] in
-                    guard let self, generation == token else { return }
-                    message = label("正在准备中文识别，只需一次…", "Preparing speech recognition, only once…")
-                }
-                guard generation == token else { opened?.stop(); return }
-                guard let opened else {
-                    fail(label("这台设备暂时不能识别中文，请在系统设置里打开听写", "Speech is not available. Turn on Dictation in Settings."))
+                guard let speech = SFSpeechRecognizer(locale: Locale(identifier: mode.locale)),
+                      speech.isAvailable, speech.supportsOnDeviceRecognition else {
+                    fail(label("此语言的本机识别不可用", "On-device speech unavailable for this language"))
                     return
                 }
                 VoiceVision.prepare()
-                opened.hear = { [weak self] in self?.receive($0) }
-                opened.failed = { [weak self] in
-                    self?.fail(self?.label("语音识别已中断", "Speech recognition interrupted") ?? "")
-                }
-                ears = opened
+                recognizer = speech
                 capture(token: token)
             }
+        }
+    }
+
+    private static func microphonePermission() async -> Bool {
+        await withCheckedContinuation { continuation in
+            #if os(iOS)
+            AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+            #else
+            AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
+            #endif
+        }
+    }
+
+    private static func speechPermission() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
     }
 
@@ -169,13 +168,7 @@ final class VoiceSession: ObservableObject {
     }
 
     private func capture(token: UInt64, pcm: AsyncStream<Data>.Continuation? = nil) {
-        let level = VoiceLevel()
-        self.level = level
-        let sink = ears.map { ears in
-            let hear = ears.sink
-            return { @Sendable (buffer: AVAudioPCMBuffer) in level.add(buffer); hear(buffer) }
-        }
-        let mic = VoiceMicrophone(pcm: pcm, sink: sink) { [weak self] started in
+        let mic = VoiceMicrophone(pcm: pcm) { [weak self] started in
             Task { @MainActor in
                 guard let self, token == self.generation else { return }
                 guard started else {
@@ -183,9 +176,9 @@ final class VoiceSession: ObservableObject {
                     return
                 }
                 self.phase = .listening
-                self.message = self.canAsk ? self.label("在听，说你要做的事", "Listening. Say what you need.") : self.label("在听…", "Listening…")
+                self.message = self.label("在听…", "Listening…")
                 self.lastActivity = self.now
-                self.listen()
+                if self.recognizer != nil { self.listen() }
                 self.ticker = Task { [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 50_000_000)
@@ -208,80 +201,56 @@ final class VoiceSession: ObservableObject {
     #endif
 
     private func listen() {
-        guard let ears else { return }
+        guard let recognizer, let microphone else { return }
+        phraseID &+= 1
+        let id = phraseID
+        recognition?.cancel()
         phrases = VoicePhrases()
-        talk.clear()
-        heard = ""
         turnStart = now
-        pause = .none
-        pauseID &+= 1
-        let chinese = language?.hasPrefix("zh") == true
-        ears.restart(hints: VoiceCommand.phrases.values.flatMap { $0 }.filter {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.taskHint = .dictation
+        let chinese = recognizer.locale.identifier.hasPrefix("zh")
+        request.contextualStrings = VoiceCommand.phrases.values.flatMap { $0 }.filter {
             $0.utf8.contains(where: { $0 > 127 }) == chinese
-        })
+        }
+        microphone.redirect(to: request)
+        recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let transcript = result?.bestTranscription.formattedString
+            let final = result?.isFinal ?? false
+            let failed = error != nil && !final
+            Task { @MainActor in
+                guard let self, self.phraseID == id else { return }
+                if failed {
+                    self.fail(self.label("语音识别已中断", "Speech recognition interrupted"))
+                    return
+                }
+                if let transcript { self.receive(transcript, final: final) }
+                if final && self.phraseID == id && self.phase == .listening {
+                    self.listen()
+                }
+            }
+        }
     }
 
-    private func receive(_ text: String) {
-        guard phase == .listening, VoiceCommand.compact(text) != VoiceCommand.compact(heard) || !heard.isEmpty else { return }
-        // Punctuation that arrives later is not new speech.
-        if VoiceCommand.compact(text) != VoiceCommand.compact(heard) { lastActivity = now }
-        if working {
-            heard = text
-            handle(talk.hear(text, running: true, now: now))
-            return
-        }
+    private func receive(_ text: String, final: Bool) {
+        guard phase == .listening else { return }
         // New speech interrupts any outstanding scan before it can click.
         visualTask?.cancel()
         visualTask = nil
         heard = text
-        if let command = phrases.update(text, now: now, moving: moving) { perform(command) }
-    }
-
-    private func handle(_ event: TaskTalk.Event?) {
-        switch event {
-        case .stop:
-            message = label("正在停下", "Stopping")
-            actions.send(.stopTask)
-            listen()
-        case .say(let text): ask(text)
-        case nil: break
-        }
-    }
-
-    /// The end of a sentence that is not one of the fixed phrases.
-    private func ask(_ text: String) {
         lastActivity = now
-        defer { listen() }
-        let fillers = ["嗯", "啊", "呃", "哦", "额", "唉", "那个", "um", "uh", "hmm"]
-        guard !fillers.contains(VoiceCommand.compact(text)), !VoiceCommand.compact(text).isEmpty else { return }
-        guard canAsk else {
-            message = label("没听懂，试试「点击设置」", "Try “Click Settings”")
-            return
+        if let command = phrases.update(text, now: now) ?? phrases.settle(now: now, final: final) {
+            perform(command)
+        } else if final {
+            if !heard.isEmpty { unrecognized() }
         }
-        message = text
-        actions.send(.ask(text))
     }
 
-    /// True once the user has been silent for `rest` seconds and all their words arrived.
-    private func finished(after rest: Double) -> Bool {
-        guard let ears, !heard.isEmpty else { return false }
-        let still = now - lastActivity
-        // In a loud room the voice never seems to end. Then the text decides.
-        if still > 1.8 { return true }
-        let quiet = level.quiet(now: now)
-        if quiet < 0.3 {
-            if pause != .none { pause = .none; pauseID &+= 1 }
-            return false
-        }
-        if pause == .none {
-            pause = .asked
-            let id = pauseID
-            ears.flush { [weak self] in
-                guard let self, pauseID == id else { return }
-                pause = .complete
-            }
-        }
-        return pause == .complete && quiet >= rest && still >= ears.lag
+    private func unrecognized() {
+        heard = ""
+        message = label("没听懂，试试「点击设置」", "Try “Click Settings”")
     }
 
     private func tick() {
@@ -292,23 +261,16 @@ final class VoiceSession: ObservableObject {
             message = label("已取消", "Cancelled")
             listen()
         }
-        if now - lastActivity > 90 && !working { stop(); return }
+        if now - lastActivity > 90 { stop(); return }
         if let choice, now > choice.deadline {
             self.choice = nil
             message = label("已取消", "Cancelled")
         }
-        if working {
-            if finished(after: 1.0) { handle(talk.settle(now: now, final: true)) }
-            return
-        }
-        if finished(after: phrases.rest) {
-            if let command = phrases.settle(now: now, final: true) { perform(command) }
-            else if phrases.leftover { ask(heard) }
-            else if !moving { listen() }
-        } else if ears != nil && heard.isEmpty && now - turnStart > 45 {
-            // Recognition slows down on long recordings of silence.
+        if recognizer != nil && (now - turnStart > 45 || (!heard.isEmpty && now - lastActivity > 1.6)) {
+            if !heard.isEmpty { unrecognized() }
             listen()
         }
+        if let command = phrases.settle(now: now) { perform(command) }
         if (anchor != nil || pointing) && now >= anchorDeadline {
             clearPoint()
             message = label("请重新选择位置", "Select the point again")
@@ -326,26 +288,16 @@ final class VoiceSession: ObservableObject {
         guard phase == .listening else { return }
         lastActivity = now
         actions.send(.halt)
-        scroll.apply(command, now: now, lasting: phrases.amount ?? 12)
+        scroll.apply(command, now: now)
         if (command == .up || command == .down) && phrases.slowly { scroll.apply(.slower, now: now) }
-        said = heard
         heard = ""
         // Rotate the recognizer across sensitive operations. Earlier partials and
         // corrections cannot satisfy a prompt or replay committed dictation.
         defer {
-            if phase == .listening && !moving { listen() }
+            if recognizer != nil && phase == .listening && !moving { listen() }
         }
         let priorChoice = choice
         choice = nil
-        if conversing && input.pending == nil && [.confirmSend, .confirmType, .cancel].contains(command) {
-            ask(said)
-            return
-        }
-        // Return alone does not know what it sends. Codex sees who gets it.
-        if canAsk && input.pending == nil && command == .send && !VoiceCommand.namesReturn(said) {
-            ask(said)
-            return
-        }
         if applyInput(command, text: phrases.payload) { return }
         #if os(macOS)
         if [.zoomIn, .zoomOut, .zoomHere, .resetZoom, .keyboard, .focusOn, .focusOff,
@@ -361,10 +313,7 @@ final class VoiceSession: ObservableObject {
             message = moving ? scrollingLabel : label("先说「往上翻」或「往下翻」", "Say “Scroll up” or “Scroll down”")
         case .pause: message = label("已暂停", "Paused")
         case .visual:
-            if let plan = phrases.plan, canAsk, plan.steps.contains(where: { $0.opens || $0.requiresManualAction }) {
-                // Opening an app takes more than one click, and a sensitive button needs a question first.
-                ask(said)
-            } else if let plan = phrases.plan {
+            if let plan = phrases.plan {
                 locate(plan)
             } else if let selected = phrases.selection, let priorChoice, now < priorChoice.deadline {
                 var plan = priorChoice.plan
@@ -387,9 +336,6 @@ final class VoiceSession: ObservableObject {
                 return
             }
             askBeforeReturn = command == .askOn
-            #if os(iOS)
-            UserDefaults.standard.set(askBeforeReturn, forKey: "voice.askBeforeReturn")
-            #endif
             message = askBeforeReturn ? label("发送前确认", "Confirm before sending")
                                       : label("发送将直接按回车", "Send presses Return directly")
         case .accessOn, .accessOff:
@@ -423,7 +369,6 @@ final class VoiceSession: ObservableObject {
             return
         }
         let token = generation
-        let request = said
         visualTask = Task { [weak self] in
             guard let self else { return }
             let scheduled = now
@@ -458,7 +403,7 @@ final class VoiceSession: ObservableObject {
                     return
                 }
                 guard !hits.isEmpty else {
-                    if canAsk { ask(request) } else { message = label("没看到「\(target.name)」", "Couldn’t see “\(target.name)”") }
+                    message = label("没看到「\(target.name)」", "Couldn’t see “\(target.name)”")
                     return
                 }
                 if hits.count > 1 && target.ordinal == nil {
@@ -550,19 +495,6 @@ final class VoiceSession: ObservableObject {
         else { message = label("已定位 · 说「放大」", "Marked · Say “Zoom in”") }
     }
 
-    /// The user touched the desktop. Their hand wins, but the microphone stays on.
-    func interrupt() {
-        guard phase == .listening else { return }
-        visualTask?.cancel()
-        visualTask = nil
-        choice = nil
-        clearPoint()
-        guard moving else { return }
-        scroll.apply(.pause, now: now)
-        message = label("已暂停", "Paused")
-        listen()
-    }
-
     func confirm() {
         guard let pending = input.pending else { return }
         perform(pending == .send ? .confirmSend : .confirmType)
@@ -585,12 +517,14 @@ final class VoiceSession: ObservableObject {
         visualTask = nil
         choice = nil
         generation &+= 1
+        phraseID &+= 1
         ticker?.cancel()
         ticker = nil
         preparation?.cancel()
         preparation = nil
-        ears?.stop()
-        ears = nil
+        recognition?.cancel()
+        recognition = nil
+        recognizer = nil
         if let microphone {
             #if os(iOS)
             StreamAudioPlayer.shared.release(microphone)
@@ -604,14 +538,11 @@ final class VoiceSession: ObservableObject {
         scroll = VoiceScroll()
         wasMoving = false
         phrases = VoicePhrases()
-        talk.clear()
         if visible {
             actions.send(.halt)
             clearPoint()
             heard = ""
-            #if os(macOS)
             askBeforeReturn = true
-            #endif
             input = VoiceInput()
             message = ""
             cloud = false

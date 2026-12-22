@@ -45,10 +45,13 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Check cloud voice actions and interruption handling offline
+      - name: Check Mac voice commands, cloud actions and interruptions offline
+        working-directory: apps/desktop/src-tauri
         run: |
-          swiftc -parse-as-library apps/mobile/ios/FastDeskMobile/Sources/{VoiceCommands,VoiceTargets}.swift \
-            apps/desktop/src-tauri/src/MacLivePlan.swift apps/desktop/src-tauri/tests/CloudVoiceTests.swift \
+          swiftc -parse-as-library src/voice/{VoiceCommands,VoiceTargets,VoiceRealtime}.swift tests/VoiceTests.swift -o "$RUNNER_TEMP/voice-tests"
+          "$RUNNER_TEMP/voice-tests"
+          swiftc -parse-as-library src/voice/{VoiceCommands,VoiceTargets}.swift \
+            src/MacLivePlan.swift tests/CloudVoiceTests.swift \
             -o "$RUNNER_TEMP/cloud-voice-tests"
           "$RUNNER_TEMP/cloud-voice-tests"
       - name: Compile the macOS display probe without changing the display layout
@@ -168,13 +171,6 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-ios
           rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
-      - name: Check voice commands, takeover and realtime responses offline
-        working-directory: apps/mobile/ios
-        run: |
-          swiftc -parse-as-library FastDeskMobile/Sources/{VoiceCommands,VoiceTargets,VoiceRealtime}.swift Tests/VoiceTests.swift -o "$RUNNER_TEMP/voice-tests"
-          "$RUNNER_TEMP/voice-tests"
-          swiftc -parse-as-library FastDeskMobile/Sources/{VoiceCommands,VoiceTargets,TaskTalk}.swift Tests/TaskTests.swift -o "$RUNNER_TEMP/task-tests"
-          "$RUNNER_TEMP/task-tests"
       - name: Build unsigned iOS app & verify static linkage
         working-directory: apps/mobile/ios
         run: |

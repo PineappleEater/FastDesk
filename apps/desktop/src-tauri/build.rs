@@ -9,7 +9,6 @@ fn main() {
 
 fn build_voice() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let src = PathBuf::from("../../mobile/ios/FastDeskMobile/Sources");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
         "x86_64" => "x86_64",
@@ -31,19 +30,20 @@ fn build_voice() {
     ]);
     for name in [
         "VoiceSession",
-        "VoiceEars",
-        "TaskTalk",
         "VoiceTargets",
         "VoiceVision",
         "VoiceCommands",
         "VoiceMicrophone",
         "VoiceRealtime",
-        "MobileActionLabel",
     ] {
-        let file = src.join(format!("{name}.swift"));
-        println!("cargo:rerun-if-changed={}", file.display());
+        let file = format!("src/voice/{name}.swift");
+        println!("cargo:rerun-if-changed={file}");
         swift.arg(file);
     }
+    // Shared with the iPhone app.
+    let label = "../../mobile/ios/FastDeskMobile/Sources/MobileActionLabel.swift";
+    println!("cargo:rerun-if-changed={label}");
+    swift.arg(label);
     for name in [
         "MacLiveConfig",
         "MacLivePlan",

@@ -10,7 +10,7 @@ struct DeviceListView: View {
     let config: WorkspaceConfig
     let knownPeers: [PeerDevice]
     let namespaceId: String
-    /// Shared with the voice task page beside this list.
+    /// Shared with the Files and Tools pages.
     @Binding var peers: [PeerDevice]
     @Binding var page: HomePage
     let onMergeKnownPeers: ([PeerDevice]) -> Void

@@ -85,11 +85,10 @@ enum LayoutTests {
         var drops = 0
         for size in [CGSize(width: 375, height: 647), CGSize(width: 390, height: 763), CGSize(width: 834, height: 1150),
                      CGSize(width: 844, height: 390), CGSize(width: 1194, height: 814)] {
-            for (pad, bar, voice) in [(true, false, false), (true, true, false), (false, false, false), (false, true, false),
-                                      (true, false, true), (false, true, true)] {
+            for (pad, bar) in [(true, false), (true, true), (false, false), (false, true)] {
                 let wide = size.width > size.height
                 let controls = StreamControls(size: size, landscape: wide, typing: false, separatePad: pad, topBar: bar,
-                                              voiceBar: voice, leading: wide ? 47 : 0, bottom: wide ? 21 : 34,
+                                              leading: wide ? 47 : 0, bottom: wide ? 21 : 34,
                                               phone: size.width < 834 || size.height < 700,
                                               video: CGSize(width: 1920, height: 1080), zoom: 1)
                 let dock = controls.dock(44)

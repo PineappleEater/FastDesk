@@ -67,8 +67,6 @@ struct TrackpadControls: View {
     let typing: Bool
     let topBar: Bool
     let edges: EdgeInsets
-    /// Beside the other buttons in portrait.
-    let voice: AnyView
     let toggleOrientation: () -> Void
     let toggleKeyboard: () -> Void
     let toggleFit: () -> Void
@@ -129,16 +127,12 @@ struct TrackpadControls: View {
                         rotateButton
                         fitButton
                         keyboardButton
-                        voice
                     }
                     .padding(.leading, 18)
                     .padding(.bottom, TrackpadLayout.lift(edges.bottom))
                 } else {
-                    HStack(spacing: 8) {
-                        rotateButton
-                        voice
-                    }
-                    .padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
+                    rotateButton
+                        .padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)

@@ -43,7 +43,6 @@ struct FastDeskMobileApp: App {
                         tunnel: session.tunnel,
                         trace: session.trace,
                         config: session.guestConfig ?? config,
-                        peers: session.guestConfig == nil ? knownPeers : [],
                         onDisconnect: {
                             RustCoreBridge.disconnectPeer(sessionId: session.tunnel.session_id)
                             activeSession = nil

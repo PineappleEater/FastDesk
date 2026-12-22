@@ -4,8 +4,6 @@ Zero-knowledge encrypted, peer-to-peer QUIC (`iroh 1.6.0`) mobile clients and co
 
 See the [native mobile UI guidelines](MOBILE_UI.md) for device cards, stream shortcuts, and visual regression checks.
 
-[Try voice control on iPhone and iPad](ios/VOICE.md) during a remote session.
-
 ## Directory Structure
 
 ```text
