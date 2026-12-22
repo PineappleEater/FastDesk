@@ -8,6 +8,7 @@ pub mod lan_mdns;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
+mod liveness;
 #[cfg(any(target_os = "android", test))]
 mod route_watch;
 pub mod sidecar;

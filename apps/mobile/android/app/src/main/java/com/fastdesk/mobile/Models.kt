@@ -610,6 +610,8 @@ data class StreamStatusResp(
     val desktopState: String? = null,
     @SerialName("core_fallback_recommended")
     val coreFallbackRecommended: Boolean = false,
+    @SerialName("host_refused")
+    val hostRefused: Boolean = false,
     val error: String? = null
 ) {
     fun isCoreEngine(): Boolean = engine.equals("core", ignoreCase = true)

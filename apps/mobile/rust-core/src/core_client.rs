@@ -2356,6 +2356,12 @@ async fn establish_core_session(
     {
         Ok(pair) => pair,
         Err(e) => {
+            // The host's reason may arrive just after its answer.
+            if let Ok(reason) = tokio::time::timeout(Duration::from_millis(300), conn.closed()).await {
+                if crate::liveness::refused(&reason) {
+                    stream_engine::set_host_refused(my_gen);
+                }
+            }
             conn.close(1u32.into(), b"handshake_failed");
             endpoint.close().await;
             return Err(CoreConnectError {
@@ -2557,8 +2563,26 @@ async fn establish_core_session(
         }
     });
 
+    // Runs once, from whichever task sees the link end first.
+    let h_end = Arc::clone(&handle);
+    let end_session = move || {
+        if h_end.closed.load(Ordering::Relaxed) || stream_engine::current_session_gen() != my_gen {
+            return;
+        }
+        manager()
+            .display_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active = false;
+        if h_end.session.connection().close_reason().is_some_and(|r| crate::liveness::refused(&r)) {
+            stream_engine::set_host_refused(my_gen);
+        }
+        stream_engine::set_core_stopped(my_gen, "远端桌面连接已断开");
+    };
+
     // Task 3: Control message pump (DisplayChanged, DisplayList, Pong, EncoderStats, UnlockResult)
     let h_ctrl = Arc::clone(&handle);
+    let end_control = end_session.clone();
     let t_control = tokio::spawn(async move {
         while let Some(msg) = control_rx.recv().await {
             if h_ctrl.closed.load(Ordering::Relaxed)
@@ -2659,19 +2683,7 @@ async fn establish_core_session(
                 ControlMessage::BitrateApplied { .. } | _ => {}
             }
         }
-        // Control stream closed -> mark session disconnected if still current
-        if !h_ctrl.closed.load(Ordering::Relaxed)
-            && stream_engine::current_session_gen() == my_gen
-        {
-            {
-                let mut ds = manager()
-                    .display_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                ds.active = false;
-            }
-            stream_engine::set_core_stopped(my_gen, "远端桌面连接已断开");
-        }
+        end_control();
     });
 
     // Task 4: Non-blocking binary input writer (Stream 1)
@@ -2690,17 +2702,22 @@ async fn establish_core_session(
         }
     });
 
-    // Task 5: 2-second Ping heartbeat (RTT measurement + host desktop_state & deferred display promotion)
+    // Task 5: Ping heartbeat (RTT measurement, dead-link detection + host desktop_state & deferred display promotion)
     let sess_ping = Arc::clone(&session_arc);
     let h_ping = Arc::clone(&handle);
     let t_ping = tokio::spawn(async move {
         let seq = AtomicU64::new(1);
+        let mut link = crate::liveness::Liveness::new(crate::liveness::received(sess_ping.connection()));
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(link.wait()).await;
             if h_ping.closed.load(Ordering::Relaxed)
                 || stream_engine::current_session_gen() != my_gen
                 || sess_ping.connection().close_reason().is_some()
             {
+                break;
+            }
+            if link.lost(crate::liveness::received(sess_ping.connection())) {
+                end_session();
                 break;
             }
             let s = seq.fetch_add(1, Ordering::Relaxed);

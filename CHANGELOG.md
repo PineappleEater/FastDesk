@@ -20,10 +20,15 @@ All notable changes to FastDesk are documented in this file.
 - Using the remote desktop no longer ends AI access. AI stops while you click or type, then looks at the screen again and continues. The toolbar button pauses and resumes it.
 - Explanations moved into small question marks next to the label. They fade in when you hover over them, in smaller text.
 - On iPhone and iPad, zooming in while you work is under More → Zoom while working.
+- Phones and tablets notice a dead connection in 5 to 7 seconds instead of up to 30, and keep trying to reconnect for several minutes instead of three times. They try again right away when the network returns or you come back to the app, and stop when the computer turns the device away.
 
 ### Removed
 
 - Voice control on iPhone and iPad, along with its microphone and speech permissions. To dictate text, use the microphone on the system keyboard. Voice control on Mac stays.
+
+### Fixed
+
+- The connection details at the top of the remote desktop on Android show the resolution and frame rate again.
 
 ## [0.3.20] - 2026-12-22
 

@@ -31,6 +31,7 @@ struct StreamStatusModel: Codable, Equatable {
     var desktop_state: String?
     var video_health: String?
     var core_fallback_recommended: Bool?
+    var host_refused: Bool?
     var error: String?
 
     /// The stream loop still sees every sample. Publish only changes that
