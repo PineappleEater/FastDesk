@@ -4574,7 +4574,8 @@ mod tests {
         assert_eq!(inp_resp["ok"], true);
         assert!(inp_resp["written"].as_u64().unwrap() > 0);
 
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // PowerShell can take more than eight seconds to start on a cold CI runner.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut cursor = 0u64;
         let mut captured = String::new();
         while Instant::now() < deadline {

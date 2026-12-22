@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-22
+
 ### Added
 
 - When a new device asks to join My devices, the other devices ask you right away. Desktops show the device name and code in the middle of the window, and send a system notification when FastDesk is in the background. Phones and tablets show the same question over the open screen. Closing it with Later leaves the request in My devices.
@@ -14,15 +16,12 @@ All notable changes to FastDesk are documented in this file.
 
 - On phones and tablets, the keyboard zooms in around the last pointer position and restores the previous view on dismissal. Use Fit virtual display to window to match the available desktop area as you rotate.
 - Mobile input takes priority over bulk transfers. The mobile player avoids replaying obsolete frames after a decoder backlog.
-
 - Mobile clients fade from the device list to the connection timeline and into the desktop. In landscape, the toolbar splits around the camera and video reaches the bottom edge.
 - Tap Displays at the edge of a Core session to switch screens. All displays puts enabled screens in the host's arrangement. Pinch or pan with two fingers, then tap a screen to control it.
 - Keep one finger down while dragging a selection and use two more fingers to zoom or move the view without releasing the remote mouse.
 - Drag on the second tap to select text in full-screen trackpad mode. When zoomed in, pan any edge of the desktop to the middle of the screen.
-
 - Rotate the remote view with an on-screen button. In landscape, actions sit on the left and the separate trackpad and scroll strip sit on the right. In portrait, the trackpad stays below the desktop.
 - Switch input modes on the device list and see the resolution and refresh rate of the selected preset.
-
 - The mobile shortcut follows the finger directly. The trackpad uses spare height below the desktop and makes room for the picture during a pinch.
 - Drag the mobile control panel by its header or place the shortcut anywhere on screen. Settings tabs fade between pages and no longer refresh with frame counts. On iOS 17 or later video submission runs off the main thread.
 - The bottom trackpad moves the pointer at a constant ratio and slows it down when zoomed. Fit or fill the video area with one tap, pinch the picture to zoom and move two fingers to pan. Two fingers on the pad still scroll the remote document.
@@ -30,7 +29,6 @@ All notable changes to FastDesk are documented in this file.
 - Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
 - After you disconnect, a Windows host keeps its virtual display for 10 seconds. Reconnecting within that time skips the display switch, and the picture returns in under a second instead of about four. The monitors come back after 10 seconds, or at once when you disconnect and lock, when a guest session ends or when you turn hosting off.
 - On the first connection to a Windows virtual display, the connection steps stay visible until the remote desktop shows something. The stream window no longer opens on a black screen. After about three seconds it opens anyway.
-
 - The QR code for adding a device appears right away. It no longer waits for the server.
 - Add device lists all your devices in a scrolling list. Edit names and groups, mark favorites or remove devices there. Manage opens All devices, which now includes phones, tablets and the recovery key. It shows this computer first and lets you mark favorites.
 - Device cards take one row, sidebar rows share one height, and menus in Settings match the rest of the window.
