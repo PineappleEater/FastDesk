@@ -24,15 +24,13 @@ class MobileLayoutTest {
         assertEquals(188f, pad.right, 0f)
     }
 
-    @Test fun onlySplitWhenOneDesktopFitsBesideSettings() {
-        assertFalse(MobileLayout(320, 540, true, false).split)
-        assertFalse(MobileLayout(834, 1090, true, false).split)
-        assertFalse(MobileLayout(592, 768, true, false).split)
-        assertFalse(MobileLayout(1194, 760, true, true).split)
-        assertTrue(MobileLayout(1194, 760, true, false).split)
-        val landscape = MobileLayout(744, 298, true, false)
-        assertTrue(landscape.split)
-        assertEquals(218, landscape.previewHeight)
+    @Test fun oneDesktopKeepsOneReadableColumn() {
+        for ((w, h) in listOf(320 to 540, 834 to 1090, 1194 to 760, 744 to 298)) {
+            val layout = MobileLayout(w, h, true, false)
+            assertEquals(1, layout.columns)
+            assertEquals(minOf(720, w), layout.contentWidth)
+        }
+        assertEquals(148, MobileLayout(744, 298, true, false).previewHeight)
     }
 
     @Test fun multiDeviceGridsFitTheAvailableWindow() {

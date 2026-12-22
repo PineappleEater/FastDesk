@@ -17,7 +17,6 @@
     <string name="mobile_relay">中继地址</string>
     <string name="mobile_sidecar">Sidecar 访问令牌</string>
     <string name="mobile_show_code">显示配对二维码</string>
-    <string name="mobile_devices">我的设备</string>
     <string name="mobile_workspace">工作区 · %1$s…%2$s</string>
     <string name="mobile_online_count">%1$d 台在线</string>
     <string name="mobile_share">分享二维码</string>
@@ -147,4 +146,15 @@
     <string name="mobile_all_displays">全部显示器</string>
     <string name="mobile_tap_display">轻点切换</string>
     <string name="mobile_close_overview">关闭</string>
+    <string name="home_devices">设备</string>
+    <string name="home_settings">设置</string>
+    <string name="home_add_device">添加设备</string>
+    <string name="home_when_connecting">连接时默认使用</string>
+    <string name="home_general">通用</string>
+    <string name="home_my_devices">我的设备与临时控制</string>
+    <string name="home_workspace">工作区</string>
+    <string name="home_appearance">外观</string>
+    <string name="home_theme_system">跟随系统</string>
+    <string name="home_theme_light">浅色</string>
+    <string name="home_theme_dark">深色</string>
 </resources>

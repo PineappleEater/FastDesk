@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="vertical" x1="225" y1="60" x2="263" y2="455" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF7045"/>
+      <stop offset="0.41" stop-color="#ED254E"/>
+      <stop offset="0.74" stop-color="#A634AC"/>
+      <stop offset="1" stop-color="#5631BD"/>
+    </linearGradient>
+    <linearGradient id="horizontal" x1="54" y1="331" x2="450" y2="237" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC443"/>
+      <stop offset="0.335" stop-color="#FF782A"/>
+      <stop offset="0.72" stop-color="#FF5553"/>
+      <stop offset="1" stop-color="#E52066"/>
+    </linearGradient>
+    <linearGradient id="overlap" x1="185" y1="202" x2="312" y2="353" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D51E54"/>
+      <stop offset="1" stop-color="#77146E"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vertical)" d="M 196 64 L 336 130 Q 352 138 349 156 L 304 416 Q 301 434 283 438 L 204 452 Q 184 455 184 435 L 176 80 Q 176 58 196 64 Z"/>
+  <path fill="url(#horizontal)" d="M 66 244 L 430 184 Q 450 181 452 201 L 456 266 Q 457 284 439 290 L 152 384 Q 132 390 122 372 L 54 270 Q 44 248 66 244 Z"/>
+  <path fill="url(#overlap)" d="M179.275 225.328 L341.633 198.566 L319.006 329.301 L182.625 373.97 Z"/>
+</svg>

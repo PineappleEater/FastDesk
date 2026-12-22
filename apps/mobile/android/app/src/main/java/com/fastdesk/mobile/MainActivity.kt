@@ -337,7 +337,7 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else if (namespaceId != null && workspaceDraft == null) {
-                    DeviceListScreen(
+                    HomeScreen(
                         personal = personal,
                         config = config,
                         knownPeers = knownPeers,

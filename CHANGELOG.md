@@ -6,15 +6,16 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- The phone home screen has a floating bar with Devices and Settings. Input mode, quality and other defaults no longer slide down as the device list grows.
 - On phones and tablets, the picture works like a tablet: tap to click there, slide one finger to scroll. The pad works like a laptop's: slide to move the pointer, tap to click, tap with two fingers to right-click. On both, tap and then hold to drag. All three touch layouts follow the same rules.
 - Left and right mouse keys below the pad in portrait, and a left key at the left edge in landscape, replace Hold left. Hold one with your thumb while another finger moves.
-- The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× on the home screen or under Input in the control center. It applies to the strip, two fingers and slides on the picture.
+- The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× in Settings or under Input in the control center. It applies to the strip, two fingers and slides on the picture.
 - The portrait pad is more compact and leaves more room around the picture to pinch with both hands.
 - The floating shortcut and the control panel rest at the nearest edge after you drag them. The shortcut goes around the other buttons instead of pushing them away.
 - A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.
 - Allow AI once per computer. Turn it on under Settings → AI on Mac, and Codex, Claude Code or another AI app can use that computer until you turn it off. Access no longer ends after a disconnect, a display switch or three idle minutes.
 - AI apps can list the allowed computers and open one by themselves. They start FastDesk in the background if it is closed, and close the desktop they opened when the task is done.
-- On iPhone and iPad, tap the microphone on My Devices and say a task. Codex on your Mac does it on the computers you allow, tells you the result and stops when you say Stop. This needs a Mac with FastDesk and Codex that is awake.
+- On iPhone and iPad, tap the microphone beside the home screen bar and say a task. Codex on your Mac does it on the computers you allow, tells you the result and stops when you say Stop. This needs a Mac with FastDesk and Codex that is awake.
 - AI apps can run commands on an allowed computer and copy single files in both directions, without opening its desktop. The host needs this version too. Pausing AI or turning it off also stops the commands it started.
 - Using the remote desktop no longer ends AI access. AI stops while you click or type, then looks at the screen again and continues. The toolbar button pauses and resumes it.
 - Explanations moved into small question marks next to the label. They fade in when you hover over them, in smaller text.

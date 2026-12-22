@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,9 +78,7 @@ fun DeviceListScreen(
     config: WorkspaceConfig,
     knownPeers: List<PeerDevice>,
     namespaceId: String,
-    themePreference: ThemePreference,
-    onThemeCycle: () -> Unit,
-    onEditWorkspace: () -> Unit,
+    onConnecting: (Boolean) -> Unit,
     onPeersDiscovered: (List<PeerDevice>) -> Unit,
     onConnectPeer: (PeerDevice, TunnelConnectResp, ConnectionTrace) -> Unit,
     onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
@@ -385,26 +382,12 @@ fun DeviceListScreen(
         contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             val compact = screen.screenWidthDp < 600
-            val themeIcon = when (themePreference) {
-                ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                ThemePreference.DARK -> Icons.Outlined.DarkMode
-                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
-            }
-            val browser = LocalUriHandler.current
-            val actions = listOfNotNull(
-                DeviceAction(R.string.manage_personal_devices, Icons.Outlined.Devices) { personal.visible = true },
-                DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
-                if (config.groupId.isBlank()) DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace) else null,
-                DeviceAction(R.string.open_website, Icons.Outlined.Language) {
-                    runCatching { browser.openUri("https://fastdesk.pages.dev") }
-                }
-            )
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = { Box(Modifier.padding(start = 16.dp, end = 8.dp)) { BrandTile(30.dp) } },
                 title = {
                     Column {
-                        Text(stringResource(R.string.mobile_devices), style = MaterialTheme.typography.titleLarge,
+                        Text(stringResource(R.string.home_devices), style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (LocalDensity.current.fontScale < 1.5f) {
                             Text(if (refreshing && peers.isEmpty()) stringResource(R.string.device_searching)
@@ -419,37 +402,8 @@ fun DeviceListScreen(
                             Icon(Icons.Outlined.Refresh, stringResource(R.string.mobile_scan))
                         }
                     }
-                    UpdateAction()
-                    if (compact) {
-                        var open by remember { mutableStateOf(false) }
-                        LensButton(onClick = { open = true }) {
-                            Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
-                        }
-                        DropdownMenu(expanded = open, onDismissRequest = { open = false },
-                            shape = RoundedCornerShape(10.dp), containerColor = MaterialTheme.colorScheme.surface) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_scan)) },
-                                leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
-                                enabled = !refreshing,
-                                onClick = { open = false; rescan() }
-                            )
-                            actions.forEach { action ->
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(action.label)) },
-                                    leadingIcon = { Icon(action.icon, null) },
-                                    onClick = {
-                                        open = false
-                                        action.run()
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        actions.forEach { action ->
-                            LensButton(onClick = action.run) {
-                                Icon(action.icon, stringResource(action.label))
-                            }
-                        }
+                    LensButton(onClick = { personal.visible = true }) {
+                        Icon(Icons.Outlined.Add, stringResource(R.string.home_add_device))
                     }
                 }
             )
@@ -458,7 +412,6 @@ fun DeviceListScreen(
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
             val layout = MobileLayout(maxWidth.value.toInt(), maxHeight.value.toInt(),
                 peers.singleOrNull()?.online == true, LocalDensity.current.fontScale >= 1.5f)
-            val singleWide = layout.split
             val listContent: LazyGridScope.() -> Unit = {
                 if (infoMsg != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -573,7 +526,7 @@ fun DeviceListScreen(
                         }
                     }
                     PeerCard(
-                        peer = peer, maxPreviewHeight = layout.previewHeight, separateActions = singleWide,
+                        peer = peer, maxPreviewHeight = layout.previewHeight, 
                         previewBitmap = previews[peerKey],
                         connecting = connectingId == peer.discoveryId,
                         waking = peerKey in wakingIds,
@@ -691,19 +644,6 @@ fun DeviceListScreen(
                         onRefreshPreview = { scope.launch { loadPreview(peer, true, previewEpoch) } }
                     )
                 }
-                item(span = { GridItemSpan(if (singleWide) 1 else maxLineSpan) }) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (layout.short) 6.dp else 12.dp)) {
-                        if (singleWide) {
-                            val peer = peers.singleOrNull() ?: return@item
-                            PeerActions(peer, connectingId != null,
-                                { openPeer(peer, PeerTarget.FILES) }, { openPeer(peer, PeerTarget.TERMINAL) },
-                                { openPeer(peer, PeerTarget.CLIPBOARD) }, { unlockTargetPeer = peer })
-                        }
-                        HorizontalDivider()
-                        HomePreferences()
-                    }
-                }
             }
             PullToRefreshBox(
                 isRefreshing = refreshing,
@@ -711,11 +651,11 @@ fun DeviceListScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 LazyVerticalGrid(
-                    columns = if (singleWide && !layout.short) PreviewColumns else GridCells.Fixed(layout.columns),
+                    columns = GridCells.Fixed(layout.columns),
                     modifier = Modifier.align(Alignment.TopCenter).widthIn(max = layout.contentWidth.dp)
                         .fillMaxSize().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(vertical = if (layout.short) 2.dp else 12.dp),
+                    contentPadding = PaddingValues(top = if (layout.short) 2.dp else 12.dp, bottom = HOME_BAR_SPACE),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = listContent
                 )
@@ -782,6 +722,8 @@ fun DeviceListScreen(
         )
     }
 
+    val connecting = pendingConnection != null
+    LaunchedEffect(connecting) { onConnecting(connecting) }
     pendingConnection?.let { trace ->
         // Shield the device list without introducing a modal window or changing activity focus.
         val entering = remember(trace) {
@@ -1042,17 +984,6 @@ fun UnlockDesktopDialog(
     )
 }
 
-private object PreviewColumns : GridCells {
-    override fun androidx.compose.ui.unit.Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val usable = (availableSize - spacing).coerceAtLeast(0)
-        val settings = (usable * 0.38f).toInt().coerceIn(320.dp.roundToPx(), 440.dp.roundToPx()).coerceAtMost(usable / 2)
-        return listOf(usable - settings, settings)
-    }
-}
-
-private enum class PeerTarget { DESKTOP, TERMINAL, FILES, CLIPBOARD }
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeerCard(
     peer: PeerDevice,
@@ -1069,8 +1000,7 @@ private fun PeerCard(
     onOpenUnlock: () -> Unit,
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit,
-    maxPreviewHeight: Int = 640,
-    separateActions: Boolean = false
+    maxPreviewHeight: Int = 640
 ) {
     Surface(
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1184,7 +1114,7 @@ private fun PeerCard(
                 }
             }
 
-            if (peer.online && !separateActions) {
+            if (peer.online) {
                 PeerActions(peer, busy, onOpenFiles, onOpenTerminal, onOpenClipboard, onOpenUnlock)
             }
         }

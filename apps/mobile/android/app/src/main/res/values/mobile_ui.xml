@@ -17,7 +17,6 @@
     <string name="mobile_relay">Relay URL</string>
     <string name="mobile_sidecar">Sidecar access token</string>
     <string name="mobile_show_code">Show pairing QR code</string>
-    <string name="mobile_devices">My Devices</string>
     <string name="mobile_workspace">Workspace · %1$s…%2$s</string>
     <string name="mobile_online_count">%1$d online</string>
     <string name="mobile_share">Share QR code</string>
@@ -147,4 +146,15 @@
     <string name="mobile_all_displays">All displays</string>
     <string name="mobile_tap_display">Tap to switch</string>
     <string name="mobile_close_overview">Close</string>
+    <string name="home_devices">Devices</string>
+    <string name="home_settings">Settings</string>
+    <string name="home_add_device">Add a device</string>
+    <string name="home_when_connecting">When you connect</string>
+    <string name="home_general">General</string>
+    <string name="home_my_devices">My devices and guest access</string>
+    <string name="home_workspace">Workspace</string>
+    <string name="home_appearance">Appearance</string>
+    <string name="home_theme_system">System</string>
+    <string name="home_theme_light">Light</string>
+    <string name="home_theme_dark">Dark</string>
 </resources>
