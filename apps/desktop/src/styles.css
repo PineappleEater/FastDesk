@@ -1288,19 +1288,31 @@ select {
 .fd-all-card-text span { font-size: var(--fs-sm); color: var(--text-2); }
 .fd-all-card .fd-os-badge { width: 28px; height: 28px; }
 
-.fd-all-card.add {
-  justify-content: center;
-  gap: 6px;
-  border: 1px dashed var(--border-strong);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-md);
-}
+.fd-all-toolbar { display: flex; justify-content: flex-end; }
 
 .fd-all-card:hover {
   border-color: transparent;
   background: var(--control-hover);
 }
+
+.fd-all-card.is-self { background: var(--accent-soft); }
+.fd-all-card.is-self .fd-os-badge { background: var(--accent-soft); color: var(--accent); }
+
+.fd-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.fd-star-btn:hover:not(:disabled), .fd-star-btn[aria-pressed="true"] { color: var(--text-1); }
+.fd-star-btn:hover:not(:disabled) { background: var(--control-hover); }
+.fd-star-btn:disabled { opacity: 0.5; }
 
 .fd-circle-btn.danger:hover {
   color: var(--danger);
@@ -5405,6 +5417,10 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-group-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; align-items: start; }
 .fd-group-list .fd-group-member-block { padding: 12px 12px 12px 16px; border-radius: var(--panel-radius); background: var(--control-fill); }
 .fd-group-list .fd-group-member { gap: 4px; min-height: 36px; }
+/* In the drawer the list takes the space that is left and scrolls. It always shows at least three rows. */
+.fd-drawer > .fd-group-panel.fit { flex-shrink: 1; min-height: calc(min(var(--rows), 3) * 44px + 60px); }
+.fd-drawer .fd-group-list { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 -8px; padding: 0 8px; }
+.fd-drawer .fd-group-list .fd-group-member-block { flex-shrink: 0; padding: 2px 0; background: none; border-radius: 0; }
 .fd-group-list .fd-os-badge { width: 28px; height: 28px; margin-right: 6px; }
 .fd-group-list .fd-group-name { cursor: pointer; }
 .fd-group-list .fd-group-member .fd-btn-sm { background: transparent; }
@@ -5482,7 +5498,7 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-group-list .fd-group-name { gap: 2px; }
 .fd-all-card-text { gap: 2px; }
 /* A button on a filled row needs its own fill */
-.fd-drawer :is(.fd-setting-row, .fd-qr-box, .fd-group-title) > .fd-btn-sm, .fd-qr-box .fd-btn-sm { background: var(--bg-surface); }
+.fd-drawer :is(.fd-setting-row, .fd-qr-box, .fd-group-title) .fd-btn-sm { background: var(--bg-surface); }
 .fd-drawer :is(.fd-setting-row, .fd-qr-box, .fd-group-title) .fd-btn-sm:hover:not(:disabled) { background: var(--control-hover); }
 .fd-settings-card .fd-btn-sm { background: var(--bg-surface); }
 .fd-settings-card .fd-btn-sm:hover:not(:disabled) { background: var(--control-hover); }

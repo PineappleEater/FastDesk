@@ -37,6 +37,8 @@ import {
   Send,
   Trash2,
   RotateCcw,
+  ShieldCheck,
+  Star,
   QrCode,
   Copy,
   KeyRound,
@@ -1749,6 +1751,7 @@ export default function ConsoleView({
   }, [wsConfig.host_mode_enabled, hostStatus?.sidecar_ready, hostStatus?.media_ready]);
 
   const [directory, setDirectory] = useState<Group>();
+  const [starring, setStarring] = useState(false);
   const [guestLink, setGuestLink] = useState("");
   const [guestQr, setGuestQr] = useState("");
   const [guestMode, setGuestMode] = useState(false);
@@ -2008,11 +2011,16 @@ export default function ConsoleView({
   const currentDevice =
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
   // The saved list shows at once. The next poll brings changes.
-  const ownPage = navSection === "device" && !!currentDevice?.is_self;
   useEffect(() => {
-    if (!ownPage || directory) return;
+    if (navSection !== "all" || directory) return;
     void invoke<Group>("device_group_status", { refresh: false }).then(g => setDirectory(d => d ?? g)).catch(() => {});
-  }, [ownPage, directory]);
+  }, [navSection, directory]);
+
+  const showQr = !guestMode && (!!wsQrSvg || qrLoading) && !joinCode && !recover;
+  const download = <button className="fd-btn-sm" title={tr("新设备需要先安装 FastDesk", "Install FastDesk on the new device first")}
+    onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev/#downloads" }).catch(e => showToast(String(e)))}>
+    <Download size={12} />{tr("下载客户端", "Get FastDesk")}
+  </button>;
 
   const showingConnection = (connecting || probeVisible) && !!connectProbe &&
     (!connectProbe.host_name || connectProbe.host_name === currentDevice?.name);
@@ -2589,6 +2597,37 @@ export default function ConsoleView({
   const sortedDevices = [...devices].sort(
     (a, b) => Number(a.is_self) - Number(b.is_self) || Number(!!directoryMember(b)?.profile.favorite) - Number(!!directoryMember(a)?.profile.favorite) || Number(b.online) - Number(a.online)
   );
+
+  function favoriteButton(dev: PeerDevice) {
+    const member = directoryMember(dev);
+    const on = !!member?.profile.favorite;
+    return (
+      <button
+        type="button"
+        className="fd-star-btn"
+        aria-pressed={on}
+        aria-label={tr("收藏", "Favorite")}
+        title={member ? (on ? tr("取消收藏", "Remove from favorites") : tr("收藏", "Favorite"))
+          : tr("启用「我的设备」同步后可收藏", "Turn on My devices to use favorites")}
+        disabled={!member || directory?.offline || starring}
+        onClick={async (e) => {
+          e.stopPropagation();
+          setStarring(true);
+          try {
+            await updateDirectory(await invoke<Group>("device_group_action", {
+              action: "profile", edit: { target: member!.identity, favorite: !on },
+            }));
+          } catch (err) {
+            showToast(String(err));
+          } finally {
+            setStarring(false);
+          }
+        }}
+      >
+        <Star size={13} fill={on ? "currentColor" : "none"} />
+      </button>
+    );
+  }
 
   function resolveRemoteTarget(): PeerDevice | null {
     if (currentDevice && !currentDevice.is_self) return currentDevice;
@@ -3277,14 +3316,13 @@ export default function ConsoleView({
               className={`fd-circle-btn ${
                 drawer === "workspace" ? "active" : ""
               }`}
-              title={tr("添加设备", "Add Device")}
-              aria-label={tr("添加设备", "Add Device")}
+              title={tr("工作区与设备配对设置", "Workspace & Device Pairing")}
               onClick={() => {
                 setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
                 refreshLocalHostStatus();
               }}
             >
-              <QrCode size={14.5} strokeWidth={1.7} />
+              <ShieldCheck size={14.5} strokeWidth={1.7} />
             </button>
 
             <button
@@ -3674,20 +3712,16 @@ export default function ConsoleView({
 
                       <button
                         className={`fd-action-btn ${
-                          drawer === "ports" ? "active" : ""
+                          drawer === "workspace" ? "active" : ""
                         }`}
                         onClick={() => {
-                          if (!resolveRemoteTarget()) {
-                            showToast(tr("暂未发现可连接的远端主机", "No reachable remote host found"));
-                            return;
-                          }
                           setTerminalPopover(false);
-                          setDrawer("ports");
-                          loadPortForwards();
+                          setDrawer("workspace");
+                          refreshLocalHostStatus();
                         }}
                       >
-                        <Network size={14.5} strokeWidth={1.7} />
-                        <span>{tr("端口转发", "Ports")}</span>
+                        <ShieldCheck size={14.5} strokeWidth={1.7} />
+                        <span>{tr("工作区", "Workspace")}</span>
                       </button>
 
                       <button
@@ -3763,8 +3797,6 @@ export default function ConsoleView({
                       </button>
                     </div>
                   </section>
-                  <DeviceGroupPanel page tr={tr} data={directory} onUpdated={updateDirectory}
-                    onLegacy={() => { setDrawer("workspace"); void renderWorkspaceQr(true); }} />
                 </>
               ) : (
                 <>
@@ -4390,8 +4422,20 @@ export default function ConsoleView({
             </div>
           ) : (
             <section className="fd-stage">
+              <div className="fd-all-toolbar">
+                <button
+                  className="fd-btn-primary"
+                  onClick={() => {
+                    setDrawer("workspace");
+                    refreshLocalHostStatus();
+                  }}
+                >
+                  <QrCode size={13} />
+                  {tr("添加设备", "Add Device")}
+                </button>
+              </div>
               <div className="fd-all-grid">
-                {sortedDevices.map((dev) => (
+                {[...sortedDevices].sort((a, b) => Number(b.is_self) - Number(a.is_self)).map((dev) => (
                   <div
                     key={dev.id}
                     className={`fd-all-card ${dev.is_self ? "is-self" : ""} ${
@@ -4415,6 +4459,7 @@ export default function ConsoleView({
                           .filter(Boolean).join(" · ")}
                       </span>
                     </div>
+                    {favoriteButton(dev)}
                     {!dev.is_self && (
                       <button
                         type="button"
@@ -4431,18 +4476,8 @@ export default function ConsoleView({
                     )}
                   </div>
                 ))}
-                <button
-                  type="button"
-                  className="fd-all-card add"
-                  onClick={() => {
-                    setDrawer("workspace");
-                    refreshLocalHostStatus();
-                  }}
-                >
-                  <Plus size={15} />
-                  {tr("添加设备", "Add Device")}
-                </button>
               </div>
+              {directory?.admitted && <DeviceGroupPanel page tr={tr} data={directory} onUpdated={updateDirectory} />}
 
               {(wsConfig.hidden_peers?.length ?? 0) > 0 && (
                 <div className="fd-hidden-peers-section">
@@ -6708,7 +6743,7 @@ export default function ConsoleView({
                 </div>}
                 {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
                   onClick={() => void renderWorkspaceQr()}>{tr("生成邀请", "New invitation")}</button>}
-                {(wsQrSvg || qrLoading) && !joinCode && !recover && (
+                {showQr && (
                   <div className="fd-qr-box">
                     {wsQrSvg ? <div className="fd-qr-svg" dangerouslySetInnerHTML={{ __html: wsQrSvg }} />
                       : <div className="fd-qr-svg pending" aria-busy="true" />}
@@ -6737,6 +6772,7 @@ export default function ConsoleView({
                         <RefreshCw size={12} />
                         {tr("刷新", "Refresh")}
                       </button>
+                      {download}
                     </div>
                   </div>
                 )}
@@ -6768,18 +6804,14 @@ export default function ConsoleView({
                   </div>
                 </div>
 
-                <div className="fd-setting-row">
+                {!showQr && <div className="fd-setting-row">
                   <span>{tr("新设备需要先安装 FastDesk", "New device? Install FastDesk first")}</span>
-                  <button className="fd-btn-sm" onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev/#downloads" }).catch(e => showToast(String(e)))}>
-                    <Download size={12} />{tr("下载客户端", "Download")}
-                  </button>
-                </div>
+                  {download}
+                </div>}
                 {!guestMode && <DeviceGroupPanel tr={tr} data={directory} onUpdated={updateDirectory}
                   onLegacy={() => void renderWorkspaceQr(true)}
                   onManage={() => {
-                    const own = devices.find((d) => d.is_self);
-                    if (own) setSelectedId(own.id);
-                    setNavSection("device");
+                    setNavSection("all");
                     setDrawer(null);
                   }} />}
               </>
