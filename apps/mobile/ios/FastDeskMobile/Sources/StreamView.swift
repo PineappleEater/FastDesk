@@ -1449,6 +1449,11 @@ private final class StreamInputSession {
         }
     }
 
+    /// A click must not arrive before the text that was typed ahead of it.
+    func textSent() async {
+        await withCheckedContinuation { done in textQueue.async { done.resume() } }
+    }
+
     func sendUnicodeText(_ text: String, baseURL: String, trustToken: String,
                          onFailure: (@MainActor @Sendable () -> Void)? = nil) {
         guard acceptsInput, !text.isEmpty else { return }
@@ -2566,6 +2571,7 @@ struct StreamView: View {
         voice.canAsk = !peers.isEmpty
         if voice.canAsk {
             task.look = { await picture() }
+            task.glance = { await cells() }
             task.act = { await carryOut($0, on: $1) }
             task.prepare(config: config, peers: peers, device: peer, locale: locale)
         }
@@ -2586,18 +2592,26 @@ struct StreamView: View {
         return await Task.detached(priority: .userInitiated) { StreamTask.picture(of: frame.buffer, context: context) }.value
     }
 
+    private func cells() async -> [UInt8]? {
+        guard voiceAllowed, let buffer = frame() else { return nil }
+        struct Frame: @unchecked Sendable { let buffer: CVPixelBuffer }
+        let (frame, context) = (Frame(buffer: buffer), Self.pictures)
+        return await Task.detached(priority: .userInitiated) { StreamTask.cells(of: frame.buffer, context: context) }.value
+    }
+
     /// Codex works through the same connection as the user's own hands, which always come first.
-    private func carryOut(_ steps: [TaskAct.Input], on picture: StreamTask.Picture) async -> Bool {
+    /// Returns how many steps were sent.
+    private func carryOut(_ steps: [TaskAct.Input], on picture: StreamTask.Picture) async -> Int {
         func free() -> Bool {
             voiceAllowed && inputSession.acceptsInput && scenePhase == .active && !anyModalSheetPresented &&
                 ProcessInfo.processInfo.systemUptime - lastTouch > 1.5
         }
-        guard free() else { return false }
+        guard free() else { return 0 }
         inputSession.canvas?.focusActivity()
         var held: UInt8?
         defer { if let held { inputSession.send([.mouseButton(pressed: false, button: held)]) } }
-        for step in steps {
-            guard free(), !Task.isCancelled else { return false }
+        for (sent, step) in steps.enumerated() {
+            guard free(), !Task.isCancelled else { return sent }
             switch step {
             case .move(let x, let y):
                 inputSession.send([.mouseMoveAbs(x: Int16(x), y: Int16(y), refW: Int16(picture.width), refH: Int16(picture.height))])
@@ -2610,10 +2624,17 @@ struct StreamView: View {
                 inputSession.sendTextOrdered(HardwareKeyMapper.wrapKeyPress(vk: code, extended: extended, modifiers: modifiers))
             case .text(let text):
                 sendUnicodeText(text)
+                await inputSession.textSent()
+            case .wait(let seconds):
+                let end = ProcessInfo.processInfo.systemUptime + seconds
+                while free(), !Task.isCancelled, ProcessInfo.processInfo.systemUptime < end {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                continue
             }
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
-        return true
+        return steps.count
     }
 
     private func handleVoice(_ action: VoiceSession.Action) {

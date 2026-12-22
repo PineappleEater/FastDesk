@@ -11,6 +11,8 @@ final class StreamTask: ObservableObject {
         let jpeg: Data
         let width: Int
         let height: Int
+        /// The brightness of the grid `Settle` compares.
+        let cells: [UInt8]
     }
 
     @Published private(set) var running = false
@@ -21,8 +23,10 @@ final class StreamTask: ObservableObject {
 
     /// Set by the desktop. Returns nil while there is no picture.
     var look: (() async -> Picture?)?
-    /// Sends the steps and returns false when the user is using the desktop.
-    var act: (([TaskAct.Input], Picture) async -> Bool)?
+    /// Only the grid, which is much quicker.
+    var glance: (() async -> [UInt8]?)?
+    /// Sends the steps and returns how many. Fewer than asked for means the user took over.
+    var act: (([TaskAct.Input], Picture) async -> Int)?
 
     private var config: WorkspaceConfig?
     private var macs: [PeerDevice] = []
@@ -76,7 +80,8 @@ final class StreamTask: ObservableObject {
             struct Status: Decodable { var available: Bool; var allowed: Bool? }
             tunnel = found
             let id = device.endpoint_id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            let status: Status? = try? await call("?device=" + id, timeout: 12)
+            let name = device.hostname.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+            let status: Status? = try? await call("?device=\(id)&name=\(name)", timeout: 12)
             guard own == generation else { return nil }
             if status?.available == true, status?.allowed == true {
                 follow()
@@ -281,19 +286,19 @@ final class StreamTask: ObservableObject {
         var ok = true
         var text = ""
         if request.tool == "screen" {
-            try? await Task.sleep(nanoseconds: UInt64(request.arguments.wait * 1_000_000_000))
+            // Waiting below is all it takes.
         } else if let seen, let inputs = request.inputs(width: seen.width, height: seen.height) {
-            if await act?(inputs, seen) == true {
-                // Give the desktop time to react before looking at it.
-                try? await Task.sleep(nanoseconds: 700_000_000)
-            } else {
+            let sent = await act?(inputs, seen) ?? 0
+            if sent < inputs.count {
                 ok = false
-                text = "Nothing was sent, because the user is using this desktop. See what changed and continue from there."
+                text = (sent == 0 ? "Nothing was sent" : "Only the first steps were sent") +
+                    ", because the user is using this desktop. See what changed and continue from there."
             }
         } else {
             ok = false
             text = seen == nil ? "Nothing was sent. Call screen first." : "Nothing was sent. The arguments are not valid for the latest picture."
         }
+        await settle(request.arguments.wait)
         guard !Task.isCancelled else { return }
         let picture = await look?()
         seen = picture ?? seen
@@ -307,11 +312,36 @@ final class StreamTask: ObservableObject {
         await reply(request.call, ok: ok, text: text, picture: picture)
     }
 
+    /// Until the desktop shows something new and rests.
+    private func settle(_ reaction: Double) async {
+        var settle = Settle(before: seen?.cells ?? [], reaction: reaction, now: ProcessInfo.processInfo.systemUptime)
+        while !Task.isCancelled, let cells = await glance?(), !settle.done(cells, now: ProcessInfo.processInfo.systemUptime) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     private func reply(_ number: UInt64, ok: Bool, text: String, picture: Picture?) async {
         var body: [String: Any] = ["call": number, "ok": ok, "text": text]
         if let picture { body["image"] = picture.jpeg.base64EncodedString() }
         struct Done: Decodable { var ok: Bool }
         let _: Done? = try? await call("/done", body: body, timeout: 15)
+    }
+
+    nonisolated static func cells(of buffer: CVPixelBuffer, context: CIContext) -> [UInt8] {
+        let full = CIImage(cvPixelBuffer: buffer)
+        let (columns, rows, each) = (Settle.columns, Settle.rows, 5)
+        let (width, height) = (columns * each, rows * each)
+        let small = full.transformed(by: CGAffineTransform(scaleX: CGFloat(width) / max(full.extent.width, 1),
+                                                           y: CGFloat(height) / max(full.extent.height, 1)))
+        var points = [UInt8](repeating: 0, count: width * height)
+        context.render(small, toBitmap: &points, rowBytes: width, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                       format: .L8, colorSpace: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2))
+        return (0..<columns * rows).map { cell in
+            let (left, top) = (cell % columns * each, cell / columns * each)
+            var sum = 0
+            for y in top..<top + each { for x in left..<left + each { sum += Int(points[y * width + x]) } }
+            return UInt8(sum / (each * each))
+        }
     }
 
     /// Small enough to send quickly, large enough to read the text.
@@ -324,6 +354,6 @@ final class StreamTask: ObservableObject {
               let data = context.jpegRepresentation(of: image.cropped(to: area), colorSpace: space,
                                                     options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.65])
         else { return nil }
-        return Picture(jpeg: data, width: Int(area.width), height: Int(area.height))
+        return Picture(jpeg: data, width: Int(area.width), height: Int(area.height), cells: cells(of: buffer, context: context))
     }
 }

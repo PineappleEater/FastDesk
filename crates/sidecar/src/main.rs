@@ -3628,11 +3628,16 @@ async fn stop_command(
 async fn assistant_status(
     State(st): State<Arc<SharedState>>,
     headers: HeaderMap,
-    Query(device): Query<HashMap<String, String>>,
+    Query(mut device): Query<HashMap<String, String>>,
 ) -> Reply {
     check_auth(&headers, &st.cfg.trust_token)?;
-    let allowed = device.get("device").is_some_and(|id| assistant::allowed(id));
-    Ok(Json(json!({ "available": assistant::available().await, "allowed": allowed })))
+    let id = device.remove("device").unwrap_or_default();
+    let allowed = assistant::allowed(&id);
+    let available = assistant::available().await;
+    if let (true, true, Some(name)) = (allowed, available, device.remove("name")) {
+        tokio::spawn(async move { st.assistant.warm(assistant::Device { id, name }).await });
+    }
+    Ok(Json(json!({ "available": available, "allowed": allowed })))
 }
 
 #[cfg(target_os = "macos")]

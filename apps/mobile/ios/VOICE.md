@@ -17,7 +17,7 @@ They need a Mac in your workspace that is awake and has FastDesk and [Codex](htt
 
 Codex looks at the picture on your phone and clicks through the phone's connection, so you see every step. Commands and files go directly from the Mac to the computer. Say **停** or **Stop**, or press the stop button, to end the request and any command it started. If the Mac does not confirm the stop, FastDesk says so. Leaving the desktop also stops it.
 
-Speech is turned into text on the phone, and FastDesk does not send or save audio. For a larger request, the text and pictures of the desktop go to your Mac over the encrypted connection. Codex sends them to OpenAI under your own account.
+Speech is turned into text on the phone, and FastDesk does not send or save audio. For a larger request, the text and pictures of the desktop go to your Mac over the encrypted connection. Codex sends them to OpenAI under your own account. The conversation and its pictures are not saved on the Mac. FastDesk leaves your other Codex tools out of it and picks a quick model when your account has one.
 
 ## Recognition
 
