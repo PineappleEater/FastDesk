@@ -4,7 +4,7 @@ There are two ways to use your voice. **Say a task** gives a whole job to Codex 
 
 ## Say a task
 
-Tap the microphone on **My Devices**, or ask Siri to “Talk to FastDesk”, and say what you need: “Find the latest report on my PC and tell me what it says.” FastDesk sends the sentence when you pause for a moment, reads the answer aloud and listens again. You can add to a task while it runs.
+Tap the microphone beside the home screen bar, or ask Siri to “Talk to FastDesk”, and say what you need: “Find the latest report on my PC and tell me what it says.” FastDesk sends the sentence when you pause for a moment, reads the answer aloud and listens again. You can add to a task while it runs.
 
 Say **停** or **Stop**, or press the stop button, to stop the task, including a command it started. If the Mac does not confirm the stop, FastDesk says so.
 
