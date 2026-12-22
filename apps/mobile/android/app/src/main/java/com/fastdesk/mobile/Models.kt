@@ -374,7 +374,7 @@ data class RemoteDisplayInfo(
 data class CoreDisplaysSnapshotResp(
     val ok: Boolean = false,
     val active: Boolean = false,
-    val session_id: Long = 0L,
+    // The host session ID is an unsigned 64-bit value. Selection uses the local generation.
     val host_name: String = "",
     val host_os: String = "",
     val displays: List<RemoteDisplayInfo> = emptyList(),

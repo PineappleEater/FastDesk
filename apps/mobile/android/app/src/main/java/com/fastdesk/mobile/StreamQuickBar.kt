@@ -4,11 +4,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -152,5 +163,55 @@ internal fun QuickBarActionItem(
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+@Composable
+internal fun DisplayShortcut(
+    label: String,
+    supported: Boolean,
+    switching: Boolean,
+    onSelect: (RemoteDisplayInfo) -> Unit,
+    onSettings: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        QuickBarActionItem(icon = Icons.Outlined.Monitor, label = label, active = expanded) {
+            if (!switching) expanded = true
+        }
+        if (expanded) {
+            // Read the control channel's cached list only when the menu opens.
+            val snapshot = remember(supported) {
+                if (supported) runCatching {
+                    NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays())
+                }.getOrNull()?.takeIf { it.ok && it.active } else null
+            }
+            DropdownMenu(expanded = true, onDismissRequest = { expanded = false }) {
+                if (snapshot == null || snapshot.displays.isEmpty()) {
+                    DropdownMenuItem(text = {
+                        Text(stringResource(if (supported) R.string.mobile_screen_empty else R.string.mobile_screen_unsupported))
+                    }, enabled = false, onClick = {})
+                } else {
+                    snapshot.displays.forEach { display ->
+                        val current = display.id == snapshot.active_display_id
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(display.name.ifBlank { display.id })
+                                    Text("${display.width} × ${display.height}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            },
+                            leadingIcon = { Icon(if (current) Icons.Outlined.Check else Icons.Outlined.Monitor, null) },
+                            enabled = !current && display.enabled && display.id.isNotEmpty(),
+                            onClick = { expanded = false; onSelect(display) }
+                        )
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.mobile_display_settings)) },
+                    leadingIcon = { Icon(Icons.Outlined.Settings, null) },
+                    onClick = { expanded = false; onSettings() })
+            }
+        }
     }
 }

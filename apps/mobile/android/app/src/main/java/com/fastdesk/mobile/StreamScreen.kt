@@ -348,6 +348,8 @@ fun StreamScreen(
     var reconnectAttempt by remember { mutableIntStateOf(0) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
+    var openDisplays by remember { mutableStateOf(false) }
+    var switchingDisplay by remember { mutableStateOf(false) }
     val panelPosition = remember { mutableStateOf(Offset(.5f, .5f)) }
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
@@ -868,7 +870,6 @@ fun StreamScreen(
                         }
                         pictureReady = action == VideoReadiness.Action.READY
                         if (pictureReady) {
-                            if (trace.backdrop != null) trace.backdrop = null
                             if (!inputDispatcher.enabled && usingCompatibleVideo) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()
@@ -933,8 +934,8 @@ fun StreamScreen(
         // Mirror TouchInputTranslator::clamp_viewport after rotation or an IME resize.
         val (w, h) = surfaceSize
         val fit = minOf(w / effectiveStreamW, h / effectiveStreamH)
-        val limitX = ((effectiveStreamW * fit * zoom - w) / 2f).coerceAtLeast(0f)
-        val limitY = ((effectiveStreamH * fit * zoom - h) / 2f).coerceAtLeast(0f)
+        val limitX = if (zoom > 1f) effectiveStreamW * fit * zoom / 2f else 0f
+        val limitY = if (zoom > 1f) effectiveStreamH * fit * zoom / 2f else 0f
         panX = panX.coerceIn(-limitX, limitX)
         panY = panY.coerceIn(-limitY, limitY)
     }
@@ -1257,6 +1258,25 @@ fun StreamScreen(
             zoom = ev.zoom
             panX = ev.pan_x
             panY = ev.pan_y
+        }
+    }
+
+    suspend fun switchDisplay(display: RemoteDisplayInfo): Boolean {
+        if (switchingDisplay || !pictureReady || !isCoreEngine || !display.enabled || display.id.isEmpty()) return false
+        val generation = streamGeneration
+        switchingDisplay = true
+        try {
+            releaseTouches()
+            val result = withContext(Dispatchers.IO) {
+                val raw = NativeCore.coreSwitchDisplay(generation, display.id)
+                runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw) }.getOrNull()
+            }
+            if (streamGeneration != generation || result?.ok != true) return false
+            options = options.copy(activeDisplayId = display.id)
+            resetViewportZoom()
+            return true
+        } finally {
+            switchingDisplay = false
         }
     }
 
@@ -2080,10 +2100,24 @@ fun StreamScreen(
                 }
             )
         }
+        if (switchingDisplay && !showControlCenter) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
+        }
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
-        if (!failed && reconnectAttempt == 0 && !pictureReady) {
+        LaunchedEffect(pictureReady, trace) {
+            if (pictureReady && trace.backdrop != null) {
+                delay(240)
+                trace.backdrop = null
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !failed && reconnectAttempt == 0 && !pictureReady,
+            enter = androidx.compose.animation.EnterTransition.None,
+            exit = if (pictureReady) fadeOut(tween(240)) else androidx.compose.animation.ExitTransition.None
+        ) {
             ConnectionTimeline(trace, if (liveLinkMode == "guest") "" else liveLinkBadge)
-        } else if (failed || reconnectAttempt > 0) {
+        }
+        if (failed || reconnectAttempt > 0) {
             Surface(
                 color = Color.Transparent,
                 contentColor = Color.White,
@@ -2502,10 +2536,11 @@ fun StreamScreen(
                     TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom
                     TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full
                 })
+                val screenLabel = stringResource(R.string.mobile_screen)
                 val moreLabel = stringResource(R.string.mobile_shortcuts_more)
                 StreamQuickBar(
                     lens = lens,
-                    labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
+                    labelWidths = quickBarLabelWidths(keyboardLabel, screenLabel, modeLabel, moreLabel),
                     ballTop = snappedY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
                     ballLeft = snappedX.roundToInt(),
@@ -2516,6 +2551,18 @@ fun StreamScreen(
                         label = keyboardLabel,
                         onClick = { latestToggleSystemKeyboard() }
                     )
+                    DisplayShortcut(screenLabel, isCoreEngine && pictureReady, switchingDisplay,
+                        onSelect = { display ->
+                            showQuickMenu = false
+                            scope.launch {
+                                if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+                            }
+                        },
+                        onSettings = {
+                            showQuickMenu = false
+                            openDisplays = true
+                            showControlCenter = true
+                        })
                     var modeOpen by remember { mutableStateOf(false) }
                     Box {
                         QuickBarActionItem(
@@ -2728,6 +2775,8 @@ fun StreamScreen(
             linkBadge = mobileRouteLabel(liveLinkMode, null),
             panelPosition = panelPosition,
             isCoreEngine = isCoreEngine,
+            openDisplays = openDisplays,
+            switchDisplay = { switchDisplay(it) },
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),
             trustToken = config.trustToken,
             options = shown,
@@ -2760,7 +2809,7 @@ fun StreamScreen(
                 }
             },
             onDisconnect = { confirmDisconnect = true },
-            onDismiss = { showControlCenter = false }
+            onDismiss = { showControlCenter = false; openDisplays = false }
         )
     }
 

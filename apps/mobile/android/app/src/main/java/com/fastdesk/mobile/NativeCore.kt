@@ -185,6 +185,7 @@ object NativeCore {
         dpiPercent: Int
     ): String
 
+    external fun coreSwitchDisplay(generation: Long, displayId: String): String
     external fun coreSetDisplayEnabled(displayId: String, enabled: Boolean): String
     external fun coreSetPrivacy(enabled: Boolean): String
     external fun coreSetBitrate(bitrateKbps: Int): String

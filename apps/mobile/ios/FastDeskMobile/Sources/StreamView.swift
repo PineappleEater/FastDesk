@@ -1536,6 +1536,9 @@ struct StreamView: View {
     @State private var showGestureGuide: Bool = false
     @State private var showDisconnectConfirmation: Bool = false
     @State private var panelPosition = CGPoint(x: 0.5, y: 0.5)
+    @State private var displayChoices: CoreDisplaysSnapshotModel?
+    @State private var openDisplays = false
+    @State private var switchingDisplay = false
     @State private var toastMessage: String?
 
     @State private var streamStatus: StreamStatusModel?
@@ -1651,7 +1654,7 @@ struct StreamView: View {
                 },
                 onViewCreated: { inputSession.canvas = $0 }
             )
-            .allowsHitTesting(streamHasVideo)
+            .allowsHitTesting(streamHasVideo && !switchingDisplay)
             .overlay {
                 GeometryReader { proxy in
                     Color.clear.allowsHitTesting(false)
@@ -1673,13 +1676,6 @@ struct StreamView: View {
                 }
             }
             .padding(.leading, leading)
-
-            if reconnectAttempt != nil || streamEnded {
-                streamLoadingOverlay
-            } else if !streamHasVideo {
-                ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
-                    .allowsHitTesting(false)
-            }
 
             // Optional Top HUD, Lock Screen Unlock Banner, Reset-Zoom Pill & Toasts
             VStack(spacing: 6) {
@@ -1727,7 +1723,10 @@ struct StreamView: View {
                     .padding(.top, options.showTopHUD ? 2 : 8)
                 }
 
-                if let toastMessage {
+                if switchingDisplay && !showControlCenter {
+                    ProgressView(mobileActionLabel("正在切换屏幕…", "Switching displays…"))
+                        .padding(12).remoteSurface(RoundedRectangle(cornerRadius: 14))
+                } else if let toastMessage {
                     Text(toastMessage)
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 14)
@@ -1767,6 +1766,25 @@ struct StreamView: View {
                 }
                 .allowsHitTesting(!isFloatingMenuOpen)
                 .accessibilityHidden(isFloatingMenuOpen)
+            }
+
+            // Leave the decoder and input views mounted throughout the handoff.
+            // Fade the timeline above both the video and its controls so the pad
+            // cannot flash into view first. Keep the shortcut reachable while connecting.
+            ZStack {
+                if reconnectAttempt != nil || streamEnded {
+                    streamLoadingOverlay
+                } else if !streamHasVideo {
+                    ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
+                        .allowsHitTesting(false)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                }
+            }
+            .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
+            .task(id: streamHasVideo) {
+                guard streamHasVideo, trace.backdrop != nil else { return }
+                if !accessibilityReduceMotion { try? await Task.sleep(nanoseconds: 240_000_000) }
+                if !Task.isCancelled { trace.backdrop = nil }
             }
 
             // Draggable shortcuts above the input surface
@@ -1922,6 +1940,8 @@ struct StreamView: View {
                     peerEndpointId: peer.endpoint_id,
                     linkBadge: mobileRouteLabel(mode: activeLinkMode),
                     isCoreEngine: streamStatus?.isCoreEngine ?? false,
+                    openDisplays: openDisplays,
+                    switchDisplay: switchDisplay,
                     sidecarBaseURL: tunnel.sidecarBaseURL,
                     trustToken: config.trustToken,
                     options: $options,
@@ -1930,7 +1950,7 @@ struct StreamView: View {
                         sendShortcut(name, label: name.uppercased())
                     },
                     onRequestStreamRestart: retryManually,
-                    dismiss: { showControlCenter = false },
+                    dismiss: { showControlCenter = false; openDisplays = false },
                     position: $panelPosition
                 )
                 .transition(accessibilityReduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
@@ -2038,6 +2058,9 @@ struct StreamView: View {
 
     private func toggleShortcuts() {
         cancelVoice()
+        if !isFloatingMenuOpen {
+            displayChoices = streamStatus?.isCoreEngine == true ? RustCoreBridge.coreGetDisplays() : nil
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         wakeOrb()
         withAnimation(
@@ -2098,6 +2121,8 @@ struct StreamView: View {
         quickBarItem(icon: "mic", label: mobileActionLabel("语音", "Voice")) { openVoice() }
             .disabled(!voiceAllowed)
 
+        displayMenu
+
         Menu {
             Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
                 ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
@@ -2113,6 +2138,66 @@ struct StreamView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(mobileActionLabel("操作方式", "Input mode"))
         .accessibilityValue(options.touchMode.title)
+    }
+
+    private var displayMenu: some View {
+        Menu {
+            if let snapshot = displayChoices, snapshot.active == true {
+                ForEach(snapshot.displays ?? []) { display in
+                    let current = snapshot.active_display_id == display.id
+                    Button {
+                        collapseFloatingMenuIfOpen()
+                        Task {
+                            if !(await switchDisplay(display)) {
+                                flash(mobileActionLabel("远端未确认换屏，请重试", "Display not confirmed. Try again."))
+                            }
+                        }
+                    } label: {
+                        Label(display.name.isEmpty ? display.id : display.name,
+                              systemImage: current ? "checkmark" : "display")
+                        Text(display.resolutionLabel)
+                    }
+                    .disabled(current || !display.isEnabled || display.id.isEmpty)
+                }
+                if snapshot.displays?.isEmpty != false {
+                    Text(mobileActionLabel("未收到屏幕列表", "No displays reported"))
+                }
+            } else {
+                Text(mobileActionLabel("当前连接不支持换屏", "Display switching unavailable"))
+            }
+            Button {
+                collapseFloatingMenuIfOpen()
+                openDisplays = true
+                showControlCenter = true
+            } label: {
+                Label(mobileActionLabel("显示设置", "Display settings"), systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            quickBarLabel(icon: "display.2", label: mobileActionLabel("屏幕", "Displays"))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream.displays")
+        .disabled(switchingDisplay || !streamHasVideo)
+    }
+
+    @MainActor
+    private func switchDisplay(_ display: RemoteDisplayInfo) async -> Bool {
+        guard !switchingDisplay, streamHasVideo, streamStatus?.isCoreEngine == true,
+              display.isEnabled, !display.id.isEmpty else { return false }
+        let generation = streamGeneration
+        switchingDisplay = true
+        defer { switchingDisplay = false }
+        cancelVoice()
+        releaseInputState()
+        do {
+            try await RustCoreBridge.switchDisplay(generation: generation, id: display.id)
+            guard generation == streamGeneration, !isLeaving else { return false }
+            options.targetDisplayId = display.id
+            resetViewport()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private var quickBarMore: some View {
@@ -2172,8 +2257,8 @@ struct StreamView: View {
                                            "Tap the pad to click and scroll with two fingers. Pinch the video to zoom, then pan with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right."))
                 }
                 Section(TouchControlMode.fullTrackpad.title) {
-                    Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下按住再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
-                                           "Slide to move. Tap twice to click. Hold the second tap to drag. At an edge, lift and quickly resume, or put another finger down before lifting."))
+                    Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下不抬手，直接滑动即可拖选。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
+                                           "Slide to move. Tap twice to click. Slide on the second tap to drag or select. At an edge, lift and quickly resume, or put another finger down before lifting."))
                 }
                 Section(mobileActionLabel("跨页拖选", "Long selections")) {
                     Text(mobileActionLabel("指向起点，点「按住左键」。可以抬手继续拖动，或双指滚页。选好后点「松开左键」。",
@@ -2723,7 +2808,6 @@ struct StreamView: View {
             // This also detects a connection that delivered frames between two polls.
             if isCore && hasFrames { sawCoreVideo = true }
             if healthy {
-                if trace.backdrop != nil { trace.backdrop = nil }
                 if !inputSession.acceptsInput {
                     releaseInputState()
                     inputSession.acceptsInput = true

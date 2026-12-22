@@ -2168,6 +2168,8 @@ impl ActiveCoreHandle {
 struct CoreManager {
     active: Mutex<Option<Arc<ActiveCoreHandle>>>,
     display_state: Mutex<CoreDisplaysSnapshot>,
+    display_switch: tokio::sync::Mutex<()>,
+    display_update: tokio::sync::Notify,
 }
 
 impl CoreManager {
@@ -2175,6 +2177,8 @@ impl CoreManager {
         Self {
             active: Mutex::new(None),
             display_state: Mutex::new(CoreDisplaysSnapshot::default()),
+            display_switch: tokio::sync::Mutex::new(()),
+            display_update: tokio::sync::Notify::new(),
         }
     }
 }
@@ -2580,6 +2584,7 @@ async fn establish_core_session(
                             ds.displays = displays;
                         }
                     }
+                    manager().display_update.notify_waiters();
                     stream_engine::update_core_display(
                         my_gen,
                         width,
@@ -2601,6 +2606,7 @@ async fn establish_core_session(
                         ds.active_display_id = active_display_id;
                     }
                     ds.displays = displays;
+                    manager().display_update.notify_waiters();
                 }
                 ControlMessage::Pong { seq, .. } => {
                     stream_engine::update_core_metrics(
@@ -2887,6 +2893,57 @@ pub async fn core_set_display(
             target_display_id: target,
         })
         .await
+}
+
+/// Select an enabled capture target without changing the session's display mode,
+/// privacy, frame rate or scaling. A successful write alone is not confirmation.
+pub async fn core_switch_display(session_gen: u64, id: &str) -> Result<(), String> {
+    let mgr = manager();
+    let _guard = mgr.display_switch.try_lock().map_err(|_| "display switch busy")?;
+    let handle = active_handle()?;
+    if session_gen == 0 || handle.session_gen != session_gen {
+        return Err("remote session changed".into());
+    }
+    let request = {
+        let ds = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner());
+        let display = ds.displays.iter()
+            .find(|d| d.enabled && !d.id.is_empty() && d.id == id)
+            .ok_or("display unavailable")?;
+        if ds.active_display_id == id {
+            return Ok(());
+        }
+        let (width, height) = if display.width >= 320 && display.height >= 240 {
+            (display.width, display.height)
+        } else {
+            (ds.width, ds.height)
+        };
+        ControlMessage::SetDisplay {
+            width,
+            height,
+            fps: ds.fps,
+            virtual_display: ds.display_mode.uses_virtual_display(),
+            dpi_percent: ds.dpi_percent,
+            display_mode: Some(ds.display_mode),
+            target_display_id: Some(display.id.clone()),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(4), async {
+        handle.session.send_control(request).await?;
+        loop {
+            let update = mgr.display_update.notified();
+            let selected = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner())
+                .active_display_id == id;
+            if active_handle()?.session_gen != session_gen {
+                return Err("remote session changed".to_string());
+            }
+            if selected {
+                return Ok(());
+            }
+            update.await;
+        }
+    })
+    .await
+    .map_err(|_| "display switch was not confirmed")?
 }
 
 pub async fn core_set_display_enabled(display_id: &str, enabled: bool) -> Result<(), String> {

@@ -228,22 +228,43 @@ fn deliberate_drag_anchors_on_original_target_and_long_press_waits_for_lift() {
 }
 
 #[test]
-fn tap_then_fast_swipe_is_pointer_motion_only() {
+fn fast_second_stroke_selects_only_on_the_full_trackpad() {
     for mode in [TrackpadRelative, FullTrackpad] {
         let mut pad = TouchInputTranslator::new(mode, 390., 844., 2560, 1600);
-        for (ms, phase) in [(0, Began), (50, Ended), (110, Began)] {
-            pad.process_touches(&[contact(1, 180., 400., phase)], ms);
+        pad.process_touches(&[contact(1, 180., 400., Began)], 0);
+        let first = pad.process_touches(&[contact(1, 180., 400., Ended)], 50);
+        if mode == FullTrackpad {
+            assert!(first.is_empty());
         }
-        assert!(matches!(
-            pad.process_touches(&[contact(1, 204., 400., Moved)], 145)
-                .as_slice(),
-            [MouseMoveRel { .. }]
-        ));
+        pad.set_system_second_tap(true);
+        pad.process_touches(&[contact(2, 180., 400., Began)], 110);
+        assert!(pad.process_touches(&[contact(2, 184., 400., Moved)], 120).is_empty());
+        let movement = pad.process_touches(&[contact(2, 204., 400., Moved)], 145);
         assert!(pad.tick_long_press(400).is_empty());
-        assert!(pad
-            .process_touches(&[contact(1, 204., 400., Ended)], 450)
-            .is_empty());
+        let end = pad.process_touches(&[contact(2, 204., 400., Ended)], 450);
+        if mode == FullTrackpad {
+            assert!(matches!(movement.as_slice(), [
+                MouseButton { action: 7, button: 1 }, MouseMoveRel { dx: 1.., .. }
+            ]));
+            assert_eq!(end, [MouseButton { action: 8, button: 1 }]);
+        } else {
+            assert!(matches!(movement.as_slice(), [MouseMoveRel { .. }]));
+            assert!(end.is_empty());
+        }
     }
+}
+
+#[test]
+fn zoomed_desktop_edges_reach_the_centre_but_never_cross_it() {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 400., 800., 1600, 900);
+    pad.apply_pinch_pan(2., -1000., -1000.);
+    assert_eq!((pad.pan_x, pad.pan_y), (-400., -225.));
+    assert_eq!(pad.view_to_stream_coords(200., 400.), (1600, 900));
+    pad.set_viewport(800., 400., 1600, 900);
+    pad.apply_pinch_pan(1., 2000., 2000.);
+    assert_eq!(pad.view_to_stream_coords(400., 200.), (0, 0));
+    pad.apply_pinch_pan(0.5, 2000., 2000.);
+    assert_eq!((pad.pan_x, pad.pan_y), (0., 0.));
 }
 
 #[test]

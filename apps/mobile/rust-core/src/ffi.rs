@@ -1215,6 +1215,20 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_switch_display(
+    session_gen: u64,
+    display_id: *const c_char,
+) -> *mut c_char {
+    let Ok(id) = c_str_to_string(display_id) else {
+        return json_err("invalid display_id");
+    };
+    match shared_runtime().block_on(crate::core_client::core_switch_display(session_gen, &id)) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_core_set_display_enabled(
     display_id: *const c_char,
     enabled: bool,

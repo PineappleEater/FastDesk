@@ -519,8 +519,8 @@ final class VideoCanvasUIView: UIView {
         // The Rust translator clamps pan when the viewport changes. Use the
         // same limits for the layer and the indirect pointer's inverse transform.
         let fit = fittedVideoSize(in: eff)
-        let maxPanX = max(0, (fit.width * currentZoom - eff.width) * 0.5)
-        let maxPanY = max(0, (fit.height * currentZoom - eff.height) * 0.5)
+        let maxPanX = currentZoom > 1 ? fit.width * currentZoom * 0.5 : 0
+        let maxPanY = currentZoom > 1 ? fit.height * currentZoom * 0.5 : 0
         currentPan.x = min(max(currentPan.x, -maxPanX), maxPanX)
         currentPan.y = min(max(currentPan.y, -maxPanY), maxPanY)
         layoutDisplayLayer()

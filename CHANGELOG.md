@@ -6,6 +6,9 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- Mobile clients fade from the device list to the connection timeline and into the desktop. The landscape toolbar groups the icons together. Open Displays from the floating shortcut to switch monitors in a Core session.
+- Drag on the second tap to select text in full-screen trackpad mode. When zoomed in, pan any edge of the desktop to the middle of the screen.
+
 - Rotate the remote view with an on-screen button. In landscape, actions sit on the left and the separate trackpad and scroll strip sit on the right. In portrait, the trackpad stays below the desktop.
 - Switch input modes on the device list and see the resolution and refresh rate of the selected preset.
 

@@ -55,7 +55,7 @@ choice persists on this controller. The pressed button never persists.
 | --- | --- | --- |
 | Direct touch | Tap to click, slide to point | Hold before sliding |
 | Separate trackpad | Slide to move, tap once to click | Hold the second tap, then move |
-| Full-screen trackpad | Slide anywhere, tap twice for one click | Hold the second tap, then move |
+| Full-screen trackpad | Slide anywhere, tap twice for one click | Slide on the second tap without pausing |
 
 The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
 The full-screen trackpad accelerates longer strokes. Lifting a finger stops
@@ -64,7 +64,8 @@ Put the second finger down before lifting the first or briefly lift at an edge.
 For long selections, use **Hold left** and **Release**.
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the
-viewport. Two fingers on the separate pad and its scroll strip continue to
+viewport. Any edge can reach the centre. Returning to fit recentres the image.
+Two fingers on the separate pad and its scroll strip continue to
 scroll the remote document. Touch again to stop scroll momentum. A quick
 two-finger tap right-clicks. Fit the complete desktop without stretching it.
 Allocate spare height to the pad. Fill increases the video area and allows
@@ -83,6 +84,15 @@ the app and disconnecting with the left button down. Check that input cannot
 leak from a menu into the desktop and that the next session starts released.
 
 ## Controls over video
+
+- Fade the device list into the connection timeline and fade the timeline
+  out over the first picture. Keep the decoder mounted during the transition.
+- Use a single icon strip at the left in landscape. Each icon has a spoken
+  label. The active mouse hold has a distinct selected state.
+- Open **Displays** in the shortcut bar to see the host's current selection.
+  Switch only to enabled displays in the same Core session. Wait for the host
+  to confirm the requested ID before resetting zoom. This leaves the host's
+  privacy mode and monitor power settings unchanged.
 
 - On iOS and iPadOS 26 or later, use native Liquid Glass for the shortcut
   button, shortcut palette, optional top bar, lock and zoom actions, and the

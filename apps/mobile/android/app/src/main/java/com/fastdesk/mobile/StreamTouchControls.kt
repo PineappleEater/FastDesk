@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -83,15 +84,31 @@ internal fun StreamTouchControls(
             }
         }
         if (wide) {
-            Column(Modifier.align(AbsoluteAlignment.CenterLeft).width(64.dp)
-                .padding(top = if (topBar) 56.dp else 0.dp)
-                .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                rotateButton()
-                fitButton()
-                keyboardButton()
-                if (mode != TouchControlMode.DIRECT_TOUCH) holdButton()
+            Box(Modifier.align(AbsoluteAlignment.CenterLeft).width(64.dp)
+                .padding(top = if (topBar) 56.dp else 0.dp), contentAlignment = Alignment.Center) {
+                Column(Modifier.width(52.dp).glass(RoundedCornerShape(26.dp), overVideo = true)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    CompositionLocalProvider(LocalContentColor provides Color.White) {
+                        IconButton(onClick = rotate) {
+                            Icon(Icons.Outlined.RotateLeft, rotateText, Modifier.size(21.dp))
+                        }
+                        IconButton(onClick = fit) {
+                            Icon(if (zoomed) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn, fitText,
+                                Modifier.size(21.dp))
+                        }
+                        IconButton(onClick = keyboard) {
+                            Icon(Icons.Outlined.Keyboard, keyboardText, Modifier.size(21.dp))
+                        }
+                        if (mode != TouchControlMode.DIRECT_TOUCH) {
+                            IconToggleButton(checked = holding, onCheckedChange = { hold() }) {
+                                Icon(if (holding) Icons.Outlined.PanTool else Icons.Outlined.TouchApp,
+                                    holdText, Modifier.size(21.dp),
+                                    tint = if (holding) MaterialTheme.colorScheme.primaryContainer else Color.White)
+                            }
+                        }
+                    }
+                }
             }
         } else if (pad.visible) {
             Row(Modifier.align(Alignment.BottomStart).fillMaxWidth()

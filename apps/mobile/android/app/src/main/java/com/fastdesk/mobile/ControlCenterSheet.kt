@@ -44,6 +44,8 @@ fun ControlCenterSheet(
     linkBadge: String,
     panelPosition: MutableState<Offset>,
     isCoreEngine: Boolean,
+    openDisplays: Boolean,
+    switchDisplay: suspend (RemoteDisplayInfo) -> Boolean,
     sidecarBaseUrl: String,
     trustToken: String,
     options: StreamSessionOptions,
@@ -110,7 +112,8 @@ fun ControlCenterSheet(
     val coreActive = isCoreEngine || (displaysSnapshot?.active == true)
     val isMacHost = hostOs.contains("mac", ignoreCase = true) || hostOs.contains("darwin", ignoreCase = true)
 
-    var section by remember { mutableIntStateOf(0) }
+    var section by remember { mutableIntStateOf(if (openDisplays) 1 else 0) }
+    var switching by remember { mutableStateOf(false) }
     ControlPanel(hostName, listOf(hostOs, linkBadge).filter { it.isNotBlank() }.joinToString(" · "),
         panelPosition, onDismiss) {
         Column(Modifier.fillMaxWidth().weight(1f),
@@ -317,29 +320,16 @@ fun ControlCenterSheet(
                                             val displayName = disp.name.ifBlank { disp.id }
                                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                 Row(modifier = Modifier.weight(1f).heightIn(min = 52.dp)
-                                                    .selectable(selected = isActive, enabled = disp.enabled, role = Role.RadioButton) {
-                                                        onOptionsChange(options.copy(activeDisplayId = disp.id))
+                                                    .selectable(selected = isActive,
+                                                        enabled = !switching && !isActive && disp.enabled && disp.id.isNotEmpty(),
+                                                        role = Role.RadioButton) {
+                                                        switching = true
+                                                        notice = context.getString(R.string.mobile_switching_display)
                                                         scope.launch {
-                                                            val raw = withContext(Dispatchers.IO) {
-                                                                NativeCore.coreSetDisplay(
-                                                                    options.displayMode.wireValue,
-                                                                    disp.id,
-                                                                    if (disp.width > 0) disp.width else options.width,
-                                                                    if (disp.height > 0) disp.height else options.height,
-                                                                    options.fps,
-                                                                    options.dpiPercent
-                                                                )
-                                                            }
-                                                            val res = runCatching {
-                                                                NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
-                                                            }.getOrNull()
-                                                            if (res?.ok == true) {
-                                                                notice = "已切换至显示器：${disp.name.ifBlank { disp.id }}"
-                                                                delay(300)
-                                                                refreshCoreDisplays()
-                                                            } else {
-                                                                notice = res?.error ?: "切换显示器失败"
-                                                            }
+                                                            val confirmed = switchDisplay(disp)
+                                                            switching = false
+                                                            notice = if (confirmed) null else context.getString(R.string.mobile_switch_failed)
+                                                            refreshCoreDisplays()
                                                         }
                                                     }.padding(horizontal = 6.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically,

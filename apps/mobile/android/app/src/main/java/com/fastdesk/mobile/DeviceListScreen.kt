@@ -779,8 +779,15 @@ fun DeviceListScreen(
 
     pendingConnection?.let { trace ->
         // Shield the device list without introducing a modal window or changing activity focus.
-        androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-            ConnectionTimeline(trace)
+        val entering = remember(trace) {
+            androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visibleState = entering, enter = androidx.compose.animation.fadeIn(tween(220))
+        ) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
+                ConnectionTimeline(trace)
+            }
         }
     }
 

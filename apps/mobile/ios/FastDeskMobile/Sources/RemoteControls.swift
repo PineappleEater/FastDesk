@@ -96,6 +96,8 @@ struct TrackpadControls: View {
                         railButtons.fixedSize(horizontal: false, vertical: true)
                         ScrollView(.vertical, showsIndicators: false) { railButtons }
                     }
+                    .frame(width: 48)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .frame(width: TrackpadLayout.rail, height: space)
                 } else if pad.visible {
                     HStack(spacing: 8) {
@@ -123,13 +125,41 @@ struct TrackpadControls: View {
     }
 
     private var railButtons: some View {
-        VStack(spacing: 10) {
-            rotateButton
-            fitButton
-            keyboardButton
-            if mode != .directTouch { holdButton(compact: true) }
+        VStack(spacing: 0) {
+            railIcon("rotate.left", mobileActionLabel("切换竖屏", "Switch to portrait"), toggleOrientation)
+                .accessibilityIdentifier("stream.rotate")
+            railIcon(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                     zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop") : mobileActionLabel("填满画面", "Fill video area"), toggleFit)
+            railIcon("keyboard", mobileActionLabel("键盘", "Keyboard"), toggleKeyboard)
+            if mode != .directTouch {
+                railIcon(holding ? "hand.raised.fill" : "hand.tap",
+                         holding ? mobileActionLabel("松开左键", "Release") : mobileActionLabel("按住左键", "Hold left"),
+                         changeHold, selected: holding)
+            }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
+        .frame(width: 48)
+    }
+
+    private func railIcon(_ symbol: String, _ title: String, _ action: @escaping () -> Void,
+                          selected: Bool = false) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .frame(width: 36, height: 36)
+                .background(selected ? Color.accentColor : Color.clear, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func changeHold() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        toggleHold()
     }
 
     private var rotateButton: some View {
@@ -218,10 +248,7 @@ struct TrackpadControls: View {
     private func holdButton(compact: Bool) -> some View {
         let title = holding ? mobileActionLabel("松开左键", "Release") : mobileActionLabel("按住左键", "Hold left")
         let symbol = holding ? "hand.raised.fill" : "hand.tap"
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            toggleHold()
-        } label: {
+        return Button(action: changeHold) {
             ViewThatFits(in: .horizontal) {
                 if !compact {
                     Label(title, systemImage: symbol)

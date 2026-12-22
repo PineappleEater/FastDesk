@@ -1720,6 +1720,13 @@ mod tests {
             clipboard_ack_ready.notify_one();
             assert_eq!(clipboard_send.await, Ok(true));
 
+            // A display switch must wait for the target named by the host.
+            let target = r"\\.\DISPLAY1";
+            assert!(core_client::core_switch_display(session_gen + 1, target).await.is_err());
+            assert!(core_client::core_switch_display(session_gen, "missing").await.is_err());
+            core_client::core_switch_display(session_gen, target).await.unwrap();
+            assert_eq!(core_get_displays().active_display_id, target);
+
             // 4. Live controls over Stream 0
             core_set_bitrate(45_000).await.unwrap();
             core_set_privacy(false).await.unwrap();

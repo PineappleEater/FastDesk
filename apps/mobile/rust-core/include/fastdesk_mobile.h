@@ -407,6 +407,9 @@ char *fastdesk_mobile_core_set_display(
     int32_t dpi_percent
 );
 
+/* Select an enabled monitor in this session. Blocks for host confirmation (up to 4s). */
+char *fastdesk_mobile_core_switch_display(uint64_t session_gen, const char *display_id);
+
 /* Enable or disable an individual host display over Stream 0 (ControlMessage::SetDisplayEnabled). */
 char *fastdesk_mobile_core_set_display_enabled(
     const char *display_id,
