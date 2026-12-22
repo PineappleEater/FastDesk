@@ -81,7 +81,7 @@ FastDesk/
 - Attach before/after Light and Dark screenshots for UI changes.
 - Keep user-facing text concise and accurate in both English and Chinese where applicable.
 
-Release notes (`docs/release-notes/`) and the changelog are in English. Keep `README.md` and `README.zh-CN.md` in step, and add both languages when you change website text.
+Release notes (`docs/release-notes/`) and the changelog are in English. Add a Chinese translation of each new version in `docs/release-notes/zh-CN/`; the app shows it in the update window when the interface is in Chinese. Keep `README.md` and `README.zh-CN.md` in step, and add both languages when you change website text.
 
 ## License
 
