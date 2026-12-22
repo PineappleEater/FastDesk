@@ -37,7 +37,6 @@ import {
   Send,
   Trash2,
   RotateCcw,
-  ShieldCheck,
   QrCode,
   Copy,
   KeyRound,
@@ -1773,6 +1772,7 @@ export default function ConsoleView({
   const [joinCode, setJoinCode] = useState("");
   const [recover, setRecover] = useState("");
   const qrGeneration = useRef(0);
+  const [qrLoading, setQrLoading] = useState(false);
   const joinGeneration = useRef(0);
   useEffect(() => {
     const unlisten = listen<Group>("fastdesk-device-group", ({ payload }) => {
@@ -1820,6 +1820,7 @@ export default function ConsoleView({
   async function renderWorkspaceQr(legacy = false) {
     if (!legacy && !wsConfig.device_group_id) return;
     const generation = ++qrGeneration.current;
+    setQrLoading(true);
     try {
       const uri = await invoke<string>("get_workspace_qr");
       if (generation !== qrGeneration.current) return;
@@ -1835,6 +1836,8 @@ export default function ConsoleView({
       if (generation !== qrGeneration.current) return;
       setWsQrUri("");
       setWsQrSvg("");
+    } finally {
+      if (generation === qrGeneration.current) setQrLoading(false);
     }
   }
 
@@ -2004,6 +2007,12 @@ export default function ConsoleView({
 
   const currentDevice =
     devices.find((d) => d.id === selectedId) ?? devices[0] ?? null;
+  // The saved list shows at once. The next poll brings changes.
+  const ownPage = navSection === "device" && !!currentDevice?.is_self;
+  useEffect(() => {
+    if (!ownPage || directory) return;
+    void invoke<Group>("device_group_status", { refresh: false }).then(g => setDirectory(d => d ?? g)).catch(() => {});
+  }, [ownPage, directory]);
 
   const showingConnection = (connecting || probeVisible) && !!connectProbe &&
     (!connectProbe.host_name || connectProbe.host_name === currentDevice?.name);
@@ -2745,7 +2754,7 @@ export default function ConsoleView({
                 <span>{tr("我的设备", "Devices")}</span>
               </span>
               <span className={`fd-chevron ${myDevOpen ? "" : "collapsed"}`}>
-                <ChevronUp size={13.5} />
+                <ChevronUp size={16} strokeWidth={1.7} />
               </span>
             </button>
 
@@ -2800,7 +2809,7 @@ export default function ConsoleView({
                         }`}
                       >
                         {dev.os === "macos" ? (
-                          <Laptop size={11} />
+                          <Laptop size={13} />
                         ) : (
                           <WindowsFourPaneIcon />
                         )}
@@ -2878,7 +2887,7 @@ export default function ConsoleView({
                 <span>{tr("常用工具", "Tools")}</span>
               </span>
               <span className={`fd-chevron ${quickOpen ? "" : "collapsed"}`}>
-                <ChevronUp size={13.5} />
+                <ChevronUp size={16} strokeWidth={1.7} />
               </span>
             </button>
 
@@ -2899,7 +2908,7 @@ export default function ConsoleView({
                     }}
                   >
                     <span className="fd-icon-slot">
-                      <FolderUp size={13.5} />
+                      <FolderUp size={16} strokeWidth={1.7} />
                     </span>
                     <span className="fd-device-label">{tr("文件传输", "File Transfer")}</span>
                   </button>
@@ -2912,7 +2921,7 @@ export default function ConsoleView({
                     }}
                   >
                     <span className="fd-icon-slot">
-                      <ClipboardList size={13.5} />
+                      <ClipboardList size={16} strokeWidth={1.7} />
                     </span>
                     <span className="fd-device-label">{tr("剪贴板", "Clipboard")}</span>
                     {clipPaused && <span className="fd-rtt-chip">{tr("已暂停", "Paused")}</span>}
@@ -2931,7 +2940,7 @@ export default function ConsoleView({
                     }}
                   >
                     <span className="fd-icon-slot">
-                      <Network size={13.5} />
+                      <Network size={16} strokeWidth={1.7} />
                     </span>
                     <span className="fd-device-label">{tr("端口转发", "Port Forwarding")}</span>
                     {activeCount(forwards) > 0 && (
@@ -2944,11 +2953,10 @@ export default function ConsoleView({
                       setTerminalPopover(false);
                       setDrawer("workspace");
                       refreshLocalHostStatus();
-                      if (wsConfig.passphrase) renderWorkspaceQr();
                     }}
                   >
                     <span className="fd-icon-slot">
-                      <QrCode size={13.5} />
+                      <QrCode size={16} strokeWidth={1.7} />
                     </span>
                     <span className="fd-device-label">{tr("添加设备", "Add Device")}</span>
                   </button>
@@ -3269,14 +3277,14 @@ export default function ConsoleView({
               className={`fd-circle-btn ${
                 drawer === "workspace" ? "active" : ""
               }`}
-              title={tr("工作区与设备配对设置", "Workspace & Device Pairing")}
+              title={tr("添加设备", "Add Device")}
+              aria-label={tr("添加设备", "Add Device")}
               onClick={() => {
                 setDrawer((cur) => (cur === "workspace" ? null : "workspace"));
                 refreshLocalHostStatus();
-                if (wsConfig.passphrase) renderWorkspaceQr();
               }}
             >
-              <ShieldCheck size={14.5} strokeWidth={1.7} />
+              <QrCode size={14.5} strokeWidth={1.7} />
             </button>
 
             <button
@@ -3614,7 +3622,6 @@ export default function ConsoleView({
                           onClick={() => {
                             setDrawer("workspace");
                             refreshLocalHostStatus();
-                            if (wsConfig.passphrase) renderWorkspaceQr();
                           }}
                         >
                           <QrCode size={14} />
@@ -3667,17 +3674,20 @@ export default function ConsoleView({
 
                       <button
                         className={`fd-action-btn ${
-                          drawer === "workspace" ? "active" : ""
+                          drawer === "ports" ? "active" : ""
                         }`}
                         onClick={() => {
+                          if (!resolveRemoteTarget()) {
+                            showToast(tr("暂未发现可连接的远端主机", "No reachable remote host found"));
+                            return;
+                          }
                           setTerminalPopover(false);
-                          setDrawer("workspace");
-                          refreshLocalHostStatus();
-                          if (wsConfig.passphrase) renderWorkspaceQr();
+                          setDrawer("ports");
+                          loadPortForwards();
                         }}
                       >
-                        <ShieldCheck size={14.5} strokeWidth={1.7} />
-                        <span>{tr("工作区", "Workspace")}</span>
+                        <Network size={14.5} strokeWidth={1.7} />
+                        <span>{tr("端口转发", "Ports")}</span>
                       </button>
 
                       <button
@@ -3753,6 +3763,8 @@ export default function ConsoleView({
                       </button>
                     </div>
                   </section>
+                  <DeviceGroupPanel page tr={tr} data={directory} onUpdated={updateDirectory}
+                    onLegacy={() => { setDrawer("workspace"); void renderWorkspaceQr(true); }} />
                 </>
               ) : (
                 <>
@@ -4378,35 +4390,6 @@ export default function ConsoleView({
             </div>
           ) : (
             <section className="fd-stage">
-              <div className="fd-all-toolbar">
-                {(wsConfig.hidden_peers?.length ?? 0) > 0 && (
-                  <button
-                    className="fd-btn-sm"
-                    title={tr("恢复已移除设备", "Restore removed devices")}
-                    onClick={() => handleRestoreHiddenDevices()}
-                  >
-                    <RotateCcw size={12} />
-                    <span>
-                      {tr(
-                        `恢复已移除 (${wsConfig.hidden_peers?.length})`,
-                        `Restore (${wsConfig.hidden_peers?.length})`
-                      )}
-                    </span>
-                  </button>
-                )}
-                <button
-                  className="fd-btn-primary"
-                  style={{ height: 28, padding: "0 10px", fontSize: "var(--fs-sm)" }}
-                  onClick={() => {
-                    setDrawer("workspace");
-                    refreshLocalHostStatus();
-                    if (wsConfig.passphrase) renderWorkspaceQr();
-                  }}
-                >
-                  <QrCode size={12.5} />
-                  <span>{tr("添加设备", "Add Device")}</span>
-                </button>
-              </div>
               <div className="fd-all-grid">
                 {sortedDevices.map((dev) => (
                   <div
@@ -4421,90 +4404,44 @@ export default function ConsoleView({
                       setNavSection("device");
                     }}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <span
-                          className={`fd-status-dot ${
-                            dev.online ? "online" : "offline"
-                          }`}
-                        />
-                        <span
-                          className={`fd-os-badge ${
-                            dev.os === "macos" ? "mac" : ""
-                          }`}
-                        >
-                          {dev.os === "macos" ? (
-                            <Laptop size={11} />
-                          ) : (
-                            <WindowsFourPaneIcon />
-                          )}
-                        </span>
-                        <strong
-                          style={{
-                            fontSize: "var(--fs-md)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {getDeviceDisplayName(dev)}
-                        </strong>
-                      </div>
-                      <span
-                        className={`fd-link-badge ${
-                          dev.is_self
-                            ? "self"
-                            : dev.link_mode === "relay"
-                            ? "relay"
-                            : ""
-                        }`}
-                      >
-                        {dev.is_self ? tr("本机", "Local") : linkLabel(dev, isEn)}
+                    <span className={`fd-status-dot ${dev.online ? "online" : "offline"}`} />
+                    <span className={`fd-os-badge ${dev.os === "macos" ? "mac" : ""}`}>
+                      {dev.os === "macos" ? <Laptop size={13} /> : <WindowsFourPaneIcon />}
+                    </span>
+                    <div className="fd-all-card-text">
+                      <strong title={getDeviceDisplayName(dev)}>{getDeviceDisplayName(dev)}</strong>
+                      <span title={dev.codec_summary || undefined}>
+                        {[dev.is_self ? tr("本机", "This device") : linkLabel(dev, isEn), formatDeviceAddress(dev, isEn)]
+                          .filter(Boolean).join(" · ")}
                       </span>
                     </div>
-                    <div
-                      className="fd-mono"
-                      style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)" }}
-                      title={dev.codec_summary || undefined}
-                    >
-                      {formatDeviceAddress(dev, isEn)}
-                    </div>
-                    <div className="fd-all-card-footer">
-                      <span
-                        style={{
-                          fontSize: "var(--fs-sm)",
-                          color: "var(--text-3)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          flex: 1,
+                    {!dev.is_self && (
+                      <button
+                        type="button"
+                        className="fd-btn-danger-ghost"
+                        aria-label={tr("删除", "Delete")}
+                        title={tr(`删除设备「${getDeviceDisplayName(dev)}」`, `Delete "${getDeviceDisplayName(dev)}"`)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget(dev);
                         }}
                       >
-                      </span>
-                      {!dev.is_self && (
-                        <button
-                          type="button"
-                          className="fd-btn-danger-ghost"
-                          title={tr(`删除设备「${getDeviceDisplayName(dev)}」`, `Delete "${getDeviceDisplayName(dev)}"`)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteTarget(dev);
-                          }}
-                        >
-                          <Trash2 size={12.5} />
-                          <span>{tr("删除", "Delete")}</span>
-                        </button>
-                      )}
-                    </div>
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
                 ))}
+                <button
+                  type="button"
+                  className="fd-all-card add"
+                  onClick={() => {
+                    setDrawer("workspace");
+                    refreshLocalHostStatus();
+                  }}
+                >
+                  <Plus size={15} />
+                  {tr("添加设备", "Add Device")}
+                </button>
               </div>
 
               {(wsConfig.hidden_peers?.length ?? 0) > 0 && (
@@ -5709,7 +5646,6 @@ export default function ConsoleView({
                                 className="fd-btn-sm"
                                 onClick={() => {
                                   setDrawer("workspace");
-                                  if (wsConfig.passphrase) renderWorkspaceQr();
                                 }}
                               >
                                 <QrCode size={11.5} />
@@ -6062,7 +5998,7 @@ export default function ConsoleView({
                                       quickImportPairCode(relayImportText);
                                     }
                                   }}
-                                  placeholder={tr("粘贴 fastdesk://relay?...", "Paste fastdesk://relay?...")}
+                                  placeholder={tr("粘贴中继链接", "Paste a relay link")}
                                 />
                                 <button
                                   className="fd-btn-primary"
@@ -6706,7 +6642,7 @@ export default function ConsoleView({
                             </button>
                             <button
                               type="button"
-                              className="fd-clip-btn accent"
+                              className="fd-clip-btn"
                               onClick={() => resendClipItem(item.sha256)}
                             >
                               <Send size={11.5} />
@@ -6737,16 +6673,16 @@ export default function ConsoleView({
                   </button>
                 </div>
 
-                <div className="fd-group-actions">
-                  <button className={guestMode ? "fd-btn-sm" : "fd-btn-primary"} onClick={() => setGuestMode(false)}>{tr("我的设备", "My devices")}</button>
-                  <button className={guestMode ? "fd-btn-primary" : "fd-btn-sm"} onClick={() => setGuestMode(true)}>{tr("临时分享", "Temporary share")}</button>
-                </div>
-                <div className="fd-setting-row">
-                  <span className="fd-field-label">{tr("新设备需要先安装 FastDesk", "Install FastDesk on the new device first")}</span>
-                  <button className="fd-btn-sm" onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev/#downloads" }).catch(e => showToast(String(e)))}>
-                    <Download size={12} />{tr("下载客户端", "Download")}
-                  </button>
-                </div>
+                <LiquidTabs
+                  fullWidth
+                  ariaLabel={tr("添加方式", "Ways to add")}
+                  activeId={guestMode ? "guest" : "group"}
+                  onSelect={(id) => setGuestMode(id === "guest")}
+                  items={[
+                    { id: "group", label: tr("我的设备", "My devices") },
+                    { id: "guest", label: tr("临时分享", "Temporary share") },
+                  ]}
+                />
                 {guestMode && <div className="fd-host-card fd-group-panel">
                   <p>{tr("持码人可控制本机一次。5 分钟内连接，断开即失效，最长 1 小时。", "Grants one control session on this computer. Connect within 5 minutes. Ends on disconnect or after 1 hour.")}</p>
                   {guestQr && <div className="fd-qr-box"><div className="fd-qr-svg" dangerouslySetInnerHTML={{__html:guestQr}} /></div>}
@@ -6770,14 +6706,12 @@ export default function ConsoleView({
                     <button className="fd-btn-sm" onClick={() => setRecover("")}>{tr("取消", "Cancel")}</button>
                   </div>
                 </div>}
-                {!wsQrSvg && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
+                {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
                   onClick={() => void renderWorkspaceQr()}>{tr("生成邀请", "New invitation")}</button>}
-                {wsQrSvg && !joinCode && !recover && (
+                {(wsQrSvg || qrLoading) && !joinCode && !recover && (
                   <div className="fd-qr-box">
-                    <div
-                      className="fd-qr-svg"
-                      dangerouslySetInnerHTML={{ __html: wsQrSvg }}
-                    />
+                    {wsQrSvg ? <div className="fd-qr-svg" dangerouslySetInnerHTML={{ __html: wsQrSvg }} />
+                      : <div className="fd-qr-svg pending" aria-busy="true" />}
                     <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr(
                         wsConfig.device_group_id ? "5 分钟内扫码，在已有设备上确认" : "旧版配对包含长期密钥，仅限自己的设备",
@@ -6787,7 +6721,7 @@ export default function ConsoleView({
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         className="fd-btn-primary"
-                        style={{ height: 30, fontSize: "var(--fs-sm)" }}
+                        disabled={!wsQrUri}
                         onClick={async () => {
                           await navigator.clipboard.writeText(wsQrUri);
                           showToast(tr("已复制我的设备邀请", "Copied personal-device invitation"));
@@ -6800,7 +6734,7 @@ export default function ConsoleView({
                         className="fd-btn-sm"
                         onClick={() => renderWorkspaceQr(!wsConfig.device_group_id)}
                       >
-                        <QrCode size={12} />
+                        <RefreshCw size={12} />
                         {tr("刷新", "Refresh")}
                       </button>
                     </div>
@@ -6824,8 +6758,8 @@ export default function ConsoleView({
                       aria-label={tr("粘贴邀请或临时链接", "Paste invitation or temporary link")}
                     />
                     <button
-                      className="fd-btn-primary"
-                      style={{ height: 32, padding: "0 12px", fontSize: "var(--fs-sm)" }}
+                      className="fd-btn-sm"
+                      style={{ height: 32, padding: "0 14px" }}
                       disabled={quickJoining || !wsImportText.trim()}
                       onClick={() => quickImportPairCode(wsImportText)}
                     >
@@ -6834,8 +6768,20 @@ export default function ConsoleView({
                   </div>
                 </div>
 
+                <div className="fd-setting-row">
+                  <span>{tr("新设备需要先安装 FastDesk", "New device? Install FastDesk first")}</span>
+                  <button className="fd-btn-sm" onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev/#downloads" }).catch(e => showToast(String(e)))}>
+                    <Download size={12} />{tr("下载客户端", "Download")}
+                  </button>
+                </div>
                 {!guestMode && <DeviceGroupPanel tr={tr} data={directory} onUpdated={updateDirectory}
-                  onLegacy={() => void renderWorkspaceQr(true)} />}
+                  onLegacy={() => void renderWorkspaceQr(true)}
+                  onManage={() => {
+                    const own = devices.find((d) => d.is_self);
+                    if (own) setSelectedId(own.id);
+                    setNavSection("device");
+                    setDrawer(null);
+                  }} />}
               </>
             )}
 

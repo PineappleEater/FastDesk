@@ -34,10 +34,21 @@ fn local_profile(cfg: &WorkspaceConfig) -> Profile {
     }
 }
 async fn meta(cfg: &WorkspaceConfig) -> Result<[u8; 32], String> {
+    // Deriving the key is slow on purpose. The last one stays in memory, where
+    // the passphrase already is.
+    static LAST: Mutex<Option<(String, [u8; 32])>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((pass, key)) = last().as_ref() {
+        if *pass == cfg.passphrase {
+            return Ok(*key);
+        }
+    }
     let pass = cfg.passphrase.clone();
-    tokio::task::spawn_blocking(move || derive_workspace_keys(&pass).map(|k| k.meta_key))
+    let key = tokio::task::spawn_blocking(move || derive_workspace_keys(&pass).map(|k| k.meta_key))
         .await
-        .map_err(|_| "无法读取设备凭据")?
+        .map_err(|_| "无法读取设备凭据")??;
+    *last() = Some((cfg.passphrase.clone(), key));
+    Ok(key)
 }
 async fn ready(state: &AppState, rt: &P2pRuntime) -> Result<(), String> {
     let active = state.meta.lock().map(|m| m.is_some()).unwrap_or(true);
@@ -47,7 +58,12 @@ async fn ready(state: &AppState, rt: &P2pRuntime) -> Result<(), String> {
     Ok(())
 }
 pub async fn invitation(rt: &P2pRuntime, cfg: &WorkspaceConfig) -> Result<String, String> {
-    let rep = current(rt, cfg).await?;
+    // An invitation is made on this device. The saved directory is at most a few
+    // seconds old, so opening the QR code does not wait for the server.
+    let rep = match cached(&cfg.device_group_id) {
+        Ok(Some(rep)) => rep,
+        _ => current(rt, cfg).await?,
+    };
     if !rep
         .directory()?
         .members

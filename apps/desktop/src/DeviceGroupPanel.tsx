@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Check, Laptop, Monitor, RefreshCw, Smartphone, Star, Trash2 } from "lucide-react";
 
 export type Member = {
   identity: string; endpoint: string; request_id: string; is_self: boolean;
@@ -12,10 +12,17 @@ export type Group = {
 };
 type Props = {
   tr: (zh: string, en: string) => string; data?: Group;
+  /** The page of this computer lists every device. The drawer only links to it. */
+  page?: boolean; onManage?: () => void;
   onUpdated: (group: Group) => void; onLegacy: () => void;
 };
+export const PLATFORM: Record<string, string> = {
+  windows: "Windows", macos: "macOS", linux: "Linux", ios: "iPhone / iPad", android: "Android",
+};
+const icon = (platform: string) => platform === "ios" || platform === "android" ? <Smartphone size={14} />
+  : platform === "macos" ? <Laptop size={14} /> : <Monitor size={14} />;
 
-export function DeviceGroupPanel({ tr, data, onUpdated, onLegacy }: Props) {
+export function DeviceGroupPanel({ tr, data, page, onManage, onUpdated, onLegacy }: Props) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState("");
@@ -40,11 +47,15 @@ export function DeviceGroupPanel({ tr, data, onUpdated, onLegacy }: Props) {
   }
   const cancel = <button className="fd-btn-sm" onClick={() => setConfirm("")}>{tr("取消", "Cancel")}</button>;
   const disabled = busy || data?.offline;
-  return <div className="fd-host-card fd-group-panel">
-    <div className="fd-setting-row">
-      <strong>{tr("我的设备", "My devices")}{data?.enabled && " · " + data.members.length}</strong>
-      <button className="fd-btn-sm" disabled={busy} aria-label={tr("刷新", "Refresh")}
-        onClick={() => void run("device_group_status", { refresh: true })}><RefreshCw size={14} /></button>
+  const refresh = <button className="fd-btn-sm" disabled={busy} aria-label={tr("刷新", "Refresh")} title={tr("刷新", "Refresh")}
+    onClick={() => void run("device_group_status", { refresh: true })}><RefreshCw size={12} /></button>;
+  const title = tr("我的设备", "My devices");
+  const list = page || !data?.admitted;
+  return <div className={page ? "fd-group-panel page" : "fd-host-card fd-group-panel"}>
+    <div className="fd-group-title">
+      <strong className={page ? "fd-section-title" : ""}>{title}{data?.enabled && <span>{data.members.length}</span>}</strong>
+      {page || !data?.enabled ? refresh
+        : <button className="fd-btn-sm" onClick={onManage}>{tr("管理", "Manage")}</button>}
     </div>
     {!data?.enabled && <>
       <p>{tr("启用后需重新扫码配对。旧设备记录和自动解锁密码将清除。所有设备都能添加和移除其他设备。", "Pair again after enabling sync. Old device records and saved unlock passwords will be cleared. Every device can add and remove others.")}</p>
@@ -61,18 +72,20 @@ export function DeviceGroupPanel({ tr, data, onUpdated, onLegacy }: Props) {
       <button className="fd-btn-sm" disabled={disabled} onClick={() => change("reject", m)}>{tr("拒绝", "Decline")}</button>
       <button className="fd-btn-primary" disabled={disabled} onClick={() => change("approve", m)}><Check size={13} />{tr("允许", "Allow")}</button>
     </div>)}
-    {data?.members.map(m => <div key={m.identity} className="fd-group-member-block">
+    {list && !!data?.members.length && <div className="fd-group-list">{data.members.map(m => <div key={m.identity} className="fd-group-member-block">
       <div className="fd-group-member">
-        <button className="fd-group-name" disabled={disabled} onClick={() => setEditing(editing === m.identity ? "" : m.identity)}>
+        <span className="fd-os-badge">{icon(m.profile.platform)}</span>
+        <button className="fd-group-name" disabled={disabled}
+          title={tr("修改名称和分组", "Edit name and group")} onClick={() => setEditing(editing === m.identity ? "" : m.identity)}>
           <strong>{m.profile.note || m.profile.name}</strong>
-          <span>{[m.is_self ? tr("本机", "This device") : m.profile.platform, m.profile.group].filter(Boolean).join(" · ")}</span>
+          <span>{[PLATFORM[m.profile.platform] ?? m.profile.platform, m.is_self && tr("本机", "This device"), m.profile.group].filter(Boolean).join(" · ")}</span>
         </button>
         <button className="fd-btn-sm" disabled={disabled} aria-label={tr("收藏", "Favorite")} aria-pressed={m.profile.favorite}
           onClick={() => change("profile", m, { favorite: !m.profile.favorite })}>
-          <Star size={14} fill={m.profile.favorite ? "currentColor" : "none"} />
+          <Star size={13} fill={m.profile.favorite ? "currentColor" : "none"} />
         </button>
         {!m.is_self && <button className="fd-btn-sm fd-group-remove" disabled={disabled}
-          aria-label={tr("移除设备", "Remove device")} onClick={() => setConfirm(m.identity)}><Trash2 size={14} /></button>}
+          aria-label={tr("移除设备", "Remove device")} onClick={() => setConfirm(m.identity)}><Trash2 size={13} /></button>}
       </div>
       {editing === m.identity && <form className="fd-group-fields" onSubmit={e => {
         e.preventDefault();
@@ -88,8 +101,8 @@ export function DeviceGroupPanel({ tr, data, onUpdated, onLegacy }: Props) {
         <div className="fd-group-actions"><button className="fd-btn-danger" disabled={disabled}
           onClick={() => change("remove", m)}>{tr("移除", "Remove")}</button>{cancel}</div>
       </div>}
-    </div>)}
-    {data?.admitted && <details onToggle={e => { if (!e.currentTarget.open) setBackup(""); }}>
+    </div>)}</div>}
+    {page && data?.admitted && <details className="fd-group-recovery" onToggle={e => { if (!e.currentTarget.open) setBackup(""); }}>
       <summary>{tr("恢复密钥", "Recovery key")}</summary>
       <p>{tr("新密钥会替换旧密钥。请离线保管，恢复时其他设备将全部移除。", "Replaces your old key. Store offline. Restoring removes all other devices.")}</p>
       {backup ? <textarea className="fd-input" readOnly value={backup} onFocus={e => e.target.select()} /> :

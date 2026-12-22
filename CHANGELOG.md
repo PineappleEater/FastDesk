@@ -31,6 +31,10 @@ All notable changes to FastDesk are documented in this file.
 - After you disconnect, a Windows host keeps its virtual display for 10 seconds. Reconnecting within that time skips the display switch, and the picture returns in under a second instead of about four. The monitors come back after 10 seconds, or at once when you disconnect and lock, when a guest session ends or when you turn hosting off.
 - On the first connection to a Windows virtual display, the connection steps stay visible until the remote desktop shows something. The stream window no longer opens on a black screen. After about three seconds it opens anyway.
 
+- The QR code for adding a device appears right away. It no longer waits for the server.
+- The page of this computer lists all your devices. Edit names and groups, mark favorites, remove devices or make a recovery key there. Add device is shorter and links to it.
+- Device cards take one row, sidebar rows share one height, and menus in Settings match the rest of the window.
+
 ### Fixed
 
 - "Lock on disconnect" could be lost because the connection closed before the host had received the request.
