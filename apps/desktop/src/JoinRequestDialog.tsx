@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Group, Member } from "./DeviceGroupPanel";
+import { PLATFORM, type Group, type Member } from "./DeviceGroupPanel";
 
-const PLATFORM: Record<string, string> = {
-  windows: "Windows", macos: "macOS", linux: "Linux", ios: "iPhone / iPad", android: "Android",
-};
 type Props = {
   tr: (zh: string, en: string) => string; data?: Group; onUpdated: (group: Group) => void;
 };

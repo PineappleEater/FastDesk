@@ -1896,7 +1896,11 @@ async fn get_workspace_qr(state: State<'_, AppState>) -> Result<String, String> 
         return Err("请先设置或生成工作区密钥".into());
     }
     if !cfg.device_group_id.is_empty(){
-        let rt=ensure_p2p_runtime(&state).await?;
+        let running = state.p2p.lock().await.clone();
+        let rt = match running {
+            Some(rt) => rt,
+            None => ensure_p2p_runtime(&state).await?,
+        };
         return device_group_ui::invitation(&rt,&cfg).await;
     }
     let (peer_ep, peer_name, peer_os, peer_addrs, peer_mport, peer_sport) =
