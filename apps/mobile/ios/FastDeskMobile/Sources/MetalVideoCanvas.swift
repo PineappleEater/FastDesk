@@ -254,6 +254,7 @@ private extension Array where Element == Data {
 }
 
 final class VideoCanvasUIView: UIView {
+    private let videoBounds = CALayer()
     let displayLayer = AVSampleBufferDisplayLayer()
     let decoder = HardwareSampleVideoDecoder()
 
@@ -334,7 +335,9 @@ final class VideoCanvasUIView: UIView {
 
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
-        layer.addSublayer(displayLayer)
+        videoBounds.masksToBounds = true
+        layer.addSublayer(videoBounds)
+        videoBounds.addSublayer(displayLayer)
 
         setupPeripheralAndGestureRecognizers()
 
@@ -461,6 +464,7 @@ final class VideoCanvasUIView: UIView {
         let eff = effectiveCanvasSize
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        videoBounds.frame = CGRect(origin: .zero, size: eff)
         displayLayer.bounds = CGRect(origin: .zero, size: eff)
         displayLayer.position = CGPoint(x: eff.width * 0.5, y: eff.height * 0.5)
         applyViewportTransform()
@@ -792,7 +796,18 @@ final class VideoCanvasUIView: UIView {
         }
     }
 
+    func fillVideoArea() {
+        stopScrolling()
+        let area = effectiveCanvasSize
+        let fit = fittedVideoSize(in: area)
+        let fill = max(area.width / fit.width, area.height / fit.height)
+        if let event = translator.pinch(scale: fill / currentZoom, dx: -currentPan.x, dy: -currentPan.y) {
+            dispatchEvents([event])
+        }
+    }
+
     func resetZoom() {
+        stopScrolling()
         if let ev = translator.resetZoom() {
             dispatchEvents([ev])
         }
@@ -880,7 +895,8 @@ final class VideoCanvasUIView: UIView {
                     slop: touchDefaults.allowableMovement,
                     edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
                               safeAreaInsets.right, safeAreaInsets.bottom),
-                    wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2))
+                    wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2),
+                    displayScale: traitCollection.displayScale, inputHeight: bounds.height)
             } else if touchIds.count > 2 {
                 blockCoast = true
             }
@@ -929,13 +945,14 @@ final class VideoCanvasUIView: UIView {
         for ev in events {
             if case .viewportChanged(let zoom, let panX, let panY) = ev {
                 if !changingFocus { relinquishFocus() }
+                let changed = currentZoom != CGFloat(zoom)
                 currentZoom = CGFloat(zoom)
                 currentPan = CGPoint(x: CGFloat(panX), y: CGFloat(panY))
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 applyViewportTransform()
                 CATransaction.commit()
-                onZoomChanged?(currentZoom)
+                if changed { onZoomChanged?(currentZoom) }
             } else {
                 forwarded.append(ev)
             }

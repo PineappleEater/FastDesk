@@ -1026,9 +1026,11 @@ final class TouchTranslatorWrapper {
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
-    func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat, secondTap: Bool) {
+    func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat, secondTap: Bool,
+                          displayScale: CGFloat, inputHeight: CGFloat) {
         guard let handle else { return }
-        fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel), secondTap)
+        fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel),
+                                           secondTap, Float(displayScale), Float(inputHeight))
     }
 
     var needsReleaseTick: Bool {

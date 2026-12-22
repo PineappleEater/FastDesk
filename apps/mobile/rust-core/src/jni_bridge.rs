@@ -573,6 +573,7 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
     );
     let density = pixels_per_point.clamp(0.5, 8.0);
     t.trackpad_units_per_point = density;
+    t.set_display_scale(density);
     t.set_gesture_metrics(
         hold_ms as u64,
         slop_px as f32 / density,
@@ -635,8 +636,10 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetViewport(
     view_h: jfloat,
     stream_w: jint,
     stream_h: jint,
+    input_height: jfloat,
 ) {
     if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.input_height = input_height;
         t.set_viewport(view_w, view_h, stream_w.max(1) as u16, stream_h.max(1) as u16);
     }
 }

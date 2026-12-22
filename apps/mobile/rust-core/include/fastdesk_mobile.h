@@ -267,7 +267,7 @@ size_t fastdesk_mobile_touch_process(
 );
 
 void fastdesk_mobile_touch_configure_ios(FdTouchTranslator *ptr, uint64_t hold_ms,
-    float slop, float edge, float wheel_per_point, bool is_second_tap);
+    float slop, float edge, float wheel_per_point, bool is_second_tap, float display_scale, float input_height);
 
 bool fastdesk_mobile_touch_pending_release(const FdTouchTranslator *ptr);
 

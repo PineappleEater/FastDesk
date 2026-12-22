@@ -907,7 +907,8 @@ fun StreamScreen(
             surfaceSize.first.coerceAtLeast(1f),
             surfaceSize.second.coerceAtLeast(1f),
             effectiveStreamW,
-            effectiveStreamH
+            effectiveStreamH,
+            surfaceSize.second
         )
         // Mirror TouchInputTranslator::clamp_viewport after rotation or an IME resize.
         val (w, h) = surfaceSize
@@ -1263,6 +1264,7 @@ fun StreamScreen(
             else -> (h * .30f).coerceAtMost(120.dp)
         }
     }
+    val padInsetPx by rememberUpdatedState(with(density) { padHeight.toPx() })
     val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
     val viewport = Modifier.fillMaxSize()
         .then(if (keyboardVisible) {
@@ -1528,7 +1530,8 @@ fun StreamScreen(
                                 surfaceSize.first,
                                 surfaceSize.second,
                                 latestStreamSize.first,
-                                latestStreamSize.second
+                                latestStreamSize.second,
+                                surfaceSize.second
                             )
                             val surface = Surface(surfaceTexture)
                             activeSurface = surface
@@ -1546,7 +1549,8 @@ fun StreamScreen(
                                 surfaceSize.first,
                                 surfaceSize.second,
                                 latestStreamSize.first,
-                                latestStreamSize.second
+                                latestStreamSize.second,
+                                surfaceSize.second
                             )
                         }
 
@@ -1561,7 +1565,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport.videoSource(lens).padding(bottom = padHeight)
+            modifier = viewport.videoSource(lens).padding(bottom = padHeight).clipToBounds()
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -1633,7 +1637,7 @@ fun StreamScreen(
 
                     fun buildMouseAbsEvent(v: android.view.View, x: Float, y: Float): MoonlightInputEventDto {
                         val vw = v.width.toFloat().coerceAtLeast(1f)
-                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        val vh = (v.height - padInsetPx).coerceAtLeast(1f)
                         val (sw, sh) = latestStreamSize
                         val (sx, sy) = viewToStreamCoords(
                             viewX = x,
@@ -1776,7 +1780,7 @@ fun StreamScreen(
                             return@setOnTouchListener true
                         }
                         val vw = v.width.toFloat().coerceAtLeast(1f)
-                        val vh = v.height.toFloat().coerceAtLeast(1f)
+                        val vh = (v.height - padInsetPx).coerceAtLeast(1f)
                         if (surfaceSize.first != vw || surfaceSize.second != vh) {
                             surfaceSize = vw to vh
                         }
@@ -1838,7 +1842,8 @@ fun StreamScreen(
                             vw,
                             vh,
                             latestStreamSize.first,
-                            latestStreamSize.second
+                            latestStreamSize.second,
+                            v.height.toFloat()
                         )
 
                         val actionMasked = event.actionMasked
@@ -2005,6 +2010,32 @@ fun StreamScreen(
                             Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
                                 tint = Color.White)
                         }
+                    }
+                    FilledTonalIconButton(
+                        modifier = Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp),
+                        onClick = {
+                            momentum.stop()
+                            if (zoom > 1.02f) {
+                                resetViewportZoom()
+                            } else {
+                                val (w, h) = surfaceSize
+                                val x = w / effectiveStreamW
+                                val y = h / effectiveStreamH
+                                val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
+                                val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
+                                val change = runCatching {
+                                    NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+                                }.getOrNull()
+                                if (change != null) {
+                                    zoom = change.zoom
+                                    panX = change.pan_x
+                                    panY = change.pan_y
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(if (zoom > 1.02f) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn,
+                            stringResource(if (zoom > 1.02f) R.string.mobile_reset_zoom else R.string.mobile_fill_video))
                     }
                 }
                 FilledTonalButton(

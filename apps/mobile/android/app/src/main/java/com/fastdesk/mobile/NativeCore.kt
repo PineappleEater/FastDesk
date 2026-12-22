@@ -141,7 +141,8 @@ object NativeCore {
         viewW: Float,
         viewH: Float,
         streamW: Int,
-        streamH: Int
+        streamH: Int,
+        inputHeight: Float
     )
 
     external fun touchProcessJson(

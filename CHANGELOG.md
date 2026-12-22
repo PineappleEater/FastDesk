@@ -6,6 +6,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- The bottom trackpad moves the pointer at a constant ratio and slows it down when zoomed. Fit or fill the video area with one tap, pinch the picture to zoom and move two fingers to pan. Two fingers on the pad still scroll the remote document.
 - On phones and tablets, swipe to move the pointer in Direct Touch and pause before sliding to drag. In full-screen trackpad mode, switch fingers during a drag or briefly lift at the edge and continue. Two-finger scrolling and the scroll strip coast on release using system motion settings. Touch again to stop.
 - Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
 

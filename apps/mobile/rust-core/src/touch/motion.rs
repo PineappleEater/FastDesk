@@ -19,6 +19,13 @@ impl PointerMotion {
         }
     }
 
+    pub(super) fn linear(&mut self, delta: (f32, f32), gain: f32) -> (i16, i16) {
+        (
+            quantize(delta.0 * gain, &mut self.remainder.0),
+            quantize(delta.1 * gain, &mut self.remainder.1),
+        )
+    }
+
     pub(super) fn translate(
         &mut self,
         delta: (f32, f32),

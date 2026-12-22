@@ -74,6 +74,8 @@ extension View {
 struct TrackpadControls: View {
     let mode: TouchControlMode
     let holding: Bool
+    let zoomed: Bool
+    let toggleFit: () -> Void
     let toggleHold: () -> Void
     let stopScroll: () -> Void
     let coast: (CGFloat) -> Void
@@ -125,6 +127,18 @@ struct TrackpadControls: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(height: height)
+                    HStack {
+                        Button(action: toggleFit) {
+                            Image(systemName: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                                .remoteSurface(Circle(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
+                                                  : mobileActionLabel("填满画面", "Fill video area"))
+                        Spacer()
+                    }.padding(.leading, 18).padding(.bottom, 12)
                 }
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()

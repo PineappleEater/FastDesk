@@ -304,7 +304,7 @@ mod tests {
             &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Moved }],
             1020,
         );
-        assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx, dy } if dx >= 25 && dy >= 14));
+        assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx: 20, dy: 10 }));
 
         // Quick single tap -> left press + release
         let _ = tr.process_touches(
@@ -334,7 +334,7 @@ mod tests {
         );
         let drag_evs = tr.process_touches(
             &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Moved }],
-            2220,
+            2720,
         );
         assert_eq!(
             drag_evs[0],
@@ -343,7 +343,7 @@ mod tests {
         assert!(matches!(drag_evs[1], MoonlightInputEvent::MouseMoveRel { .. }));
         let up_evs = tr.process_touches(
             &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Ended }],
-            2300,
+            2800,
         );
         assert_eq!(
             up_evs,

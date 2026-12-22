@@ -1735,7 +1735,11 @@ struct StreamView: View {
             }
 
             if streamHasVideo && options.touchMode != .directTouch && !voice.visible && !isFloatingMenuOpen {
-                TrackpadControls(mode: options.touchMode, holding: options.dragLock) {
+                TrackpadControls(mode: options.touchMode, holding: options.dragLock, zoomed: currentZoom > 1.02,
+                    toggleFit: {
+                        if currentZoom > 1.02 { resetViewport() }
+                        else { inputSession.canvas?.fillVideoArea() }
+                    }) {
                     cancelVoice()
                     options.dragLock.toggle()
                 } stopScroll: {
@@ -2106,8 +2110,8 @@ struct StreamView: View {
         NavigationStack {
             List {
                 Section(TouchControlMode.trackpadRelative.title) {
-                    Text(mobileActionLabel("底部滑动移动指针，轻点单击，右侧上下滑动滚页。",
-                                           "Slide to move, tap to click, or swipe the right edge to scroll."))
+                    Text(mobileActionLabel("在下方触控板移动指针，轻点单击，双指滚页。点左下角填满画面。在画面上双指捏合缩放，放大后双指移动视野。",
+                                           "Move on the pad, tap to click and scroll with two fingers. Tap the lower left to fill. Pinch the video to zoom, then slide two fingers to pan."))
                 }
                 Section(TouchControlMode.fullTrackpad.title) {
                     Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下按住再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
