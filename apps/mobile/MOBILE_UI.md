@@ -67,33 +67,53 @@ cursor telemetry, so a mouse used directly at the host can move independently.
 Choose a layout from the hand or pointer item in the shortcut palette. The
 choice persists on this controller. The pressed button never persists.
 
-| Layout | Point and click | Drag |
+The picture answers like a tablet and a pad like a laptop's. Direct touch is all
+picture, the full-screen trackpad all pad, and the separate trackpad has both.
+
+| Gesture | On the picture | On a pad |
 | --- | --- | --- |
-| Direct touch | Tap to click, slide to point | Hold before sliding |
-| Separate trackpad | Slide to move, tap once to click | Hold the second tap, then move |
-| Full-screen trackpad | Slide anywhere, tap twice for one click | Slide on the second tap without pausing |
+| Tap | Click there | Click at the pointer |
+| Tap twice | Double-click | Double-click |
+| Slide one finger | Scroll, or first move an enlarged picture to its edge | Move the pointer |
+| Tap, then touch and hold | Hold the left button, drag from the tap | Hold the left button and drag |
+| Hold, then slide or lift | Drag, or right-click | Nothing |
+| Tap with two fingers | Right-click there | Right-click at the pointer |
+
+A tap presses the button at once and lets go 180 ms later. A finger that lands in
+between keeps it down, so a drag sends one press and a title bar is not
+double-clicked by accident. Empty space around the picture never clicks, but
+pinches count there.
 
 The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
 The full-screen trackpad accelerates longer strokes. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.
-For long selections, use **Hold left** and **Release**.
+
+The mouse keys stay down for as long as the finger does, while another finger
+moves the pointer or scrolls. On Android they are sibling views of the pad,
+because Compose hands every finger of a gesture to an embedded view.
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the
 viewport. Any edge can reach the centre. Returning to fit recentres the image.
 Two fingers on the separate pad and its scroll strip continue to
 scroll the remote document. Touch again to stop scroll momentum. A quick
 two-finger tap right-clicks. Fit the complete desktop without stretching it.
-Allocate spare height to the pad. Fill increases the video area and allows
+The portrait pad keeps a compact height, at most 37% of the window. The rest
+belongs to the picture. Fill increases the video area and allows
 panning across content outside the viewport.
 
 In portrait, tap Rotate in the bottom row to switch to landscape. In
-landscape, rotate, zoom, keyboard and mouse hold are on the left. The
+landscape, rotate, zoom, keyboard and the left mouse key are on the left. In
+portrait, the left and right keys are the bottom of the pad. The
 separate pad and its scroll strip are on the right with the shortcut above
 the strip. Direct touch and full-screen trackpad keep their input surface.
 Use the actual window orientation before applying keyboard insets. Check
 both the on-screen button and physical rotation while connected, including
 a return to portrait without toggling the remote mouse button.
+
+After a drag the shortcut springs to the nearer edge, or to the free end of the
+button row. It goes around the other controls, which never move for it. The
+control panel rests at the nearer side.
 
 For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot

@@ -72,10 +72,10 @@
     <string name="mobile_pad_full">Full pad</string>
     <string name="mobile_pad_bottom_title">Separate trackpad</string>
     <string name="mobile_pad_full_title">Full-screen trackpad</string>
-    <string name="mobile_pad_hold">Hold left</string>
-    <string name="mobile_pad_release">Release</string>
+    <string name="mobile_key_left">Left</string>
+    <string name="mobile_key_right">Right</string>
     <string name="mobile_pad_scroll">Scroll</string>
-    <string name="mobile_pad_help">In direct touch, tap to click and slide to move. Pause before sliding to drag. A long press and release right-clicks. Tap the pad to click and scroll with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right. Pinch the video to zoom, then slide two fingers to pan.\n\nOn the full pad, slide anywhere to move. Tap twice to click or slide on the second tap to drag or select. At an edge, lift and quickly resume, or put another finger down before lifting. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
+    <string name="mobile_pad_help">Picture: like a tablet. Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge.\n\nPad: like a laptop. Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves.\n\nOn both: tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard.</string>
     <string name="video_start">Connecting…</string>
     <string name="video_wait_picture">Waiting for the first picture…</string>
     <string name="video_fallback">Trying H.264 at 720p…</string>

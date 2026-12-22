@@ -2,11 +2,13 @@ package com.fastdesk.mobile
 
 import org.junit.Assert.*
 import org.junit.Test
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 
 class MobileLayoutTest {
     @Test fun virtualDesktopMatchesTheVideoAreaBeforeKeyboardInsets() {
         assertEquals(DesktopSize(984, 1920), DesktopSize.matching(440f, 860f, false, 1920))
-        assertEquals(DesktopSize(1608, 1920), DesktopSize.matching(440f, 860f, true, 1920))
+        assertEquals(DesktopSize(1560, 1920), DesktopSize.matching(440f, 860f, true, 1920))
         assertEquals(DesktopSize(1920, 1360), DesktopSize.matching(844f, 420f, true, 1920))
         assertNull(DesktopSize.matching(0f, 0f, false, 1920))
     }
@@ -52,8 +54,35 @@ class MobileLayoutTest {
             val tablet = TrackpadLayout(1130f, 790f, 1920, 1080, zoom, true, true)
             assertTrue(tablet.right >= 188f && tablet.bottom == 0f)
             val portrait = TrackpadLayout(390f, 820f, 1920, 1080, zoom, true, false)
-            assertTrue(portrait.right == 0f && portrait.bottom > 0f)
+            assertEquals(820f * 0.37f, portrait.bottom, 0.01f)
             assertFalse(TrackpadLayout(830f, 420f, 1920, 1080, zoom, false, true).visible)
+        }
+    }
+
+    @Test fun shortcutRestsAtAnEdgeAndCoversNoOtherControl() {
+        for ((w, h) in listOf(360f to 640f, 411f to 860f, 800f to 1180f, 860f to 411f, 1280f to 760f)) {
+            for (mode in TouchControlMode.values()) for (bar in listOf(false, true)) {
+                val wide = w > h
+                val rail = if (wide && mode == TouchControlMode.TRACKPAD_RELATIVE) 64f else 0f
+                val pad = TrackpadLayout(w - rail, h, 1920, 1080, 1f, mode == TouchControlMode.TRACKPAD_RELATIVE, wide)
+                val controls = StreamControls(w, h, wide, false, mode, pad, bar, 0f)
+                assertEquals(mode != TouchControlMode.DIRECT_TOUCH && (wide || pad.visible), controls.leftKey.height > 0f)
+                assertEquals(!wide && pad.visible, controls.rightKey.height > 0f)
+                val taken = controls.others + controls.leftKey
+                var x = 0f
+                while (x <= w) {
+                    var y = 0f
+                    while (y <= h) {
+                        val rest = controls.rest(Offset(x, y))
+                        assertTrue(rest == controls.slot || rest.x == controls.travel.left || rest.x == controls.travel.right)
+                        val button = Rect(rest, 23.9f)
+                        assertTrue("$w x $h $mode $rest", taken.none { it.height > 0f && it.overlaps(button) })
+                        assertEquals(rest, controls.rest(rest))
+                        y += 30f
+                    }
+                    x += 30f
+                }
+            }
         }
     }
 }

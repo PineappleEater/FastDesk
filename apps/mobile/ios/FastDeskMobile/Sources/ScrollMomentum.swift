@@ -41,6 +41,7 @@ final class ScrollMomentum: NSObject {
     private var lastTime: CFTimeInterval = 0
     private var pending: WheelProjection?
     private var fraction = CGPoint.zero
+    private var slide: ((CGPoint) -> Void)?
 
     var active: Bool { link != nil }
 
@@ -49,13 +50,16 @@ final class ScrollMomentum: NSObject {
         link = nil
         pending = nil
         fraction = .zero
+        slide = nil
     }
 
-    func start(_ projection: WheelProjection) {
+    /// `slide` receives points instead of wheel steps, to move the picture before the page.
+    func start(_ projection: WheelProjection, slide: ((CGPoint) -> Void)? = nil) {
         stop()
         guard !UIAccessibility.isReduceMotionEnabled,
               projection.remaining.x.isFinite, projection.remaining.y.isFinite else { return }
         pending = projection
+        self.slide = slide
         lastTime = CACurrentMediaTime()
         let next = CADisplayLink(target: self, selector: #selector(step(_:)))
         next.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -68,13 +72,17 @@ final class ScrollMomentum: NSObject {
         let delta = projection.advance(seconds: frame.targetTimestamp - lastTime)
         lastTime = frame.targetTimestamp
         pending = projection
-        fraction.x += delta.x * Self.wheelPerPoint
-        fraction.y += delta.y * Self.wheelPerPoint
-        let h = Int16(clamping: Int(fraction.x.rounded(.towardZero)))
-        let v = Int16(clamping: Int(fraction.y.rounded(.towardZero)))
-        fraction.x -= CGFloat(h)
-        fraction.y -= CGFloat(v)
-        if v != 0 || h != 0 { emit?(v, h) }
+        if let slide {
+            slide(delta)
+        } else {
+            fraction.x += delta.x * Self.wheelPerPoint
+            fraction.y += delta.y * Self.wheelPerPoint
+            let h = Int16(clamping: Int(fraction.x.rounded(.towardZero)))
+            let v = Int16(clamping: Int(fraction.y.rounded(.towardZero)))
+            fraction.x -= CGFloat(h)
+            fraction.y -= CGFloat(v)
+            if v != 0 || h != 0 { emit?(v, h) }
+        }
         if max(abs(projection.remaining.x), abs(projection.remaining.y)) * Self.wheelPerPoint < 1 {
             stop()
         }

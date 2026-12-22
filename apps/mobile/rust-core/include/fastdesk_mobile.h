@@ -266,10 +266,19 @@ size_t fastdesk_mobile_touch_process(
     size_t out_capacity
 );
 
+/* Continues a one-finger slide on the picture after the finger lifts. */
+size_t fastdesk_mobile_touch_slide_picture(
+    FdTouchTranslator *ptr,
+    float dx,
+    float dy,
+    FdInputEvent *out_events_ptr,
+    size_t out_capacity
+);
+
 void fastdesk_mobile_touch_set_input_size(FdTouchTranslator *ptr, float width, float height);
 
 void fastdesk_mobile_touch_configure_ios(FdTouchTranslator *ptr, uint64_t hold_ms,
-    float slop, float edge, float wheel_per_point, bool is_second_tap, float display_scale, float input_height);
+    float slop, float edge, float wheel_per_point, float display_scale, float input_height);
 
 bool fastdesk_mobile_touch_pending_release(const FdTouchTranslator *ptr);
 

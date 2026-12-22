@@ -121,9 +121,9 @@ fn tap_jitter_and_fine_pointer_corrections_do_not_mix() {
     assert!(touch(21., Moved, 20).is_empty());
     assert!(matches!(
         touch(21., Ended, 50).as_slice(),
-        [MouseButton { .. }, MouseButton { .. }]
+        [MouseButton { action: 7, button: 1 }]
     ));
-    touch(20., Began, 500);
+    assert_eq!(touch(20., Began, 500), [MouseButton { action: 8, button: 1 }]);
     assert!(matches!(touch(23., Moved, 560)[0], MouseMoveRel { .. }));
     assert!(touch(23., Ended, 600).is_empty());
 }
@@ -135,17 +135,14 @@ fn drag_to_edge() -> TouchInputTranslator {
     let mut pad = TouchInputTranslator::new(FullTrackpad, 390., 844., 2560, 1600);
     pad.set_gesture_metrics(180, 10., 20., 300, 48., 2.4);
     for (ms, phase) in [(0, Began), (40, Ended), (130, Began)] {
-        assert!(pad
-            .process_touches(&[contact(1, 180., 400., phase)], ms)
-            .is_empty());
+        let events = pad.process_touches(&[contact(1, 180., 400., phase)], ms);
+        assert_eq!(events.as_slice(), if phase == Ended {
+            &[MouseButton { action: 7, button: 1 }][..]
+        } else {
+            &[]
+        });
     }
-    assert_eq!(
-        pad.tick_long_press(320),
-        [MouseButton {
-            action: 7,
-            button: 1
-        }]
-    );
+    assert!(pad.tick_long_press(320).is_empty());
     let movement = pad.process_touches(&[contact(1, 384., 400., Moved)], 500);
     assert!(matches!(
         movement.as_slice(),
@@ -168,7 +165,7 @@ fn direct_swipe_never_becomes_drag_even_after_a_pause() {
             (90., 525, Ended),
         ] {
             let evs = pad.process_touches(&[contact(1, x * scale, 100., phase)], ms);
-            assert!(evs.iter().all(|ev| matches!(ev, MouseMoveAbs { .. })));
+            assert!(evs.iter().all(|ev| matches!(ev, MouseMoveAbs { .. } | HighResScroll { .. })));
             if phase == Moved {
                 assert_eq!(evs.len(), 1);
             }
@@ -228,29 +225,26 @@ fn deliberate_drag_anchors_on_original_target_and_long_press_waits_for_lift() {
 }
 
 #[test]
-fn fast_second_stroke_selects_only_on_the_full_trackpad() {
-    for mode in [TrackpadRelative, FullTrackpad] {
-        let mut pad = TouchInputTranslator::new(mode, 390., 844., 2560, 1600);
+fn tap_then_hold_drags_with_a_single_press_on_every_surface() {
+    for mode in [TrackpadRelative, FullTrackpad, DirectTouch] {
+        let mut pad = TouchInputTranslator::new(mode, 390., 844., 390, 844);
         pad.process_touches(&[contact(1, 180., 400., Began)], 0);
         let first = pad.process_touches(&[contact(1, 180., 400., Ended)], 50);
-        if mode == FullTrackpad {
-            assert!(first.is_empty());
-        }
-        pad.set_system_second_tap(true);
-        pad.process_touches(&[contact(2, 180., 400., Began)], 110);
-        assert!(pad.process_touches(&[contact(2, 184., 400., Moved)], 120).is_empty());
-        let movement = pad.process_touches(&[contact(2, 204., 400., Moved)], 145);
-        assert!(pad.tick_long_press(400).is_empty());
-        let end = pad.process_touches(&[contact(2, 204., 400., Ended)], 450);
-        if mode == FullTrackpad {
-            assert!(matches!(movement.as_slice(), [
-                MouseButton { action: 7, button: 1 }, MouseMoveRel { dx: 1.., .. }
-            ]));
-            assert_eq!(end, [MouseButton { action: 8, button: 1 }]);
+        assert_eq!(first.last(), Some(&MouseButton { action: 7, button: 1 }));
+        assert!(pad.needs_release_tick());
+        assert!(pad.process_touches(&[contact(2, 190., 404., Began)], 110).is_empty());
+        assert!(pad.process_touches(&[contact(2, 194., 404., Moved)], 120).is_empty());
+        let movement = pad.process_touches(&[contact(2, 214., 404., Moved)], 145);
+        if mode == DirectTouch {
+            // It continues from the spot of the tap instead of jumping to the finger.
+            assert!(matches!(movement.as_slice(), [MouseMoveAbs { x: 204, y: 400, .. }]), "{movement:?}");
         } else {
-            assert!(matches!(movement.as_slice(), [MouseMoveRel { .. }]));
-            assert!(end.is_empty());
+            assert!(matches!(movement.as_slice(), [MouseMoveRel { dx: 1.., .. }]));
         }
+        assert!(pad.tick_long_press(900).is_empty());
+        let end = pad.process_touches(&[contact(2, 214., 404., Ended)], 950);
+        assert_eq!(end.last(), Some(&MouseButton { action: 8, button: 1 }));
+        assert!(!pad.needs_release_tick());
     }
 }
 
@@ -466,13 +460,7 @@ fn bottom_pad_uses_the_phone_edge_for_drag_handoff() {
         for (ms, phase) in [(0, Began), (40, Ended), (130, Began)] {
             pad.process_touches(&[contact(1, 180., 400., phase)], ms);
         }
-        assert!(matches!(
-            pad.tick_long_press(700).as_slice(),
-            [MouseButton {
-                action: 7,
-                button: 1
-            }]
-        ));
+        assert!(pad.tick_long_press(700).is_empty());
         pad.process_touches(&[contact(1, 180., end_y, Moved)], 810);
         pad.process_touches(&[contact(1, 180., end_y, Ended)], 850);
         assert_eq!(pad.needs_release_tick(), edge);
@@ -497,13 +485,7 @@ fn side_pad_scroll_and_handoff_use_the_right_strip_not_the_video_edge() {
         for (ms, phase) in [(200, Began), (240, Ended), (310, Began)] {
             pad.process_touches(&[contact(3, 700., 210., phase)], ms);
         }
-        assert!(matches!(
-            pad.tick_long_press(850).as_slice(),
-            [MouseButton {
-                action: 7,
-                button: 1
-            }]
-        ));
+        assert!(pad.tick_long_press(850).is_empty());
         pad.process_touches(&[contact(3, end_x, 210., Moved)], 900);
         pad.process_touches(&[contact(3, end_x, 210., Ended)], 920);
         assert_eq!(pad.needs_release_tick(), edge);
@@ -514,12 +496,13 @@ fn side_pad_scroll_and_handoff_use_the_right_strip_not_the_video_edge() {
 fn two_helpers_pan_and_zoom_during_selection_then_original_finger_resumes() {
     for mode in [DirectTouch, TrackpadRelative, FullTrackpad] {
         let mut pad = TouchInputTranslator::new(mode, 600., 400., 1200, 800);
+        let mut started = Vec::new();
         if mode != DirectTouch {
             pad.process_touches(&[contact(7, 200., 220., Began)], 0);
-            pad.process_touches(&[contact(7, 200., 220., Ended)], 30);
+            started = pad.process_touches(&[contact(7, 200., 220., Ended)], 30);
         }
         pad.process_touches(&[contact(9, 200., 220., Began)], 100);
-        let started = pad.process_touches(&[contact(9, 240., 220., Moved)], 650);
+        started.extend(pad.process_touches(&[contact(9, 240., 220., Moved)], 650));
         assert!(started.contains(&MouseButton { action: 7, button: 1 }));
         for (id, x) in [(2, 200.), (5, 400.)] {
             assert!(pad.process_touches(&[contact(id, x, 200., Began)], 700).is_empty());

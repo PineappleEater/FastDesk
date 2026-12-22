@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 @main
@@ -18,6 +19,10 @@ struct ControlPanelTests {
                         precondition(drag.x + panel.size.width <= bounds.width)
                         precondition(drag.y + panel.size.height <= bounds.height)
                         precondition(abs(end.x - drag.x) < 0.001 && abs(end.y - drag.y) < 0.001)
+                        // Released, it rests at a side and stays there.
+                        let rest = panel.snapped(panel.moved(center, by: delta))
+                        precondition(rest.x == 0 || rest.x == 1)
+                        precondition((0...1).contains(rest.y) && panel.snapped(rest) == rest)
                     }
                 }
             }

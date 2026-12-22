@@ -292,7 +292,7 @@ private extension Array where Element == Data {
     }
 }
 
-final class VideoCanvasUIView: UIView {
+final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private let videoBounds = CALayer()
     let displayLayer = AVSampleBufferDisplayLayer()
     let decoder: HardwareSampleVideoDecoder
@@ -342,9 +342,12 @@ final class VideoCanvasUIView: UIView {
     private let touchDefaults = UILongPressGestureRecognizer()
     private let momentum = ScrollMomentum()
     private var touchScrolled = false
+    /// One finger is moving the picture or the page.
+    private var pictureSlid = false
     private var blockCoast = false
     private var stoppingTouch: ObjectIdentifier?
     private var explicitHold = false
+    private var rightKeyDown = false
     private var currentZoom: CGFloat = 1.0
     private var focus = VoiceFocus()
     private var focusTimer: Timer?
@@ -419,7 +422,15 @@ final class VideoCanvasUIView: UIView {
         twoFingerPan.cancelsTouchesInView = false
         twoFingerPan.delaysTouchesBegan = false
         twoFingerPan.delaysTouchesEnded = false
+        twoFingerPan.delegate = self
         addGestureRecognizer(twoFingerPan)
+        let slide = UIPanGestureRecognizer(target: self, action: #selector(finishSlide(_:)))
+        slide.maximumNumberOfTouches = 1
+        slide.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        slide.cancelsTouchesInView = false
+        slide.delaysTouchesEnded = false
+        slide.delegate = self
+        addGestureRecognizer(slide)
         momentum.emit = { [weak self] v, h in
             self?.onInputEvents?([.highResScroll(deltaV: v, deltaH: h)])
         }
@@ -638,6 +649,7 @@ final class VideoCanvasUIView: UIView {
     func stopScrolling() {
         momentum.stop()
         touchScrolled = false
+        pictureSlid = false
         blockCoast = true
     }
 
@@ -647,8 +659,23 @@ final class VideoCanvasUIView: UIView {
                                        rate: UIScrollView.DecelerationRate.normal.rawValue))
     }
 
+    // Both only observe the finger speed, so neither may block the other.
+    func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        one is UIPanGestureRecognizer && other is UIPanGestureRecognizer && one.view === self && other.view === self
+    }
+
+    @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended, pictureSlid, !explicitHold else { return }
+        pictureSlid = false
+        momentum.start(WheelProjection(velocity: pan.velocity(in: self),
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue)) { [weak self] delta in
+            guard let self else { return }
+            dispatchEvents(translator.slidePicture(by: delta))
+        }
+    }
+
     @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
-        guard pan.state == .ended, touchScrolled, !blockCoast, !explicitHold else { return }
+        guard pan.state == .ended, touchScrolled, !pictureSlid, !blockCoast, !explicitHold else { return }
         touchScrolled = false
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
                                        rate: UIScrollView.DecelerationRate.normal.rawValue))
@@ -727,7 +754,7 @@ final class VideoCanvasUIView: UIView {
 
     private func startLongPressTimerIfNeeded() {
         guard longPressTimer == nil else { return }
-        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.touchIds.isEmpty && !self.translator.needsReleaseTick {
                 self.stopLongPressTimer()
@@ -735,12 +762,7 @@ final class VideoCanvasUIView: UIView {
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
-            if !evs.isEmpty {
-                if evs.contains(where: { if case .mouseButton(pressed: true, button: _) = $0 { return true }; return false }) {
-                    self.rightClickHaptic.impactOccurred()
-                }
-                self.dispatchEvents(evs)
-            }
+            self.dispatchEvents(evs)
         }
     }
 
@@ -787,6 +809,8 @@ final class VideoCanvasUIView: UIView {
         stopLongPressTimer()
         var releases = translator.setMode(touchMode)
         releases += translator.setDragLock(false)
+        if rightKeyDown { releases.append(.mouseButton(pressed: false, button: 3)) }
+        rightKeyDown = false
         releases += Set(indirectButtonMap.values).map { .mouseButton(pressed: false, button: $0) }
         indirectButtonMap.removeAll()
         indirectScrollAccumV = 0
@@ -796,11 +820,16 @@ final class VideoCanvasUIView: UIView {
         dispatchEvents(releases)
     }
 
-    func setDragLock(_ enabled: Bool) {
+    /// A mouse key beside the pad went down or up.
+    func mouseKey(_ button: UInt8, down: Bool) {
         stopScrolling()
-        explicitHold = enabled
-        let evs = translator.setDragLock(enabled)
-        dispatchEvents(evs)
+        if button == 1 {
+            explicitHold = down
+            dispatchEvents(translator.setDragLock(down))
+        } else if down != rightKeyDown {
+            rightKeyDown = down
+            dispatchEvents([.mouseButton(pressed: down, button: button)])
+        }
     }
 
     func containsVideo(_ point: CGPoint) -> Bool {
@@ -998,24 +1027,34 @@ final class VideoCanvasUIView: UIView {
                 activeTouchRefs.removeValue(forKey: key)
             }
         }
-        if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let first = touches.first {
+        if phase == UInt8(FD_TOUCH_PHASE_BEGAN) {
             if touchIds.count == touches.count {
+                // The mouse keys and buttons below the pad end its surface early.
+                let pad = padLayout
+                var inputSize = bounds.size
+                if pad.bottom > 0 {
+                    inputSize.height -= TrackpadLayout.row + 2 * TrackpadLayout.gap + pad.keys(safeBottom: safeAreaInsets.bottom)
+                }
                 blockCoast = false
                 touchScrolled = false
+                pictureSlid = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
                     slop: touchDefaults.allowableMovement,
                     edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
                               safeAreaInsets.right, safeAreaInsets.bottom),
-                    wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2),
-                    displayScale: traitCollection.displayScale, inputSize: bounds.size)
+                    wheel: ScrollMomentum.wheelPerPoint,
+                    displayScale: traitCollection.displayScale, inputSize: inputSize)
             } else if touchIds.count > 2 {
                 if explicitHold || heldButtons.contains(1) { suppressThreeFingerTap = true }
                 blockCoast = true
             }
         }
         let events = translator.process(points: pts, nowMs: nowMs)
+        // Every other one-finger gesture sends pointer or button events.
+        let oneFinger = touchIds.count == 1
         for event in events {
             switch event {
+            case .highResScroll where oneFinger, .viewportChanged where oneFinger: pictureSlid = true
             case .highResScroll: touchScrolled = true
             case .viewportChanged: blockCoast = true
             default: break
@@ -1174,21 +1213,12 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var typingWindow: CGSize?
     var touchMode: TouchControlMode
     var streamSize: CGSize
-    var dragLock: Bool
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
-
-    final class Coordinator {
-        var lastDragLock: Bool = false
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
 
     func makeUIView(context: Context) -> VideoCanvasUIView {
         let v = VideoCanvasUIView(frame: .zero)
@@ -1215,9 +1245,5 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
-        if context.coordinator.lastDragLock != dragLock {
-            context.coordinator.lastDragLock = dragLock
-            uiView.setDragLock(dragLock)
-        }
     }
 }

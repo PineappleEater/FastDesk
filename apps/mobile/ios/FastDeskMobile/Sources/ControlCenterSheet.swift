@@ -22,7 +22,8 @@ struct ControlCenterSheet: View {
 
     let dismiss: () -> Void
     @Binding var position: CGPoint
-    @GestureState private var translation: CGSize = .zero
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.34, dampingFraction: 0.82)))
+    private var translation: CGSize = .zero
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dpiAvailable: [UInt32] = [100, 125, 150, 175, 200]
@@ -170,7 +171,10 @@ struct ControlCenterSheet: View {
                     transaction.animation = nil
                     drag = value.translation
                 }
-                .onEnded { value in position = placement.moved(position, by: value.translation) })
+                .onEnded { value in
+                    let target = placement.snapped(placement.moved(position, by: value.predictedEndTranslation))
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) { position = target }
+                })
             .accessibilityElement(children: .combine)
             .accessibilityHint(mobileActionLabel("拖动标题移动控制中心", "Drag the title to move the controls"))
             if canExpand && !typeSize.isAccessibilitySize {

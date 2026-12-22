@@ -1,7 +1,10 @@
 package com.fastdesk.mobile
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -24,6 +27,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** The header owns the drag. The settings list retains all scroll gestures. */
@@ -38,6 +43,8 @@ internal fun ControlPanel(
     val visible = remember { MutableTransitionState(false).also { it.targetState = true } }
     val close = { visible.targetState = false }
     val latestDismiss by rememberUpdatedState(onDismiss)
+    val scope = rememberCoroutineScope()
+    var settling by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(visible.isIdle, visible.currentState) {
         if (visible.isIdle && !visible.targetState) latestDismiss()
     }
@@ -64,7 +71,22 @@ internal fun ControlPanel(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).heightIn(min = 48.dp)
                                 .pointerInput(roomX, roomY) {
-                                    detectDragGestures { change, delta ->
+                                    // Released, the panel rests at the nearer side.
+                                    val settle = {
+                                        val from = position.value
+                                        val near = if (roomY > 0) 40.dp.toPx() / roomY else 0f
+                                        val to = Offset(if (from.x < .5f) 0f else 1f,
+                                            if (from.y < near) 0f else if (from.y > 1 - near) 1f else from.y)
+                                        settling = scope.launch {
+                                            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                                                Animatable(from, Offset.VectorConverter)
+                                                    .animateTo(to, spring(.82f, 380f, Offset(.001f, .001f))) { position.value = value }
+                                            }
+                                            position.value = to
+                                        }
+                                    }
+                                    detectDragGestures(onDragStart = { settling?.cancel() },
+                                        onDragEnd = settle, onDragCancel = settle) { change, delta ->
                                         change.consume()
                                         val p = position.value
                                         position.value = Offset(
