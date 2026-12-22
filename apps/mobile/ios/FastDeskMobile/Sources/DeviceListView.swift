@@ -331,17 +331,26 @@ struct DeviceListView: View {
     private func onlineDeviceCard(for peer: PeerDevice, previewHeight: CGFloat, separateActions: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: peer.osSymbolName).font(.title3).foregroundStyle(.blue)
-                    .frame(width: 28, height: 34)
+                Image(systemName: peer.osSymbolName).font(.title2).foregroundStyle(Color.accentColor)
+                    .frame(width: 28)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(peer.hostname).font(.headline).lineLimit(2)
+                    Text(peer.hostname).font(.title3.weight(.semibold)).lineLimit(2)
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) { Text(peer.os); deviceStatus(for: peer) }.fixedSize()
-                        VStack(alignment: .leading, spacing: 3) { Text(peer.os); deviceStatus(for: peer) }
-                    }.font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            deviceStatus(for: peer).fixedSize()
+                            Spacer(minLength: 4)
+                            Text(peer.linkBadgeText).monospacedDigit().fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            deviceStatus(for: peer)
+                            Text(peer.linkBadgeText).monospacedDigit()
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 0)
             }
+            .accessibilityElement(children: .combine)
 
             DesktopPreview(
                 image: previews[peer.id], icon: peer.osSymbolName, hostname: peer.hostname,
@@ -382,12 +391,12 @@ struct DeviceListView: View {
     @ViewBuilder
     private func deviceStatus(for peer: PeerDevice) -> some View {
         HStack(spacing: 6) {
+            Text(peer.os)
             Circle().fill(.green).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(peer.device_id.hasPrefix("qr-")
                 ? mobileActionLabel("已配对", "Paired")
                 : mobileActionLabel("在线", "Online"))
         }
-        Text(peer.linkBadgeText).monospacedDigit().multilineTextAlignment(.trailing)
     }
 
     @ViewBuilder

@@ -168,7 +168,8 @@ pub struct TouchInputTranslator {
     pub mode: TouchMode,
     pub view_w: f32,
     pub view_h: f32,
-    /// The touch surface also includes the pad below the video.
+    /// The touch surface includes the pad below or beside the video.
+    pub input_width: f32,
     pub input_height: f32,
     pub stream_w: u16,
     pub stream_h: u16,
@@ -214,6 +215,7 @@ impl TouchInputTranslator {
             mode,
             view_w: view_w.max(1.0),
             view_h: view_h.max(1.0),
+            input_width: 0.0,
             input_height: 0.0,
             stream_w: stream_w.max(1),
             stream_h: stream_h.max(1),
@@ -542,7 +544,9 @@ impl TouchInputTranslator {
                             (vals[0].last_y + vals[1].last_y) * 0.5,
                         ));
                         self.pair_on_pad = self.mode == TouchMode::TrackpadRelative
-                            && vals.iter().any(|finger| finger.start_y >= self.view_h);
+                            && vals.iter().any(|finger| {
+                                finger.start_y >= self.view_h || finger.start_x >= self.view_w
+                            });
                         self.pinching = false;
                         self.pinch_anchor = self.last_two_finger_dist
                             .zip(self.last_two_finger_mid)
@@ -624,10 +628,13 @@ impl TouchInputTranslator {
                             if self.max_fingers_in_gesture == 1 {
                                 if self.direct_dragging {
                                     let margin = self.edge_slop * units;
+                                    let on_side = f.start_x >= self.view_w && self.input_width > self.view_w;
+                                    let on_bottom = f.start_y >= self.view_h && self.input_height > self.view_h;
                                     if self.mode != TouchMode::DirectTouch && f.moved_beyond_tap
-                                        && (pt.x <= margin || pt.x >= self.view_w - margin
+                                        && (pt.x <= margin || pt.x >= self.input_width.max(self.view_w) - margin
                                             || pt.y <= margin || pt.y >= self.input_height.max(self.view_h) - margin
-                                            || (f.start_y >= self.view_h && pt.y <= self.view_h + margin))
+                                            || (on_side && pt.x <= self.view_w + margin)
+                                            || (on_bottom && pt.y <= self.view_h + margin))
                                     {
                                         self.edge_deadline = Some(now_ms.saturating_add(self.double_tap_ms));
                                         self.double_tap_drag_holding = false;

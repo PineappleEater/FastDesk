@@ -64,6 +64,7 @@ struct TrackpadControls: View {
     let videoSize: CGSize
     let zoom: CGFloat
     private var zoomed: Bool { zoom > 1.02 }
+    let toggleKeyboard: () -> Void
     let toggleFit: () -> Void
     let toggleHold: () -> Void
     let stopScroll: () -> Void
@@ -74,9 +75,12 @@ struct TrackpadControls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let height = mode.padHeight(in: proxy.size, video: videoSize, zoom: zoom)
+            let pad = TrackpadLayout(in: proxy.size, video: videoSize, zoom: zoom,
+                                     enabled: mode == .trackpadRelative)
+            let width = pad.onRight ? pad.right : proxy.size.width
+            let height = pad.onRight ? proxy.size.height : pad.bottom
             ZStack(alignment: .bottom) {
-                if height > 0 {
+                if pad.visible {
                     HStack(spacing: 8) {
                         // Leave the whole pad transparent to the canvas's
                         // multi-touch handler, apart from the scroll strip.
@@ -116,39 +120,70 @@ struct TrackpadControls: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(height: height)
-                    HStack {
-                        Button(action: toggleFit) {
-                            Image(systemName: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                                .remoteSurface(Circle(), interactive: true)
+                    HStack(spacing: 0) {
+                        padButton(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                  label: zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
+                                                : mobileActionLabel("填满画面", "Fill video area"),
+                                  action: toggleFit)
+                        if width >= 300 {
+                            padButton("keyboard", label: mobileActionLabel("键盘", "Keyboard"),
+                                      action: toggleKeyboard)
+                                .padding(.leading, 8)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
-                                                  : mobileActionLabel("填满画面", "Fill video area"))
-                        Spacer()
-                    }.padding(.leading, 18).padding(.bottom, 12)
+                        Spacer(minLength: 0)
+                        holdButton(compact: width < 380)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 18)
+                    .padding(.trailing, 122)
+                    .padding(.bottom, 12)
+                } else {
+                    holdButton(compact: false).padding(.bottom, 8)
                 }
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    toggleHold()
-                } label: {
-                    Label(holding ? mobileActionLabel("松开左键", "Release")
-                                  : mobileActionLabel("按住左键", "Hold left"),
-                          systemImage: holding ? "hand.raised.fill" : "hand.tap")
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 16)
-                        .lineLimit(1)
-                        .contentShape(Capsule())
-                        .remoteSurface(Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(holding ? .isSelected : [])
-                .padding(.trailing, height > 0 ? 56 : 0)
-                .padding(.bottom, height > 0 ? 12 : 8)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .frame(width: width, height: pad.visible ? height : proxy.size.height, alignment: .bottom)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
+    }
+
+    private func padButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .remoteSurface(Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func holdButton(compact: Bool) -> some View {
+        let title = holding ? mobileActionLabel("松开左键", "Release") : mobileActionLabel("按住左键", "Hold left")
+        let symbol = holding ? "hand.raised.fill" : "hand.tap"
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            toggleHold()
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                if !compact {
+                    Label(title, systemImage: symbol)
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .fixedSize()
+                }
+                Image(systemName: symbol)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
+            .remoteSurface(Capsule(), interactive: true)
+            .overlay {
+                if holding {
+                    Capsule().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(holding ? .isSelected : [])
     }
 }

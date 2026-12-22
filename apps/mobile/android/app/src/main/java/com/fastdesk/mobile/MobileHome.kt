@@ -2,6 +2,11 @@ package com.fastdesk.mobile
 
 import android.content.Context
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,19 +29,42 @@ internal fun HomePreferences() {
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var touch by remember { mutableStateOf(prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)) }
     var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
-    Column(Modifier.fillMaxWidth()) {
-        SelectionRow(Icons.Outlined.TouchApp, R.string.input_layout,
-            TouchControlMode.entries.map { when (it) {
-                TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
-                TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
-                TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
-            } }, TouchControlMode.entries.indexOfFirst { it.code == touch }.coerceAtLeast(0)) {
-            touch = TouchControlMode.entries[it].code
-            prefs.edit().putInt("remote.touch.layout", touch).apply()
+    val modes = TouchControlMode.entries
+    val modeLabels = modes.map { when (it) {
+        TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
+        TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
+        TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
+    } }
+    val choose: (Int) -> Unit = { index ->
+        touch = modes[index].code
+        prefs.edit().putInt("remote.touch.layout", touch).apply()
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (LocalDensity.current.fontScale > 1.25f) {
+            SelectionRow(Icons.Outlined.TouchApp, R.string.input_layout, modeLabels,
+                modes.indexOfFirst { it.code == touch }.coerceAtLeast(0), select = choose)
+        } else {
+            Text(stringResource(R.string.input_layout), style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth().selectableGroup().clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(3.dp)) {
+                modes.forEachIndexed { index, mode ->
+                    val selected = mode.code == touch
+                    Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent)
+                        .selectable(selected, role = Role.RadioButton, onClick = { choose(index) })
+                        .padding(horizontal = 3.dp), contentAlignment = Alignment.Center) {
+                        Text(stringResource(modeLabels[index]), style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
-        HorizontalDivider(Modifier.padding(start = 34.dp))
-        SelectionRow(Icons.Outlined.Tune, R.string.stream_quality,
-            StreamPreset.entries.map { it.label }, StreamPreset.entries.indexOfFirst { it.name == quality }.coerceAtLeast(0)) {
+        val current = StreamPreset.entries.firstOrNull { it.name == quality } ?: StreamPreset.BALANCED
+        val settings = StreamSessionOptions().withPreset(current)
+        SelectionRow(Icons.Outlined.Tune, R.string.stream_quality, StreamPreset.entries.map { it.label },
+            current.ordinal, "${settings.width} × ${settings.height} · ${settings.fps} Hz") {
             quality = StreamPreset.entries[it].name
             prefs.edit().putString("remote.quality", quality).apply()
         }
@@ -44,17 +72,21 @@ internal fun HomePreferences() {
 }
 
 @Composable
-private fun SelectionRow(icon: ImageVector, title: Int, labels: List<Int>, current: Int, select: (Int) -> Unit) {
+private fun SelectionRow(icon: ImageVector, title: Int, labels: List<Int>, current: Int,
+    subtitle: String? = null, select: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { open = true }.padding(horizontal = 4.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { open = true },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium)
-            Text(stringResource(labels[current]), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1.3f)) {
+                Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(stringResource(labels[current]), Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         }
         if (open) {
             GlassSheet(onDismiss = { open = false }) {

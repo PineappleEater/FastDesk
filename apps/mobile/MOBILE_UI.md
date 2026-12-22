@@ -25,7 +25,8 @@ or next to it in a wide window. Large text wraps the actions into two columns
 where space permits. Offline devices omit the preview and keep
 Wake when available. A preview failure must leave the connection available.
 
-Choose the initial input mode and video preset in Quick Settings. Both
+Choose the input mode directly on the device list. The quality menu shows
+the requested resolution and refresh rate for the selected preset. Both
 platforms group the control center into Quality, Display, Input and Session.
 Check for updates from either the pairing screen or the device list.
 See [Android upgrades](ANDROID_RELEASE.md) for the installer flow.
@@ -53,21 +54,28 @@ choice persists on this controller. The pressed button never persists.
 | Layout | Point and click | Drag |
 | --- | --- | --- |
 | Direct touch | Tap to click, slide to point | Hold before sliding |
-| Bottom trackpad | Slide to move, tap once to click | Hold the second tap, then move |
+| Separate trackpad | Slide to move, tap once to click | Hold the second tap, then move |
 | Full-screen trackpad | Slide anywhere, tap twice for one click | Hold the second tap, then move |
 
-The bottom trackpad uses a fixed ratio, adjusted for zoom and display density.
+The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
 The full-screen trackpad accelerates longer strokes. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.
 For long selections, use **Hold left** and **Release**.
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the
-viewport. Two fingers on the bottom pad and its scroll strip continue to
+viewport. Two fingers on the separate pad and its scroll strip continue to
 scroll the remote document. Touch again to stop scroll momentum. A quick
 two-finger tap right-clicks. Fit the complete desktop without stretching it.
 Allocate spare height to the pad. Fill increases the video area and allows
 panning across content outside the viewport.
+
+In portrait the separate pad stays below the desktop. In landscape compare
+the fitted video scale with space reserved for the bottom pad against the
+scale with a right-hand pad. Only switch sides for a strict gain. Use the
+unzoomed aspect ratio for this comparison so a pinch cannot move the pad.
+Keep all control targets outside the scroll strip. With a compact side pad,
+use the shortcut palette for the keyboard.
 
 For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot

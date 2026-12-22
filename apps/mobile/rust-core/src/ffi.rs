@@ -870,6 +870,18 @@ pub extern "C" fn fastdesk_mobile_touch_process(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_set_input_size(
+    ptr: *mut FdTouchTranslator,
+    width: f32,
+    height: f32,
+) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        t.0.input_width = width;
+        t.0.input_height = height;
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_configure_ios(
     ptr: *mut FdTouchTranslator,
     hold_ms: u64,

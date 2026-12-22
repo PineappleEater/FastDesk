@@ -6,6 +6,8 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- The separate trackpad moves to the right in landscape only when the entire desktop fits at a larger size. Switch input modes on the device list and see the resolution and refresh rate of the selected preset.
+
 - The mobile shortcut follows the finger directly. The trackpad uses spare height below the desktop and makes room for the picture during a pinch.
 - Drag the mobile control panel by its header or place the shortcut anywhere on screen. Settings tabs fade between pages and no longer refresh with frame counts. On iOS 17 or later video submission runs off the main thread.
 - The bottom trackpad moves the pointer at a constant ratio and slows it down when zoomed. Fit or fill the video area with one tap, pinch the picture to zoom and move two fingers to pan. Two fingers on the pad still scroll the remote document.

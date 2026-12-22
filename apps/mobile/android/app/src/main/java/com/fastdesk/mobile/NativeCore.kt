@@ -142,6 +142,7 @@ object NativeCore {
         viewH: Float,
         streamW: Int,
         streamH: Int,
+        inputWidth: Float,
         inputHeight: Float
     )
 
